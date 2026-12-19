@@ -8,10 +8,14 @@
 //! ([`crate::pal_memory`]). Work that needs threads (opening the canonical
 //! conversation, deleting threads, pausing a turn) lives in `orchestrator/pals.rs`.
 
+pub(crate) mod channels;
 mod folder;
 mod groups;
 mod groups_store;
 pub(crate) mod learning;
+pub(crate) mod package;
+pub(crate) mod plans;
+mod plans_store;
 mod presets;
 pub(crate) mod prompt;
 pub(crate) mod rounds;
@@ -34,6 +38,7 @@ use tokio::sync::broadcast;
 use crate::pal_memory::{MemoryEngine, MemoryError, MemoryToolContext};
 pub(crate) use groups::{ActiveRound, GroupRuntime, LaneTurnEnd};
 pub(crate) use groups_store::{GroupRow, MemberRow, NewMessage};
+pub(crate) use plans_store::PlanRow;
 pub(crate) use store::LinkRole;
 use store::{PalDb, PalRow};
 
@@ -82,11 +87,20 @@ struct Inner {
     groups: GroupRuntime,
     /// Drafts from a description and the running learning reviews (`learning.rs`).
     learning: learning::LearningRuntime,
+    /// Chat apps: connection status, the running chat turns and their order.
+    channels: channels::ChannelRuntime,
 }
 
 /// The session prompt of a Pal thread, with what it was built from.
 pub(crate) struct SessionPrompt {
     pub text: String,
+}
+
+/// What kind of conversation a session prompt is for.
+#[derive(Debug, Default)]
+struct PromptShape {
+    shared: bool,
+    instructions: Option<String>,
 }
 
 fn check_len(field: &str, value: &str, max: usize) -> PalResult<()> {
@@ -154,6 +168,7 @@ impl PalService {
                 changed: broadcast::channel(256).0,
                 groups: GroupRuntime::default(),
                 learning: learning::LearningRuntime::default(),
+                channels: channels::ChannelRuntime::default(),
             }),
         }
     }
@@ -570,8 +585,22 @@ impl PalService {
     /// and a runtime snapshot recorded. `None` for a thread that is not a Pal's.
     pub(crate) fn session_prompt(&self, thread_id: ThreadId) -> Option<SessionPrompt> {
         let (pal_id, role) = self.link_of(thread_id)?;
-        let group = if role == LinkRole::Group { self.group_of_lane(thread_id) } else { None };
-        match self.build_session_prompt(pal_id, thread_id, group.as_ref()) {
+        let shape = match role {
+            LinkRole::Group => {
+                let group = self.group_of_lane(thread_id);
+                let instructions = group.as_ref().and_then(|group| rounds::group_instructions(&group.group_prompt));
+                PromptShape { shared: group.is_some(), instructions }
+            }
+            LinkRole::Channel => {
+                // A chat lane whose row is gone (its connection was deleted) is treated as shared.
+                let lane = self.channel_lane_of_thread(thread_id);
+                let shared = lane.as_ref().is_none_or(|lane| lane.shared);
+                let provider = lane.and_then(|lane| self.channel_row(lane.channel_id).ok()).map(|row| row.provider);
+                PromptShape { shared, instructions: provider.map(|provider| channels::channel_instructions(provider, shared)) }
+            }
+            _ => PromptShape::default(),
+        };
+        match self.build_session_prompt(pal_id, thread_id, &shape) {
             Ok(prompt) => Some(prompt),
             Err(error) => {
                 tracing::warn!(%pal_id, %thread_id, %error, "could not build the Pal prompt");
@@ -580,9 +609,10 @@ impl PalService {
         }
     }
 
-    /// `group` is set for a Pal's conversation in a group chat: other Pals speak there, so
-    /// the "About you" index is withheld and the group's instructions are added.
-    fn build_session_prompt(&self, pal_id: PalId, thread_id: ThreadId, group: Option<&GroupRow>) -> PalResult<SessionPrompt> {
+    /// `shape.shared` is set for a conversation others speak in (a group chat, a shared chat
+    /// app lane): the "About you" index is withheld there. `shape.instructions` adds the
+    /// group's or the chat app's block.
+    fn build_session_prompt(&self, pal_id: PalId, thread_id: ThreadId, shape: &PromptShape) -> PalResult<SessionPrompt> {
         let row = self.with_db(|db| db.get(pal_id))?;
         let row = self.sync_folder(&row);
         let roster = self.with_db(|db| db.list())?;
@@ -598,7 +628,7 @@ impl PalService {
             .collect();
         let memory = if row.profile.capabilities.memory {
             let block =
-                if group.is_some() { self.inner.memory.shared_prompt_block(pal_id) } else { self.inner.memory.prompt_block(pal_id, true) };
+                if shape.shared { self.inner.memory.shared_prompt_block(pal_id) } else { self.inner.memory.prompt_block(pal_id, true) };
             match block {
                 Ok(block) => Some(block),
                 Err(error) => {
@@ -621,7 +651,7 @@ impl PalService {
             roster,
             skills: folder::own_skills(&home),
             memory,
-            group_instructions: group.and_then(|group| rounds::group_instructions(&group.group_prompt)),
+            group_instructions: shape.instructions.clone(),
         };
         let text = prompt::build(&input);
         let identity = if row.profile.soul.trim().is_empty() {
@@ -644,7 +674,10 @@ impl PalService {
         if !self.memory_enabled(pal_id) {
             return Err(PalError::Invalid("Memory is off for this Pal. The user can turn it on in the Pal's settings.".into()));
         }
-        let ctx = MemoryToolContext::owner(pal_id, thread_id);
+        let mut ctx = MemoryToolContext::owner(pal_id, thread_id);
+        let access = self.channel_turn_access(thread_id);
+        ctx.guest = access.guest;
+        ctx.user_scope = access.user_scope;
         self.inner.memory.execute_tool(&ctx, arguments).map_err(|error| PalError::Invalid(error.to_string()))
     }
 

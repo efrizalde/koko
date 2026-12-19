@@ -1,5 +1,5 @@
 // Evidence captures of Koko Pals: `bun src/pals/pals.shots.ts`. Writes `<SHOT_OUT>/<state>-<light|dark>.png` for the sidebar
-// section beside the settings drawer, and the drawer deep-linked to Memory, Model and Lifecycle.
+// section beside the settings drawer, and the drawer deep-linked to Memory, Model, Chat apps and Lifecycle.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { launchFixture } from '../requests/harness.ts'
@@ -13,6 +13,7 @@ const STATES: Record<string, { mode: string; page?: string }> = {
   memory: { mode: 'drawer', page: 'memory' },
   model: { mode: 'drawer', page: 'model' },
   lifecycle: { mode: 'drawer', page: 'lifecycle' },
+  'chat-apps': { mode: 'drawer', page: 'chat-apps' },
 }
 const states = (process.env.SHOT_STATES ?? Object.keys(STATES).join(',')).split(',')
 for (const appearance of ['light', 'dark']) for (const state of states) {

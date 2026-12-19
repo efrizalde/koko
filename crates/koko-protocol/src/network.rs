@@ -205,6 +205,8 @@ pub mod features {
     /// request nobody answers is refused and stopped there, and the block is reported home in the run's
     /// failure. A machine without it never receives the flag and keeps waiting as before.
     pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
+    /// The machine takes Pals moved from another member (`peer.pals.adopt`, #248).
+    pub const PALS_TRANSFER_V1: &str = "pals.transfer.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

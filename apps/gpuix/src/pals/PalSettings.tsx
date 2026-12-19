@@ -3,7 +3,7 @@
 // A Pal's settings drawer (#248 §1): opened from its chat header or row menu, saving on its own. A save sends only the fields
 // that changed, with the version the form was based on. When another device or the Pal's folder changed the Pal meanwhile,
 // the form is rebased onto the newer copy (the user's edits stay, the other side's land in untouched fields) and saved again.
-// Sections: Profile, Personality, What you know about me, Memory, Model, Capabilities, Advanced, Lifecycle.
+// Sections: Profile, Personality, What you know about me, Memory, Model, Capabilities, Chat apps, Advanced, Lifecycle.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { Pal, PalCapabilities, PalModel, ProviderInstance } from '../../../../packages/koko-client/src/types.ts'
@@ -40,6 +40,7 @@ import { copyText } from '../transcript/store.ts'
 import { FONT_MONO } from '../theme.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
+import { ChatApps } from './channels/ChatApps.tsx'
 import { PalField } from './Field.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
@@ -69,6 +70,7 @@ const PAGES: { id: PalSettingsPage; label: string }[] = [
   { id: 'memory', label: 'Memory' },
   { id: 'model', label: 'Model' },
   { id: 'capabilities', label: 'Capabilities' },
+  { id: 'chat-apps', label: 'Chat apps' },
   { id: 'advanced', label: 'Advanced' },
   { id: 'lifecycle', label: 'Lifecycle' },
 ]
@@ -310,6 +312,10 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
 
           <DrawerSection id="capabilities" title="Capabilities" register={register}>
             <CapabilityRows capabilities={form.capabilities} onChange={(capabilities) => edit('capabilities', capabilities)} />
+          </DrawerSection>
+
+          <DrawerSection id="chat-apps" title="Chat apps" description="Talk to the Pal from Telegram, Discord or Slack." register={register}>
+            <ChatApps pal={pal} />
           </DrawerSection>
 
           <DrawerSection id="advanced" title="Advanced" register={register}>

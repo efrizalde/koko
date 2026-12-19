@@ -25,7 +25,7 @@ use koko_protocol::methods::{HelperTextFeature, ThreadsCreateParams};
 use koko_protocol::{
     EventPayload, MemoryScope, PalDraft, PalGroupAuthor, PalGroupNotice, PalId, PalLearningJob, PalLearningOutcome, PalLearningState,
     PalStatus, PalsDraftsCreateParams, PalsLearningSetParams, PermissionMode, ProviderInstance, ProviderKind, Thread, ThreadId,
-    ThreadStatus,
+    ThreadStatus, UserMessage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -251,7 +251,8 @@ impl Orchestrator {
     // ---- what a Pal has done ----
 
     /// The Pal's conversations a review reads, newest first: the main one, earlier ones,
-    /// side threads and group chats (never its own review conversation or routines).
+    /// side threads and group chats (never its own review conversation, routines, or chat app
+    /// conversations, where guests can write too).
     fn pal_conversations(&self, pal_id: PalId) -> Vec<Conversation> {
         let Ok(threads) = self.pals().threads(pal_id) else { return Vec::new() };
         threads
@@ -263,7 +264,7 @@ impl Orchestrator {
                     LinkRole::History => "earlier conversation",
                     LinkRole::Thread => "side conversation",
                     LinkRole::Group => "group chat",
-                    LinkRole::Routine | LinkRole::Review => return None,
+                    LinkRole::Routine | LinkRole::Review | LinkRole::Channel => return None,
                 };
                 Some(Conversation { thread_id, label })
             })
@@ -402,7 +403,7 @@ impl Orchestrator {
     async fn pal_learning_turn(&self, lane: ThreadId, prompt: String, timeout: Duration) -> LaneOutcome {
         let token = CancellationToken::new();
         tokio::select! {
-            outcome = self.pal_group_dispatch(lane, prompt, &token, || {}) => outcome,
+            outcome = self.pal_group_dispatch(lane, UserMessage::text(prompt), &token, || {}) => outcome,
             () = tokio::time::sleep(timeout) => {
                 token.cancel();
                 self.pal_group_stop_lane(lane).await;

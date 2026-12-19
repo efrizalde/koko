@@ -83,6 +83,8 @@ pub(crate) enum LinkRole {
     Group,
     /// The hidden conversation its nightly learning review and weekly tidy run in.
     Review,
+    /// The Pal's conversation for one chat on Slack, Telegram or Discord.
+    Channel,
 }
 
 impl LinkRole {
@@ -94,6 +96,7 @@ impl LinkRole {
             LinkRole::Routine => "routine",
             LinkRole::Group => "group",
             LinkRole::Review => "review",
+            LinkRole::Channel => "channel",
         }
     }
 
@@ -104,6 +107,7 @@ impl LinkRole {
             "routine" => LinkRole::Routine,
             "group" => LinkRole::Group,
             "review" => LinkRole::Review,
+            "channel" => LinkRole::Channel,
             _ => LinkRole::Thread,
         }
     }
@@ -198,6 +202,8 @@ impl PalDb {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
+        conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -207,6 +213,8 @@ impl PalDb {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
         conn.execute_batch(super::learning::LEARNING_SCHEMA)?;
+        conn.execute_batch(super::channels::store::CHANNEL_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 

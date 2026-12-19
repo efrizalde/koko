@@ -624,6 +624,22 @@ pub struct PalGroupRound {
     /// Pal messages posted so far in this round.
     pub posted: u32,
     pub started_at: DateTime<Utc>,
+    /// 0 for a round the user started; n for the nth round "Keep talking" added.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub auto_round: u32,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// Tell an absent field (`None`) from an explicit `null` (`Some(None)`).
+fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -646,6 +662,24 @@ pub struct PalGroup {
     /// The newest message, for lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<PalGroupMessage>,
+    /// The Pal who splits work into a plan. When set, a request to the whole group
+    /// first asks it whether to split; without it, only "Split the work" plans, with
+    /// the first active Pal organizing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organizer_pal_id: Option<PalId>,
+    /// After a round, the same Pals go on by themselves for up to
+    /// [`crate::PAL_GROUP_KEEP_TALKING_MAX_ROUNDS`] more rounds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_talking: bool,
+    /// A plan's next step starts by itself once the current one finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_continue_plan: bool,
+    /// The plan that is proposed, running or waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<crate::PalGroupPlan>,
+    /// The organizer deciding whether to split the newest request, while it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning: Option<PalId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -668,6 +702,10 @@ pub enum PalGroupMessageKind {
     Notice,
     /// The round ended; `continue` starts another with the same Pals (listed in `mentions`).
     RoundEnd,
+    /// The organizer proposed a plan (`plan_id`); authored by the organizer.
+    Plan,
+    /// Every step of a plan (`plan_id`) finished.
+    PlanEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -679,6 +717,10 @@ pub enum PalGroupNotice {
     MemberFailed,
     /// The Pal's turn ran out of time.
     MemberTimeout,
+    /// The organizer could not make a plan. `text` says why.
+    PlanFailed,
+    /// The user stopped a plan.
+    PlanStopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -701,6 +743,15 @@ pub struct PalGroupMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<PalGroupNotice>,
     pub created_at: DateTime<Utc>,
+    /// Files the user attached.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::PalGroupAttachment>,
+    /// The plan a plan message, a step hand-off or a plan end belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<uuid::Uuid>,
+    /// Files a plan step made or changed, relative to the plan's folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// Payload of [`PAL_GROUPS_CHANGED_NOTIFICATION`].
@@ -740,7 +791,7 @@ pub struct PalGroupsCreateParams {
 
 /// Changes to a group. Absent fields stay as they are; `members` replaces the whole
 /// list (its order is the answering order). A change of members stops a running round.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PalGroupsUpdateParams {
     pub group_id: PalGroupId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -753,6 +804,13 @@ pub struct PalGroupsUpdateParams {
     pub group_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<Vec<PalGroupMember>>,
+    /// The organizer: a member, or `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub organizer_pal_id: Option<Option<PalId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_talking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_continue_plan: Option<bool>,
 }
 
 /// A page of the timeline. Without cursors, the newest page. `before_seq` pages back,
@@ -778,7 +836,8 @@ pub struct PalGroupsMessagesResult {
 }
 
 /// A user message. Mentions picked in the composer win over `@name` text in `text`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// `text` may be empty when files are attached.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PalGroupsSendParams {
     pub group_id: PalGroupId,
     pub text: String,
@@ -789,4 +848,10 @@ pub struct PalGroupsSendParams {
     /// Makes a retried send post once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<uuid::Uuid>,
+    /// At most [`crate::PAL_GROUP_ATTACHMENTS_MAX`] uploaded files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::PalGroupAttachment>,
+    /// Ask the organizer to split this request into a plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_work: bool,
 }

@@ -471,3 +471,17 @@ expression: names
 - pals.learning.get
 - pals.learning.set
 - pals.learning.run
+- pals.packages.export
+- pals.packages.inspect
+- pals.packages.install
+- pals.packages.update
+- pals.move
+- peer.pals.adopt
+- pals.channels.list
+- pals.channels.create
+- pals.channels.update
+- pals.channels.delete
+- pals.channels.test
+- pals.channels.set_secrets
+- pals.groups.plan.act
+- pals.groups.plan.edit

@@ -66,6 +66,8 @@ test("a picked name replaces the query, and only picks still in the text are sen
 test("notices, continue and silence", () => {
   assert.match(noticeLine("member_unavailable", ""), /inactive or paused/);
   assert.match(noticeLine("member_failed", "quota"), /: quota$/);
+  assert.equal(noticeLine("plan_failed", ""), "Couldn't make a plan.");
+  assert.equal(noticeLine("plan_stopped", ""), "The plan was stopped.");
   assert.equal(canContinue(group(), [message(1), message(2, { kind: "round_end", author: { kind: "system" } })]), true);
   assert.equal(canContinue(group({ round: { id: "r", responders: [], speaking: [], posted: 0, started_at: "" } }), [message(1, { kind: "round_end" })]), false);
   assert.equal(canContinue(group(), [message(1)]), false);
@@ -85,4 +87,8 @@ test("the list preview", () => {
   assert.equal(groupPreview(group(), nameOf), "2 Pals");
   assert.equal(groupPreview(group({ last_message: message(1, { text: "hi  there" }) }), nameOf), "You: hi there");
   assert.equal(groupPreview(group({ last_message: message(1, { author: { kind: "pal", pal_id: "p1" }, text: "yo" }) }), nameOf), "Mira: yo");
+  assert.equal(groupPreview(group({ last_message: message(1, { kind: "plan", author: { kind: "pal", pal_id: "p1" } }) }), nameOf), "Mira proposed a plan");
+  assert.equal(groupPreview(group({ last_message: message(1, { kind: "plan_end", author: { kind: "system" } }) }), nameOf), "Plan finished");
+  const files = [{ asset_id: "a", name: "a.png", media_type: "image/png" }];
+  assert.equal(groupPreview(group({ last_message: message(1, { text: "", attachments: files }) }), nameOf), "You: 1 file");
 });

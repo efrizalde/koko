@@ -563,6 +563,20 @@ fn main() {
     method::<PalsLearningGet>(&mut methods);
     method::<PalsLearningSet>(&mut methods);
     method::<PalsLearningRun>(&mut methods);
+    method::<PalsPackagesExport>(&mut methods);
+    method::<PalsPackagesInspect>(&mut methods);
+    method::<PalsPackagesInstall>(&mut methods);
+    method::<PalsPackagesUpdate>(&mut methods);
+    method::<PalsMove>(&mut methods);
+    method::<PeerPalsAdopt>(&mut methods);
+    method::<PalChannelsList>(&mut methods);
+    method::<PalChannelsCreate>(&mut methods);
+    method::<PalChannelsUpdate>(&mut methods);
+    method::<PalChannelsDelete>(&mut methods);
+    method::<PalChannelsTest>(&mut methods);
+    method::<PalChannelsSetSecrets>(&mut methods);
+    method::<PalGroupsPlanAct>(&mut methods);
+    method::<PalGroupsPlanEdit>(&mut methods);
 
     let doc = json!({
         "protocol_version": PROTOCOL_VERSION,

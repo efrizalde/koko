@@ -940,3 +940,31 @@ expression: scopes
   - "orchestration:operate"
 - - pals.learning.run
   - "orchestration:operate"
+- - pals.packages.export
+  - "orchestration:operate"
+- - pals.packages.inspect
+  - "orchestration:read"
+- - pals.packages.install
+  - "orchestration:operate"
+- - pals.packages.update
+  - "orchestration:operate"
+- - pals.move
+  - "orchestration:operate"
+- - peer.pals.adopt
+  - "machine:delegate"
+- - pals.channels.list
+  - "orchestration:read"
+- - pals.channels.create
+  - "orchestration:operate"
+- - pals.channels.update
+  - "orchestration:operate"
+- - pals.channels.delete
+  - "orchestration:operate"
+- - pals.channels.test
+  - "orchestration:operate"
+- - pals.channels.set_secrets
+  - "orchestration:operate"
+- - pals.groups.plan.act
+  - "orchestration:operate"
+- - pals.groups.plan.edit
+  - "orchestration:operate"
