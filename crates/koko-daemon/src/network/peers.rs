@@ -1787,6 +1787,12 @@ pub async fn pass(state: &AppState) -> Option<Duration> {
     // turn the flag back on after that call set it.
     let enabled = {
         let _guard = network.enabled_change.lock().await;
+        // A queued pass can resume after shutdown while the saved preference still says on.
+        if state.shutdown.is_cancelled() {
+            network.set_enabled(false);
+            network.peers.close_all();
+            return None;
+        }
         let enabled = state.settings.get().network.enabled;
         network.set_enabled(enabled);
         enabled

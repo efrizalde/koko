@@ -73,7 +73,7 @@ pub async fn upgrade(
     if let Some(grant) = grant {
         let from_origin = peer.is_some_and(|peer| peer.ip() == grant.origin_ip);
         let member = state.network.membership().is_some_and(|membership| membership.is_member(&grant.machine_id));
-        if !from_origin || !member || !state.network.is_enabled() {
+        if !from_origin || !member || !state.network.is_enabled() || state.shutdown.is_cancelled() {
             tracing::warn!(target: "koko::network::session", machine = %grant.machine_id, from_origin, member, "refused a session socket");
             return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
         }
