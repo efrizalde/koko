@@ -1245,6 +1245,14 @@ impl Drop for OpeningRelay {
 /// Handle one text frame from a peer: an answer to our request, a request, or a notification.
 pub async fn inbound(state: &AppState, link: &Arc<PeerLink>, text: &str) {
     link.touch();
+    // Invalid Unicode is refused with an answer, not silence: an unparseable
+    // frame dropped here leaves the peer's request waiting out its timeout.
+    if let Some((id, error)) = crate::invalid_unicode::reject(text) {
+        if let Some(id) = id {
+            link.respond(RpcResponse::err(id, error)).await;
+        }
+        return;
+    }
     let Ok(value) = serde_json::from_str::<Value>(text) else { return };
     if value.get("method").is_none() {
         if let Ok(response) = serde_json::from_value::<RpcResponse>(value) {
