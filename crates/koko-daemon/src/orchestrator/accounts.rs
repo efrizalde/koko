@@ -702,8 +702,27 @@ impl Orchestrator {
         if let Some(digest) = self.inner.mcp_gateway.scope_digest(thread) {
             input.extend(format!("mcp-gateway:{digest}").into_bytes());
         }
+        // A terminal sign-in that succeeded after this process started wrote credentials it may
+        // never re-read: the count makes the next send retire it (background work keeps it
+        // retained) and start a fresh process. Accounts with no terminal sign-in keep their
+        // identity unchanged.
+        let sign_ins = self.terminal_sign_ins(&thread.provider);
+        if sign_ins > 0 {
+            input.extend(format!("terminal-sign-in:{sign_ins}").into_bytes());
+        }
         let bytes = Sha256::digest(input);
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// A terminal sign-in for `provider` exited successfully: processes started before it
+    /// must not serve another turn, since they may never re-read the new credentials.
+    pub fn note_terminal_sign_in(&self, provider: &ProviderInstance) {
+        let mut sign_ins = self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *sign_ins.entry(provider.clone()).or_insert(0) += 1;
+    }
+
+    fn terminal_sign_ins(&self, provider: &ProviderInstance) -> u64 {
+        self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(provider).copied().unwrap_or(0)
     }
 
     pub(super) fn binding_key(thread: &Thread) -> String {
