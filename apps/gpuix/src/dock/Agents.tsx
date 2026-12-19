@@ -14,7 +14,7 @@ import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { WorktreeProblem } from '../dialogs/WorktreeCleanup.tsx'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { openThreadInMain } from '../nav/history.ts'
 import { Dialog, DialogHeader, muted } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -83,7 +83,14 @@ const useProjectThreads = createMachineList<Thread>(
 
 export function useLineage(ownerId: string, projectId: string, machineId?: string) {
   const { rows, client, loaded, error, retry } = useProjectThreads(projectId, machineId ?? machineHub().localMachineId)
-  const related = useMemo(() => lineageThreads(rows, ownerId), [rows, ownerId])
+  const children = useNav(state => state.children)
+  const local = machineHub().localMachineId
+  const related = useMemo(() => {
+    // A parent-scoped refresh can see siblings missing from the project snapshot.
+    const live = Object.values(children).filter((child: Thread & { machineId?: string }) =>
+      (child.machineId ?? local) === (machineId ?? local) && child.project_id === projectId && !child.origin)
+    return lineageThreads(rows, ownerId, live)
+  }, [rows, ownerId, children, local, machineId, projectId])
   return { ...related, client, loaded, error, retry }
 }
 
@@ -150,7 +157,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
         onChange={value => setWorkflowView(choiceKey, value === 'workflow')} />
     </div>}
     {hasWorkflow && (empty || workflow) ? <Workflow owner={owner} agents={agents} tasks={runtime.tasks} />
-      : empty ? !loadError && !error && !runtime.error && (runtime.loaded ? <DockEmpty lineage instant={dockInstant} icon={N.branch} title="No related threads yet" body="Start a side chat, fork this thread or ask the agent to delegate work." /> : <LoadingLines testId="dock-workflow-loading" />) :
+      : empty ? !loadError && !error && !runtime.error && (runtime.loaded ? <DockEmpty lineage instant={dockInstant} icon={N.branch} title="No related threads yet" body="Fork this thread or ask the agent to delegate work." /> : <LoadingLines testId="dock-workflow-loading" />) :
       <div {...FILL_ISLAND} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
         <virtual-list testId="dock-agents-list" style={{ width: '100%', height: '100%' }}>
           {ancestors.map((thread, i) => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={i === 0 ? 'Parent' : 'Ancestor'} />)}
@@ -175,7 +182,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
 function OpenActions({ owner, thread }: { owner: Owner; thread: Thread }) {
   const title = thread.title || 'Untitled'
   return <>
-    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThread(thread.id, owner.machineId)}>Open in main</Button>
+    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThreadInMain(thread.id, owner.machineId)}>Open in main</Button>
     <Button size="sm" testId={`dock-lineage-side-${thread.id}`} label={`Open on side: ${title}`} onClick={() => openSideThread(owner.id, thread.id)}>Open on side</Button>
   </>
 }

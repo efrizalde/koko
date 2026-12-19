@@ -2,7 +2,7 @@
   "expo": {
     "name": "Koko",
     "slug": "koko-mobile",
-    "version": "0.3.4",
+    "version": "0.3.5",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -26,6 +26,7 @@
     },
     "android": {
       "package": "dev.koko.mobile",
+      "predictiveBackGestureEnabled": true,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"

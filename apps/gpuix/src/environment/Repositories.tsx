@@ -32,7 +32,7 @@ export function BranchChoices({ thread, machineId, runGit, writable }: Props) {
     <MenuSeparator />
     <MenuLabel>{writable ? 'Switch branch in this checkout' : 'Branches · finish work and commit first'}</MenuLabel>
     <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" />
-    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={A.createRepository} label={`Create ${query}`} disabled={!writable} onSelect={() => runGit(['switch', '-c', query])} />}
+    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => runGit(['switch', '-c', query])} />}
     {matches.map(b => <MenuItem key={b.name} id={`switch:${b.name}`} icon={N.branch} label={b.name} disabled={!writable || b.name.startsWith('-')}
       onSelect={() => runGit(b.remote ? ['switch', '--track', b.name] : ['switch', b.name])} />)}
   </>

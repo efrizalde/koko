@@ -22,6 +22,26 @@ mod pal_channels;
 mod pal_group_conversations;
 mod pals;
 
+/// Dispatch with exactly-once semantics when the request carries a
+/// command id: a resend replays the original outcome instead of running
+/// the handler again. Authorization already ran in the connection layer,
+/// so a replay never answers a caller who lost the scope.
+pub async fn dispatch_with_command(
+    state: &AppState,
+    ctx: &ConnectionCtx,
+    command_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    if command_id.is_none() || !koko_protocol::is_mutating_method(method) {
+        return dispatch(state, ctx, method, params).await;
+    }
+    crate::command_ledger::run(&state.store, &state.commands_in_flight, &ctx.principal, command_id, method, &params, || {
+        dispatch(state, ctx, method, params.clone())
+    })
+    .await
+}
+
 /// Every RPC method's handler. The match below is one large future (each arm's await state is
 /// laid out inline), so it lives on the heap: callers and tests keep a small stack frame.
 pub async fn dispatch(state: &AppState, ctx: &ConnectionCtx, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -95,6 +115,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ANTIGRAVITY_ACCOUNTS_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
@@ -106,6 +127,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
+                    features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features
                 },
             };
@@ -872,6 +894,14 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadAside::NAME => {
+            let p: ThreadAsideParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if p.question.trim().is_empty() {
+                return Err(RpcError::invalid_params("Type a question after /btw."));
+            }
+            ok(state.orchestrator.thread_aside(p.thread_id, &p.question).await.map_err(internal)?)
         }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;

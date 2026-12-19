@@ -90,6 +90,8 @@ export const checkRows = (report: DoctorReport, names: ReadonlyMap<MachineId, st
 export interface DeviceToken {
   machineId: MachineId;
   machineName: string;
+  /** This connection may change access on that machine (the shared writes value). */
+  writes: boolean;
   token: TokenInfo;
 }
 
@@ -101,6 +103,9 @@ export interface DeviceGroup {
   lastUsedAt?: string;
   /** Every token of this device is revoked: it stays listed so it can be restored or deleted. */
   revoked: boolean;
+  /** Access may be changed on every machine this device reaches. One read-only machine hides the actions,
+   * so a group action never lands on some machines and fails on the rest. */
+  writes: boolean;
 }
 
 /** "On Mac Studio", "On Mac Studio and satyamas", "On Mac Studio, satyamas and instabox". */
@@ -114,10 +119,11 @@ export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
   const groups = new Map<string, DeviceGroup>();
   for (const entry of entries) {
     const key = entry.token.label.trim().toLowerCase();
-    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [], revoked: true };
+    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [], revoked: true, writes: true };
     if (!group.machines.includes(entry.machineName)) group.machines.push(entry.machineName);
     group.tokens.push(entry);
     if (!entry.token.revoked) group.revoked = false;
+    if (!entry.writes) group.writes = false;
     const used = entry.token.last_used_at ?? undefined;
     if (used && (!group.lastUsedAt || Date.parse(used) > Date.parse(group.lastUsedAt))) group.lastUsedAt = used;
     groups.set(key, group);

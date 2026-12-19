@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createDraftStore, type StoredDraft } from './drafts.ts'
+import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './drafts.ts'
 
 function store(initial: [string, StoredDraft<string>][] = []) {
   let saved: [string, StoredDraft<string>][] = initial
@@ -126,5 +126,43 @@ describe('composer drafts', () => {
     drafts.drop('pane:1', true)
     expect(writes).toBe(2)
     expect(saved).toEqual([])
+  })
+
+  test('sidebar marks derive from the stored keys, pane prefix and all', () => {
+    expect(sidebarDraftKeys([
+      'main:project:proj-1',
+      'main:project:free',
+      'pane-2:thread:thread-1',
+      'main:coordinator:proj-2',
+      'main:task:task-1',
+    ])).toEqual({
+      'project:proj-1:main': true,
+      'free:main': true,
+      'thread:thread-1': true,
+      'project:proj-2:main': true,
+    })
+  })
+
+  test('a draft interrupted mid-send is listed again after a reload, and leaves once sent', () => {
+    let saved: [string, StoredDraft<string>][] = []
+    const listed: Record<string, true>[] = []
+    const before = createDraftStore<string>(
+      () => saved,
+      (entries) => { saved = JSON.parse(JSON.stringify(entries)) as typeof saved },
+      0,
+      (keys) => listed.push(sidebarDraftKeys(keys)),
+    )
+    before.keep('main:project:proj-1', 'look at this', ['big.png'])
+    expect(listed.at(-1)).toEqual({ 'project:proj-1:main': true })
+    // The send drops the in-memory draft while it waits; the persisted copy is
+    // only flushed away once the turn is dispatched, so a reload restores it.
+    before.drop('main:project:proj-1', false, before.token('main:project:proj-1'))
+    const afterReload = createDraftStore<string>(() => saved, () => {})
+    expect(afterReload.get('main:project:proj-1')).toEqual({ text: 'look at this', attachments: ['big.png'] })
+    expect(sidebarDraftKeys(afterReload.keys())).toEqual({ 'project:proj-1:main': true })
+    // A completed send drops with a flush: no duplicate draft survives it.
+    before.drop('main:project:proj-1', true)
+    expect(saved).toEqual([])
+    expect(listed.at(-1)).toEqual({})
   })
 })

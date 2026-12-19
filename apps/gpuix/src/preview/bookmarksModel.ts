@@ -41,3 +41,11 @@ export const visibleBookmarks = (list: readonly PreviewBookmark[]) => list.filte
 export const bookmarkForAddress = (list: readonly PreviewBookmark[], address: string) =>
   visibleBookmarks(list).find(row => row.address === address)
 
+/** Where focus lands when a bookmark is removed: the next row, else the previous, else null (the address field). */
+export function bookmarkFocusAfterRemove(list: readonly PreviewBookmark[], removedId: string): string | null {
+  const visible = visibleBookmarks(list)
+  const at = visible.findIndex(row => row.id === removedId)
+  if (at < 0) return null
+  return visible[at + 1]?.id ?? visible[at - 1]?.id ?? null
+}
+

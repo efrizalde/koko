@@ -134,6 +134,28 @@ async fn retry_success_clears_a_transient_error_but_exhaustion_fails_the_turn() 
 }
 
 #[tokio::test]
+async fn automatic_manual_and_failed_compaction_read_differently_and_a_retry_folds() {
+    let mut harness = Harness::new(Flavor::Pi);
+    active_turn(&harness.session).await;
+    harness.session.handle_frame(json!({ "type": "compaction_start", "reason": "threshold" })).await;
+    assert!(matches!(harness.next_event().await, DriverEvent::Notice { text, .. } if text == "Automatically compacting context"));
+    harness.session.state.lock().await.manual_compacting = true;
+    harness.session.handle_frame(json!({ "type": "compaction_start", "reason": "manual" })).await;
+    assert!(matches!(harness.next_event().await, DriverEvent::Notice { text, .. } if text == "compacting context"));
+    harness.session.handle_frame(json!({ "type": "compaction_end", "errorMessage": "summary model refused" })).await;
+    assert!(matches!(
+        harness.next_event().await,
+        DriverEvent::Notice { level: NoticeLevel::Warning, text, .. } if text == "Context compaction failed: summary model refused"
+    ));
+    harness.session.handle_frame(json!({ "type": "auto_retry_start", "errorMessage": "rate limited" })).await;
+    assert!(matches!(
+        harness.next_event().await,
+        DriverEvent::Notice { text, data: Some(data), .. }
+            if text == "retrying (rate limited)" && data["kind"] == "provider_retry" && data["key"] == "rate limited"
+    ));
+}
+
+#[tokio::test]
 async fn late_compaction_invalidates_the_first_idle_probe_after_agent_settled() {
     let mut harness = Harness::new(Flavor::Pi);
     active_turn(&harness.session).await;

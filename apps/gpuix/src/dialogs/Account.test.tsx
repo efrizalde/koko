@@ -2,7 +2,6 @@
 // it always makes a named account with a profile of its own; the computer's own `agy` login is signed in only when
 // asked for as its terminal login.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { useEffect } from 'react'
 import type { ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { harness } from './gpuixHarness.tsx'
 import { showDialog, useDialog } from './store.ts'
@@ -126,12 +125,13 @@ describe('PickStep Antigravity tile', () => {
     }
   })
 
-  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', () => {
+  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', async () => {
     setNav({ providers: ALL_PROVIDERS, providersLoaded: true })
     const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
     function Observer() {
       const dialog = useDialog()
-      useEffect(() => { observed.dialog = dialog }, [dialog])
+      // Record during render: a passive effect may not flush before the assertion reads it.
+      observed.dialog = dialog
       return null
     }
     const h = harness()
@@ -140,6 +140,8 @@ describe('PickStep Antigravity tile', () => {
       h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
       h.fire(h.find('account-start')!, { eventType: 'click' })
       const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
+      // Wait for the dialog state instead of reading it in the same tick as the click.
+      for (let i = 0; i < 50 && added() === undefined; i++) await new Promise<void>((resolve) => setImmediate(resolve))
       expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
