@@ -84,7 +84,7 @@ function Related({ owner, thread, relation, side = false }: { owner: Props; thre
   }
   return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
-      <DetailRow label={title} icon={side ? T.chatBubble : relation === 'Fork' ? T.fork : relation === 'From a quote' ? T.quote : N.backToParent}
+      <DetailRow label={title} mark={prefix === 'environment-lineage' ? thread.provider.kind : undefined} icon={side ? T.chatBubble : N.backToParent}
         testId={`${prefix}-${side ? 'open' : 'main'}-${thread.id}`} onClick={side ? alongside : main} tooltip={`${side ? 'Open on side' : 'Open in main'}: ${title}`}
         trailing={<Label size={12} color={state.phase === 'failed' ? t.red : t.textSecondary}>{side ? state.word : relation}</Label>} />
     </div>
@@ -134,12 +134,11 @@ function Agent({ owner, agent, depth, toggle, open }: { owner: Props; agent: Wor
   }
   const note = thread?.delegation ? plainLine(thread.delegation.error || thread.delegation.result) || delegationRoleLabel(thread.delegation.role)
     : native === task ? task?.detail || task?.last_tool_name : thread && subagentDetail(thread)?.text
-  const icon = phase === 'done' ? N.circleCheck : phase === 'failed' ? N.alert : phase === 'stopped' ? N.stop : native?.backgrounded ? G.background : N.clock
   return <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: Math.min(depth, 3) * 12 }}>
     <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
       {toggle && <Action label={`${open ? 'Collapse' : 'Expand'} ${title}`} testId={`environment-agent-tree-${id}`} icon={open ? N.chevronDown : N.chevronRight} onClick={toggle} />}
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
-        <DetailRow icon={toggle ? undefined : icon} testId={`environment-agent-view-${id}`} label={title} onClick={view} tooltip={`View ${title}${note ? `: ${plainLine(note)}` : ''}`}
+        <DetailRow mark={thread?.provider.kind ?? owner.thread.provider.kind} testId={`environment-agent-view-${id}`} label={title} onClick={view} tooltip={`View ${title}${note ? `: ${plainLine(note)}` : ''}`}
           trailing={<Label size={12} color={phase === 'failed' ? t.red : t.textSecondary}>{busy === 'stop' ? 'Stopping…' : busy ? 'Moving…' : word}</Label>} />
       </div>
       {background && <Action label={`Move ${title} to background`} icon={G.background} testId={`environment-agent-background-${id}`} disabled={!!busy} onClick={() => void control('background')} />}
