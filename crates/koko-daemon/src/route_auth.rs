@@ -104,6 +104,8 @@ pub(crate) const ROUTES: &[RouteAuth] = &[
     public("OPTIONS", "/threads/{id}/file", PREFLIGHT),
     bearer("GET", "/threads/{id}/image", READ),
     public("OPTIONS", "/threads/{id}/image", PREFLIGHT),
+    bearer("GET", "/threads/{id}/diff-blob", READ),
+    public("OPTIONS", "/threads/{id}/diff-blob", PREFLIGHT),
     bearer("GET", "/github/image", READ),
     public("OPTIONS", "/github/image", PREFLIGHT),
     bearer("POST", "/threads/{id}/snapshot", READ),

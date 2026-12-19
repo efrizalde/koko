@@ -610,10 +610,7 @@ pub fn is_valid_oid(rev: &str) -> bool {
 }
 
 fn is_safe_blob_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\0')
-        && !path.split('/').any(|part| part == "..")
+    !path.is_empty() && !path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|part| part == "..")
 }
 
 /// The destination path of a `git diff --numstat` path field.

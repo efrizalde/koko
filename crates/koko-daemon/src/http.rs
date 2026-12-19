@@ -441,9 +441,10 @@ pub(crate) fn allowed_asset_origin(headers: &HeaderMap) -> Option<HeaderValue> {
 fn with_asset_cors(mut response: Response, origin: Option<HeaderValue>) -> Response {
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
         response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
@@ -454,9 +455,10 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     let mut response = get_asset_inner(state, headers, id).await;
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
     }
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     response
@@ -1109,7 +1111,10 @@ fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'stat
         return ("Windows executable", None);
     }
     if header.len() >= 4
-        && matches!(&header[..4], b"\xcf\xfa\xed\xfe" | b"\xce\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf" | b"\xfe\xed\xfa\xce" | b"\xca\xfe\xba\xbe")
+        && matches!(
+            &header[..4],
+            b"\xcf\xfa\xed\xfe" | b"\xce\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf" | b"\xfe\xed\xfa\xce" | b"\xca\xfe\xba\xbe"
+        )
     {
         return ("Mach-O binary", None);
     }
@@ -1128,7 +1133,8 @@ fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'stat
     if header.starts_with(b"\x00\x00\x01\x00") {
         return ("ICO icon", Some("image/x-icon"));
     }
-    if header.starts_with(b"wOFF") || header.starts_with(b"wOF2") || header.starts_with(b"\x00\x01\x00\x00") || header.starts_with(b"OTTO") {
+    if header.starts_with(b"wOFF") || header.starts_with(b"wOF2") || header.starts_with(b"\x00\x01\x00\x00") || header.starts_with(b"OTTO")
+    {
         return ("Font file", None);
     }
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -1163,18 +1169,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// Resolve the git repo workdir and repo-relative path for a diff blob request.
 /// Single-repo threads use `thread.cwd` directly; group threads match an
 /// included member folder so callers cannot escape the thread's repositories.
-fn resolve_diff_blob_target<'a>(thread: &koko_protocol::Thread, repo_param: Option<&str>, raw_path: &'a str) -> Option<(std::path::PathBuf, &'a str)> {
+fn resolve_diff_blob_target<'a>(
+    thread: &koko_protocol::Thread,
+    repo_param: Option<&str>,
+    raw_path: &'a str,
+) -> Option<(std::path::PathBuf, &'a str)> {
     let base = std::path::PathBuf::from(&thread.cwd);
     if thread.members.is_empty() {
         return Some((base, raw_path));
     }
     let repo_name = repo_param.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty() && *r != ".")?;
     let member = thread.members.iter().find(|m| m.included && m.path.trim_matches('/') == repo_name)?;
-    let member_dir = member
-        .worktree
-        .as_ref()
-        .map(|w| std::path::PathBuf::from(&w.path))
-        .unwrap_or_else(|| base.join(&member.path));
+    let member_dir = member.worktree.as_ref().map(|w| std::path::PathBuf::from(&w.path)).unwrap_or_else(|| base.join(&member.path));
     let rel_path = raw_path.strip_prefix(&format!("{repo_name}/")).unwrap_or(raw_path);
     Some((member_dir, rel_path))
 }

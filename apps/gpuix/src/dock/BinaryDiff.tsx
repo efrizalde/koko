@@ -169,10 +169,9 @@ export const BinaryDiff = memo(function BinaryDiff({
       const loaded = { before, after }
       if (before.kind !== 'error' && after.kind !== 'error') rememberCache(cacheKey, loaded)
       setResult(loaded)
-    }).catch((err: unknown) => {
+    }).catch(() => {
       if (!active || controller.signal.aborted) return
-      const message = err instanceof Error ? err.message : 'Unable to load binary diff'
-      setResult({ before: { kind: 'error', message }, after: { kind: 'missing' } })
+      setResult({ before: { kind: 'error', message: 'Unable to load binary diff' }, after: { kind: 'missing' } })
     })
     return () => {
       active = false
