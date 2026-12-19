@@ -103,7 +103,7 @@ fn ensure_requested_codex_model(requested: Option<&str>, effective: Option<&str>
     Ok(())
 }
 
-async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
+async fn codex_catalog(bin: &std::path::Path, context: &ProbeContext) -> (Vec<ProviderModel>, Option<ManagedSandbox>) {
     let mut cmd = crate::binary::command(bin).no_window();
     cmd.arg("app-server");
     if let Some(cwd) = context.cwd.as_deref() {
@@ -112,7 +112,7 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
     cmd.envs(&context.env);
     let child = match NdjsonChild::spawn(cmd) {
         Ok(child) => child,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), None),
     };
     let initialized = catalog_call(
         &child,
@@ -127,11 +127,11 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
     .is_some();
     if !initialized {
         stop_after_startup_work(child);
-        return Vec::new();
+        return (Vec::new(), None);
     }
     if child.write(&json!({ "method": "initialized" })).await.is_err() {
         stop_after_startup_work(child);
-        return Vec::new();
+        return (Vec::new(), None);
     }
 
     let mut models = Vec::new();
@@ -150,8 +150,64 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
             break;
         }
     }
+    // Managed requirements ride the same discovery session: a failed or
+    // unreadable read leaves the offered modes exactly as they were.
+    let managed = catalog_call(&child, 100, "configRequirements/read", json!({})).await.as_ref().and_then(managed_sandbox);
     stop_after_startup_work(child);
-    models
+    (models, managed)
+}
+
+/// Sandbox modes an organization's managed requirements allow, converted to
+/// the permission modes Koko offers. `workspace_write` says whether the
+/// workspace sandbox itself is allowed; without it Supervised runs read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ManagedSandbox {
+    modes: Vec<PermissionMode>,
+    workspace_write: bool,
+}
+
+/// Parse a `configRequirements/read` result defensively: no requirements, an
+/// unknown shape, or no recognized sandbox mode all read as no restriction,
+/// so a harness version that changes the shape cannot lock modes away.
+fn managed_sandbox(result: &Value) -> Option<ManagedSandbox> {
+    let requirements = result.get("requirements").unwrap_or(result);
+    let allowed = requirements.get("allowedSandboxModes").or_else(|| requirements.get("allowed_sandbox_modes"))?.as_array()?;
+    let names: Vec<String> =
+        allowed.iter().filter_map(Value::as_str).map(|name| name.trim().to_ascii_lowercase().replace('_', "-")).collect();
+    let has = |name: &str| names.iter().any(|candidate| candidate == name);
+    let mut modes = Vec::new();
+    if has("read-only") {
+        modes.push(PermissionMode::Supervised);
+    }
+    if has("workspace-write") {
+        modes.extend([PermissionMode::AcceptEdits, PermissionMode::Auto]);
+    }
+    if has("danger-full-access") || has("full-access") {
+        modes.push(PermissionMode::FullAccess);
+    }
+    if modes.is_empty() {
+        return None;
+    }
+    Some(ManagedSandbox { modes, workspace_write: has("workspace-write") })
+}
+
+/// `requested` limited to the managed modes: the strongest allowed mode at or
+/// below it, or the weakest allowed above it when none is below (a thread set
+/// to Supervised under workspace-write-only requirements runs Approve edits,
+/// never a stronger mode than the nearest allowed one).
+fn clamp_mode(requested: PermissionMode, managed: &ManagedSandbox) -> PermissionMode {
+    if managed.modes.contains(&requested) {
+        return requested;
+    }
+    let rank = |mode: PermissionMode| PermissionMode::ALL.iter().position(|candidate| *candidate == mode).unwrap_or(0);
+    managed
+        .modes
+        .iter()
+        .copied()
+        .filter(|mode| rank(*mode) < rank(requested))
+        .max_by_key(|mode| rank(*mode))
+        .or_else(|| managed.modes.iter().copied().min_by_key(|mode| rank(*mode)))
+        .unwrap_or(requested)
 }
 
 /// Codex's own background compaction (Labs, "Compact in the background"). Codex
@@ -716,7 +772,11 @@ impl CodexDriver {
                 }
                 status.version = Some(v);
                 if ok {
-                    status.models = codex_models(&bin, context).await;
+                    let (models, managed) = codex_catalog(&bin, context).await;
+                    status.models = models;
+                    if let Some(managed) = managed {
+                        status.supported_permission_modes = managed.modes;
+                    }
                     for model in &status.models {
                         for effort in &model.efforts {
                             if !status.supported_efforts.contains(effort) {
@@ -897,7 +957,23 @@ impl AgentDriver for CodexDriver {
             }
         }
 
-        let policy = policy_for(config.permission_mode);
+        // Managed requirements can forbid the mode this thread is set to: read
+        // them fresh and clamp, so the turn runs at the strongest allowed mode
+        // instead of failing to start. A failed or slow read changes nothing.
+        let managed = session
+            .call_timeout("configRequirements/read", json!({}), std::time::Duration::from_secs(5))
+            .await
+            .ok()
+            .as_ref()
+            .and_then(managed_sandbox);
+        let mode = managed.as_ref().map_or(config.permission_mode, |managed| clamp_mode(config.permission_mode, managed));
+        let policy = policy_for_managed(mode, managed.as_ref());
+        {
+            let mut state = session.state.lock().await;
+            state.mode = mode;
+            state.sandbox = policy.sandbox;
+            state.managed = managed.clone();
+        }
         let mut params = json!({
             "cwd": config.cwd,
             "approvalPolicy": policy.approval,
@@ -953,7 +1029,10 @@ impl AgentDriver for CodexDriver {
         }
         // The workspace sandbox the user's config.toml gave this thread, to go
         // back to after Full access.
-        if let Some(sandbox) = resp.get("sandbox").filter(|sandbox| sandbox["type"] == "workspaceWrite") {
+        if let Some(sandbox) = resp
+            .get("sandbox")
+            .filter(|sandbox| sandbox["type"] == "workspaceWrite" && managed.as_ref().is_none_or(|managed| managed.workspace_write))
+        {
             session.state.lock().await.configured_sandbox = Some(sandbox.clone());
         } else if writable_dirs(&config.additional_dirs).next().is_some() {
             // Started in Full access: leaving it must still reach the thread's writable folders.
@@ -1011,8 +1090,18 @@ pub(crate) struct Policy {
 }
 
 pub(crate) fn policy_for(mode: PermissionMode) -> Policy {
+    policy_for_managed(mode, None)
+}
+
+/// `policy_for`, with Supervised on the read-only sandbox when managed
+/// requirements allow no workspace writes.
+fn policy_for_managed(mode: PermissionMode, managed: Option<&ManagedSandbox>) -> Policy {
     let (approval, reviewer, sandbox) = match mode {
-        PermissionMode::Supervised => (json!("untrusted"), "user", "workspace-write"),
+        PermissionMode::Supervised => (
+            json!("untrusted"),
+            "user",
+            if managed.is_some_and(|managed| !managed.workspace_write) { "read-only" } else { "workspace-write" },
+        ),
         PermissionMode::AcceptEdits => (json!("on-request"), "user", "workspace-write"),
         // Codex's own reviewer answers sandbox escapes (network, git metadata), so
         // they are no longer refused outright.
@@ -1042,7 +1131,10 @@ pub(crate) fn policy_for(mode: PermissionMode) -> Policy {
 /// Full access never had one: it gets a bare `workspaceWrite`, which still
 /// writes in the workspace, `/tmp` and `$TMPDIR` but drops the config's extra
 /// writable roots and network setting.
-fn sandbox_policy_for(mode: PermissionMode, configured: Option<&Value>) -> Value {
+fn sandbox_policy_for_managed(mode: PermissionMode, configured: Option<&Value>, managed: Option<&ManagedSandbox>) -> Value {
+    if mode == PermissionMode::Supervised && managed.is_some_and(|managed| !managed.workspace_write) {
+        return json!({ "type": "readOnly" });
+    }
     match (mode, configured) {
         (PermissionMode::FullAccess, _) => json!({ "type": "dangerFullAccess" }),
         (_, Some(configured)) => configured.clone(),
@@ -1186,6 +1278,9 @@ struct State {
     /// workspace mode (the user's config.toml: writable roots, network), to
     /// restore after Full access.
     configured_sandbox: Option<Value>,
+    /// Managed-requirement sandbox limits read at spawn, when the harness
+    /// reported any: live mode switches clamp to them too.
+    managed: Option<ManagedSandbox>,
     /// The kinds of approval "Allow for this session" answers, by Codex
     /// thread id (the root or a subagent), as T3 Code does: every later
     /// command, or every later edit, on that thread. A permission mode
@@ -1246,6 +1341,7 @@ impl State {
             effort: None,
             sandbox: policy_for(mode).sandbox,
             configured_sandbox: None,
+            managed: None,
             allowances: HashMap::new(),
             allowance_epoch: 0,
             last_total_tokens: None,
@@ -1471,11 +1567,15 @@ impl CodexSession {
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_timeout(method, params, std::time::Duration::from_secs(120)).await
+    }
+
+    async fn call_timeout(&self, method: &str, params: Value, limit: std::time::Duration) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         self.child.write(&json!({ "id": id, "method": method, "params": params })).await?;
-        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        match tokio::time::timeout(limit, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(e))) => {
                 let recovery = if method == "thread/resume" && e.contains("already has an active writer") {
@@ -2948,7 +3048,7 @@ impl AgentSession for Handle {
 
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
         let s = &self.0;
-        let (thread_id, mode, model, effort, sandbox, configured_sandbox) = {
+        let (thread_id, mode, model, effort, sandbox, configured_sandbox, managed) = {
             let st = s.state.lock().await;
             (
                 st.thread_id.clone().ok_or_else(|| DriverError::Protocol("no codex thread".into()))?,
@@ -2957,6 +3057,7 @@ impl AgentSession for Handle {
                 st.effort.clone(),
                 st.sandbox,
                 st.configured_sandbox.clone(),
+                st.managed.clone(),
             )
         };
         let text = message
@@ -3013,7 +3114,7 @@ impl AgentSession for Handle {
             .await;
             return Ok(());
         }
-        let policy = policy_for(mode);
+        let policy = policy_for_managed(mode, managed.as_ref());
         let mut params = json!({
             "threadId": thread_id,
             "clientUserMessageId": message_id,
@@ -3025,7 +3126,7 @@ impl AgentSession for Handle {
         // it started with, built from the user's config.toml.
         let sandbox_changed = policy.sandbox != sandbox;
         if sandbox_changed {
-            params["sandboxPolicy"] = sandbox_policy_for(mode, configured_sandbox.as_ref());
+            params["sandboxPolicy"] = sandbox_policy_for_managed(mode, configured_sandbox.as_ref(), managed.as_ref());
         }
         if let Some(m) = model {
             params["model"] = Value::String(m);
@@ -3093,6 +3194,7 @@ impl AgentSession for Handle {
             }
         }
         let mut state = self.0.state.lock().await;
+        let mode = state.managed.as_ref().map_or(mode, |managed| clamp_mode(mode, managed));
         if state.mode != mode {
             // "Allow for this session" holds within one permission mode.
             state.end_allowances();
@@ -3258,7 +3360,11 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_requested_codex_model, parse_codex_model};
+    use super::{
+        clamp_mode, ensure_requested_codex_model, managed_sandbox, parse_codex_model, policy_for_managed, sandbox_policy_for_managed,
+    };
+    use koko_protocol::PermissionMode;
+    use serde_json::json;
 
     #[tokio::test]
     async fn subagent_lookup_only_requests_the_latest_turn_without_items() {
@@ -3315,6 +3421,34 @@ mod tests {
         assert!(ensure_requested_codex_model(Some("custom/luna"), Some("custom/luna")).is_ok());
         assert!(ensure_requested_codex_model(None, Some("gpt-6-astra")).is_ok());
         assert!(ensure_requested_codex_model(Some("custom/luna"), None).is_ok());
+    }
+
+    #[test]
+    fn managed_requirements_map_to_modes_and_clamp() {
+        let managed = managed_sandbox(&json!({
+            "requirements": { "allowedSandboxModes": ["read-only", "workspace-write"] }
+        }))
+        .unwrap();
+        assert_eq!(managed.modes, [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto]);
+        assert!(managed.workspace_write);
+        assert_eq!(clamp_mode(PermissionMode::FullAccess, &managed), PermissionMode::Auto);
+        assert_eq!(clamp_mode(PermissionMode::Supervised, &managed), PermissionMode::Supervised);
+        assert_eq!(policy_for_managed(PermissionMode::Supervised, Some(&managed)).sandbox, "workspace-write");
+
+        let read_only = managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": ["read-only"] } })).unwrap();
+        assert_eq!(read_only.modes, [PermissionMode::Supervised]);
+        assert_eq!(clamp_mode(PermissionMode::FullAccess, &read_only), PermissionMode::Supervised);
+        assert_eq!(policy_for_managed(PermissionMode::Supervised, Some(&read_only)).sandbox, "read-only");
+        assert_eq!(sandbox_policy_for_managed(PermissionMode::Supervised, None, Some(&read_only)), json!({ "type": "readOnly" }));
+
+        let workspace_only = managed_sandbox(&json!({ "allowed_sandbox_modes": ["workspace_write"] })).unwrap();
+        assert_eq!(clamp_mode(PermissionMode::Supervised, &workspace_only), PermissionMode::AcceptEdits);
+
+        // No requirements or an unknown shape is no restriction.
+        assert!(managed_sandbox(&json!({})).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": null })).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": [] } })).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": ["something-new"] } })).is_none());
     }
 
     #[cfg(unix)]
@@ -3518,7 +3652,6 @@ fi
         input_items, installed_plugins, process_stats_changed, should_register_subagent,
     };
     use koko_protocol::{ContentPart, RuntimeTaskKind, RuntimeTaskStats, RuntimeTaskStatus, SkillScope, UserMessage};
-    use serde_json::json;
 
     #[test]
     fn sends_codex_skills_as_visible_text_and_structured_items() {
@@ -3635,7 +3768,7 @@ mod startup_cleanup_tests {
             koko_protocol::process::write_executable(
                 &binary,
                 format!(
-                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'codex-cli {version}\n'; exit 0; fi\nprintf 'started\n' >> \"$REQUESTS\"\nIFS= read -r line\nprintf '{{\"id\":1,\"result\":{{}}}}\n'\nIFS= read -r line\nIFS= read -r line\nprintf '{{\"id\":2,\"result\":{{\"thread\":{{\"id\":\"root\"}},\"model\":\"fixture\"}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":3,\"result\":{{\"rateLimits\":{{}}}}}}\n'\nwait\n"
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'codex-cli {version}\n'; exit 0; fi\nprintf 'started\n' >> \"$REQUESTS\"\nIFS= read -r line\nprintf '{{\"id\":1,\"result\":{{}}}}\n'\nIFS= read -r line\nIFS= read -r line\nprintf '{{\"id\":2,\"result\":{{}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":3,\"result\":{{\"thread\":{{\"id\":\"root\"}},\"model\":\"fixture\"}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":4,\"result\":{{\"rateLimits\":{{}}}}}}\n'\nwait\n"
                 ),
             )
             .unwrap();
@@ -3710,9 +3843,12 @@ IFS= read -r line
 printf '%s\n' "$line" >> "$REQUESTS"
 IFS= read -r line
 printf '%s\n' "$line" >> "$REQUESTS"
-printf '{"id":2,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+printf '{"id":2,"result":{}}\n'
 IFS= read -r line
-printf '{"id":3,"result":{"rateLimits":{}}}\n'
+printf '%s\n' "$line" >> "$REQUESTS"
+printf '{"id":3,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+IFS= read -r line
+printf '{"id":4,"result":{"rateLimits":{}}}\n'
 wait
 "#,
             )
@@ -3750,18 +3886,19 @@ wait
             .unwrap();
             let recorded = std::fs::read_to_string(requests).unwrap();
             let lines = recorded.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
-            assert_eq!(lines.len(), 3);
-            assert_eq!(lines[2]["method"], method);
-            assert_eq!(lines[2]["params"].get("excludeTurns").and_then(Value::as_bool), resume.map(|_| true));
+            assert_eq!(lines.len(), 4);
+            assert_eq!(lines[2]["method"], "configRequirements/read");
+            assert_eq!(lines[3]["method"], method);
+            assert_eq!(lines[3]["params"].get("excludeTurns").and_then(Value::as_bool), resume.map(|_| true));
             assert!(lines.iter().all(|line| line["method"] != "config/read"));
-            assert_eq!(lines[2]["params"].get("developerInstructions").is_some(), coordinator || guide);
+            assert_eq!(lines[3]["params"].get("developerInstructions").is_some(), coordinator || guide);
             match (guide, coordinator) {
                 (true, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL\nCOORDINATOR ROLE SENTINEL"),
                 (true, false) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL"),
                 (false, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "COORDINATOR ROLE SENTINEL"),
                 (false, false) => {}
             }
-            assert_eq!(lines[2]["params"]["dynamicTools"][0]["name"], "koko_collaboration_spawn");
+            assert_eq!(lines[3]["params"]["dynamicTools"][0]["name"], "koko_collaboration_spawn");
             spawned.session.close().await.unwrap();
         }
     }
@@ -3778,8 +3915,10 @@ read line
 printf '{"id":1,"result":{}}\n'
 read line
 read line
+printf '{"id":2,"result":{}}\n'
+read line
 (sleep 0.3; touch escaped) &
-printf '{"id":2,"error":{"message":"thread fixture already has an active writer"}}\n'
+printf '{"id":3,"error":{"message":"thread fixture already has an active writer"}}\n'
 wait
 "#,
         )
@@ -4246,10 +4385,12 @@ IFS= read -r line
 printf '{"id":1,"result":{}}\n'
 IFS= read -r line
 IFS= read -r line
-printf '%s\n' "$line" >> "$REQUESTS"
-printf '{"id":2,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+printf '{"id":2,"result":{}}\n'
 IFS= read -r line
-printf '{"id":3,"result":{"rateLimits":{}}}\n'
+printf '%s\n' "$line" >> "$REQUESTS"
+printf '{"id":3,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+IFS= read -r line
+printf '{"id":4,"result":{"rateLimits":{}}}\n'
 wait
 "#,
         )
@@ -4267,6 +4408,60 @@ wait
         let (handle, params) = turn_start(&session, handle(&session)).await;
         assert_eq!((params["approvalPolicy"].clone(), params["approvalsReviewer"].clone()), (json!("on-request"), json!("auto_review")));
         handle.close().await.unwrap();
+    }
+
+    /// Managed requirements forbidding Full access: the probe offers no Full
+    /// access, and a thread set to it starts and turns clamped to Auto.
+    #[tokio::test]
+    async fn managed_requirements_clamp_a_full_access_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        let requests = root.path().join("requests");
+        koko_protocol::process::write_executable(
+            &binary,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$REQUESTS"
+  id=$(printf '%s' "$line" | sed 's/^{"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[]}}\n' "$id" ;;
+    *'"method":"configRequirements/read"'*)
+      printf '{"id":%s,"result":{"requirements":{"allowedSandboxModes":["read-only","workspace-write"]}}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"root"},"model":"fixture"}}\n' "$id" ;;
+    *'"method":"turn/start"'*) printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id" ;;
+    *'"method":"account/rateLimits/read"'*) printf '{"id":%s,"result":{"rateLimits":{}}}\n' "$id" ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let env = HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]);
+        let status = CodexDriver
+            .probe_with_context(&ProbeContext {
+                binary: Some(binary.clone()),
+                cwd: Some(root.path().into()),
+                env: env.clone().into_iter().collect(),
+            })
+            .await;
+        assert!(status.available);
+        assert_eq!(status.supported_permission_modes, [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto]);
+
+        let spawned = spawn_fixture(fixture_config(root.path(), binary, PermissionMode::FullAccess, env)).await.unwrap();
+        let session = spawned.session;
+        session.set_permission_mode(PermissionMode::FullAccess).await.unwrap();
+        session.send_message("m", &UserMessage::text("hello")).await.unwrap();
+        let lines: Vec<Value> =
+            std::fs::read_to_string(&requests).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let start = lines.iter().find(|line| line["method"] == "thread/start").unwrap();
+        assert_eq!(start["params"]["sandbox"], "workspace-write", "{start}");
+        assert_eq!(start["params"]["approvalPolicy"], "on-request", "{start}");
+        assert_eq!(start["params"]["approvalsReviewer"], "auto_review", "{start}");
+        let turn = lines.iter().find(|line| line["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request", "{turn}");
+        assert_eq!(turn["params"]["approvalsReviewer"], "auto_review", "{turn}");
+        session.close().await.unwrap();
     }
 
     /// Item 2: a permission request is an approval, and approving grants what it asked for.
@@ -4335,7 +4530,9 @@ IFS= read -r line
 printf '{{"id":1,"result":{{}}}}\n'
 IFS= read -r line
 IFS= read -r line
-printf '{{"id":2,"result":{{"thread":{{"id":"root"}},"model":"fixture","sandbox":{configured}}}}}\n'
+printf '{{"id":2,"result":{{}}}}\n'
+IFS= read -r line
+printf '{{"id":3,"result":{{"thread":{{"id":"root"}},"model":"fixture","sandbox":{configured}}}}}\n'
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$REQUESTS"
   case "$line" in
