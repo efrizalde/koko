@@ -6078,6 +6078,8 @@ export const NETWORK_FEATURES = {
   schedulesHome: "schedules.home.v1",
   /** The home machine can ask this machine to stop, archive or delete a schedule's session threads (#301). */
   schedulesSessions: "schedules.sessions.v1",
+  /** The machine takes Pals moved from another member (`pals.move`, `peer.pals.adopt`, #248). */
+  palsTransfer: "pals.transfer.v1",
 } as const;
 
 /** Scopes only a daemon-to-daemon grant carries, never a device token. */
@@ -7422,6 +7424,72 @@ export interface PalGroupsSendParams {
   split_work?: boolean;
 }
 
+// ---- Koko Pals: packages and moves ----
+
+/** The `format` every Pal package names. */
+export const PAL_PACKAGE_FORMAT = "koko.pal";
+export const PAL_PACKAGE_FORMAT_VERSION = 1;
+/** A Pal package's file extension, without the dot. */
+export const PAL_PACKAGE_EXTENSION = "kokopal";
+/** Largest package file, in bytes of JSON text. */
+export const PAL_PACKAGE_MAX_BYTES = 12 * 1024 * 1024;
+export const PAL_TRANSFER_CARRY_OVER_MESSAGES = 80;
+export const PAL_TRANSFER_CARRY_OVER_BYTES = 24 * 1024;
+
+export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean }
+export interface PalPackageRoutine { name: string; prompt: string; timing: ScheduleTiming; time_zone?: string; enabled?: boolean }
+export type PalGapKind = "memory" | "knowledge" | "skill" | "routine" | "avatar" | "conversation" | "user_context" | "profile";
+/** Something an export, install, update or move could not carry, and why. */
+export interface PalTransferGap { kind: PalGapKind; item: string; reason: string }
+export interface PalPackageSkillInfo { slug: string; name: string; description?: string; files: number }
+export interface PalPackageInstalled { pal_id: PalId; name: string; package_version: string }
+/** What a package holds and asks for, read without installing it. */
+export interface PalPackageSummary {
+  package_id: string;
+  package_version: string;
+  format_version: number;
+  name: string;
+  description?: string;
+  avatar?: PalAvatar | null;
+  hue?: number | null;
+  has_image?: boolean;
+  soul_chars?: number;
+  has_system_prompt?: boolean;
+  includes_user_context?: boolean;
+  capabilities: PalPackageCapabilities;
+  skills?: PalPackageSkillInfo[];
+  knowledge?: string[];
+  memories?: number;
+  routines?: PalPackageRoutine[];
+  welcome?: string | null;
+  file_count: number;
+  content_bytes: number;
+  installed?: PalPackageInstalled | null;
+}
+export interface PalsPackagesExportParams { pal_id: PalId; include_memory?: boolean; include_user_context?: boolean }
+export interface PalsPackagesExportResult { file_name: string; package: string; summary: PalPackageSummary; gaps?: PalTransferGap[] }
+export interface PalsPackagesInspectParams { package: string }
+export interface PalsPackagesInstallParams { package: string }
+export interface PalsPackagesInstallResult { pal: Pal; routines_added?: number; welcome?: string | null; gaps?: PalTransferGap[] }
+export interface PalsPackagesUpdateParams { pal_id: PalId; package: string }
+export interface PalsPackagesUpdateResult {
+  pal: Pal;
+  package_version: string;
+  updated?: string[];
+  kept?: string[];
+  routines_added?: number;
+  gaps?: PalTransferGap[];
+}
+export interface PalsMoveParams { pal_id: PalId; machine_id: string; expected_version: number }
+export interface PalsMoveResult {
+  machine_id: string;
+  machine_name: string;
+  pal_id: PalId;
+  thread_id?: ThreadId | null;
+  carried_messages?: number;
+  kept_thread_id?: ThreadId | null;
+  gaps?: PalTransferGap[];
+}
 // ---- Koko Pals: chat channels ----
 // A Pal reached from Slack, Telegram or Discord. Tokens go in once through
 // `pals.channels.set_secrets` and never come back: reads say only "set" or "missing".
@@ -7991,6 +8059,11 @@ export interface Methods {
   "pals.groups.send": [PalGroupsSendParams, PalGroupMessage];
   "pals.groups.continue": [PalGroupIdParams, PalGroup];
   "pals.groups.stop": [PalGroupIdParams, PalGroup];
+  "pals.packages.export": [PalsPackagesExportParams, PalsPackagesExportResult];
+  "pals.packages.inspect": [PalsPackagesInspectParams, PalPackageSummary];
+  "pals.packages.install": [PalsPackagesInstallParams, PalsPackagesInstallResult];
+  "pals.packages.update": [PalsPackagesUpdateParams, PalsPackagesUpdateResult];
+  "pals.move": [PalsMoveParams, PalsMoveResult];
   "pals.channels.list": [PalChannelsListParams, PalChannelsListResult];
   "pals.channels.create": [PalChannelsCreateParams, PalChannel];
   "pals.channels.update": [PalChannelsUpdateParams, PalChannel];

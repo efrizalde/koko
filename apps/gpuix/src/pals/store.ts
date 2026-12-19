@@ -25,6 +25,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getClient, useApp } from '../state.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
+import { clientOfComputer, getRemotePals } from './transfer/remote.ts'
 
 export interface PalsState {
   /** `null` until the first `pals.list` answers; `false` on a daemon without Pals. */
@@ -55,10 +56,26 @@ const uiListeners = new Set<() => void>()
 export const getPals = () => state
 export const getPalsUi = () => ui
 
+/** Threads of Pals on other computers (`transfer/remote.ts`), kept out of the chat lists with this computer's. */
+let remoteThreadIds: ReadonlySet<string> = EMPTY_IDS
+
+function threadIdsOf(pals: Pal[]): ReadonlySet<string> {
+  if (!pals.length && !remoteThreadIds.size) return EMPTY_IDS
+  const ids = palThreadIds(pals)
+  for (const id of remoteThreadIds) ids.add(id)
+  return ids
+}
+
 function publish(next: Partial<PalsState>) {
   const pals = next.pals ?? state.pals
-  state = { ...state, ...next, threadIds: next.pals ? (pals.length ? palThreadIds(pals) : EMPTY_IDS) : state.threadIds }
+  state = { ...state, ...next, threadIds: next.pals ? threadIdsOf(pals) : state.threadIds }
   for (const listener of listeners) listener()
+}
+
+/** The threads of Pals other computers publish, so their conversations stay out of the ordinary chat lists too. */
+export function setRemotePalThreadIds(ids: ReadonlySet<string>) {
+  remoteThreadIds = ids
+  publish({ pals: state.pals })
 }
 
 /** Replace the state wholesale (fixtures and tests). */
@@ -213,15 +230,19 @@ export async function palLifecycle(pal: Pal, action: PalLifecycleAction): Promis
   }
 }
 
-/** Create a Pal, set its uploaded image if it has one, and open it. Throws so the dialog can keep its fields. */
+/**
+ * Create a Pal, set its uploaded image if it has one, and open it. Throws so the dialog can keep its fields. It is made on the
+ * computer the Pals list shows (`transfer/remote.ts`); that computer still decides what is allowed.
+ */
 export async function createPal(params: PalsCreateParams, image: { mime: string; data_base64: string } | null): Promise<Pal> {
-  const client = requireClient()
+  const elsewhere = getRemotePals().selected
+  const client = elsewhere ? clientOfComputer(elsewhere) : requireClient()
   let pal = await client.call('pals.create', params)
-  put(pal)
+  if (!elsewhere) put(pal)
   if (image) {
     try {
       pal = await client.call('pals.avatar.set', { pal_id: pal.id, expected_version: pal.version, ...image })
-      put(pal)
+      if (!elsewhere) put(pal)
     } catch (error) {
       toastProblem(error, { action: `set ${pal.profile.name}'s picture` })
     }

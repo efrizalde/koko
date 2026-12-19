@@ -12,6 +12,7 @@ pub(crate) mod channels;
 mod folder;
 mod groups;
 mod groups_store;
+pub(crate) mod package;
 pub(crate) mod plans;
 mod plans_store;
 mod presets;

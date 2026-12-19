@@ -23,7 +23,9 @@ import { Label, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { PalField } from './Field.tsx'
 import { PalAvatarView } from './PalAvatar.tsx'
-import { closeCreatePal, createPal, openPal, usePals, usePalsUi } from './store.ts'
+import { closeCreatePal, createPal, usePals, usePalsUi } from './store.ts'
+import { useSelectedComputer } from './transfer/remote.ts'
+import { openPalOn } from './transfer/store.ts'
 
 export function CreatePalDialog() {
   const open = usePalsUi((s) => s.creating)
@@ -39,6 +41,8 @@ function CreatePalForm() {
   const t = useTheme()
   const exit = useDialogClose()
   const presets = usePals((s) => s.presets)
+  // Made on the computer the Pals list shows.
+  const computer = useSelectedComputer()
   const [draft, setDraft] = useState<PalDraft>(EMPTY_PAL_DRAFT)
   const [touched, setTouched] = useState<ReadonlySet<PalDraftField>>(() => new Set())
   const [image, setImage] = useState<PickedImage | null>(null)
@@ -66,7 +70,7 @@ function CreatePalForm() {
     try {
       const pal = await createPal(palCreateParams(draft), image ? { mime: image.mime, data_base64: image.data_base64 } : null)
       closeCreatePal()
-      void openPal(pal)
+      openPalOn(computer?.machineId ?? null, pal)
     } catch (e) {
       setError(problemSentence(e, { action: 'create the Pal' }))
     } finally {
@@ -76,7 +80,7 @@ function CreatePalForm() {
   const soulCount = palCharCount(draft.soul)
   return (
     <>
-      <DialogHeader title="New Pal" description="A Pal is a named agent with its own personality and memory. You can change everything later." onClose={closeCreatePal} />
+      <DialogHeader title={computer ? `New Pal on ${computer.name}` : 'New Pal'} description="A Pal is a named agent with its own personality and memory. You can change everything later." onClose={closeCreatePal} />
       <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minHeight: 0, overflowY: 'scroll' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 16, paddingRight: 16, paddingTop: 8, paddingBottom: 12 }}>
           {presets.length > 0 && (
