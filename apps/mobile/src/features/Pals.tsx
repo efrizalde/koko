@@ -5,8 +5,8 @@
 import { router } from "expo-router";
 import { memo, useState } from "react";
 import { Image, View } from "react-native";
-import { problemFor } from "../state/runtime";
-import { deletePal, duplicatePal, setPalFlags, usePalAvatarImage, usePalForThread } from "../state/pals";
+import { listedThread, problemFor, refresh } from "../state/runtime";
+import { deletePal, duplicatePal, openPal, setPalFlags, usePalAvatarImage, usePalForThread } from "../state/pals";
 import { avatarView, readsLabel, type MemoryReceipts, type MemoryRef, type PalMark } from "../state/palsModel";
 import type { Pal } from "../state/protocol";
 import { Alert } from "../ui/Alert";
@@ -60,6 +60,21 @@ async function act(what: string, work: () => Promise<unknown>) {
     await work();
   } catch (e) {
     const problem = problemFor(e, what);
+    Alert.alert(problem.title, problem.body, [{ text: "OK" }]);
+  }
+}
+
+/** Open a Pal's one conversation (made the first time) in the ordinary chat screen. */
+export async function openPalChat(pal: Pal, replace = false) {
+  try {
+    const threadId = await openPal(pal.id);
+    // A conversation made just now is not in the thread list yet.
+    if (!listedThread(threadId)) void refresh().catch(() => {});
+    const target = { pathname: "/thread/[id]" as const, params: { id: threadId } };
+    if (replace) router.replace(target);
+    else router.push(target);
+  } catch (e) {
+    const problem = problemFor(e, `open ${pal.profile.name}`);
     Alert.alert(problem.title, problem.body, [{ text: "OK" }]);
   }
 }

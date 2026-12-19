@@ -300,6 +300,7 @@ function Navigation() {
         <Stack.Screen name="pulls" options={{ title: "Pull requests", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedules" options={{ title: "Schedules", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
+        <Stack.Screen name="pals" options={{ title: "Pals", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
         <Stack.Screen name="pull-send" options={{ title: "Send to agent", ...sheet }} />
