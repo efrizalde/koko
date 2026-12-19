@@ -11,6 +11,8 @@
 mod folder;
 mod groups;
 mod groups_store;
+pub(crate) mod plans;
+mod plans_store;
 mod presets;
 pub(crate) mod prompt;
 pub(crate) mod rounds;
@@ -33,6 +35,7 @@ use tokio::sync::broadcast;
 use crate::pal_memory::{MemoryEngine, MemoryError, MemoryToolContext};
 pub(crate) use groups::{ActiveRound, GroupRuntime, LaneTurnEnd};
 pub(crate) use groups_store::{GroupRow, MemberRow, NewMessage};
+pub(crate) use plans_store::PlanRow;
 pub(crate) use store::LinkRole;
 use store::{PalDb, PalRow};
 

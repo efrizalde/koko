@@ -193,6 +193,7 @@ impl PalDb {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 
@@ -201,6 +202,7 @@ impl PalDb {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(super::groups_store::GROUP_SCHEMA)?;
+        super::groups_store::ensure_group_columns(&conn)?;
         Ok(Self { conn })
     }
 

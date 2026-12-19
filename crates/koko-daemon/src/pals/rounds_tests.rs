@@ -112,7 +112,7 @@ fn drive(round: &mut RoundState, mut result: impl FnMut(PalId, usize) -> TurnRes
                     round.record(pal, outcome);
                 }
             }
-            RoundStep::Turn(pal) => {
+            RoundStep::Turn(pal) | RoundStep::Woken { pal_id: pal, .. } => {
                 let outcome = result(pal, n);
                 n += 1;
                 round.record(pal, outcome);
@@ -231,7 +231,7 @@ fn the_turn_prompt_carries_the_delta_as_untrusted_data() {
         peer_names: vec!["Nova".into(), "Ada".into()],
         addressed: Some(Addressed::You),
         messages: vec![
-            DeltaMessage::Said { from: "user".into(), text: "<b>hi</b> & bye".into() },
+            DeltaMessage::said("user", "<b>hi</b> & bye"),
             DeltaMessage::Failure {
                 from: "Nova".into(),
                 text: String::new(),
@@ -240,6 +240,7 @@ fn the_turn_prompt_carries_the_delta_as_untrusted_data() {
         ],
         omitted: 2,
         previous_turn_interrupted: true,
+        ..Default::default()
     });
     assert!(prompt.starts_with("[Koko group chat \"Plan  B  team\"]\nYou are Mira, one participant in this group chat with the user and your fellow Pals Nova, Ada."));
     assert!(prompt.contains("The user mentioned you, so answer this time."));
@@ -248,7 +249,133 @@ fn the_turn_prompt_carries_the_delta_as_untrusted_data() {
     assert!(prompt.contains("(2 earlier messages were omitted.)"));
     assert!(prompt.contains("Your previous turn in this group was stopped before it was posted"));
     assert!(prompt.contains("This round was started by the user's latest message above; stay on it."));
-    assert!(prompt.ends_with("If you have nothing useful to add, reply with exactly NO_REPLY."));
+    assert!(prompt.contains("If you have nothing useful to add, reply with exactly NO_REPLY."));
+    assert!(prompt.ends_with("mention a Pal only when you need their answer, not just to reply or thank them. Keep your reply concise."));
+    assert!(!prompt.contains("Attachments listed"));
+}
+
+#[test]
+fn a_turn_a_pal_asked_for_names_it_and_asks_for_an_answer_back() {
+    let prompt = turn_prompt(&TurnPromptInput {
+        group_name: "Team".into(),
+        pal_name: "Nova".into(),
+        peer_names: vec!["Mira".into()],
+        addressed: Some(Addressed::Pal("Mira".into())),
+        messages: vec![DeltaMessage::said("Mira", "@Nova can you check the numbers?")],
+        ..Default::default()
+    });
+    assert!(prompt.contains("Mira mentioned you, so answer this time."));
+    assert!(prompt.ends_with("Start your reply with @Mira to return your result or blocker. Keep your reply concise."));
+    assert!(!prompt.contains("This round was started by the user"), "no user message in this delta");
+    // Alone in a group, there is nobody to wake.
+    let alone = turn_prompt(&TurnPromptInput { pal_name: "Nova".into(), ..Default::default() });
+    assert!(alone.ends_with("reply with exactly NO_REPLY.\nKeep your reply concise."));
+}
+
+#[test]
+fn the_turn_prompt_lists_attachments_and_plan_files() {
+    let prompt = turn_prompt(&TurnPromptInput {
+        group_name: "Team".into(),
+        pal_name: "Nova".into(),
+        messages: vec![
+            DeltaMessage::Said { from: "user".into(), text: "look".into(), files: vec![], attachments: vec!["chart.png".into()] },
+            DeltaMessage::Said { from: "Mira".into(), text: "done".into(), files: vec!["/plans/1/report.md".into()], attachments: vec![] },
+        ],
+        omitted: 3,
+        earlier_attachments: vec!["old.pdf".into()],
+        attachments_left_out: 2,
+        ..Default::default()
+    });
+    assert!(prompt.contains("{\"from\":\"user\",\"text\":\"look\",\"attachments\":[\"chart.png\"]}"));
+    assert!(prompt.contains("\"files\":[\"/plans/1/report.md\"]"));
+    assert!(prompt.contains("Files listed with a message were made during a plan step"));
+    assert!(prompt.contains("Attachments listed with a message come with this turn."));
+    assert!(prompt.contains("they come with this turn too:\n<untrusted-data>\n[\"old.pdf\"]\n</untrusted-data>"));
+    assert!(prompt.contains("(2 older attachments are not included; ask the user if you need them.)"));
+}
+
+#[test]
+fn a_reply_that_mentions_a_pal_wakes_it_next() {
+    // Mira and Nova answer; Ada is in the group but not in the round.
+    let roster = members(&["Mira", "Nova", "Ada"]);
+    assert_eq!(pal_reply_mentions("@Ada what do you think? cc @Mira", id(1), &roster), vec![id(3)], "never itself");
+    assert!(pal_reply_mentions("@everyone thoughts?", id(1), &roster).is_empty());
+
+    let mut round = RoundState::new(vec![id(1), id(2)], false);
+    assert_eq!(round.next(), RoundStep::Turn(id(1)));
+    round.record(id(1), TurnResult::Reply);
+    round.wake(id(1), &[id(3)]);
+    // Ada answers before Nova, and joins the round.
+    assert_eq!(round.next(), RoundStep::Woken { pal_id: id(3), by: id(1) });
+    assert_eq!(round.responders(), &[id(1), id(2), id(3)]);
+    round.record(id(3), TurnResult::Reply);
+    round.wake(id(3), &[id(2)]);
+    // Nova answers Ada's mention and so skips its regular turn in this circle.
+    assert_eq!(round.next(), RoundStep::Woken { pal_id: id(2), by: id(3) });
+    round.record(id(2), TurnResult::Reply);
+    // Circle two rotates over all three.
+    assert_eq!(round.next(), RoundStep::Turn(id(2)));
+}
+
+#[test]
+fn mention_wakes_are_bounded_and_still_answered_after_the_last_circle() {
+    // Two Pals mentioning each other forever: the wake cap and the message cap end it.
+    let mut round = RoundState::new(vec![id(1), id(2)], false);
+    let mut turns = 0;
+    loop {
+        match round.next() {
+            RoundStep::Turn(pal) | RoundStep::Woken { pal_id: pal, .. } => {
+                turns += 1;
+                round.record(pal, TurnResult::Reply);
+                let other = if pal == id(1) { id(2) } else { id(1) };
+                round.wake(pal, &[other]);
+            }
+            RoundStep::Parallel(_) => unreachable!(),
+            RoundStep::End { round_end } => {
+                assert!(round_end);
+                break;
+            }
+        }
+        assert!(turns <= MAX_PAL_MESSAGES_PER_ROUND as usize);
+    }
+    assert_eq!(round.posted(), MAX_PAL_MESSAGES_PER_ROUND);
+
+    // A single Pal's one circle: a mention in its reply is still answered.
+    let mut single = RoundState::new(vec![id(1)], false);
+    assert_eq!(single.next(), RoundStep::Turn(id(1)));
+    single.record(id(1), TurnResult::Reply);
+    single.wake(id(1), &[id(2), id(2), id(1)]);
+    assert_eq!(single.next(), RoundStep::Woken { pal_id: id(2), by: id(1) });
+    single.record(id(2), TurnResult::Silent);
+    assert_eq!(single.next(), RoundStep::End { round_end: true });
+
+    // A failed Pal is not woken, and at most MAX_MENTION_WAKES_PER_ROUND wakes queue.
+    let pals: Vec<PalId> = (1..=6).map(id).collect();
+    let mut many = RoundState::new(pals.clone(), false);
+    let _ = many.next();
+    many.record(id(1), TurnResult::Reply);
+    let _ = many.next();
+    many.record(id(2), TurnResult::Failed);
+    many.wake(id(1), &[id(2)]);
+    assert_eq!(many.next(), RoundStep::Turn(id(3)));
+    let lots: Vec<PalId> = (10..30).map(id).collect();
+    many.wake(id(3), &lots);
+    let mut woken = 0;
+    while let RoundStep::Woken { pal_id, .. } = many.next() {
+        woken += 1;
+        many.record(pal_id, TurnResult::Silent);
+    }
+    assert_eq!(woken, MAX_MENTION_WAKES_PER_ROUND);
+}
+
+#[test]
+fn keep_talking_adds_at_most_three_rounds_for_more_than_one_pal() {
+    assert_eq!(keep_talking_next(true, 0, 2, true), Some(1));
+    assert_eq!(keep_talking_next(true, 2, 3, true), Some(3));
+    assert_eq!(keep_talking_next(true, 3, 3, true), None, "the cap");
+    assert_eq!(keep_talking_next(false, 0, 2, true), None, "off by default");
+    assert_eq!(keep_talking_next(true, 0, 1, true), None, "one Pal alone");
+    assert_eq!(keep_talking_next(true, 0, 2, false), None, "a silent round ends the chain");
 }
 
 #[test]
