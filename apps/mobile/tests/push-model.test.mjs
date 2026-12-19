@@ -96,3 +96,15 @@ test("Android predictive back is on, so the edge swipe drags under the finger", 
   const app = JSON.parse(readFileSync(new URL("../app.json", import.meta.url), "utf8")).expo;
   assert.equal(app.android.predictiveBackGestureEnabled, true);
 });
+
+test("pushed pages defer below-fold work until the slide lands", () => {
+  const thread = readFileSync(new URL("../app/thread/[id].tsx", import.meta.url), "utf8");
+  // First screenful only while sliding, full draw distance once settled.
+  assert.match(thread, /drawDistance=\{pageSettled \? 400 : 0\}/);
+  // Older transcript pages wait for the settle too.
+  assert.match(thread, /pageSettled && focused && userScrolled\.current/);
+  // A just-created thread arrives instantly, so it starts settled.
+  assert.match(thread, /created === "1" \? "instant" : "push"/);
+  const library = readFileSync(new URL("../app/library.tsx", import.meta.url), "utf8");
+  assert.match(library, /const settled = usePageSettled\(\)/);
+});

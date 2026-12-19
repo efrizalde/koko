@@ -75,6 +75,7 @@ import type { ContentPart, Thread, UserMessage } from "../../src/state/protocol"
 import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
+import { usePageSettled } from "../../src/ui/usePageSettled";
 import {
   Empty,
   ErrorBanner,
@@ -291,7 +292,12 @@ export default function ThreadScreen() {
 }
 
 function ThreadScreenBody() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
+  // Android push: the first frame draws chrome plus the first screenful
+  // from the phone's copies. Rows past that and older transcript pages
+  // wait until the slide lands. A just-created thread arrives instantly
+  // (the send flight is its transition), so it starts settled.
+  const pageSettled = usePageSettled(created === "1" ? "instant" : "push");
   const app = useApp();
   const snapshot = useThread(id);
   // Pending questions hoist into one sheet above the composer (#599); other
@@ -1011,7 +1017,7 @@ function ThreadScreenBody() {
   const prefetchEarlier = () => {
     const geometry = scrollGeometry.current;
     if (historyGate.claim(snapshot.nextBeforeSeq, geometry.distance, geometry.height,
-      focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
+      pageSettled && focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
   };
   const side = gutter(width);
   // Stable identities so a re-render from a sidebar/inspector toggle does not
@@ -1087,7 +1093,7 @@ function ThreadScreenBody() {
             initialScrollAtEnd
             style={{ opacity: aligning ? 0 : 1 }}
             estimatedItemSize={170}
-            drawDistance={400}
+            drawDistance={pageSettled ? 400 : 0}
             recycleItems={false}
             maintainScrollAtEnd={maintainAtEnd(following, sendHold) ? followOptions : false}
             onItemSizeChanged={({ itemKey }) => releaseSendHold({ type: "sized", key: itemKey })}
