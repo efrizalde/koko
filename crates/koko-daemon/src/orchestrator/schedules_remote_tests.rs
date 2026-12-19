@@ -13,7 +13,15 @@ where
     std::thread::Builder::new()
         .stack_size(crate::RUNTIME_THREAD_STACK)
         .spawn(move || {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make());
+            // Both peers need to service heartbeats while the test performs synchronous
+            // store and checkout work. Keep the daemon stack size on workers too.
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(crate::RUNTIME_THREAD_STACK)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(make());
         })
         .unwrap()
         .join()
