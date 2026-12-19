@@ -2,9 +2,12 @@
 // shows its picture. The document belongs to this module, not to a component, so "Open in a tab" and "Full screen" move
 // the same document (owner `inline` → `tab` or `modal`) with its state, and a row the virtualiser unmounts does not
 // reload it. At most MAX_DOCS documents exist, live or warm: a warm one is hidden with its state for WARM_MS, then
-// destroyed. Inline figures are live only while on screen, at most MAX_LIVE of them (`useLiveSlot`), leaving room for a
-// tab or the full-screen viewer; past MAX_DOCS the least recently used one is retired: its owner first turns it back into
-// a picture (`retire`), then it is destroyed.
+// destroyed. An interactive app card releases its document the same way for a shorter grace (`appRetention.ts`), with
+// `onGone` so its host is torn down when the document expires or is evicted; claiming it again cancels both. Inline
+// figures are live only while on screen, at most MAX_LIVE of them (`useLiveSlot`), leaving room for a tab or the
+// full-screen viewer; past MAX_DOCS the least recently used warm or retained one goes first, so a live figure is
+// never starved by a retained one, and only then is a live one retired: its owner first turns it back into a picture
+// (`retire`), then it is destroyed.
 import { visualHeight, visualLink, visualThemeFragment, type VisualTheme } from '../../../../packages/koko-client/src/visuals.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { threadClient } from '../state.ts'
@@ -57,6 +60,10 @@ interface Doc {
   /** Leaving to make room; its owner is turning it back into a picture. */
   retiring?: boolean
   warm?: ReturnType<typeof setTimeout>
+  /** Which release the warm timer belongs to; a timer from an earlier round must not destroy a re-claimed document. */
+  warmRound: number
+  /** Told when a released document is destroyed (expiry or eviction), so an app card can tear its host down with it. */
+  onGone?: () => void
   listeners: Set<(message: DocMessage) => void>
   theme: VisualTheme
 }
@@ -131,8 +138,10 @@ function route() {
   })
 }
 
-function destroy(doc: Doc) {
+function destroy(doc: Doc, notify = true) {
   clearTimeout(doc.warm)
+  const onGone = notify ? doc.onGone : undefined
+  doc.onGone = undefined
   docs.delete(doc.id)
   webHost.destroy(doc.id)
   doc.closePage?.()
@@ -140,12 +149,13 @@ function destroy(doc: Doc) {
   try { client = threadClient(doc.threadId) } catch { /* that machine is offline: its ticket expires on its own */ }
   if (doc.ticket && client) void client.call('threads.visuals.revoke', { thread_id: doc.threadId, ticket: doc.ticket }).catch(() => {})
   changed()
+  onGone?.()
 }
 
-/** Drop a document now (an MCP App's host lives with its card, so a released app is not kept warm). */
+/** Drop a document now (an app that closed, navigated away, or was retired: no grace period). */
 export function dropDoc(id: string) { const doc = docs.get(id); if (doc) destroy(doc) }
 
-/** Make room for one more document: the oldest warm one goes first, else the oldest live one is retired. */
+/** Make room for one more document: the least recently used warm or retained one goes first, else the oldest live one is retired. */
 function evict(except: string) {
   for (;;) {
     const kept = [...docs.values()].filter(doc => !doc.retiring)
@@ -173,12 +183,14 @@ export function claimDoc(threadId: string, visualId: string, owner: DocOwner, th
   if (doc) {
     if (doc.owner && doc.owner !== 'inline' && owner === 'inline') return id
     clearTimeout(doc.warm)
+    doc.warmRound += 1
+    doc.onGone = undefined
     doc.owner = owner; doc.usedAt = Date.now(); doc.theme = theme
     changed()
     return id
   }
   evict(id)
-  doc = { id, threadId, visualId, source, generation: 0, ready: false, error: '', owner, usedAt: Date.now(), listeners: new Set(), theme }
+  doc = { id, threadId, visualId, source, generation: 0, ready: false, error: '', owner, usedAt: Date.now(), warmRound: 0, listeners: new Set(), theme }
   docs.set(id, doc)
   changed()
   const created = doc, environment = activeEnvironment()
@@ -205,14 +217,18 @@ export function claimDoc(threadId: string, visualId: string, owner: DocOwner, th
   return id
 }
 
-/** The owner lets go: the document stays warm (hidden, state kept) for a minute, unless another owner holds it. */
-export function releaseDoc(id: string, owner: DocOwner) {
+/** The owner lets go: the document stays warm (hidden, state kept) for `graceMs`, unless another owner holds it.
+ * Claiming it again cancels the expiry; the app card's retention rounds keep a later departure from extending it. */
+export function releaseDoc(id: string, owner: DocOwner | null, options: { graceMs?: number; onGone?: () => void } = {}) {
   const doc = docs.get(id)
   if (!doc || doc.owner !== owner) return
   doc.owner = null
+  doc.usedAt = Date.now()
+  doc.onGone = options.onGone
   webHost.hide(id)
   clearTimeout(doc.warm)
-  doc.warm = setTimeout(() => { if (docs.get(id) === doc && !doc.owner) destroy(doc) }, WARM_MS)
+  const round = ++doc.warmRound
+  doc.warm = setTimeout(() => { if (docs.get(id) === doc && !doc.owner && doc.warmRound === round) destroy(doc) }, options.graceMs ?? WARM_MS)
   changed()
 }
 
@@ -221,7 +237,8 @@ export function reloadDoc(id: string) {
   const doc = docs.get(id)
   if (!doc) return
   const { threadId, visualId, owner, theme, source } = doc
-  destroy(doc)
+  // A reload replaces the document under the same owner and host; it is not the document going away.
+  destroy(doc, false)
   if (owner) claimDoc(threadId, visualId, owner, theme, source)
 }
 

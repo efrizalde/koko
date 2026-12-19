@@ -5,6 +5,7 @@ import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
+import { createFirstMessageEdit, draftCarry } from "../../src/state/failedChatDraftModel";
 import { randomUUID } from "expo-crypto";
 import {
   LegendList,
@@ -691,13 +692,22 @@ function ThreadScreenBody() {
   const [editPrompt, setEditPrompt] = useState("");
   // The composer holds an edited first message (Edit on the failed banner): its next send replaces
   // the first prompt. Any other send is a follow-up and must keep the first prompt ahead of it.
-  const editingFirst = useRef(false);
+  const firstEdit = useMemo(() => createFirstMessageEdit(), [id]);
+  // What the composer holds now: carried into the chat this one becomes if the daemon makes it under another id.
+  const composerText = useRef("");
   const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
   useEffect(() => {
-    if (chat?.adoptedId) router.replace({ pathname: "/thread/[id]", params: { id: chat.adoptedId } });
+    if (!chat?.adoptedId) return;
+    // Text typed while the failure showed goes with the chat, never dropped with the old id (#558).
+    draftCarry.carry(chat.adoptedId, composerText.current);
+    router.replace({ pathname: "/thread/[id]", params: { id: chat.adoptedId } });
   }, [chat?.adoptedId]);
+  useEffect(() => {
+    const carried = draftCarry.take(id);
+    if (carried) setRestoreLines([carried]);
+  }, [id]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
   const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
@@ -948,8 +958,7 @@ function ThreadScreenBody() {
       // A new chat the daemon has not made yet: an edited first message goes through its create
       // again (same thread id), and a follow-up waits for the create to finish first.
       if (newChats.uncreated(id)) {
-        if (newChats.get(id)!.state === "failed" && editingFirst.current) {
-          editingFirst.current = false;
+        if (newChats.get(id)!.state === "failed" && firstEdit.take()) {
           const messageId = newThreadId();
           const done = await newChats.retry(id, { message, messageId });
           if (done?.state === "failed") throw new Error(done.error);
@@ -1166,7 +1175,7 @@ function ThreadScreenBody() {
               <View style={{ gap: 16 }}>
                 {subagent && thread && <SubagentEndRow thread={thread} />}
                 {chat?.state === "failed" && (
-                  <NewChatFailed chat={chat} onEdit={() => { editingFirst.current = true; setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
+                  <NewChatFailed chat={chat} onEdit={() => { firstEdit.begin(); setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
                 )}
                 <ErrorBanner
                   error={error}
@@ -1312,6 +1321,8 @@ function ThreadScreenBody() {
                 onPromptConsumed={() => { setEditPrompt(""); setEditAttachments(undefined); }}
                 restoreLines={restoreLines}
                 onRestoreConsumed={() => setRestoreLines(undefined)}
+                onTextChange={(text) => { composerText.current = text; }}
+                onTyped={(text) => firstEdit.typed(text)}
               />
             )}
           </View>

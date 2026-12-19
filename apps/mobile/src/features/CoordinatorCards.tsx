@@ -265,9 +265,9 @@ export function CoordinatorCardLine({ parts, decision }: { parts: readonly CardT
 export function SystemRowLine({ text, onPress, hint, busy, icon, tone }: { text: string; onPress?: () => void; hint?: string; busy?: boolean; icon?: IconName; tone?: WaveTone }) {
   const { colors, dark } = useTheme();
   const label = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
       {icon && <Icon name={icon} size={12} color={colors.muted} />}
-      <T variant="footnote" tone={busy ? "muted" : "secondary"} numberOfLines={1} style={[{ flexShrink: 1 }, tone === "mark" ? { color: waveColor(dark, "mark") } : null]}>{text}</T>
+      <T variant="footnote" tone={busy ? "muted" : "secondary"} numberOfLines={1} style={[{ flexShrink: 1, minWidth: 0 }, tone === "mark" ? { color: waveColor(dark, "mark") } : null]}>{text}</T>
       {onPress && <Icon name="chevron.right" size={11} color={colors.muted} />}
     </View>
   );
@@ -275,7 +275,7 @@ export function SystemRowLine({ text, onPress, hint, busy, icon, tone }: { text:
     <View accessibilityRole={onPress ? undefined : "text"} accessibilityState={busy ? { busy: true } : undefined} style={[styles.line, { gap: 10, marginVertical: 16 }]}>
       <WavyRule side="left" tone={tone} />
       {onPress ? (
-        <Tap label={text} hint={hint} onPress={onPress} hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}>
+        <Tap label={text} hint={hint} onPress={onPress} hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }} style={{ flexShrink: 1, minWidth: 0 }}>
           {label}
         </Tap>
       ) : (

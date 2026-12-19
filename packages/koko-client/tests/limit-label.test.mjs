@@ -4,14 +4,14 @@ import { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey,
 
 const limit = (name, window_minutes = null) => ({ name, window_minutes });
 
-test("primary allowances read Session and Weekly in every reported form", () => {
+test("primary allowances read 5h and Weekly in every reported form", () => {
   for (const name of ["five_hour", "5-hour", "Current session", "Primary"]) {
-    assert.equal(limitLabel(limit(name, 300)), "Session", name);
+    assert.equal(limitLabel(limit(name, 300)), "5h", name);
   }
   for (const name of ["seven_day", "Weekly", "This week", "Current week (all models)", "Secondary"]) {
     assert.equal(limitLabel(limit(name, 10080)), "Weekly", name);
   }
-  assert.equal(windowLabel(limit("five_hour")), "Session");
+  assert.equal(windowLabel(limit("five_hour")), "5h");
   assert.equal(windowLabel(limit("seven_day")), "Weekly");
 });
 
@@ -24,7 +24,7 @@ test("a model weekly allowance is the model alone", () => {
   assert.equal(limitFamily(limit("Opus this week")), "Opus");
   // The same family's session allowance keeps its window, or the two rows
   // would read alike; the distinguishing name still comes first.
-  assert.equal(limitLabel(limit("Gemini Models · 5-hour", 300)), "Gemini Models · Session");
+  assert.equal(limitLabel(limit("Gemini Models · 5-hour", 300)), "Gemini Models · 5h");
   assert.equal(limitFamily(limit("Gemini Models · 5-hour", 300)), "Gemini Models");
 });
 
@@ -32,7 +32,7 @@ test("plan-specific allowances name the plan before the window", () => {
   assert.equal(limitLabel(limit("seven_day_overage_included")), "Overage weekly");
   assert.equal(limitLabel(limit("max_weekly", 10080)), "Max weekly");
   assert.equal(limitLabel(limit("weekly_max", 10080)), "Max weekly");
-  assert.equal(limitLabel(limit("pro_five_hour", 300)), "Pro session");
+  assert.equal(limitLabel(limit("pro_five_hour", 300)), "Pro 5h");
   assert.equal(limitLabel(limit("seven_day_oauth_apps")), "OAuth Apps weekly");
   assert.equal(limitLabel(limit("monthlyCredits")), "Monthly Credits");
 });
@@ -62,5 +62,17 @@ test("old and new label forms share identity and sort order", () => {
   const ordered = [limit("Opus this week"), limit("This week", 10080), limit("Current session", 300)]
     .sort(compareLimits)
     .map((entry) => limitLabel(entry));
-  assert.deepEqual(ordered, ["Session", "Weekly", "Opus"]);
+  assert.deepEqual(ordered, ["5h", "Weekly", "Opus"]);
+});
+
+test("reported minutes override default window names", () => {
+  for (const name of ["Session", "Primary", "Secondary", "5-hour", null]) {
+    assert.equal(limitLabel(limit(name, 1440)), "24h");
+  }
+  assert.equal(limitLabel(limit("Primary", 2880)), "2d");
+  assert.equal(limitLabel(limit("Primary", 90)), "1h 30m");
+  assert.equal(limitLabel(limit("Primary", 15)), "15m");
+  assert.equal(limitLabel(limit("Session")), "Session");
+  assert.equal(limitLabel(limit("Primary")), "Primary");
+  assert.equal(limitIdentityKey(limit("five_hour", 300)), "300:session");
 });

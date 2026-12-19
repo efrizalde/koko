@@ -66,6 +66,7 @@ function FloatingState({ children }: { children: ReactNode }) {
   </div>
 }
 import { forgetRecent, recentsKeyForThread, useRecents } from './recents.ts'
+import { removeBookmark, saveBookmark, useBookmarks, type PreviewBookmark } from './bookmarks.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { load, save } from '../shell/persist.ts'
 import { isAltGrText, isMacKeys, isPrimary, isPrimaryChord } from '../platform/keys.ts'
@@ -74,7 +75,7 @@ import { A } from '../motion/actionGlyphs.ts'
 export function PreviewPane({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId)
   const entry = s.entries[s.index]
-  const key = recentsKeyForThread(threadId), recents = useRecents(key).slice(0, 8)
+  const key = recentsKeyForThread(threadId), recents = useRecents(key).slice(0, 8), bookmarks = useBookmarks()
   const [visible, setVisible] = useState(isWindowVisible), [now, setNow] = useState(Date.now)
   const [results, setResults] = useState<MachineServers[]>([])
   const [showAll, setShowAll] = useState(false)
@@ -117,7 +118,7 @@ export function PreviewPane({ threadId }: { threadId: string }) {
     {s.permission ? <PreviewStateView threadId={threadId} />
     : s.busy && s.load.phase !== 'waiting' ? <DockEmpty icon={N.globe} title="Opening preview…" />
     : entry ? s.floating ? <FloatingState><Button size="sm" testId="preview-return" onClick={() => setPreview(threadId, { floating: false })}>Return to tab</Button></FloatingState> : s.load.phase !== 'ready' || !webHost.available ? <PreviewStateView threadId={threadId} /> : <PreviewSlot threadId={threadId} kind="dock" />
-    : sorted.length || recents.length || unavailable.length ? <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}><div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 16, paddingBottom: 16 }}>
+    : sorted.length || recents.length || bookmarks.length || unavailable.length ? <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}><div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 16, paddingBottom: 16 }}>
       <DockSection label={chosen ? `Servers on ${shortMachineName(chosen.name)}` : 'Servers on all machines'} count={sorted.length} />
       {searching && <Label color={t.textSecondary} size={12} style={{ paddingLeft: 14, paddingBottom: 8 }}>Looking for servers…</Label>}
       {unavailable.map(result => <Label key={result.machine.machineId} color={t.textSecondary} size={12} lineHeight={18} style={{ paddingLeft: 14, paddingBottom: 8 }}>{`${shortMachineName(result.machine.name)} · ${result.phase === 'offline' ? 'Offline' : 'Could not scan. Retrying…'}`}</Label>)}
@@ -129,6 +130,9 @@ export function PreviewPane({ threadId }: { threadId: string }) {
         </div>)}
       </div>
       {!showAll && sorted.length > 12 && <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>{`Show ${sorted.length - 12} more`}</Button>}
+      {bookmarks.length > 0 && <><DockSection label="Bookmarks" count={bookmarks.length} /><div style={{ display: 'flex', flexDirection: 'column', marginLeft: 12, marginRight: 12, padding: 4, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
+        {bookmarks.map((bookmark, index) => <BookmarkRow key={bookmark.id} bookmark={bookmark} index={index} open={() => void openPreview(threadId, bookmark.address)} />)}
+      </div></>}
       {recents.length > 0 && <><DockSection label="Recent" /><div style={{ display: 'flex', flexDirection: 'column', marginLeft: 12, marginRight: 12, padding: 4, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
         {recents.map((recent, index) => <RecentRow key={recentIdentity(recent)} recent={recent} offline={!!recent.machine && (machines.find(machine => machine.machineId === recent.machine!.id)?.offline ?? true)} index={index} now={now} open={() => void (recent.machine ? openRemoteServer(threadId, recent.machine) : openPreview(threadId, recent.value))} forget={() => forgetRecent(key, recent)} />)}
       </div></>}
@@ -147,6 +151,27 @@ function ServersBar({ threadId, chosenId }: { threadId: string; chosenId?: strin
     </Menu>
     <div style={{ flexGrow: 1 }} />
     <Button size="sm" variant="ghost" testId="preview-forward-open" onClick={() => setPreview(threadId, { forwardOpen: true, forwardMachine: chosenId && chosenId !== machines.find(m => m.isLocal)?.machineId ? chosenId : undefined })}>Forward a port…</Button>
+  </div>
+}
+
+function BookmarkRow({ bookmark, index, open }: { bookmark: PreviewBookmark; index: number; open: () => void }) {
+  const t = useTheme(), [editing, setEditing] = useState(false), [title, setTitle] = useState(bookmark.title), [address, setAddress] = useState(bookmark.address)
+  if (editing) return <div testId={`preview-bookmark-editor-${index}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+    <TextField testId={`preview-bookmark-title-${index}`} label="Bookmark title" value={title} onChange={setTitle} />
+    <TextField testId={`preview-bookmark-address-${index}`} label="Bookmark address" value={address} onChange={setAddress} mono />
+    <div style={{ display: 'flex', gap: 6 }}>
+      <Button size="sm" variant="primary" testId={`preview-bookmark-save-${index}`} disabled={!address.trim()} onClick={() => { saveBookmark({ id: bookmark.id, title, address }); setEditing(false) }}>Save</Button>
+      <Button size="sm" variant="ghost" onClick={() => { setTitle(bookmark.title); setAddress(bookmark.address); setEditing(false) }}>Cancel</Button>
+      <div style={{ flexGrow: 1 }} />
+      <Button size="sm" variant="ghost" testId={`preview-bookmark-remove-${index}`} onClick={() => removeBookmark(bookmark.id)}>Remove</Button>
+    </div>
+  </div>
+  return <div style={{ display: 'flex', alignItems: 'center', height: 44, gap: 8, paddingLeft: 10, paddingRight: 10, borderRadius: 6, hover: { backgroundColor: t.hover } }}>
+    <div testId={`preview-bookmark-${index}`} role="button" tabIndex={0} aria-label={bookmark.title} onClick={open} onKeyDown={e => { if (e.key === 'enter') open() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center', gap: 10, cursor: 'pointer', borderRadius: 6, ...pressRow(t, t.hover) }}>
+      <Icon source={glyph('star-filled')} size={13} color={t.textSecondary} />
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={ink(t, 0.9)} size={14} lineHeight={21} truncate>{bookmark.title}</Label><Label color={muted(t, 0.7)} size={13} lineHeight={19.5} truncate>{bookmark.address}</Label></div>
+    </div>
+    <Button size="sm" variant="ghost" testId={`preview-bookmark-edit-${index}`} onClick={() => setEditing(true)}>Edit</Button>
   </div>
 }
 function RecentRow({ recent, offline, index, now, open, forget }: { recent: PreviewRecent; offline: boolean; index: number; now: number; open: () => void; forget: () => void }) {

@@ -53,6 +53,10 @@ export function runWord(item: Statused & Pick<WorkflowJob, "allow_failure">): st
 export const isActive = (item: Pick<WorkflowRun, "status">) => !["completed", "manual", "unknown"].includes(item.status)
 
 export const isGitLabRun = (run?: WorkflowRun) => run?.provider === "gitlab" || run?.workflow_path === ".gitlab-ci.yml"
+export const isBitbucketRun = (run?: WorkflowRun) => run?.provider === "bitbucket" || run?.workflow_path === "bitbucket-pipelines.yml"
+/** A pipeline of GitLab or Bitbucket, drawn as stages and steps rather than a workflow graph. */
+export const isPipelineRun = (run?: WorkflowRun) => isGitLabRun(run) || isBitbucketRun(run)
+export const runProvider = (run?: WorkflowRun) => isBitbucketRun(run) ? "Bitbucket" : isGitLabRun(run) ? "GitLab" : "GitHub"
 
 /** The tone a bucket draws in (`kit/tone.ts`). */
 export const BUCKET_TONE = { failed: "danger", running: "warning", queued: "neutral", passed: "success", skipped: "neutral", cancelled: "neutral" } as const satisfies Record<RunBucket, string>
@@ -273,7 +277,7 @@ export function fixPrompt(run: WorkflowRun, job: WorkflowJob, excerpt: readonly 
     ...(logCut > 0 ? [`The log excerpt in the data block is the end of the log; its first ${logCut} characters were cut.`] : []),
     "",
     untrustedDataBlock("CI run details from the code host:", records, 13 * 1024),
-    ...(log ? [] : ["", isGitLabRun(run) ? `Read the trace on GitLab: ${job.url}` : "GitHub has no log for this job yet. Read the run with `gh run view` first."]),
+    ...(log ? [] : ["", isPipelineRun(run) ? `Read the log on ${runProvider(run)}: ${job.url}` : "GitHub has no log for this job yet. Read the run with `gh run view` first."]),
     "",
     "Find the cause, fix it on this branch and run the relevant checks locally. Report what failed, what you changed and how you verified it. Leave pushing and rerunning CI to the human.",
   ].join("\n")

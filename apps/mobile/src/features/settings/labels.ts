@@ -105,7 +105,7 @@ export const shortAddress = (url: string) =>
 
 type Limit = NonNullable<ProviderUsage["limits"]>[number];
 
-// Plain limit labels are shared with desktop: Session/Weekly for the primary
+// Plain limit labels are shared with desktop: 5h/Weekly for the primary
 // allowances, the model alone for a model weekly allowance, plan first for
 // plan-specific ones, custom labels untouched.
 export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts";
@@ -158,6 +158,8 @@ export function staleLabel(stale: LimitsStale | undefined, signIn?: { agent: str
       return `Sign in to ${signIn?.agent ?? "the agent"} on ${signIn?.computer || "your computer"} to update limits.`;
     case "from_last_run":
       return "From the last run.";
+    case "network_edge":
+      return "Temporarily blocked by the network. Your login is fine.";
     default:
       return null;
   }

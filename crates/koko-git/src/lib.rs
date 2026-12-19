@@ -579,6 +579,59 @@ pub struct LogEntryWithFiles {
     pub files: Vec<PathChange>,
 }
 
+/// One blob inspected from a git revision without loading oversized payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobInfo {
+    pub oid: String,
+    pub size: u64,
+    pub header: Vec<u8>,
+}
+
+/// Full bytes of a blob read from a git revision within a caller-supplied cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobData {
+    pub oid: String,
+    pub size: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a blob read from git returned no bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobReadError {
+    InvalidArg,
+    TooLarge { size: u64 },
+    Failed(String),
+}
+
+/// Validates a full git object id (SHA-1 or SHA-256 hex) so revision arguments
+/// cannot inject flags or ref expressions.
+pub fn is_valid_oid(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_blob_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|part| part == "..")
+}
+
+/// The destination path of a `git diff --numstat` path field.
+/// Only expands rename syntax (`" => "`) so literal braces in filenames
+/// (such as Windows `{GUID}.db` cache files) are preserved intact.
+fn numstat_new_path(rest: &str) -> String {
+    let Some(arrow) = rest.find(" => ") else {
+        return rest.to_string();
+    };
+    if let Some(open) = rest[..arrow].rfind('{')
+        && let Some(rel_close) = rest[arrow + 4..].find('}')
+    {
+        let close = arrow + 4 + rel_close;
+        let prefix = &rest[..open];
+        let new_part = &rest[arrow + 4..close];
+        let suffix = &rest[close + 1..];
+        return format!("{prefix}{new_part}{suffix}").replace("//", "/");
+    }
+    rest[arrow + 4..].to_string()
+}
+
 pub use koko_protocol::{Diff, DiffStat, FileChange, FileStatus, WorktreeHead};
 
 /// Git could not be started (not installed, not on PATH, not allowed to run), as a typed error
@@ -1349,7 +1402,7 @@ impl Repo {
             let del = parts.next().unwrap_or("-");
             let rest = parts.next().unwrap_or("");
             // Renames appear as "old => new" or "{a => b}/x" in numstat; match on the new path.
-            let path = rest.split(" => ").last().unwrap_or(rest).replace(['{', '}'], "");
+            let path = numstat_new_path(rest);
             if let Some(f) = files.iter_mut().find(|f| f.path == path || f.path.ends_with(&path)) {
                 if add == "-" {
                     f.binary = true;
@@ -1372,6 +1425,110 @@ impl Repo {
             }
         }
         Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None, head: Some(head) })
+    }
+
+    /// Inspect a blob at `rev:path`: OID, exact byte size, and up to `header_bytes`
+    /// leading bytes. Returns `Ok(None)` when the path does not exist at `rev` or
+    /// is not a blob.
+    pub async fn blob_info(&self, rev: &str, path: &str, header_bytes: usize) -> Result<Option<BlobInfo>, BlobReadError> {
+        let Some((oid, size)) = self.resolve_blob(rev, path).await? else {
+            return Ok(None);
+        };
+        let header = if header_bytes > 0 && size > 0 {
+            let mut bytes = self.read_blob_bounded(&oid, header_bytes.min(size as usize)).await?;
+            bytes.truncate(header_bytes);
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Some(BlobInfo { oid, size, header }))
+    }
+
+    /// Read a blob at `rev:path` in full when its size is at most `max_bytes`.
+    /// Returns `Ok(None)` when the path does not exist at `rev` or is not a blob.
+    pub async fn blob_bytes(&self, rev: &str, path: &str, max_bytes: usize) -> Result<Option<BlobData>, BlobReadError> {
+        let Some((oid, size)) = self.resolve_blob(rev, path).await? else {
+            return Ok(None);
+        };
+        if size > max_bytes as u64 {
+            return Err(BlobReadError::TooLarge { size });
+        }
+        let bytes = self.read_blob_bounded(&oid, max_bytes).await?;
+        if bytes.len() as u64 > max_bytes as u64 {
+            return Err(BlobReadError::TooLarge { size: bytes.len() as u64 });
+        }
+        Ok(Some(BlobData { oid, size, bytes }))
+    }
+
+    async fn resolve_blob(&self, rev: &str, path: &str) -> Result<Option<(String, u64)>, BlobReadError> {
+        if !is_valid_oid(rev) || !is_safe_blob_path(path) {
+            return Err(BlobReadError::InvalidArg);
+        }
+        let spec = format!("{rev}:{path}");
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C")
+            .arg(&self.workdir)
+            .args(["cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)"])
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| BlobReadError::Failed(e.to_string()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(spec.as_bytes()).await;
+            let _ = stdin.write_all(b"\n").await;
+            let _ = stdin.shutdown().await;
+        }
+        let output = match tokio::time::timeout(PLUMBING_TIMEOUT, child.wait_with_output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => return Err(BlobReadError::Failed(e.to_string())),
+            Err(_) => return Err(BlobReadError::Failed("git cat-file timed out".into())),
+        };
+        if !output.status.success() {
+            return Err(BlobReadError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        }
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if line.ends_with(" missing") || line.is_empty() {
+            return Ok(None);
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(kind), Some(oid), Some(size_str)) = (parts.next(), parts.next(), parts.next()) else {
+            return Ok(None);
+        };
+        if kind != "blob" || !is_valid_oid(oid) {
+            return Ok(None);
+        }
+        let size = size_str.parse::<u64>().map_err(|_| BlobReadError::Failed("invalid blob size".into()))?;
+        Ok(Some((oid.to_string(), size)))
+    }
+
+    async fn read_blob_bounded(&self, oid: &str, limit: usize) -> Result<Vec<u8>, BlobReadError> {
+        use tokio::io::AsyncReadExt;
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C")
+            .arg(&self.workdir)
+            .args(["cat-file", "blob", oid])
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| BlobReadError::Failed(e.to_string()))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| BlobReadError::Failed("missing stdout".into()))?;
+        let mut buf = Vec::new();
+        let read_fut = async {
+            let mut limited = (&mut stdout).take((limit.saturating_add(1)) as u64);
+            limited.read_to_end(&mut buf).await
+        };
+        let read_res = tokio::time::timeout(PLUMBING_TIMEOUT, read_fut).await;
+        drop(stdout);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        match read_res {
+            Ok(Ok(_)) => Ok(buf),
+            Ok(Err(e)) => Err(BlobReadError::Failed(e.to_string())),
+            Err(_) => Err(BlobReadError::Failed("git cat-file timed out".into())),
+        }
     }
 
     /// Flag files whose head carries a generated-code marker: one
@@ -2441,6 +2598,47 @@ mod tests {
         assert!(flag("src/api.ts"), "generated-code header");
         assert!(!flag("src/main.rs"), "hand-written source");
         assert!(!flag("src/locking.ts"), "name similarity alone never classifies");
+    }
+
+    #[test]
+    fn numstat_new_path_preserves_literal_braces_and_expands_renames() {
+        assert_eq!(
+            numstat_new_path("cache/{6AF0698E-D558-4F6E-9B3C-3716689AF493}.2.db"),
+            "cache/{6AF0698E-D558-4F6E-9B3C-3716689AF493}.2.db"
+        );
+        assert_eq!(numstat_new_path("old.png => new.png"), "new.png");
+        assert_eq!(numstat_new_path("assets/{old => new}/icon.png"), "assets/new/icon.png");
+        assert_eq!(numstat_new_path("dir/{old => }/file.bin"), "dir/file.bin");
+    }
+
+    #[tokio::test]
+    async fn blob_info_and_bytes_read_binary_and_reject_bad_args() {
+        let (dir, repo) = init_repo().await;
+        let payload: Vec<u8> = b"\x89PNG\r\n\x1a\nhello-binary".to_vec();
+        let guid_name = "{6AF0698E-D558-4F6E-9B3C-3716689AF493}.db";
+        std::fs::write(dir.path().join("shot.png"), &payload).unwrap();
+        std::fs::write(dir.path().join(guid_name), b"SQLite format 3\0data").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let before = repo.head().await.unwrap();
+
+        std::fs::remove_file(dir.path().join(guid_name)).unwrap();
+        let after = repo.snapshot("after").await.unwrap();
+        let diff = repo.diff_with_options(&before, &after, false, None).await.unwrap();
+        let deleted = diff.files.iter().find(|f| f.path == guid_name).unwrap();
+        assert!(deleted.binary, "deleted brace-named .db file must be marked binary");
+
+        let info = repo.blob_info(&before, "shot.png", 8).await.unwrap().unwrap();
+        assert_eq!(info.size, payload.len() as u64);
+        assert_eq!(info.header, &payload[..8]);
+        assert!(is_valid_oid(&info.oid));
+
+        let data = repo.blob_bytes(&before, "shot.png", 1024).await.unwrap().unwrap();
+        assert_eq!(data.bytes, payload);
+        assert!(matches!(repo.blob_bytes(&before, "shot.png", 4).await, Err(BlobReadError::TooLarge { .. })));
+        assert!(repo.blob_info(&after, guid_name, 8).await.unwrap().is_none());
+        assert!(matches!(repo.blob_info("HEAD", "shot.png", 8).await, Err(BlobReadError::InvalidArg)));
+        assert!(matches!(repo.blob_info(&before, "../secret", 8).await, Err(BlobReadError::InvalidArg)));
     }
 
     #[tokio::test]

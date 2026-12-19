@@ -210,7 +210,7 @@ export function UsageSettings() {
         );
       })}
       {(limits?.machines?.length ?? 0) > 1 ? (
-        <Section title="Machines" footer="An away machine contributes its last reading, named stale — never counted as zero.">
+        <Section title="Machines" footer="An away machine contributes its last reading, named stale, never counted as zero.">
           {limits!.machines!.map((machine) => (
             <ListRow
               key={machine.machine_id}

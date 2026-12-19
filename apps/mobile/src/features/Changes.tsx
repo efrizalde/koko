@@ -2,7 +2,6 @@
 // rows: a status letter badge, the file name, its directory in MONO (middle-truncated) and a
 // tabular +n −m. Group threads get one section per repository. Tapping a file shows its patch
 // in place, so the screen works the same full-screen and in the iPad inspector.
-import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Linking, View, useWindowDimensions } from "react-native";
 import { confirm } from "../ui/Alert";
@@ -31,6 +30,7 @@ import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../
 import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
+import { openPullPage } from "./openPull";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
 
@@ -257,7 +257,7 @@ export function Changes({ threadId }: { threadId: string }) {
         title: "View",
         onPress: () =>
           thread?.project_id
-            ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(r.number), threadId } })
+            ? openPullPage({ projectId: thread.project_id, number: r.number, threadId })
             : void Linking.openURL(r.url),
       });
       await reload();
@@ -399,9 +399,10 @@ export function Changes({ threadId }: { threadId: string }) {
                     chevron
                     onPress={() =>
                       thread?.project_id
-                        ? router.push({
-                            pathname: "/pull",
-                            params: { projectId: thread.project_id, number: String(status.pull_request!.number), threadId },
+                        ? openPullPage({
+                            projectId: thread.project_id,
+                            number: status.pull_request!.number,
+                            threadId,
                           })
                         : void Linking.openURL(status.pull_request!.url)
                     }

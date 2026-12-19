@@ -2045,6 +2045,22 @@ impl Store {
         })
     }
 
+    /// One turn's tool records, plus its outside-edits marker when one was
+    /// already written: everything settling a turn needs to say whether its
+    /// edits landed outside the thread's folder, without reading the rest
+    /// of the conversation.
+    pub fn turn_tool_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM events
+                 WHERE thread_id=?1 AND turn_id=?2 AND kind IN
+                 ('tool_call_started','tool_call_completed','outside_edits_detected')
+                 ORDER BY seq LIMIT 20001",
+            )?;
+            Ok(st.query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Bounded recovery evidence for one turn. Never read large tool results or
     /// streaming deltas just to restore explicit native message boundaries.
     pub fn omp_recovery_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
@@ -2780,6 +2796,11 @@ impl Store {
     // ---- usage ----
 
     pub fn usage_insert(&self, u: &TurnUsageRow) -> Result<()> {
+        // A negative reported cost is bad data, not a refund: record it as
+        // no reported cost so the turn prices from its rate, or reads as
+        // unpriced, instead of subtracting from usage totals. A reported
+        // zero stays a measurement.
+        let cost_usd = u.cost_usd.filter(|cost| *cost >= 0.0);
         self.with(|c| {
             c.execute(
                 "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
@@ -2794,7 +2815,7 @@ impl Store {
                     u.usage.output_tokens as i64,
                     u.usage.cache_read_tokens as i64,
                     u.usage.cache_write_tokens as i64,
-                    u.cost_usd,
+                    cost_usd,
                     u.duration_ms as i64,
                     u.at.to_rfc3339(),
                 ],
@@ -2816,16 +2837,22 @@ impl Store {
             // zero-cost tokens separately without replacing or double-counting its reported charges.
             // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
             // unknown, never as a measured zero. The project is named here, by the machine that knows it.
+            // Rows stored before the insert guard may hold a negative cost: they read as
+            // unreported here too, grouped with missing costs so their tokens price from
+            // the rate table instead of netting against real charges in the same bucket.
             let mut st = c.prepare(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
                         SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
-                        COALESCE(SUM(u.cost_usd), 0), MAX(u.cost_usd IS NOT NULL),
-                        SUM(u.cost_usd IS NULL AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
+                        COALESCE(SUM(CASE WHEN u.cost_usd >= 0 THEN u.cost_usd END), 0),
+                        MAX(u.cost_usd IS NOT NULL AND u.cost_usd >= 0),
+                        SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
                  FROM turn_usage u WHERE u.at >= ?1
-                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL), (u.cost_usd = 0)
-                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL), (u.cost_usd = 0)",
+                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
+                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
+                        (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
             )?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
@@ -2868,15 +2895,17 @@ impl Store {
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
             // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
             // so Codex's is reduced to the uncached part here, for its stored rows old and new alike.
+            // A stored negative cost reads as unreported, as in `usage_detail`: excluded from
+            // the reported sum, and its tokens join the rate-table estimate below.
             const INPUT: &str = "CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END";
             let sql = format!(
                 "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM({INPUT}), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                    COALESCE(SUM(cost_usd), 0),
-                    SUM(CASE WHEN cost_usd IS NULL THEN {INPUT} ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END),
-                    SUM(cost_usd IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
+                    COALESCE(SUM(CASE WHEN cost_usd >= 0 THEN cost_usd END), 0),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN {INPUT} ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN output_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_read_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
+                    SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());

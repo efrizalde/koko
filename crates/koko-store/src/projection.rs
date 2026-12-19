@@ -365,6 +365,7 @@ fn entry_turn_id(row: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::Notice { turn_id, .. }
         | TranscriptEntry::Reverted { turn_id, .. }
         | TranscriptEntry::OutsideRepoChanged { turn_id, .. }
+        | TranscriptEntry::OutsideEditsDetected { turn_id, .. }
         | TranscriptEntry::PullRequestLinked { turn_id, .. }
         | TranscriptEntry::Rotation { turn_id, .. }
         | TranscriptEntry::SessionCleared { turn_id, .. }
@@ -390,6 +391,7 @@ fn entry_seq(row: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::Notice { seq, .. }
         | TranscriptEntry::Reverted { seq, .. }
         | TranscriptEntry::OutsideRepoChanged { seq, .. }
+        | TranscriptEntry::OutsideEditsDetected { seq, .. }
         | TranscriptEntry::PullRequestLinked { seq, .. }
         | TranscriptEntry::Rotation { seq, .. }
         | TranscriptEntry::SessionCleared { seq, .. }
@@ -1142,6 +1144,11 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
                 out.push(TranscriptEntry::OutsideRepoChanged { turn_id, seq: ev.seq, repos: repos.clone(), at: ev.at });
             }
+            EventPayload::OutsideEditsDetected { edits } => {
+                // Recorded after the turn ends; show it under that turn.
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::OutsideEditsDetected { turn_id, seq: ev.seq, edits: edits.clone(), at: ev.at });
+            }
             EventPayload::PullRequestLinked { link } => {
                 // Recorded when the turn ends; the card goes under that turn.
                 let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
@@ -1314,7 +1321,10 @@ fn hidden_between_text(out: &[TranscriptEntry], index: usize) -> bool {
                 })
         }
         // Published pages sit above the turn; outside-repo notes and pull request cards under it.
-        TranscriptEntry::Visual { .. } | TranscriptEntry::OutsideRepoChanged { .. } | TranscriptEntry::PullRequestLinked { .. } => true,
+        TranscriptEntry::Visual { .. }
+        | TranscriptEntry::OutsideRepoChanged { .. }
+        | TranscriptEntry::OutsideEditsDetected { .. }
+        | TranscriptEntry::PullRequestLinked { .. } => true,
         _ => false,
     }
 }

@@ -4430,6 +4430,11 @@ pub enum LimitsStale {
     /// Read from the cache file of an earlier daemon run, and no live read has
     /// succeeded since. Shown until the first one does.
     FromLastRun,
+    /// A temporary network-edge block refused the read (a 403 challenge
+    /// page): the login is fine, the last values stand, and the next read
+    /// waits out a cooldown (`retry_at`) instead of refreshing a token.
+    /// Absent from older daemons, whose clients show no caption for it.
+    NetworkEdge,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageLimitsResult {
@@ -5060,6 +5065,10 @@ pub struct GitStatus {
     /// (git refuses a folder another user owns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// The working folder no longer exists (#479), as opposed to a plain folder that is not a repository: clients
+    /// remember it for a short window instead of asking again on every render, focus and reconnect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     /// Every changed file with its staged/unstaged state, so the changes view
     /// can offer stage, unstage and discard per file truthfully.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -6200,6 +6209,9 @@ pub struct ActionsRunParams {
     /// An earlier attempt to read instead of the latest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
+    /// The commit a check reports on: the run is only read when it built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunResult {
@@ -6253,6 +6265,9 @@ pub struct ActionsLogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     pub job_id: u64,
+    /// The run the job belongs to, for providers whose job ids are only unique inside a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
     /// First line to return, 0-based.
     #[serde(default)]
     pub offset: u32,
@@ -6363,8 +6378,17 @@ pub struct ActionsActionParams {
     /// `rerun_job` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<u64>,
+    /// The commit a check reports on: the action only runs when the run built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
-method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, Empty);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsActionResult {
+    /// The run to show now: a re-run that starts a new run names it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
+}
+method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, ActionsActionResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsDispatchParams {

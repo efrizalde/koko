@@ -82,3 +82,10 @@ export function matchingPulls(rows: readonly {project: Project; pr: PullRequest}
   const q = query.trim().toLowerCase().replace(/^[#!]/, '')
   return rows.filter(({project,pr}) => !q || `${project.name} ${pr.repo ?? ''} ${pr.number} ${pr.title} ${pr.head}`.toLowerCase().includes(q))
 }
+
+/** A Bitbucket Pipelines result link: the repository and the pipeline's build number. */
+export function bitbucketPipeline(value: string): { remote: string; runId: number } | null {
+  const m = /^https:\/\/bitbucket\.org\/([^/?#]+\/[^/?#]+)\/(?:addon\/pipelines\/home#!\/results|pipelines\/results)\/([1-9]\d*)\/?(?:[?#].*)?$/i.exec(value.trim())
+  const runId = m ? Number(m[2]) : 0
+  return m && Number.isSafeInteger(runId) ? { remote: `bitbucket.org/${m[1]!.toLowerCase()}`, runId } : null
+}

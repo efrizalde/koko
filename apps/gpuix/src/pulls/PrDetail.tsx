@@ -37,7 +37,9 @@ import { focusActions } from './actions/store.ts'
 import { prCall, usePullMachine } from './client.ts'
 import { completeRun } from './knownPulls.ts'
 import { openRunTarget } from './openRun.ts'
-import { githubPull, resolveActions } from './tabTargets.ts'
+import { bitbucketPipeline, githubPull, resolveActions, reviewLink } from './tabTargets.ts'
+import { RunDetail } from './actions/RunDetail.tsx'
+import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { goPage } from '../nav/history.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -66,6 +68,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const [approveArmed, setApproveArmed] = useState<string | null>(null)
   const [approveFailed, setApproveFailed] = useState(false)
   const [cardFailed, setCardFailed] = useState(false)
+  const [pipeline, setPipeline] = useState<{ runId: number; error?: unknown } | null>(null)
   const threads = useApp(s => s.threads)
   const settings = useComposer(s => s.settings)
   useEffect(() => { ensureLoaded() }, [])
@@ -122,8 +125,22 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   }
   const side = detail && assessment && <Sidebar detail={detail} assessment={assessment} groups={groups} compact={width < SIDEBAR_BREAKPOINT} pending={pending} error={cardFailed && !confirmation ? `${actionFailure(review.actionError ?? 'The action failed')} Check the ${requestName} on ${forge} and try again.` : null} canAgent={!gitlab && !bitbucket && !repo && !busyThread && !!settings}
     onRequest={request} onFixChecks={() => startAgent('checks', failingNames(groups))} onFixGroup={(group: CheckGroup) => startAgent('checks', [group.label])} onAddressFeedback={() => startAgent('feedback', requestChanges)} onTimeline={() => go('timeline')}
-    onOpenCheck={pr ? async url => {
+    onOpenCheck={pr && detail ? async url => {
       // Only this pull request's own repository: a check that points elsewhere keeps its browser link.
+      if (bitbucket) {
+        const link = bitbucketPipeline(url)
+        if (!link || link.remote !== reviewLink(pr.url)?.remote) return false
+        try {
+          // The daemon only reads the pipeline when it built the commit this check reports on.
+          await prCall(project.id, 'github.actions.run', { project_id: project.id, ...(repo ? { repo } : {}), run_id: link.runId, head_sha: detail.head_sha }, machine)
+          setPipeline({ runId: link.runId })
+        } catch (error) {
+          const message = errorMessage(error)
+          if (/different commit|another repository/.test(message)) return false
+          setPipeline({ runId: link.runId, error })
+        }
+        return true
+      }
       const remote = githubPull(pr.url)?.remote
       const target = remote ? resolveActions(url, [{ projectId: project.id, ...(repo ? { repo } : {}), remote }]) : null
       const run = target && await completeRun(target, (id, method, params) => prCall(id, method, params, machine))
@@ -173,6 +190,13 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     {error && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this pull request" refresh={review.refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label={`Loading ${requestName}…`} /></div>}
     {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} renameError={review.renameError} onRename={async title => { const ok = await review.rename(title); if (ok) onChanged(); return ok }} /> : tab === 'changes' ? <Changes viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
+    {pipeline && detail && <Dialog testId="pr-pipeline" width={920} onClose={() => setPipeline(null)}>
+      <div style={{ height: 620, display: 'flex', flexDirection: 'column' }}>
+        {pipeline.error
+          ? <><DialogHeader title="Pipeline" onClose={() => setPipeline(null)} /><div style={{ padding: 24 }}><Problem error={pipeline.error} projectId={project.id} noun="this pipeline" refresh={() => { const runId = pipeline.runId; setPipeline(null); void prCall(project.id, 'github.actions.run', { project_id: project.id, ...(repo ? { repo } : {}), run_id: runId, head_sha: detail.head_sha }, machine).then(() => setPipeline({ runId }), error => setPipeline({ runId, error })) }} /></div></>
+          : <RunDetail key={pipeline.runId} target={{ projectId: project.id, ...(repo ? { repo } : {}) }} runId={pipeline.runId} usual={null} width={920} height={620} showBack visible onBack={() => setPipeline(null)} backLabel="Back to pull request" headSha={detail.head_sha} onActive={() => {}} onChanged={() => { review.refresh(); onChanged() }} onOpenRun={runId => setPipeline({ runId })} />}
+      </div>
+    </Dialog>}
     {confirmation && detail && <ConfirmDialog confirmation={confirmation} number={number} base={pr?.base} linkedTitle={linked?.title} review={review} close={() => setConfirmation(null)} onDone={(request) => { if (request.kind === 'merge') flashMerged(); setConfirmation(null); onChanged() }} linkedId={linked?.id} />}
   </div>
 }

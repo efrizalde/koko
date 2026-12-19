@@ -120,6 +120,11 @@ pub struct McpGatewayServer {
     /// stored) runs a browser-driving local server once per thread and everything else once.
     #[serde(default, skip_serializing_if = "McpGatewayProcess::is_auto")]
     pub process: McpGatewayProcess,
+    /// Keep a local server's process running while no thread uses it (#834). Left out (false),
+    /// a local server with no call in flight that no thread has used for a quiet period is
+    /// stopped, and the next session or call starts it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_running: bool,
 }
 
 fn enabled_default() -> bool {
@@ -225,6 +230,10 @@ pub struct McpGatewayServerStatus {
     pub missing_variables: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<DateTime<Utc>>,
+    /// The server was stopped because no thread used it for a quiet period (#834). It starts again
+    /// when a session or call needs it. Only with `state` `not_running`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_idle: bool,
 }
 
 /// A server with its status.

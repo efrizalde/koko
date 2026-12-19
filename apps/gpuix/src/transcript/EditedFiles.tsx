@@ -10,6 +10,9 @@ import type { Diff, FileChange, ThreadId, ThreadMember } from '../../../../packa
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from '../dock/DiffComments.tsx'
 import { firstChangedLine } from '../dock/diffComments.ts'
 import { staleDiffComments } from '../dock/diffCommentQueue.ts'
+import { BinaryDiff } from '../dock/BinaryDiff.tsx'
+import { diffRangeFor } from '../dock/binaryDiffInfo.ts'
+import { UnifiedDiff } from '../dock/UnifiedDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
@@ -262,6 +265,7 @@ const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath }: { 
   if (!menuOpen) return trigger()
   return (
     <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => {}} />}>
+      <MenuItem id="review" testId={`edited-review-${filePath}`} label="Open diff in tab" icon={T.panelRight} motion="openChangesTab" onSelect={() => openTab(threadId, { kind: 'diff', path: filePath })} />
       <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
       <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
@@ -342,7 +346,7 @@ export const EditedFilesHeader = memo(function EditedFilesHeader({
             )}
           </div>
           {discarded
-            ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted — these changes are not in the workspace</Label>
+            ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted, these changes are not in the workspace</Label>
             : (adds > 0 || dels > 0) && <DiffStat additions={adds} deletions={dels} />}
         </div>
       </div>
@@ -466,12 +470,14 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
   file,
   threadId,
   turnId,
+  diffRange,
   border,
   discarded,
 }: {
   file: FileChange
   threadId: ThreadId
   turnId: string
+  diffRange?: { from: string; to: string } | null
   border: string
   discarded?: boolean
 }) {
@@ -513,20 +519,17 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
     if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
   }, [patch, file.path])
   const viewport = useMemo(() => (patch ? inlineDiffViewport(patch.text) : null), [patch])
-  const diffTheme = useMemo(() => inlineDiffTheme(t, g.on), [t, g.on])
   if (!patch && !file.binary && state !== 'failed' && !slow) return null
-  const minWidth = viewport ? Math.ceil(viewport.columns * DIFF_FONT_SIZE * MONO_ADVANCE) + 140 : 0
-  const hostWidth = Math.max(columnWidth - 2, minWidth)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', borderTopWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? 'rgba(0, 0, 0, 0)' : t.v('--background') }}>
       {discarded && (
         <div testId={`edited-discarded-${file.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 1, borderColor: raisedRim(g, border) }}>
           <Icon source={T.undo} size={12} color={muted(t)} />
-          <Para color={muted(t)} size={11}>Discarded version — this change was reverted and is not in the workspace.</Para>
+          <Para color={muted(t)} size={11}>Discarded version, this change was reverted and is not in the workspace.</Para>
         </div>
       )}
       {file.binary ? (
-        <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Binary file</Para>
+        <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={columnWidth - 2} compact />
       ) : state === 'loading' ? (
         <div style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>
           <Shimmer text="Loading changes…" color={muted(t, 0.75)} size={11} lineHeight={16} />
@@ -535,19 +538,16 @@ const EditedFileDiffBody = memo(function EditedFileDiffBody({
         <Para color={t.red} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Unable to load this file’s changes.</Para>
       ) : patch && viewport ? (
         <>
-          <div style={{ display: 'flex', width: '100%', minWidth: 0, overflowX: 'scroll', scrollbarColor: t.textTertiary }}>
-            <diff
-              patch={patch.text}
-              onLineClick={(e: { oldLine?: number; newLine?: number }) => {
-                if (e.newLine && e.newLine > 0) pickLine('new', e.newLine)
-                else if (e.oldLine) pickLine('old', e.oldLine)
-              }}
-              scroll={viewport.bounded}
-              {...(viewport.bounded ? PR_SCROLL_LAYOUT : {})}
-              theme={diffTheme}
-              style={{ userSelect: 'text', width: hostWidth, ...(viewport.bounded ? { height: INLINE_DIFF_BOUNDED_HEIGHT } : {}) }}
-            />
-          </div>
+          <UnifiedDiff
+            testId={`turn-native-diff-${file.path}`}
+            viewportWidth={columnWidth - 2}
+            t={t}
+            path={file.path}
+            patch={patch.text}
+            glass={g.on}
+            bounded={viewport.bounded}
+            pickLine={pickLine}
+          />
           {patch.truncated && <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 6, paddingBottom: 8 }}>The patch was truncated.</Para>}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 10 }}>
             <DiffCommentCards threadId={threadId} path={file.path} />
@@ -568,6 +568,7 @@ export const EditedFileRow = memo(function EditedFileRow({
   file,
   threadId,
   turnId,
+  diffRange,
   first = false,
   border: borderProp,
   repo,
@@ -577,6 +578,7 @@ export const EditedFileRow = memo(function EditedFileRow({
   file: Diff['files'][number]
   threadId: ThreadId
   turnId: string
+  diffRange?: { from: string; to: string } | null
   first?: boolean
   border?: string
   /** The member it belongs to: its path prefix is drawn muted. */
@@ -589,20 +591,11 @@ export const EditedFileRow = memo(function EditedFileRow({
   const t = useTheme()
   const g = useGlass()
   const border = borderProp ?? cardBorder(t)
-  const rowKey = `${turnId}:${file.path}`
-  const hovered = useEditedRowHovered(rowKey)
-  const [actionFocus, setActionFocus] = useState(false)
-  const showQuickActions = hovered || actionFocus
   // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
   const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
-  useEffect(() => () => leaveEditedFileRow(rowKey), [rowKey])
   const iconSource = useMemo(() => diffFileIcons[getFileIconName(file.path)] ?? T.file, [file.path])
   const generated = useMemo(() => isGeneratedFile(file), [file])
-  const openInTab = useCallback(() => openTab(threadId, { kind: 'diff', path: file.path }), [threadId, file.path])
   const openFile = useCallback(() => void actOnThreadFile(threadId, file.path, 'open'), [threadId, file.path])
-  const revealFile = useCallback(() => void actOnThreadFile(threadId, file.path, 'reveal'), [threadId, file.path])
-  const focusAction = useCallback(() => setActionFocus(true), [])
-  const blurAction = useCallback(() => setActionFocus(false), [])
   const toggle = () => setOpen(!open)
 
   return (
@@ -613,12 +606,10 @@ export const EditedFileRow = memo(function EditedFileRow({
     >
       {framed && !first && <div style={{ height: 1, backgroundColor: border }} />}
       <div
-        onMouseEnter={discarded ? undefined : () => enterEditedFileRow(rowKey)}
-        onMouseLeave={discarded ? undefined : () => leaveEditedFileRow(rowKey)}
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 8,
+          gap: 6,
           paddingLeft: 12,
           paddingRight: 8,
           paddingTop: 10,
@@ -662,21 +653,13 @@ export const EditedFileRow = memo(function EditedFileRow({
           <DiffStat additions={file.additions} deletions={file.deletions} discarded={discarded} />
         </div>
         {!discarded && (
-          <>
-            {showQuickActions
-              ? (
-                <div style={{ display: 'flex', width: 48, flexShrink: 0 }}>
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label="Open" icon={A.openFileExternal} motion="openFileExternal" onClick={openFile} />
-                  <RowActionButton onFocus={focusAction} onBlur={blurAction} label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onClick={revealFile} />
-                </div>
-              )
-              : <div style={{ width: 48, height: 24, flexShrink: 0 }} />}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            <RowActionButton label="Open" icon={A.openFileExternal} motion="openFileExternal" onClick={openFile} />
             <FileActionsMenu threadId={threadId} filePath={file.path} />
-            <RowActionButton testId={`edited-review-${file.path}`} label={`Open the changes in ${file.path} in a tab`} icon={T.panelRight} motion="openChangesTab" onClick={openInTab} />
-          </>
+          </div>
         )}
       </div>
-      {open && <EditedFileDiffBody file={file} threadId={threadId} turnId={turnId} border={border} discarded={discarded} />}
+      {open && <EditedFileDiffBody file={file} threadId={threadId} turnId={turnId} diffRange={diffRange} border={border} discarded={discarded} />}
     </div>
   )
 })
@@ -724,7 +707,7 @@ export const EditedFilesCard = memo(function EditedFilesCard({
     return (
       <Fragment key={f.path}>
         {first && repo && <EditedFilesRepoRow name={repo.repo.name} first={offset + i === 0} />}
-        <EditedFileRow file={f} threadId={threadId} turnId={turnId} first={offset + i === 0 || first} border={border} repo={repo?.repo.path} discarded={discarded} />
+        <EditedFileRow file={f} threadId={threadId} turnId={turnId} diffRange={diffRangeFor(diff, f)} first={offset + i === 0 || first} border={border} repo={repo?.repo.path} discarded={discarded} />
       </Fragment>
     )
   })

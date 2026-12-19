@@ -83,6 +83,11 @@ pub fn source_of(env: &HashMap<String, String>) -> Option<Arc<dyn LoginSource>> 
 /// token revoked…`, Codex `workspace routing discovery unauthorized (401)`); an expired token reads
 /// "expired" instead of "revoked" on the same `authentication_failed` path.
 pub fn is_login_failure(kind: ProviderKind, text: &str) -> bool {
+    // A temporary network-edge block wears an auth label but the login is
+    // fine: never re-borrow or re-authenticate for it.
+    if crate::failure::is_network_edge_block(text) {
+        return false;
+    }
     let text = text.to_ascii_lowercase();
     match kind {
         ProviderKind::ClaudeCode => {

@@ -206,6 +206,11 @@ impl Entry {
         if matches!(self.stale, Some((LimitsStale::SignedOut, _))) {
             return MAX_BACKOFF.max(base);
         }
+        // A temporary network-edge block: background reads wait out the
+        // cooldown the read named, keeping the last values meanwhile.
+        if matches!(self.stale, Some((LimitsStale::NetworkEdge, _))) {
+            return Duration::from_secs(5 * 60).max(base);
+        }
         if self.failures == 0 {
             return base;
         }
@@ -758,7 +763,10 @@ impl UsageMonitor {
                 entry.source = Some(LimitsSource::Session);
             }
             // A running turn means the provider has a login, renewed or new; the next read can run.
-            if entry.stale.is_some_and(|(reason, _)| matches!(reason, LimitsStale::LoginRefresh | LimitsStale::SignedOut)) {
+            if entry
+                .stale
+                .is_some_and(|(reason, _)| matches!(reason, LimitsStale::LoginRefresh | LimitsStale::SignedOut | LimitsStale::NetworkEdge))
+            {
                 entry.stale = None;
             }
         }
@@ -1766,6 +1774,28 @@ mod persistence_tests {
         assert!(fine.due(base));
         fine.stale = Some((LimitsStale::SignedOut, None));
         assert_eq!(fine.due_after(base), MAX_BACKOFF, "a signed-out account waits the longest");
+        // A temporary network-edge block keeps the last values and waits out
+        // its cooldown before a background read, without a token refresh.
+        let mut blocked = Entry {
+            limits: vec![UsageLimit {
+                name: "5-hour".into(),
+                used_percent: 42.0,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }],
+            ..Default::default()
+        };
+        let retry_at = Utc::now() + chrono::Duration::minutes(5);
+        apply_got(
+            &mut blocked,
+            ProviderKind::ClaudeCode,
+            Err(UsageUnread { reason: LimitsStale::NetworkEdge, retry_at: Some(retry_at), detail: "blocked".into() }),
+        );
+        assert_eq!(blocked.limits[0].used_percent, 42.0, "the last values stand");
+        assert_eq!(blocked.stale, Some((LimitsStale::NetworkEdge, Some(retry_at))));
+        assert_eq!(blocked.due_after(base), Duration::from_secs(5 * 60), "background reads wait out the cooldown");
+        assert!(!blocked.due(base));
         // A read that works starts over.
         let limits =
             vec![UsageLimit { name: "5-hour".into(), used_percent: 1.0, window_minutes: Some(300), resets_at: None, resets_text: None }];

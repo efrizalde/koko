@@ -9,7 +9,9 @@ import {
   draftWorthSaving,
   parseQuestionDrafts,
   pruneQuestionDrafts,
+  sameQuestionDraftAnswers,
   type QuestionDraft,
+  type QuestionDraftAnswer,
   type QuestionDrafts,
 } from "../../../../packages/koko-client/src/questionDrafts";
 
@@ -52,6 +54,19 @@ export function clearQuestionDraft(key: string) {
   const next = { ...drafts };
   delete next[key];
   publish(next);
+}
+
+/**
+ * A completing send clears the saved draft only when it still holds exactly
+ * the answers that were sent; answers typed while the send waited are a
+ * newer draft and stay for the expired-question restore to give back.
+ */
+export function clearQuestionDraftIfUnchanged(
+  key: string,
+  sent: readonly QuestionDraftAnswer[] | undefined,
+) {
+  if (!sameQuestionDraftAnswers(drafts[key]?.answers, sent)) return;
+  clearQuestionDraft(key);
 }
 
 export function useQuestionDrafts(): QuestionDrafts {

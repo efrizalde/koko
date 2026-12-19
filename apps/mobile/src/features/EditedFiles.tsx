@@ -180,7 +180,7 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
       </View>
       {discarded && (
         <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
-          <T variant="footnote" tone="muted">Reverted — these changes are not in the workspace</T>
+          <T variant="footnote" tone="muted">Reverted, these changes are not in the workspace</T>
         </View>
       )}
       {open && (
