@@ -443,7 +443,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     const chip = makeTerminalQuote(crypto.randomUUID(), threadId as ThreadId, { intent, cwd, command, exitCode }, text)
     if (!chip) return
     insertQuoteIntoComposer(`thread:${threadId}`, chip)
-    toast(`${intent === 'explain' ? 'Explain' : 'Fix'} added to the draft${chip.truncated ? ` (truncated, ${chip.terminal!.omittedChars} characters omitted)` : ''} — review and send when ready`)
+    toast(`${intent === 'explain' ? 'Explain' : 'Fix'} added to the draft${chip.truncated ? ` (truncated, ${chip.terminal!.omittedChars} characters omitted)` : ''}, review and send when ready`)
   }
   const ask = (intent: 'explain' | 'fix') => {
     if (!threadId) return

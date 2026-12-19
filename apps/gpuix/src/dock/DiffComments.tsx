@@ -177,7 +177,7 @@ function DiffCommentCard({ threadId, comment, palette }: { threadId: string; com
     <div testId={`diff-comment-${comment.id}`} style={cardStyle(t)}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{label}</Label>
-        {comment.stale && <Label color={t.warning} size={11}>Stale — code changed since</Label>}
+        {comment.stale && <Label color={t.warning} size={11}>Stale, code changed since</Label>}
         <Button variant="ghost" size="sm" testId={`diff-comment-edit-${comment.id}`} label={`Edit comment on ${label}`} onClick={() => { setText(comment.text); setEditing(!editing) }}>Edit</Button>
         <Button variant="ghost" size="sm" danger testId={`diff-comment-remove-${comment.id}`} label={`Remove comment on ${label}`} onClick={() => removeDiffComment(threadId, comment.id)}>Remove</Button>
       </div>

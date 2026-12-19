@@ -491,8 +491,11 @@ tweens last, 60Hz budget with idle scenes requesting no frames.
 
 ## Voice & Content Strategy
 
-Copy is plain, specific, and calm. Buttons say the verb ("Save",
-"Connect", "Delete “Project brief” forever?" — confirmations name the
+Copy is plain, specific, and calm. No AI slop text: never an em dash or
+a double hyphen used as a dash in user-facing copy, no corporate filler
+or buzzwords. Use a comma, a colon, a period, or a shorter sentence.
+Buttons say the verb ("Save",
+"Connect", "Delete “Project brief” forever?": confirmations name the
 object and repeat the verb). Errors lead with what happened in plain
 language and one fix; technical detail is one disclosure away. Empty
 states are one quiet line plus at most one action. Status words,
