@@ -96,8 +96,14 @@ export function isOutcomeUnknown(error: unknown): boolean {
     || (typeof error === "object" && error !== null && (error as { name?: unknown }).name === "OutcomeUnknownError");
 }
 
-/** Why a client stopped for good: the machine refused its credential. */
-export type ClientFailure = "auth";
+/**
+ * Why a client stopped for good. `auth`: the machine refused its credential.
+ * The rest are permanent refusals background sync pauses on (`machines.ts`):
+ * `version` (protocol mismatch, or remote connections need an update),
+ * `identity` (the address belongs to a different computer), and `refused`
+ * (the channel or address policy will not allow this connection).
+ */
+export type ClientFailure = "auth" | "version" | "identity" | "refused";
 
 export interface ClientOptions {
   expectedEnvironmentId?: string;
@@ -661,7 +667,7 @@ export class KokoClient {
       { allowLanCleartext: Boolean(this.endpoint.allowLanCleartext || this.options.allowLanCleartext) },
     );
     if (refusal) {
-      this.fail(refusal);
+      this.fail(refusal, "refused");
       return;
     }
     const generation = ++this.generation;
@@ -698,14 +704,15 @@ export class KokoClient {
         }
         if (response.status === 403) {
           // A 403 here refuses the origin or the scope, not the credential: it is not
-          // revocation, so the client stops without an auth failure and the machine set
-          // retries with backoff instead of discarding the token as removed.
-          this.fail("This computer refused the connection. Koko will try again");
+          // revocation, so the token is kept. The channel itself is not allowed, so
+          // background sync pauses instead of knocking on the same refusal.
+          this.fail("This computer refused the connection", "refused");
           return;
         }
         if (response.status === 404) {
           this.fail(
             "Update Koko on this machine to enable remote connections",
+            "version",
           );
           return;
         }
@@ -756,6 +763,7 @@ export class KokoClient {
           if (info.protocol_version !== PROTOCOL_VERSION) {
             this.fail(
               "This computer runs a different version of Koko. Update Koko on both, then reconnect",
+              "version",
             );
             return;
           }
@@ -769,6 +777,7 @@ export class KokoClient {
           ) {
             this.fail(
               "This address now belongs to a different computer. Add it as a new computer",
+              "identity",
             );
             return;
           }
@@ -1049,7 +1058,7 @@ export class KokoClient {
           sub.lastSeq = undefined;
           void this.issueSubscribe(sub);
         } else {
-          this.fail("Unable to stay in sync with this computer. Update Koko and reconnect");
+          this.fail("Unable to stay in sync with this computer. Update Koko and reconnect", "version");
         }
       } else {
         this.retry("Unable to sync with this computer; retrying");
