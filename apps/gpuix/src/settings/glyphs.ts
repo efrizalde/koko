@@ -16,7 +16,7 @@ export const S = {
   plugin: glyph('puzzle'),
   mcp: MCP,
   /** `RefreshCwIcon` = Refresh. */
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   /** `ExternalLinkIcon` = LinkSquare02. */
   externalLink: glyph('link-square-02'),
   /** `TriangleAlertIcon` = Alert02. */

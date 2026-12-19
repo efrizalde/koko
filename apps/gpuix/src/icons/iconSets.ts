@@ -191,6 +191,16 @@ function currentSvg(token: ParsedToken): string {
   return currentArtwork[token.meaning]
 }
 
+/** Outline-only packs (Line, Duo, Bauhaus, Hugeicons) lack solid counterparts
+ * for filled toggle pairs; borrowing the matching Solid contour keeps the
+ * silhouette identical when toggling Pin/Unpin, Star/Unstar, Bolt, or Stop. */
+const SOLID_PAIR_MEANINGS: Partial<Record<MeaningId, MeaningId>> = {
+  'pin-filled': 'pin',
+  'star-filled': 'star',
+  'flash-filled': 'flash',
+  'stop-filled': 'stop-filled',
+}
+
 /**
  * Resolve one glyph token for one set. `variant` picks the Kawaii ink
  * (its outline follows the theme); `color` is the caller's tint, which
@@ -204,6 +214,14 @@ export function resolveGlyph(
   color: string,
 ): ResolvedGlyph {
   if (set !== 'current' && !token.identity) {
+    const solidPair = SOLID_PAIR_MEANINGS[token.meaning]
+    if (solidPair) {
+      const solidPack = iconPack('solid')
+      const solidSvg = loadArtwork('solid')?.[solidPair]
+      if (solidPack && typeof solidSvg === 'string' && solidSvg.startsWith('<svg')) {
+        return resolvePackSvg(solidSvg, solidPack, color)
+      }
+    }
     const pack = iconPack(set)
     const artwork = loadArtwork(set)?.[token.meaning]
     if (pack && artwork) {

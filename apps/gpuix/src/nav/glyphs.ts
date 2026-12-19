@@ -73,7 +73,7 @@ export const N = {
   /** `HandoffIcon`. */
   handoff: glyph('arrow-data-transfer-horizontal'),
   /** `EllipsisIcon`. */
-  ellipsis: glyph('more-horizontal'),
+  ellipsis: glyph('more'),
   /** `PanelRightCloseIcon` = SidebarRight. */
   panelRight: glyph('sidebar-right'),
   /** `WindowIcon` = AppWindowMac. */
@@ -94,7 +94,7 @@ export const N = {
   columns: glyph('layout-two-column'),
   command: glyph('command'),
   info: glyph('information-circle'),
-  refresh: glyph('refresh'),
+  refresh: glyph('rotate-clockwise'),
   loader: glyph('loading-03'),
   circleCheck: glyph('checkmark-circle-02'),
   sun: glyph('sun-03'),
@@ -109,8 +109,8 @@ export const N = {
   recap: glyph('history'),
   /** Find in thread: a searched file, not the palette magnifier. */
   find: glyph('file-search'),
-  /** Agent settings: a bot, not the app gear. */
-  agentSettings: glyph('bot'),
+  /** Agent settings: a robot, not the app gear or a brain. */
+  agentSettings: glyph('robot-01'),
   /** Remove project: a folder leaving, not archive. */
   removeProject: glyph('folder-remove',2),
   /** Fork to another machine: a laptop arriving. */
