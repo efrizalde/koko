@@ -9,7 +9,7 @@ import { TextField } from '../kit/Field.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-const REMOVE_ITEM = glyph('minus-sign-circle'), ADD_ITEM = glyph('list-plus'), ADD_PROPERTY = glyph('add-square')
+const REMOVE_ITEM = glyph('minus-sign'), ADD_ITEM = glyph('add-to-list'), ADD_PROPERTY = glyph('add-square')
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { reconcileDrafts, validateKey, type FmDraft, type FmEdit, type FrontMatterDoc } from './frontMatter.ts'

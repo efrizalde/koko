@@ -43,14 +43,14 @@ test("filled silhouettes: lookalike families get radically distinct shapes", () 
   // badge swapped. Pinning the glyphs keeps a future tidy-up from quietly
   // collapsing a family back into near-identical shapes.
   const expected = {
-    "checkmark.circle": "checkmark.circle.fill",
-    "checkmark.circle.fill": "checkmark.diamond.fill",
+    "checkmark.circle": "checkmark.circle",
+    "checkmark.circle.fill": "checkmark.circle.fill",
     "checkmark.seal": "checkmark.seal.fill",
     "checkmark.square": "checkmark.rectangle.stack.fill",
     "exclamationmark.circle": "exclamationmark.octagon.fill",
     "exclamationmark.triangle": "exclamationmark.triangle.fill",
     "info.circle": "info.square.fill",
-    "xmark.circle.fill": "nosign",
+    "xmark.circle.fill": "xmark.circle.fill",
     "chevron.down.circle": "chevron.down.square.fill",
     "chevron.up.circle": "chevron.up.square.fill",
     "arrow.left": "arrowshape.left.fill",

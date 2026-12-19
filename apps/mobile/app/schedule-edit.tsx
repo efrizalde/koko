@@ -62,7 +62,7 @@ import {
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, runHistoryLine, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
 import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
@@ -200,6 +200,10 @@ function EditorForm({
   const repoLocked = !!schedule?.repo;
   const readOnly = unavailable || repoLocked;
   const hash = schedule ? approvalHash(schedule) : null;
+  // An agent's proposal waiting for approval (#770): Approve and Decline are the actions,
+  // never Run now or Pause, until a person approves exactly what is shown.
+  const proposalWaiting = schedule ? waitingProposal(schedule) : false;
+  const proposalRevised = proposalWaiting && !!schedule?.proposal?.approved_hash;
 
   // The machine that will keep the timer once saved, and the one that runs it.
   const keeperTarget =
@@ -469,12 +473,14 @@ function EditorForm({
             : sessions === "delete" && result.deleted
               ? `, ${result.deleted} session${result.deleted === 1 ? "" : "s"} deleted`
               : "";
-        showToast(`Schedule deleted${done}`);
+        showToast(proposalWaiting ? `Proposal declined${done}` : `Schedule deleted${done}`);
         leave();
       });
     Alert.alert(
-      `Delete “${schedule.name}”?`,
-      "It will not run again. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone.",
+      proposalWaiting ? `Decline “${schedule.name}”?` : `Delete “${schedule.name}”?`,
+      proposalWaiting
+        ? "The proposal is deleted and will not run. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone."
+        : "It will not run again. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone.",
       [
         { text: "Cancel", style: "cancel" },
         { text: "Keep its sessions", onPress: () => remove("keep") },
@@ -573,11 +579,13 @@ function EditorForm({
         {schedule && hash && !unavailable && (
           <View style={{ gap: space.sm }}>
             <Banner
-              title={schedule.repo ? "Shared schedule needs approval" : "Proposed schedule needs approval"}
+              title={schedule.repo ? "Shared schedule needs approval" : proposalRevised ? "Proposed schedule changed" : "Proposed schedule needs approval"}
               body={
                 dirty
                   ? "Save or discard your changes first, so what you approve is what is shown."
-                  : "It runs only after you approve exactly what it does and when."
+                  : proposalRevised
+                    ? "It changed since you approved it, so it is paused. It runs again only after you approve exactly what it does and when now."
+                    : "It runs only after you approve exactly what it does and when."
               }
             />
             <Button
@@ -873,7 +881,7 @@ function EditorForm({
           </SectionFooter>
         </View>
 
-        {schedule && !unavailable && (
+        {schedule && !unavailable && !hash && (
           <View style={{ flexDirection: "row", gap: space.md }}>
             <View style={{ flex: 1 }}>
               <Button
@@ -913,7 +921,7 @@ function EditorForm({
             </View>
           </View>
         )}
-        {schedule && dirty && !unavailable ? (
+        {schedule && dirty && !unavailable && !hash ? (
           <T variant="footnote" tone="muted">
             Save your changes before running or pausing it.
           </T>
@@ -958,7 +966,7 @@ function EditorForm({
 
         {schedule && !unavailable && (
           <Button role="destructive" busy={busy === "delete"} disabled={!!busy} onPress={confirmDelete}>
-            Delete schedule
+            {proposalWaiting ? "Decline proposal" : "Delete schedule"}
           </Button>
         )}
         <ErrorBanner error={error} />

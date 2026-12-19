@@ -14,7 +14,7 @@ import { useControls } from '../kit/controls.ts'
 import { Button } from '../kit/Button.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
-import { glyph, Icon } from '../icons.tsx'
+import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { useGlass } from '../platform/glass.ts'
 import { HOVER_FADE, EASE } from '../motion/kit.tsx'
@@ -22,7 +22,7 @@ import { webHost } from '../native/webview.ts'
 import { answerBarCopy, answerStubHint } from '../transcript/visualFallback.ts'
 
 const GLYPH: Record<AnswerKind, string> = { choice: glyph('dashboard-square-01'), settings: glyph('sliders-horizontal'), answer: glyph('hold-04') }
-const REPLY = glyph('arrow-turn-backward'), SKIPPED = glyph('cancel-01'), UP = glyph('arrow-up-02')
+const REPLY = glyph('arrow-turn-backward'), SKIPPED = identityGlyph('cancel-01'), UP = glyph('arrow-up-02')
 
 // ---- module state: drafts and which figures are on screen (the composer and the stub read them) ----
 

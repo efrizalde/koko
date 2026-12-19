@@ -3,7 +3,7 @@ import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
 import { router } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, View } from "react-native";
+import { Platform, RefreshControl, useWindowDimensions, View } from "react-native";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "../src/features/ThreadRows";
 import { SpaceSwitcher, useSpaceMenuItems } from "../src/features/Spaces";
 import { useLayout } from "../src/state/layout";
@@ -40,6 +40,12 @@ import { PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { Segmented } from "../src/ui/Segmented";
 import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
+import {
+  firstScreenRowCount,
+  nextPageSettled,
+  PUSH_DURATION_MS,
+  visibleRowCount,
+} from "../src/ui/pushModel";
 
 type Item =
   | { kind: "header"; key: string; title: string; count?: number; projectId?: string; open?: boolean }
@@ -104,6 +110,20 @@ export default function Library() {
   }, []);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  // Android push: draw chrome and the first screenful while the slide runs.
+  // Rows past that, and their transcript prefetch, wait until it lands.
+  // Settling is one-way, so a back swipe never folds the list back down.
+  const { height: windowHeight } = useWindowDimensions();
+  const firstScreen = firstScreenRowCount(windowHeight, 64, 180);
+  const [settled, setSettled] = useState(() => Platform.OS !== "android");
+  useEffect(() => {
+    if (settled) return;
+    const timer = setTimeout(
+      () => setSettled((value) => nextPageSettled(value, "landed")),
+      PUSH_DURATION_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [settled]);
   // On a wide layout the persistent sidebar is the thread list; this route is
   // redundant, so bounce back to the detail instead of showing a duplicate.
   useEffect(() => {
@@ -189,10 +209,14 @@ export default function Library() {
     // `app.omitted` changes with every page the computer lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [top, children, expanded, filter, folded, pages, lists.projects, list, app.omitted, isWorking, progressVersion]);
+  const visibleItems = useMemo(
+    () => items.slice(0, visibleRowCount(items.length, firstScreen, settled)),
+    [items, firstScreen, settled],
+  );
   // The first rows' transcripts load ahead of a tap (#248).
   useEffect(() => {
-    prefetchThreads(items.flatMap((item) => (item.kind === "row" ? [item.row.thread] : [])));
-  }, [items]);
+    prefetchThreads(visibleItems.flatMap((item) => (item.kind === "row" ? [item.row.thread] : [])));
+  }, [visibleItems]);
 
   const spaceThreads = useMemo(
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking, progressOf, hidden: palThreads }),
@@ -318,7 +342,7 @@ export default function Library() {
         <Animated.FlatList
           onScroll={onScroll}
           scrollEventThrottle={16}
-          data={items}
+          data={visibleItems}
           keyExtractor={(item) => item.key}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -378,7 +402,7 @@ export default function Library() {
             </View>
           }
           ItemSeparatorComponent={Separator}
-          initialNumToRender={14}
+          initialNumToRender={firstScreen}
           maxToRenderPerBatch={10}
           windowSize={7}
           renderItem={({ item, index }) =>

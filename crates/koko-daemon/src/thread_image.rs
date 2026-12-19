@@ -240,7 +240,9 @@ pub(crate) fn open_regular(path: &Path, _expected: &Metadata) -> std::io::Result
 }
 
 /// Where a reference points, without touching the file system: `file://` stripped, `~/` expanded, relative paths
-/// joined to the thread's folder, `.` and `..` resolved lexically. The literal form first, then the percent-decoded one.
+/// joined to the thread's folder, `.` and `..` resolved lexically. The literal form first, so a file really named
+/// with encoded text wins, then the strictly percent-decoded one (`percent_decode`), which then faces the same
+/// local-disk, device-folder, and content checks as the literal form.
 fn image_targets(reference: &str, root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let literal = reference.strip_prefix("file://localhost").or_else(|| reference.strip_prefix("file://")).unwrap_or(reference);
     let mut targets = Vec::new();
@@ -272,26 +274,55 @@ fn image_targets(reference: &str, root: &Path, home: Option<&Path>) -> Vec<PathB
     targets
 }
 
+/// The percent-decoded form of a reference, or `None` when there is nothing to decode or the decode is not a plain
+/// renaming of the same path. Decoding is per segment and strict: every `%` must carry two hex digits, and a decoded
+/// segment may not gain a separator, a colon, or a control character, become `.` or `..`, end in a dot or space
+/// (which Windows strips, so `name.png%20` would name `name.png`), or turn the first segment into `~` or a drive
+/// letter. So encoding can spell a space or a letter in a name, never a step to another folder, a share, or a device
+/// path; those stay spelled literally, where the checks in `resolve_local_file` and the content checks refuse them
+/// the same way. The literal form is always tried first, so a file really named with the encoded text wins.
 fn percent_decode(text: &str) -> Option<String> {
     if !text.contains('%') {
         return None;
     }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = text.get(i + 1..i + 3)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+    let mut out = String::with_capacity(text.len());
+    for (index, segment) in text.split_inclusive(['/', '\\']).enumerate() {
+        let (name, separator) = match segment.strip_suffix(['/', '\\']) {
+            Some(name) => (name, &segment[name.len()..]),
+            None => (segment, ""),
+        };
+        if !name.contains('%') {
+            out.push_str(segment);
+            continue;
         }
+        let bytes = name.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let byte = u8::from_str_radix(name.get(i + 1..i + 3)?, 16).ok()?;
+                if matches!(byte, b'/' | b'\\' | b':') || byte < 0x20 || byte == 0x7f {
+                    return None;
+                }
+                decoded.push(byte);
+                i += 3;
+            } else {
+                if bytes[i] < 0x20 || bytes[i] == 0x7f {
+                    return None;
+                }
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let decoded = String::from_utf8(decoded).ok()?;
+        let drive = decoded.len() == 2 && decoded.as_bytes()[0].is_ascii_alphabetic() && decoded.ends_with(':');
+        if matches!(decoded.as_str(), "." | "..") || decoded.ends_with(['.', ' ']) || drive || (index == 0 && decoded == "~") {
+            return None;
+        }
+        out.push_str(&decoded);
+        out.push_str(separator);
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
 pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -331,6 +362,56 @@ mod tests {
         assert!(image_targets("~/x.png", root, None).is_empty(), "no home folder, no `~/`");
         assert_eq!(percent_decode("a%20b%C3%A4.png").as_deref(), Some("a bä.png"));
         assert_eq!(percent_decode("plain.png"), None);
+    }
+
+    // A model writes a space as `%20`: that spelling finds the file, a file really named with the encoded text
+    // still wins, and encoding never spells a step elsewhere.
+    #[test]
+    fn percent_encoded_names_resolve_without_spelling_a_step_elsewhere() {
+        for (reference, decoded) in [("my%20shots/a+b%20c.png", Some("my shots/a+b c.png")), ("a%2Eb.png", Some("a.b.png"))] {
+            assert_eq!(percent_decode(reference).as_deref(), decoded, "{reference}");
+        }
+        for reference in [
+            "shots%2Fsecret.png",
+            "shots%5Csecret.png",
+            "%2e%2e/outside.png",
+            ".%2e/outside.png",
+            "..%2foutside.png",
+            "%2e/outside.png",
+            "C%3A/secret.png",
+            "%43:/secret.png",
+            "%7E/secret.png",
+            "a%00b.png",
+            "a%1Fb.png",
+            "a%7Fb.png",
+            "secret.png%20",
+            "folder%2E/secret.png",
+            "100%zz.png",
+            "100%.png",
+            "a%FFb.png",
+        ] {
+            assert_eq!(percent_decode(reference), None, "{reference}");
+        }
+
+        let base = std::env::temp_dir().join(format!("koko-image-encoded-{}", uuid::Uuid::now_v7()));
+        let (root, outside) = (base.join("thread"), base.join("outside"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a b.png"), PNG).unwrap();
+        std::fs::write(root.join("sub/shot.png"), PNG).unwrap();
+        std::fs::write(outside.join("secret.png"), PNG).unwrap();
+        let find = |reference: &str| resolve(&root, None, reference).map(|(path, _)| path);
+        let canonical = |path: PathBuf| std::fs::canonicalize(path).unwrap();
+        assert_eq!(find("a%20b.png"), Some(canonical(root.join("a b.png"))), "the encoded spelling finds the file");
+        std::fs::write(root.join("a%20b.png"), PNG).unwrap();
+        assert_eq!(find("a%20b.png"), Some(canonical(root.join("a%20b.png"))), "the literal name wins");
+        assert_eq!(find("sub%2Fshot.png"), None, "an encoded separator is no separator");
+        assert_eq!(find("%2e%2e/outside/secret.png"), None, "an encoded dot-dot segment steps nowhere");
+        assert_eq!(find("../outside/secret.png"), Some(canonical(outside.join("secret.png"))), "the literal form is unchanged");
+        // A sensitive folder spelled with one encoded letter faces the same refusal as its literal form.
+        #[cfg(unix)]
+        assert_eq!(find("/%64ev/fd/0"), None);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

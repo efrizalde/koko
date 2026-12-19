@@ -23,9 +23,9 @@ interface ModeInfo {
 }
 
 export const MODES: ModeInfo[] = [
-  { mode: 'supervised', label: 'Ask for approval', description: 'Always ask before editing files or running commands', icon: A.askApproval },
-  { mode: 'accept-edits', label: 'Approve edits', description: 'Edit files freely, ask before running commands', icon: A.approveEdits },
-  { mode: 'auto', label: 'Approve for me', description: 'Only ask for actions detected as potentially unsafe', icon: A.approveForMe },
+  { mode: 'supervised', label: 'Ask for approval', description: 'Always ask before editing files or running commands', icon: G.lock },
+  { mode: 'accept-edits', label: 'Approve edits', description: 'Edit files freely, ask before running commands', icon: G.pencil },
+  { mode: 'auto', label: 'Approve for me', description: 'Only ask for actions detected as potentially unsafe', icon: G.shieldCheck },
   { mode: 'full-access', label: 'Full access', description: 'Unrestricted access to the internet and any file on your computer', icon: G.lockOpen },
 ]
 

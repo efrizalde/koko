@@ -29,6 +29,13 @@ pub struct RpcRequest {
     pub method: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
+    /// Client-minted id for one mutating request, resent unchanged when its
+    /// reply is lost. The daemon runs a given id at most once per caller and
+    /// replays the original outcome instead of running it again. Absent on
+    /// reads and on clients older than the ledger. See
+    /// [`is_mutating_method`] and [`valid_command_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -112,6 +119,190 @@ pub mod codes {
     pub const CAPACITY_EXCEEDED: i32 = -32014;
     /// Remote non-bootstrap client attempted a privileged operation without recent step-up confirmation.
     pub const STEP_UP_REQUIRED: i32 = -32015;
+    /// A resent mutating request may already have run, but its outcome is no
+    /// longer recorded (evicted, or the handler died mid-flight). It is never
+    /// run again under the same command id.
+    pub const OUTCOME_UNKNOWN: i32 = -32016;
+    /// An approval or question ticket was already answered by someone else.
+    pub const ALREADY_RESOLVED: i32 = -32017;
+}
+
+/// Whether `id` may name a mutating request in the ledger: 16 to 64
+/// characters of letters, digits, `-` and `_`. A UUID fits. Anything else is
+/// refused before dispatch and leaves no record, so a client cannot grow
+/// the ledger with unbounded or colliding keys.
+pub fn valid_command_id(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Methods that only read. Clients mint no command id for them and the
+/// daemon keeps no ledger row, so a resend always reads fresh state. A
+/// method missing here is treated as mutating: the safe default for a new
+/// method is exactly-once, not a silent second run.
+pub const READ_METHODS: &[&str] = &[
+    "access.exposure.get",
+    "access.pairing.status",
+    "access.tokens.list",
+    "accounts.offers",
+    "acp.agents.list",
+    "acp.registry.icons",
+    "acp.registry.list",
+    "approvals.list",
+    "clipboard.get",
+    "clipboard.status",
+    "computer.frame",
+    "computer.notes.list",
+    "computer.status",
+    "coordinator.get",
+    "cursor.status",
+    "daemon.activity",
+    "daemon.info",
+    "daemon_update.check",
+    "daemon_update.status",
+    "diagnostics.unrecognized",
+    "events.range",
+    "files.list",
+    "files.read",
+    "files.search",
+    "git.branches",
+    "git.log",
+    "git.stash_list",
+    "git.status",
+    "github.actions.log",
+    "github.actions.run",
+    "github.actions.runs",
+    "github.actions.workflow",
+    "github.actions.workflows",
+    "github.issue.detail",
+    "github.issue.list",
+    "github.pr.detail",
+    "github.pr.list",
+    "github.pr.page",
+    "github.starred",
+    "harness_updates.list",
+    "helper_models.health",
+    "integrations.list",
+    "login.broker.status",
+    "machines.info",
+    "machines.load",
+    "mcp_gateway.found",
+    "mcp_gateway.get",
+    "network.cached_lists",
+    "network.doctor",
+    "network.routes",
+    "network.status",
+    "notes.get",
+    "notes.list",
+    "notes.search",
+    "notes.tidy_offer",
+    "outbox.list",
+    "picker.refusals",
+    "plugins.inventory",
+    "plugins.network_view",
+    "ports.list",
+    "previews.probe",
+    "previews.servers.list",
+    "projects.browse",
+    "projects.list",
+    "projects.map",
+    "projects.members.status",
+    "projects.provision_plan",
+    "projects.roots.preview",
+    "projects.scan_repos",
+    "providers.accounts.catalog",
+    "providers.accounts.list",
+    "providers.accounts.login.get",
+    "providers.accounts.usage",
+    "providers.list",
+    "queue.list",
+    "requests.progress",
+    "schedules.get",
+    "schedules.list",
+    "schedules.preview",
+    "sessions.import_get",
+    "sessions.list",
+    "sessions.scan_get",
+    "settings.get",
+    "settings.network_view",
+    "skills.inventory",
+    "skills.list",
+    "skills.network_view",
+    "skills.read",
+    "spaces.list",
+    "storage.stats",
+    "subagents.messages",
+    "tasks.items.get",
+    "tasks.items.list",
+    "tasks.list",
+    "terminals.list",
+    "threads.artifacts.list",
+    "threads.artifacts.preview",
+    "threads.artifacts.read",
+    "threads.checkpoints",
+    "threads.diff",
+    "threads.files.read",
+    "threads.files.resolve",
+    "threads.find",
+    "threads.get",
+    "threads.list",
+    "threads.mcp_apps.context",
+    "threads.mcp_apps.frame",
+    "threads.mcp_apps.read",
+    "threads.messages.list",
+    "threads.notes.get",
+    "threads.read",
+    "threads.recap.get",
+    "threads.search",
+    "threads.target.get",
+    "threads.tool_output",
+    "threads.unread.list",
+    "threads.videos.get",
+    "threads.visuals.frame",
+    "threads.visuals.preview",
+    "threads.visuals.read",
+    "threads.visuals.snapshot",
+    "threads.worktree.inspect",
+    "usage.limits",
+    "usage.quota_sources.get",
+    "usage.summary",
+];
+
+/// Mutating methods the ledger deliberately does not cover: session-local
+/// state whose replay would be stale or wrong (a preview ticket, a terminal
+/// keystroke, shutting down the daemon that just restarted), and step-up
+/// confirmation, which must be answered fresh every time.
+pub const NON_LEDGERED_METHODS: &[&str] = &[
+    "access.step_up.confirm",
+    "access.step_up.request",
+    "app_updater.attach",
+    "app_updater.report",
+    "clipboard.set",
+    "daemon.drain",
+    "daemon.drain_cancel",
+    "daemon.shutdown",
+    "daemon_update.run",
+    "events.subscribe",
+    "events.unsubscribe",
+    "network.relay_page.close",
+    "ports.forward",
+    "ports.keep",
+    "ports.stop",
+    "previews.close",
+    "previews.open",
+    "previews.server.open",
+    "terminals.activity.set",
+    "terminals.input",
+    "terminals.resize",
+    "terminals.subscribe",
+    "terminals.unsubscribe",
+    "terminals.visibility",
+];
+
+/// Whether a client should mint a command id for `method` and the daemon
+/// should ledger it. Machine-to-machine `peer.*` calls carry their own
+/// operation ids and are never ledgered here.
+pub fn is_mutating_method(method: &str) -> bool {
+    !method.starts_with("peer.") && !READ_METHODS.contains(&method) && !NON_LEDGERED_METHODS.contains(&method)
 }
 
 /// What went wrong in terms a person can act on, sent as an RPC error's `data.problem` (and in
@@ -233,7 +424,9 @@ impl ProblemKind {
             codes::METHOD_NOT_FOUND => Self::UpdateNeeded,
             codes::UNAUTHORIZED | codes::FORBIDDEN | codes::STEP_UP_REQUIRED => Self::Permission,
             codes::NOT_FOUND => Self::NotFound,
-            codes::CONFLICT | codes::THREAD_BUSY | codes::CAPACITY_EXCEEDED => Self::Conflict,
+            codes::CONFLICT | codes::THREAD_BUSY | codes::CAPACITY_EXCEEDED | codes::OUTCOME_UNKNOWN | codes::ALREADY_RESOLVED => {
+                Self::Conflict
+            }
             _ => Self::Internal,
         }
     }
@@ -320,7 +513,11 @@ impl RpcNotification {
 
 impl RpcRequest {
     pub fn new(id: RpcId, method: impl Into<String>, params: Value) -> Self {
-        Self { jsonrpc: JsonRpcVersion, id, method: method.into(), params }
+        Self { jsonrpc: JsonRpcVersion, id, method: method.into(), params, command_id: None }
+    }
+    pub fn with_command_id(mut self, command_id: Option<String>) -> Self {
+        self.command_id = command_id;
+        self
     }
 }
 
@@ -368,5 +565,36 @@ mod tests {
     fn problem_detail_under_the_cap_is_untouched() {
         let problem = Problem::new(ProblemKind::NotFound, "short \u{1F1EF}\u{1F1F5}");
         assert_eq!(problem.detail.as_deref(), Some("short \u{1F1EF}\u{1F1F5}"));
+    }
+
+    #[test]
+    fn command_ids_are_bounded_and_plain() {
+        assert!(valid_command_id("123e4567-e89b-42d3-a456-426614174000"));
+        assert!(valid_command_id("abcdefghijklmnop"));
+        assert!(!valid_command_id("short"));
+        assert!(!valid_command_id(&"a".repeat(65)));
+        assert!(!valid_command_id("has space in the middle"));
+        assert!(!valid_command_id("slash/es/are/not/allowed"));
+    }
+
+    #[test]
+    fn reads_and_session_methods_are_not_ledgered() {
+        assert!(is_mutating_method("threads.create"));
+        assert!(is_mutating_method("approvals.respond"));
+        assert!(is_mutating_method("some.future.method"), "unknown methods default to mutating");
+        assert!(!is_mutating_method("threads.get"));
+        assert!(!is_mutating_method("terminals.input"));
+        assert!(!is_mutating_method("daemon.shutdown"));
+        assert!(!is_mutating_method("peer.delegate"));
+    }
+
+    #[test]
+    fn a_request_without_a_command_id_still_parses() {
+        let old: RpcRequest = serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"threads.create","params":{}}"#).unwrap();
+        assert_eq!(old.command_id, None);
+        let new = RpcRequest::new(RpcId::Number(2), "threads.create", serde_json::json!({}))
+            .with_command_id(Some("123e4567-e89b-42d3-a456-426614174000".into()));
+        let wire = serde_json::to_string(&new).unwrap();
+        assert!(wire.contains(r#""command_id":"123e4567-e89b-42d3-a456-426614174000""#), "{wire}");
     }
 }

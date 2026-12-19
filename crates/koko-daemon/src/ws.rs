@@ -347,10 +347,14 @@ impl LivenessTiming {
 /// desktop hide); no second signal is introduced for the watchdog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InboundSignal {
-    /// Any ordinary frame, pongs included: the client is awake and answering.
+    /// Any ordinary frame, pongs and heartbeat probes included. It proves
+    /// the socket is alive, not that the client is in the foreground: a
+    /// hidden web tab still answers keepalives while its timers throttle.
     Normal,
     /// The client signalled it is backgrounded.
     Backgrounded,
+    /// The client signalled it is in the foreground again.
+    Foregrounded,
 }
 
 /// Classify a text frame's signal. Cheap substring test first; the parse only
@@ -372,8 +376,8 @@ fn inbound_signal(text: &str) -> InboundSignal {
         visible: Option<bool>,
     }
     match serde_json::from_str::<Peek>(text) {
-        Ok(Peek { method: Some(method), params: Some(Params { visible: Some(false) }) }) if method == "terminals.visibility" => {
-            InboundSignal::Backgrounded
+        Ok(Peek { method: Some(method), params: Some(Params { visible: Some(visible) }) }) if method == "terminals.visibility" => {
+            if visible { InboundSignal::Foregrounded } else { InboundSignal::Backgrounded }
         }
         _ => InboundSignal::Normal,
     }
@@ -407,13 +411,18 @@ impl Liveness {
     }
 
     /// Stamp one inbound frame. A background signal claims the longer
-    /// ceiling; any normal frame restores the normal one, because a client
-    /// that just answered a ping or sent a request is awake, and the next
-    /// ping will prove it again well inside the normal ceiling.
+    /// ceiling and only the foreground signal gives it back: keepalive
+    /// pongs and heartbeat probes from a hidden tab move the silence
+    /// deadline without cancelling the grace, so the session survives
+    /// until the client has been silent for the full background ceiling.
     fn stamp(&self, signal: InboundSignal) {
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.last_inbound = tokio::time::Instant::now();
-        state.backgrounded = signal == InboundSignal::Backgrounded && self.background_honored;
+        match signal {
+            InboundSignal::Backgrounded => state.backgrounded = self.background_honored,
+            InboundSignal::Foregrounded => state.backgrounded = false,
+            InboundSignal::Normal => {}
+        }
     }
 
     /// When this connection is reaped if nothing more arrives.
@@ -1774,7 +1783,7 @@ async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, ord
     drop(ticket);
     let result = match crate::policy::authorize(state, &ctx.principal, &req.method) {
         Err(error) => Err(error),
-        Ok(()) => crate::rpc::dispatch(state, ctx, &req.method, req.params).await,
+        Ok(()) => crate::rpc::dispatch_with_command(state, ctx, req.command_id.as_deref(), &req.method, req.params).await,
     };
     let resp = match result {
         Ok(v) => RpcResponse::ok(req.id, v),
@@ -2068,15 +2077,15 @@ mod resource_budget_tests {
     }
 
     #[test]
-    fn only_the_hidden_visibility_vote_signals_background() {
+    fn only_the_visibility_vote_signals_foreground_state() {
         assert_eq!(
             inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"terminals.visibility","params":{"visible":false}}"#),
             InboundSignal::Backgrounded
         );
         assert_eq!(
             inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"terminals.visibility","params":{"visible":true}}"#),
-            InboundSignal::Normal,
-            "foreground restores the normal ceiling"
+            InboundSignal::Foregrounded,
+            "only the visible vote signals foreground"
         );
         assert_eq!(inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"daemon.info","params":{}}"#), InboundSignal::Normal);
         assert_eq!(
@@ -2088,7 +2097,7 @@ mod resource_budget_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn background_claims_the_longer_ceiling_and_any_normal_frame_restores_the_normal_one() {
+    async fn background_claims_the_longer_ceiling_until_the_foreground_signal() {
         let timing = LivenessTiming::DEFAULT;
         let start = tokio::time::Instant::now();
         let liveness = Liveness::new(true);
@@ -2096,11 +2105,19 @@ mod resource_budget_tests {
         liveness.stamp(InboundSignal::Backgrounded);
         assert_eq!(liveness.deadline(timing), start + timing.background_silence);
         tokio::time::advance(std::time::Duration::from_secs(10)).await;
+        // A keepalive pong or heartbeat probe from the hidden tab moves the
+        // silence deadline but does not cancel the background grace.
         liveness.stamp(InboundSignal::Normal);
         assert_eq!(
             liveness.deadline(timing),
+            start + std::time::Duration::from_secs(10) + timing.background_silence,
+            "a keepalive frame after backgrounding keeps the longer ceiling"
+        );
+        liveness.stamp(InboundSignal::Foregrounded);
+        assert_eq!(
+            liveness.deadline(timing),
             start + std::time::Duration::from_secs(10) + timing.silence,
-            "a normal frame after backgrounding restores the normal ceiling from that frame"
+            "the foreground signal restores the normal ceiling from that frame"
         );
         // A connection that may not claim the ceiling (unauthenticated, or
         // without the visibility vote's scope) gains nothing by signalling.

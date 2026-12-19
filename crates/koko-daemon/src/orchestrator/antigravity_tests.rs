@@ -248,7 +248,7 @@ async fn antigravity_sessions_get_a_tool_free_guide_and_no_gateway_session() {
     assert_eq!(bridge.provider_instructions().as_deref(), Some(guide.as_str()));
     assert!(bridge.validate().is_ok());
 
-    // With "Tell agents about Koko" off, nothing is sent.
+    // With "Tell agents about Koko" off, only the model and effort line is sent.
     let mut settings = fixture.orchestrator.inner.settings.get();
     settings.tell_agents_about_koko = false;
     fixture.orchestrator.inner.settings.set(settings).unwrap();
@@ -257,7 +257,11 @@ async fn antigravity_sessions_get_a_tool_free_guide_and_no_gateway_session() {
     second.provider_session_id = None;
     fixture.store.thread_upsert(&second).unwrap();
     fixture.orchestrator.spawn_session(&second, None).await.unwrap();
-    assert!(bridges.lock().unwrap().last().unwrap().is_none());
+    let off = bridges.lock().unwrap().last().cloned().flatten().expect("the line still rides");
+    let off_guide = off.guide.clone().expect("the line");
+    assert!(!off_guide.contains("# Working in Koko"), "{off_guide}");
+    assert!(off_guide.contains("Selected model for this turn:"), "{off_guide}");
+    assert!(off.tools.is_empty() && off.endpoint.is_none());
 }
 
 #[test]

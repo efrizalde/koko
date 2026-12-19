@@ -1792,6 +1792,34 @@ impl Repo {
         self.git_checked(&["branch", if force { "-D" } else { "-d" }, "--", branch], PLUMBING_TIMEOUT).await.map(|_| ())
     }
 
+    /// Undo a branch this call created for a worktree checkout that failed
+    /// or was cancelled (#597). Deletes only when every check confirms it
+    /// is still exactly that branch: the checkout folder is gone, the ref
+    /// is not symbolic, no worktree has it checked out, and it still points
+    /// at `expected`, the source commit it was created from. The delete
+    /// itself is an expected-old-value ref update, so a branch moved in
+    /// the race window survives. Any check that cannot confirm safety
+    /// keeps the branch and returns `false`.
+    pub async fn delete_created_branch(&self, branch: &str, expected: &str, dir: Option<&Path>) -> bool {
+        if dir.is_some_and(Path::exists) {
+            return false;
+        }
+        let reference = format!("refs/heads/{branch}");
+        if self.git_checked(&["symbolic-ref", "-q", &reference], PLUMBING_TIMEOUT).await.is_ok() {
+            return false;
+        }
+        if self.rev_parse(&reference).await.ok().as_deref() != Some(expected) {
+            return false;
+        }
+        let Ok(worktrees) = self.git_checked(&["worktree", "list", "--porcelain"], PLUMBING_TIMEOUT).await else {
+            return false;
+        };
+        if worktrees.stdout.lines().any(|line| line == format!("branch {reference}")) {
+            return false;
+        }
+        self.git_checked(&["update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
+    }
+
     /// Files and lines changed from `base` to `head` (binary files count as a file).
     pub async fn diffstat(&self, base: &str, head: &str) -> Result<DiffStat> {
         let numstat = self.git(&["diff", "--numstat", "-M", base, head]).await?;
@@ -1951,7 +1979,7 @@ impl Repo {
         &self,
         args: &[&str],
         limit: std::time::Duration,
-        created_branch: Option<&str>,
+        created_branch: Option<(&str, &str, &Path)>,
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<()> {
         let started = std::time::Instant::now();
@@ -1964,8 +1992,10 @@ impl Repo {
         if !is_stall_abort(&format!("{error:#}")) {
             return Err(error);
         }
-        if let Some(branch) = created_branch {
-            let _ = self.delete_branch(branch, true).await;
+        if let Some((branch, expected, dir)) = created_branch {
+            // Git removed the folder when the checkout failed; the branch
+            // goes only if it is still the one this attempt created.
+            self.delete_created_branch(branch, expected, Some(dir)).await;
         }
         let remaining = limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -2275,7 +2305,12 @@ impl Repo {
         if let Some(start) = start {
             args.push(start);
         }
-        self.checkout_stall_retry(&args, limit, Some(branch), progress).await
+        // The source commit the new branch will point at, so a stall retry
+        // can tell its own branch from one somebody else moved. Unresolvable
+        // here means the add fails plainly and no branch is touched.
+        let source = self.rev_parse(start.unwrap_or("HEAD")).await.ok();
+        let created = source.as_deref().map(|expected| (branch, expected, path));
+        self.checkout_stall_retry(&args, limit, created, progress).await
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
@@ -3038,6 +3073,35 @@ mod tests {
 
         repo.git(&["branch", "scratch"]).await.unwrap();
         repo.delete_branch("scratch", true).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_created_branch_only_undoes_the_branch_it_made() {
+        let (dir, repo) = init_repo().await;
+        let source = commit_file(&dir, &repo, "a.txt", "one\n", "init").await;
+        let gone = dir.path().join("gone");
+
+        // The plain case: still at the source commit, folder gone.
+        repo.git(&["branch", "koko/made", &source]).await.unwrap();
+        assert!(repo.delete_created_branch("koko/made", &source, Some(&gone)).await);
+        assert!(repo.rev_parse("refs/heads/koko/made").await.is_err());
+
+        // Moved since creation: somebody else's work now, it survives.
+        repo.git(&["branch", "koko/moved", &source]).await.unwrap();
+        let moved = commit_file(&dir, &repo, "b.txt", "two\n", "later").await;
+        repo.git(&["update-ref", "refs/heads/koko/moved", &moved]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/moved", &source, Some(&gone)).await);
+        assert_eq!(repo.rev_parse("refs/heads/koko/moved").await.unwrap(), moved);
+
+        // Folder still there, symbolic ref, and checked out elsewhere: kept.
+        repo.git(&["branch", "koko/kept", &source]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/kept", &source, Some(dir.path())).await);
+        repo.git(&["symbolic-ref", "refs/heads/koko/alias", "refs/heads/koko/kept"]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/alias", &source, Some(&gone)).await);
+        let tree = dir.path().join("tree");
+        repo.git(&["worktree", "add", &tree.to_string_lossy(), "koko/kept"]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/kept", &source, Some(&gone)).await);
+        assert!(repo.rev_parse("refs/heads/koko/kept").await.is_ok());
     }
 
     async fn commit_file(dir: &tempfile::TempDir, repo: &Repo, name: &str, content: &str, message: &str) -> String {

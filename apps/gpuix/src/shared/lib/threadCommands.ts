@@ -6,7 +6,7 @@ import { PROVIDER_LABEL } from "@/lib/format"
 import type { ProviderKind } from "@/protocol"
 
 export type ThreadCommandId =
-  | "resume" | "sessions" | "compact" | "clear" | "new" | "reconnect" | "stop" | "activity" | "agents" | "attach"
+  | "resume" | "sessions" | "compact" | "clear" | "new" | "btw" | "reconnect" | "stop" | "activity" | "agents" | "attach"
   | "fork" | "terminal" | "changes" | "files" | "environment" | "pr" | "archive" | "settings" | "usage"
 
 /** Names a harness may also define; its own short name prefixes collisions so both stay reachable. */
@@ -18,8 +18,8 @@ export type ThreadCommandSpec =
   | { kind: "local"; id: ThreadCommandId; name: ThreadCommandId; hint: string }
   | { kind: "native"; name: string; label: string; invocation: string; hint: string }
 
-export function threadCommandSpecs(options: { freeChat: boolean; canCompact: boolean; canClear?: boolean; providerKind?: ProviderKind; nativeCommands: readonly NativeThreadCommand[] }): ThreadCommandSpec[] {
-  const { freeChat, canCompact, canClear, providerKind, nativeCommands } = options
+export function threadCommandSpecs(options: { freeChat: boolean; canCompact: boolean; canClear?: boolean; canAside?: boolean; providerKind?: ProviderKind; nativeCommands: readonly NativeThreadCommand[] }): ThreadCommandSpec[] {
+  const { freeChat, canCompact, canClear, canAside, providerKind, nativeCommands } = options
   const local = (id: ThreadCommandId, hint: string): ThreadCommandSpec => ({ kind: "local", id, name: id, hint })
   return [
     local("resume", "Continue a saved session"),
@@ -35,6 +35,8 @@ export function threadCommandSpecs(options: { freeChat: boolean; canCompact: boo
       hint: `${PROVIDER_LABEL[providerKind ?? "codex"]} · ${command.description}`,
     })),
     local("new", freeChat ? "Start a new free chat" : "Start a new thread in this project"),
+    // A daemon with `thread.aside.v1`; an older one has no `threads.aside`.
+    ...(canAside ? [local("btw", "Ask a side question; the agent keeps working")] : []),
     local("fork", "Fork from the last reply"),
     local("reconnect", "Release the idle agent; resume history on your next message"),
     local("stop", "Interrupt the running turn"),
