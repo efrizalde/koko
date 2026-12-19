@@ -8479,8 +8479,11 @@ impl Orchestrator {
             None => "provider exited before finishing the turn".to_string(),
         };
         // Always a problem: without one, clients would show `text`, the
-        // harness's raw stderr, as the failure itself.
-        let problem = Some(self.exited_problem(thread_id, Some(&text), true));
+        // harness's raw stderr, as the failure itself. Read the problem
+        // from the harness's own words, not the prefixed `text`: a signal
+        // exit names itself at the start of its exit text, and that is
+        // what gives SIGKILL its low-memory guidance (#1083).
+        let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
         let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem });
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
