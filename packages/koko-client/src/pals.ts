@@ -77,10 +77,10 @@ export function palForThread(pals: readonly Pal[], threadId: ThreadId | null | u
   return pals.find((pal) => pal.canonical_thread_id === threadId || (pal.thread_ids ?? []).includes(threadId))
 }
 
-/** The threads a Pal's row reads its marks from: the canonical one first. */
+/** The threads a Pal's row reads its marks from: the canonical one first, never its learning review conversation. */
 export function palThreads(pal: Pal): ThreadId[] {
   const ids = pal.canonical_thread_id ? [pal.canonical_thread_id] : []
-  for (const id of pal.thread_ids ?? []) if (!ids.includes(id)) ids.push(id)
+  for (const id of pal.thread_ids ?? []) if (!ids.includes(id) && id !== pal.review_thread_id) ids.push(id)
   return ids
 }
 

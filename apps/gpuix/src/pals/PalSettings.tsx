@@ -41,6 +41,7 @@ import { FONT_MONO } from '../theme.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { PalField } from './Field.tsx'
+import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
 import { SaveLabel, SavedMemories } from './SavedMemories.tsx'
 import {
@@ -299,6 +300,8 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
             <SavedMemories scope={{ kind: 'pal', pal_id: pal.id }} testId="pal-memories" />
             <Label color={t.text} size={13} weight={500} style={{ marginTop: 8 }}>About you, shared by every Pal</Label>
             <SavedMemories scope={{ kind: 'user' }} testId="pal-user-memories" />
+            <Label color={t.text} size={13} weight={500} style={{ marginTop: 8 }}>Learning</Label>
+            <PalLearningRows pal={pal} memoryOn={form.capabilities.memory} />
           </DrawerSection>
 
           <DrawerSection id="model" title="Model" register={register}>
