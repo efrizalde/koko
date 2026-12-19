@@ -126,7 +126,7 @@ describe('PickStep Antigravity tile', () => {
     }
   })
 
-  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', () => {
+  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', async () => {
     setNav({ providers: ALL_PROVIDERS, providersLoaded: true })
     const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
     function Observer() {
@@ -140,6 +140,8 @@ describe('PickStep Antigravity tile', () => {
       h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
       h.fire(h.find('account-start')!, { eventType: 'click' })
       const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
+      // The observer records the dialog in an effect, so wait for that state instead of reading it in the same tick.
+      for (let i = 0; i < 50 && added() === undefined; i++) await new Promise<void>((resolve) => setImmediate(resolve))
       expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
