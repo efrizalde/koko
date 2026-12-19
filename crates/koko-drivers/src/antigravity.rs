@@ -24,6 +24,7 @@ pub(crate) mod acp;
 mod edit_location;
 mod login;
 mod stream;
+mod subagents;
 pub(crate) mod tools;
 mod usage;
 
@@ -616,7 +617,7 @@ impl AgentDriver for AntigravityDriver {
             let flavor = acp::AgyAcp::new(account::agy_home(&env), config.native_tool_bridge.as_ref(), config.cwd.clone())?;
             let failed_to_start = flavor.failed_to_start.clone();
             match crate::acp::spawn(flavor, config.clone()).await {
-                Ok(session) => return Ok(session),
+                Ok(session) => return Ok(subagents::route(session, account::agy_home(&env))),
                 Err(error) if failed_to_start.load(Ordering::SeqCst) => {
                     self.forget_acp(&binary);
                     if !full_access {
@@ -636,7 +637,7 @@ impl AgentDriver for AntigravityDriver {
         if account::account_home(&env).is_some() {
             return Err(DriverError::problem(account_needs_acp_problem(Acp::Failed)));
         }
-        self.spawn_print(config, binary).await
+        self.spawn_print(config, binary).await.map(|session| subagents::route(session, account::agy_home(&env)))
     }
 }
 

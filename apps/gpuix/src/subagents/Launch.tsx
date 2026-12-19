@@ -14,8 +14,9 @@ import { T } from '../transcript/glyphs.ts'
 import { Para, muted } from '../transcript/kit.tsx'
 import { SubagentHover } from './Hover.tsx'
 import { Elapsed } from './Elapsed.tsx'
-import { SwapOnChange } from '../motion/kit.tsx'
+import { SwapOnChange, Collapse } from '../motion/kit.tsx'
 import { useState, type ReactNode } from 'react'
+import { Chevron } from '../sidebar/rows.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -26,16 +27,59 @@ import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { useAccountNames } from '../accounts/store.ts'
 import { otherAccountName } from '../accounts/unified.ts'
+const GENERIC_LAUNCH_TITLES = new Set(['invoke subagent', 'browser subagent', 'define subagent'])
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function readInputText(input: unknown, keys: readonly string[]): string | undefined {
+  const root = asRecord(input)
+  const sources = [root, asRecord(root?.raw)].filter((s): s is Record<string, unknown> => !!s)
+  for (const source of sources) {
+    for (const key of keys) {
+      const value = source[key]
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+  }
+  return undefined
+}
+
+function readOutputText(output: unknown): string | undefined {
+  if (typeof output === 'string') return output.trim() || undefined
+  if (output === null || output === undefined) return undefined
+  if (typeof output === 'object') {
+    const record = asRecord(output)
+    if (record && Object.keys(record).length === 0) return undefined
+    try { return JSON.stringify(output, null, 2) } catch { return undefined }
+  }
+  return String(output)
+}
+
+function unlinkedLaunchDetails(call: Extract<Block, { kind: 'tool' }>) {
+  const rawDetail = toolLine(call.call, call.complete).detail
+  const prompt = readInputText(call.call.input, ['prompt', 'Prompt', 'task', 'Task', 'instructions', 'Instructions'])
+  const agentType = readInputText(call.call.input, ['subagent_type', 'TypeName', 'type_name', 'agent_type'])
+  const role = readInputText(call.call.input, ['Role', 'role'])
+  const title = rawDetail && !GENERIC_LAUNCH_TITLES.has(rawDetail.toLowerCase())
+    ? rawDetail
+    : role ?? agentType ?? prompt?.split('\n').map(line => line.trim()).find(Boolean) ?? rawDetail
+  const output = readOutputText(call.output)
+  return { title, agentType, prompt, output }
+}
+
 export function LaunchMember({ block, thread, task, delegated = false, grouped = false }: { block: Block; thread?: Thread & { machineId?: string }; task?: RuntimeTask; delegated?: boolean; grouped?: boolean }) {
   const t = useTheme(), catalog = useNav(s => s.providers)
+  const [open, setOpen] = useState(false)
   const call = block.kind === 'tool' ? block : null
   const input = call && delegated ? parseDelegateInput(call.call.input) : null
   const result = call && delegated ? parseDelegateResult(call.output) : null
   const id = thread?.id ?? result?.threadId
+  const fallback = !delegated && !id && call ? unlinkedLaunchDetails(call) : null
   const rawProvider = thread?.provider.kind ?? result?.provider ?? input?.provider
   // The child's own harness (any kind, Antigravity and Grok Build included); not known yet draws the generic mark, never Claude's.
   const provider = (rawProvider ?? '') as ProviderKind
-  const title = thread?.title || task?.title || (call ? delegated ? delegateTitle(call.call.input, result) : toolLine(call.call, call.complete).detail : '') || 'Subagent'
+  const title = thread?.title || task?.title || (call ? delegated ? delegateTitle(call.call.input, result) : (fallback?.title ?? toolLine(call.call, call.complete).detail) : '') || 'Subagent'
   const known = thread?.subagent ? { phase: subagentThreadPhase(thread), word: subagentPhaseWord(thread) } : result?.status && !thread ? delegationState(result.status) : launchState(thread, { complete: call?.complete ?? true, isError: call?.isError ?? task?.status === 'failed' })
   // A delegated agent waiting on a request says so, a question as "Needs input" (the sidebar's words), even before its thread loads.
   const pending = useNav(s => delegated && id ? s.pending[id]?.own : undefined)
@@ -48,18 +92,40 @@ export function LaunchMember({ block, thread, task, delegated = false, grouped =
   // A delegated row's line also names the child's account when it isn't the default (`DelegatedMeta`).
   const model = thread?.model ?? result?.model ?? input?.model
   const workspace = delegated ? (info ? workspaceLabel(info) : (result?.workspace ?? input?.workspace) === 'worktree' ? 'Own worktree' : null) : null
-  const meta = delegated ? '' : [subagentTypeLabel(thread?.subagent?.agent_type), model].filter(Boolean).join(' · ')
+  const typeLabel = subagentTypeLabel(thread?.subagent?.agent_type ?? fallback?.agentType)
+  const meta = delegated ? '' : [typeLabel, model].filter(Boolean).join(' · ')
   const start = thread?.subagent ? subagentSpan(thread) : thread ? { startedAt: childStartedAt(thread), endedAt: childEndedAt(thread) } : state.phase === 'working' ? { startedAt: Date.parse(block.at), endedAt: null } : null
   const override = info?.default_override ? defaultOverrideText(info.default_override, catalog) : null
   if (!delegated) {
-    const row = <div testId={`launch-member-${block.id}`} role="button" aria-label={`${id ? 'Open ' : ''}${title}, ${state.word}`} tabIndex={0} onClick={id ? () => openThread(id, thread?.machineId) : undefined} onKeyDown={event => { if (id && (event.key === 'enter' || event.key === 'space')) openThread(id, thread?.machineId) }} style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 8, height: grouped ? 32 : 40, paddingLeft: 6, paddingRight: 6, borderRadius: 8, minWidth: 0, cursor: id ? 'pointer' : 'default', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+    const canToggle = !id && !!(fallback?.prompt || fallback?.output)
+    const clickable = !!id || canToggle
+    const activate = id ? () => openThread(id, thread?.machineId) : canToggle ? () => setOpen(v => !v) : undefined
+    const row = <div testId={`launch-member-${block.id}`} role="button" aria-label={`${id ? 'Open ' : ''}${title}, ${state.word}`} aria-expanded={canToggle ? open : undefined} tabIndex={clickable ? 0 : -1} onClick={activate} onKeyDown={event => { if (clickable && (event.key === 'enter' || event.key === 'space')) activate?.() }} style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 8, height: grouped ? 32 : 40, paddingLeft: 6, paddingRight: 6, borderRadius: 8, minWidth: 0, cursor: clickable ? 'pointer' : 'default', hover: clickable ? { backgroundColor: t.buttonSecondaryHover } : undefined }}>
       {grouped ? <SwapOnChange kind="icon" active={state.phase} style={{ width: 14, height: 14, flexShrink: 0 }}>{state.phase === 'working' ? <MatrixLoader /> : <Icon source={state.phase === 'failed' ? T.alert : T.check} size={14} color={muted(t)} />}</SwapOnChange> : <ProviderMark kind={provider} size={12} />}
       <Label color={t.text} size={13} truncate style={{ maxWidth: '55%', flexShrink: 0 }}>{title}</Label>
-      <Label color={muted(t)} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{grouped ? [subagentTypeLabel(thread?.subagent?.agent_type), thread?.subagent?.detail].filter(Boolean).join(' · ') : meta}</Label>
+      <Label color={muted(t)} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{grouped ? [typeLabel, thread?.subagent?.detail].filter(Boolean).join(' · ') : meta}</Label>
       {start?.startedAt && <Elapsed startedAt={start.startedAt} endedAt={start.endedAt} />}
       {!grouped && state.phase === 'working' && <MatrixLoader />}
-      <Icon source={T.chevronRight} size={14} color={muted(t)} />
+      {id ? <Icon source={T.chevronRight} size={14} color={muted(t)} /> : canToggle ? <Chevron open={open} size={12} color={muted(t)} /> : <Icon source={T.chevronRight} size={14} color="rgba(0, 0, 0, 0)" />}
     </div>
+    if (canToggle) {
+      return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}>
+        {row}
+        <Collapse open={open}>
+          <div testId={`launch-member-detail-${block.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: grouped ? 28 : 26, paddingRight: 8, paddingTop: 4, paddingBottom: 8, minWidth: 0 }}>
+            {fallback?.prompt && <>
+              <Label color={muted(t, 0.7)} size={11}>Prompt</Label>
+              <Para color={t.textSecondary} size={12} style={{ userSelect: 'text' }}>{fallback.prompt}</Para>
+            </>}
+            {fallback?.output && <>
+              <Label color={muted(t, 0.7)} size={11}>Result</Label>
+              <Para color={t.textSecondary} size={12} style={{ userSelect: 'text' }}>{fallback.output}</Para>
+            </>}
+            {!fallback?.output && <Label color={muted(t, 0.65)} size={11}>This agent did not send a separate subagent transcript to Koko.</Label>}
+          </div>
+        </Collapse>
+      </div>
+    }
     return <PinRow id={thread?.machineId ? undefined : id} title={title}>{thread?.subagent ? <SubagentHover thread={thread}>{row}</SubagentHover> : row}</PinRow>
   }
   // Avatar · title over meta · then one trailing column pinned to the card's edge: the status word over the elapsed clock, both

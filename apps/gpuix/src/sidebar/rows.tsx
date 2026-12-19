@@ -1124,17 +1124,17 @@ export const ChildRow = memo(function ChildRow({
   // Viewing the row, or it working again, stops the leave.
   const [leaveAsked, setLeaveAsked] = useState(false)
   const leaving = leaveAsked && !working && !selected
-  useSidebarRowLease(leaving || (!working && !selected))
+  useSidebarRowLease(leaving || (delegated && !working && !selected))
   if (leaveAsked && working) setLeaveAsked(false)
 
   // A finished row that is not open holds its check, then leaves.
   useEffect(() => {
-    if (working || selected || leaveAsked) return
+    if (!delegated || working || selected || leaveAsked) return
     const age = Number.isFinite(completedAt) ? Date.now() - completedAt : SUBAGENT_SIDEBAR_HOLD_MS
     const hold = Math.min(SUBAGENT_SIDEBAR_HOLD_MS, Math.max(0, SUBAGENT_SIDEBAR_HOLD_MS - age))
     const timer = setTimeout(() => setLeaveAsked(true), hold)
     return () => clearTimeout(timer)
-  }, [working, selected, leaveAsked, completedAt, thread.id])
+  }, [delegated, working, selected, leaveAsked, completedAt, thread.id])
 
   const reveal = hover && !working && !leaving
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
