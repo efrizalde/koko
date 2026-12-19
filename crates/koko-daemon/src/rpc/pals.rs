@@ -10,7 +10,7 @@ pub(super) async fn dispatch_part_pals(
     method: &str,
     slot: &mut Option<Value>,
 ) -> Result<Value, RpcError> {
-    if !(method.starts_with("pals.") || method.starts_with("memory.")) {
+    if !(method.starts_with("pals.") || method.starts_with("memory.")) || method.starts_with("pals.channels.") {
         return Ok(Value::Null);
     }
     let params = slot.take().unwrap_or_default();

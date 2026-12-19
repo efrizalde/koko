@@ -42,9 +42,9 @@ const LANE_FREE_WAIT: Duration = Duration::from_secs(30);
 /// Longest failure detail kept in a notice, in characters.
 const FAILURE_DETAIL_MAX_CHARS: usize = 300;
 
-/// How one Pal's turn ended.
+/// How one Pal's turn ended (shared with chat-app lanes, `pal_channels.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum LaneOutcome {
+pub(super) enum LaneOutcome {
     Reply(String),
     Silent,
     Failed(PalGroupNotice, String),
@@ -406,7 +406,7 @@ impl Orchestrator {
             round.speaking.insert(pal_id, lane);
         });
         self.pals().groups().publish(group_id, None, false);
-        let outcome = self.pal_group_dispatch(lane, prompt, token, || {
+        let outcome = self.pal_group_dispatch(lane, UserMessage::text(prompt), token, || {
             if let Err(error) = self.pals().group_member_seen(group_id, pal_id, delivered_through) {
                 tracing::warn!(%group_id, %pal_id, %error, "could not record what a Pal saw in its group");
             }
@@ -456,7 +456,13 @@ impl Orchestrator {
 
     /// Cindy's `dispatchAndWait`: send the turn, then wait for it to settle, to be
     /// stopped, or to run out of time (not counting time spent awaiting approval).
-    async fn pal_group_dispatch(&self, lane: ThreadId, prompt: String, token: &CancellationToken, accepted: impl FnOnce()) -> LaneOutcome {
+    pub(super) async fn pal_group_dispatch(
+        &self,
+        lane: ThreadId,
+        message: UserMessage,
+        token: &CancellationToken,
+        accepted: impl FnOnce(),
+    ) -> LaneOutcome {
         // A stopped turn may still be winding down.
         let deadline = tokio::time::Instant::now() + LANE_FREE_WAIT;
         loop {
@@ -479,7 +485,7 @@ impl Orchestrator {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let mut ends = self.pals().groups().lane_turns();
-        let turn_id = match self.send(lane, UserMessage::text(prompt)).await {
+        let turn_id = match self.send(lane, message).await {
             Ok((turn_id, _)) if !turn_id.is_nil() => turn_id,
             Ok(_) => {
                 return LaneOutcome::Failed(
