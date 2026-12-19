@@ -17,6 +17,8 @@ enum ScriptedAnswer {
     /// Bind `fresh-session` and keep working until interrupted. As in Claude Code, an interrupt that comes
     /// before the message is lost.
     Hang,
+    /// Fail the turn with the provider rejecting one named tool call in the history (#1051).
+    RejectedToolCall,
 }
 
 /// How a scripted Claude session takes live model and effort changes.
@@ -81,6 +83,9 @@ struct ScriptedClaudeSession {
 
 const GONE: &str = "No conversation found with session ID: provider-session";
 
+/// The provider rejecting the `toolu_bad1` call in the resumed history (#1051).
+const REJECTED_TOOL: &str = "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.0: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_bad1. Each `tool_use` block must have a corresponding `tool_result` block in the next message.\"}}";
+
 #[async_trait::async_trait]
 impl AgentSession for ScriptedClaudeSession {
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> koko_drivers::Result<()> {
@@ -125,6 +130,9 @@ impl AgentSession for ScriptedClaudeSession {
                     ]
                 }
                 ScriptedAnswer::Hang => vec![DriverEvent::SessionBound { session_id: "fresh-session".into(), model: None }],
+                ScriptedAnswer::RejectedToolCall => {
+                    vec![DriverEvent::TurnFailed { error: REJECTED_TOOL.into(), problem: None, accounting: None }]
+                }
             };
             for event in script {
                 let _ = events.send(event).await;
