@@ -45,6 +45,8 @@ pub struct Inner {
     pub harness_updates: crate::harness_updates::HarnessUpdates,
     /// Manual "mark unread" marks, shared by every client of this machine (#50).
     pub manual_unread: crate::manual_unread::ManualUnread,
+    /// Mutating requests running now, so a resend waits for the first outcome.
+    pub commands_in_flight: Arc<crate::command_ledger::InFlight>,
     pub daemon_updates: crate::self_update::DaemonUpdates,
     /// Updates of the desktop app that manages this daemon (ADE-125): its attached windows and a pending request.
     pub app_updates: crate::app_update::AppUpdates,
@@ -243,6 +245,7 @@ impl AppState {
                 thread_projections: crate::thread_projection::ThreadProjectionCache::default(),
                 harness_updates,
                 manual_unread,
+                commands_in_flight: Arc::default(),
                 daemon_updates,
                 app_updates: Default::default(),
                 cursor_setup: Default::default(),
