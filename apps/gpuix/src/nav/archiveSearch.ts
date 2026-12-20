@@ -95,3 +95,19 @@ export function foldArchivedHits(hits: readonly ThreadSearchHit[]): ArchivedRow[
 export function withoutRestoredHits(hits: readonly ThreadSearchHit[], threadId: string): ThreadSearchHit[] {
   return hits.filter((hit) => hit.thread.id !== threadId && hit.thread.archived_with !== threadId)
 }
+
+/**
+ * How many of an archive batch the sidebar's Archived count carries (#457):
+ * the thread itself when the daemon counts it (a top-level thread, or a
+ * child that went with its parent), plus the finished children that went
+ * with it. A child archived on its own is not counted, but its own finished
+ * children are. The same number comes off the count when the batch is
+ * restored, so archiving and restoring move the count by the same amount.
+ */
+export function archivedBatchCount(
+  thread: { parent_thread_id?: string | null; subagent?: unknown; delegation?: unknown; archived_with?: string | null },
+  cascadedChildren: number,
+): number {
+  const counted = (!thread.parent_thread_id && !thread.subagent && !thread.delegation) || !!thread.archived_with
+  return (counted ? 1 : 0) + cascadedChildren
+}
