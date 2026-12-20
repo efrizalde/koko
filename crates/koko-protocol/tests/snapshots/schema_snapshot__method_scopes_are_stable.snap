@@ -442,6 +442,8 @@ expression: scopes
   - "orchestration:operate"
 - - git.push
   - "orchestration:operate"
+- - git.push_cancel
+  - "orchestration:operate"
 - - git.stage
   - "orchestration:operate"
 - - git.unstage

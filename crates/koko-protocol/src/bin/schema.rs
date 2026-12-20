@@ -321,6 +321,7 @@ fn main() {
     method::<GitCommit>(&mut methods);
     method::<GitCommitDraft>(&mut methods);
     method::<GitPush>(&mut methods);
+    method::<GitPushCancel>(&mut methods);
     method::<GitStage>(&mut methods);
     method::<GitUnstage>(&mut methods);
     method::<GitDiscard>(&mut methods);

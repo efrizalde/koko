@@ -5222,9 +5222,24 @@ export interface GitPushResult {
   remote: string;
   ahead?: number;
   forced?: boolean;
+  /** Cancelled while it ran. The remote may already have accepted it. */
+  cancelled?: boolean;
   /** Group threads: every member pushed, in project order. */
   repos?: RepoPush[];
 }
+
+/** Stop the push running for this thread. Needs `GIT_PUSH_CANCEL_FEATURE`. */
+export interface GitPushCancelParams {
+  thread_id: ThreadId;
+  root_id?: ProjectRootId;
+}
+
+export interface GitPushCancelResult {
+  /** A push was running and was told to stop; false when it had finished. */
+  cancelled: boolean;
+}
+
+export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 
 export interface GitCommitResult {
   /** The primary's commit, or the first member committed in a group thread. */
@@ -7533,6 +7548,7 @@ export interface Methods {
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.push_cancel": [GitPushCancelParams, GitPushCancelResult];
   "git.stage": [GitPathsParams, GitStatus];
   "git.unstage": [GitPathsParams, GitStatus];
   "git.discard": [GitPathsParams, GitStatus];

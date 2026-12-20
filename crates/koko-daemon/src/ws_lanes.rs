@@ -441,6 +441,7 @@ mod tests {
             "threads.steer",
             "approvals.respond",
             "sessions.scan_cancel",
+            "git.push_cancel",
             "providers.accounts.login.cancel",
             "peer.delegation.cancel",
         ] {

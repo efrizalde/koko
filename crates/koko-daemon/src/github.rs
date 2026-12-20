@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use koko_git::{Repo, RepoState};
 use koko_protocol::methods::*;
+use koko_protocol::model::{ProjectRootId, ThreadId};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use serde_json::Value;
 use tokio::process::Command;
@@ -54,6 +55,89 @@ pub(crate) async fn run(cwd: &Path, program: &str, args: &[&str]) -> Result<Stri
         return Err(failed(cwd, program, args, &out.stderr).await);
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Pushes running now, keyed by thread and folder, so `git.push_cancel`
+/// can stop the one its row started. A guard removes only its own entry:
+/// a second push for the same thread replaces the entry (cancel then
+/// reaches the newest) without the first guard evicting it on the way out.
+#[derive(Clone, Default)]
+pub struct Pushes {
+    live: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<(ThreadId, Option<ProjectRootId>), (u64, tokio_util::sync::CancellationToken)>>,
+    >,
+    next: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub struct PushGuard {
+    pushes: Pushes,
+    key: (ThreadId, Option<ProjectRootId>),
+    generation: u64,
+    token: tokio_util::sync::CancellationToken,
+}
+
+impl Pushes {
+    pub fn begin(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> PushGuard {
+        let generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = tokio_util::sync::CancellationToken::new();
+        let key = (thread_id, root_id);
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.clone(), (generation, token.clone()));
+        PushGuard { pushes: self.clone(), key, generation, token }
+    }
+
+    /// Tell the running push for this thread and folder to stop. False when
+    /// none is running, so the push that already finished keeps its result.
+    pub fn cancel(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> bool {
+        let live = self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match live.get(&(thread_id, root_id)) {
+            Some((_, token)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl PushGuard {
+    pub fn token(&self) -> &tokio_util::sync::CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PushGuard {
+    fn drop(&mut self) {
+        let mut live = self.pushes.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if live.get(&self.key).is_some_and(|(generation, _)| *generation == self.generation) {
+            live.remove(&self.key);
+        }
+    }
+}
+
+/// `run`, but a cancelled token stops the child instead of waiting it out.
+/// Dropping the wait drops the child, and `spawn` sets kill-on-drop, so the
+/// git process ends. Its transport may already have handed the push to the
+/// remote, which is why a cancelled push never claims the remote is clean.
+/// `Ok(None)` is the cancelled outcome, not a failure.
+pub(crate) async fn run_cancellable(
+    cwd: &Path,
+    program: &str,
+    args: &[&str],
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<String>> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let child = spawn(cwd, program, args, std::process::Stdio::null())?;
+    let out = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Ok(None),
+        out = child.wait_with_output() => out.with_context(|| format!("run {program}"))?,
+    };
+    if !out.status.success() {
+        return Err(failed(cwd, program, args, &out.stderr).await);
+    }
+    Ok(Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string()))
 }
 
 /// A failed call's error: the usual "{program} {args}: {stderr}" text. A `gh` call GitHub answered
@@ -1008,7 +1092,13 @@ pub async fn stash_action(cwd: &Path, action: &str, index: u32) -> Result<GitSta
 /// Push the current branch as its own action. A force push uses
 /// `--force-with-lease` and only when the confirmation names this exact
 /// branch and remote. A non-fast-forward rejection is explained, not raw.
-pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, confirm_remote: Option<&str>) -> Result<GitPushResult> {
+pub async fn push_branch(
+    cwd: &Path,
+    force: bool,
+    confirm_branch: Option<&str>,
+    confirm_remote: Option<&str>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<GitPushResult> {
     if let Some(blocker) = write_blocker(cwd).await {
         bail!(blocker);
     }
@@ -1024,14 +1114,37 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
     if force {
         // Refresh the remote-tracking branch so the lease guards the remote
         // tip as it stands now, the one the confirmation agreed to overwrite.
-        run(cwd, "git", &["fetch", &remote, &branch]).await?;
+        // The fetch talks to the remote too, so cancel stops it as well.
+        let fetched = match cancel {
+            Some(token) => run_cancellable(cwd, "git", &["fetch", &remote, &branch], token).await?,
+            None => Some(run(cwd, "git", &["fetch", &remote, &branch]).await?),
+        };
+        if fetched.is_none() {
+            return Ok(GitPushResult {
+                branch,
+                remote,
+                ahead: unpushed_count(cwd).await,
+                forced: force,
+                cancelled: true,
+                repos: Vec::new(),
+            });
+        }
     }
     let mut args = vec!["push", "-u"];
     if force {
         args.push("--force-with-lease");
     }
     args.extend([remote.as_str(), branch.as_str()]);
-    if let Err(error) = run(cwd, "git", &args).await {
+    // The checks above are local and quick. Stopping before the push
+    // starts is the same cancelled result with nothing sent.
+    let pushed = match cancel {
+        Some(token) => run_cancellable(cwd, "git", &args, token).await,
+        None => run(cwd, "git", &args).await.map(Some),
+    };
+    if let Ok(None) = pushed {
+        return Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: true, repos: Vec::new() });
+    }
+    if let Err(error) = pushed {
         let text = error.to_string();
         if text.contains("non-fast-forward") || text.contains("[rejected]") || text.contains("fetch first") {
             bail!(
@@ -1040,7 +1153,7 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
         }
         return Err(error);
     }
-    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, repos: Vec::new() })
+    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: false, repos: Vec::new() })
 }
 
 /// Whether the repository has any remote at all.
@@ -1827,7 +1940,7 @@ mod commit_push_tests {
         git(&bare, &["init", "-q", "--bare"]);
         let dir = repo("push");
         git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
-        let pushed = push_branch(&dir, false, None, None).await.unwrap();
+        let pushed = push_branch(&dir, false, None, None, None).await.unwrap();
         assert_eq!((pushed.branch.as_str(), pushed.remote.as_str(), pushed.ahead), ("main", "origin", 0));
 
         // Another clone advances the remote; this branch diverges.
@@ -1843,16 +1956,63 @@ mod commit_push_tests {
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "mine"]);
 
-        let error = push_branch(&dir, false, None, None).await.unwrap_err().to_string();
+        let error = push_branch(&dir, false, None, None, None).await.unwrap_err().to_string();
         assert!(error.contains("non-fast-forward") && error.contains("origin/main"), "{error}");
         // Force without the exact confirmation names what it would overwrite.
-        let error = push_branch(&dir, true, Some("main"), Some("upstream")).await.unwrap_err().to_string();
+        let error = push_branch(&dir, true, Some("main"), Some("upstream"), None).await.unwrap_err().to_string();
         assert!(error.contains("main on origin") && error.contains("Nothing was pushed"), "{error}");
-        let forced = push_branch(&dir, true, Some("main"), Some("origin")).await.unwrap();
+        let forced = push_branch(&dir, true, Some("main"), Some("origin"), None).await.unwrap();
         assert!(forced.forced && forced.ahead == 0);
         assert_eq!(git(&bare, &["log", "-1", "--format=%s", "main"]), "mine");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&other).unwrap();
+        std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_push_stops_the_child_and_reports_cancelled() {
+        // The registry reaches the running push by thread and folder, and
+        // only that one.
+        let pushes = Pushes::default();
+        let thread = uuid::Uuid::now_v7();
+        let guard = pushes.begin(thread, None);
+        assert!(!pushes.cancel(uuid::Uuid::now_v7(), None));
+        assert!(pushes.cancel(thread, None));
+        assert!(guard.token().is_cancelled());
+        drop(guard);
+        assert!(!pushes.cancel(thread, None), "a finished push is not there to cancel");
+
+        // A cancelled token ends the child instead of waiting it out.
+        let dir = repo("push-cancel-run");
+        let token = tokio_util::sync::CancellationToken::new();
+        let stop = token.clone();
+        let started = std::time::Instant::now();
+        let waiting = run_cancellable(&dir, "sleep", &["30"], &token);
+        tokio::pin!(waiting);
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => stop.cancel(),
+            _ = &mut waiting => panic!("sleep finished on its own"),
+        }
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "cancel waited {:?}", started.elapsed());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_cancelled_before_it_sends_leaves_the_commit_local() {
+        let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare"]);
+        let dir = repo("push-cancelled");
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let result = push_branch(&dir, false, None, None, Some(&token)).await.unwrap();
+        assert!(result.cancelled && result.ahead > 0, "{result:?}");
+        // Nothing reached the remote, and the commit is still here.
+        assert!(git(&bare, &["branch", "--list"]).trim().is_empty());
+        assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "init");
+        std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
     }
 }

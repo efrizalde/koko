@@ -121,6 +121,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
+                    features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features
                 },
@@ -2600,15 +2601,28 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
             }
+            // Registered before the push starts so `git.push_cancel` for
+            // this thread and folder can stop it; the guard unregisters
+            // when this call answers, however it answers.
+            let push = state.pushes.begin(p.thread_id, p.root_id);
             if !t.members.is_empty() {
                 return ok(state
                     .orchestrator
-                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref())
+                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), push.token())
                     .await
                     .map_err(bad)?);
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
+            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), Some(push.token()))
+                .await
+                .map_err(bad)?)
+        }
+        GitPushCancel::NAME => {
+            let p: GitPushCancelParams = parse(params)?;
+            // Same access check as the push itself; cancelling names only
+            // the thread and folder the push was started for.
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(GitPushCancelResult { cancelled: state.pushes.cancel(p.thread_id, p.root_id) })
         }
 
         GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
