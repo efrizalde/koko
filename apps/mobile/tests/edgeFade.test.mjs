@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { edgeFadeState } from "../src/ui/edgeFadeModel.ts";
+import { edgeFadeState, edgeFadeTreatment } from "../src/ui/edgeFadeModel.ts";
 
 test("no fade when content fits", () => {
   assert.deepEqual(edgeFadeState(0, 200, 180), { top: false, bottom: false });
@@ -10,4 +10,9 @@ test("bottom only at rest, both mid-scroll, top only at the end", () => {
   assert.deepEqual(edgeFadeState(0, 200, 500), { top: false, bottom: true });
   assert.deepEqual(edgeFadeState(150, 200, 500), { top: true, bottom: true });
   assert.deepEqual(edgeFadeState(300, 200, 500), { top: true, bottom: false });
+});
+
+test("solid material swaps the ramp for a defined edge", () => {
+  assert.equal(edgeFadeTreatment(false), "ramp");
+  assert.equal(edgeFadeTreatment(true), "edge");
 });
