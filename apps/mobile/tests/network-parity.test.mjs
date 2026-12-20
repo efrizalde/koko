@@ -103,8 +103,10 @@ test("paired devices are grouped by device across machines and say where they re
     { machineId: "sat", machineName: "satyamas", writes: false, token: token("2", "iPad", "2026-11-01T00:00:00Z") },
     { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("3", "Phone", null) },
     { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("4", "Old laptop", "2026-09-01T00:00:00Z", { revoked: true }) },
+    { machineId: "mac", machineName: "Mac Studio", writes: true, token: token("5", "bootstrap", "2026-11-02T00:00:00Z") },
   ]);
   // A revoked device stays listed (so it can be restored or deleted), marked revoked.
+  // The bootstrap token is the host itself and is never listed as a device.
   assert.deepEqual(groups.map((group) => group.label), ["iPad", "Old laptop", "Phone"]);
   assert.deepEqual(groups[0].machines, ["Mac Studio", "satyamas"]);
   assert.equal(groups[0].tokens.length, 2);
