@@ -39,4 +39,17 @@ test("display math nested in a blockquote or list item splits out; an alert keep
   ]);
   const alert = "> [!NOTE]\n> $$\n> x\n> $$";
   assert.deepEqual(splitMath(alert), [{ kind: "markdown", text: alert }]);
+  // Same-line alert math also stays with the alert; the callout splits its stripped body.
+  const sameLineAlert = "> [!NOTE]\n> $$x$$";
+  assert.deepEqual(splitMath(sameLineAlert), [{ kind: "markdown", text: sameLineAlert }]);
+  assert.deepEqual(splitMath("$$x$$").map((s) => s.kind), ["math"]);
+});
+
+test("a same-line nested formula leaves no empty quote or bullet row", () => {
+  assert.deepEqual(splitMath("> $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
+  assert.deepEqual(splitMath("- $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
+  assert.deepEqual(
+    splitMath("> - $$x$$ tail").map((s) => (s.kind === "math" ? `math:${s.tex}` : `md:${s.text}`)),
+    ["math:x", "md:>   tail"],
+  );
 });

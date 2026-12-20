@@ -486,7 +486,12 @@ const ALERT_COLORS: Record<AlertKind, "secondary" | "positive" | "accent" | "war
 /** A GitHub-style alert as a labeled callout: the kind's text label, never color alone (#55). */
 function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; settled: boolean }) {
   const { colors } = useTheme();
+  const mathOn = useMathEnabled();
   const color = colors[ALERT_COLORS[kind]];
+  // Display formulas in the body typeset inside the callout, as on desktop (#75); the shared
+  // splitter keeps the formula with the alert at the document level, so it is split here, on
+  // the quote-stripped body. Off, the body reads exactly as before.
+  const segments = mathOn && hasMath(body) ? splitMath(body) : [{ kind: "markdown" as const, text: body }];
   return (
     <View
       accessible
@@ -494,9 +499,13 @@ function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; 
       style={{ borderStartWidth: 3, borderColor: color, paddingStart: 12, paddingVertical: 2, gap: 4 }}
     >
       <T variant="label" style={{ color }}>{ALERT_LABELS[kind]}</T>
-      {body.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
-        <MarkdownParagraph key={i} para={para} settled={settled} />
-      ))}
+      {segments.flatMap((segment, s) =>
+        segment.kind === "math"
+          ? [<MathBlock key={`math:${s}`} tex={segment.tex} source={segment.source} />]
+          : segment.text.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
+              <MarkdownParagraph key={`${s}:${i}`} para={para} settled={settled} />
+            )),
+      )}
     </View>
   );
 }
