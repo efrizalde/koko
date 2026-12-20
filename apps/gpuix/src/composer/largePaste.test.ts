@@ -70,6 +70,8 @@ test('file names avoid collisions', () => {
 test('the preview shows the first lines, clipped', () => {
   expect(pastePreview('one\ntwo\nthree')).toBe('one ⏎ two')
   expect(pastePreview('a'.repeat(100))).toBe(`${'a'.repeat(71)}…`)
+  expect(pastePreview('\n\nfirst\nsecond\nthird')).toBe('first ⏎ second')
+  expect(pastePreview('\n  \n')).toBe('')
 })
 
 test('short edits inside large existing text return null without false negatives near threshold', () => {

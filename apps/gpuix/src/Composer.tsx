@@ -2598,14 +2598,15 @@ export function ComposerView(input: ComposerViewProps) {
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
           <div style={{ display: 'flex', flexDirection: 'column', ...(legacy ? { paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 } : { padding: 7 }) }}>
             {quoteChips}
-            {!details && attachments.length > 0 && <AttachmentStrip items={inPromptOrder(text, attachments).map(a => ({
+            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
               remove: () => removeAttachment(a),
               label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
               open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
             }))} />}
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
-              {details && notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
+              {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
+              {notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
                 onPreview={file ? () => setTextPreviewId(file.id) : undefined}
                 onInline={() => finishPaste(notice, true)}
                 onKeep={() => { dismissPaste(notice.hash); focusEditor() }}
