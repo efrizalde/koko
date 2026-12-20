@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 const MIGRATIONS: &[&str] = &[
@@ -1223,15 +1223,118 @@ pub(crate) fn migrate_to(conn: &Connection, target: usize) -> Result<()> {
             MIGRATIONS.len()
         );
     }
+    if version < 0 {
+        anyhow::bail!(
+            "this data folder has a damaged schema version ({version}). Restore it from a backup, or open it with the Koko version that wrote it"
+        );
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().take(target).skip(version as usize) {
-        conn.execute_batch(sql)?;
-        conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+        apply(conn, (i + 1) as i64, sql)?;
         tracing::info!(version = i + 1, "applied store migration");
     }
     Ok(())
 }
 
+/// Apply one migration and its `user_version` bump in a single transaction
+/// (issue #305). A migration that fails, or a process that dies inside one,
+/// leaves the store exactly at the previous version: the next start retries
+/// the same migration whole instead of running it again over half-applied
+/// statements, which is how an update turned into a restart loop. Some
+/// migrations carry their own `BEGIN;` and `COMMIT;`; those are unwrapped so
+/// the version bump commits with the migration, never after it.
+fn apply(conn: &Connection, version: i64, sql: &str) -> Result<()> {
+    let trimmed = sql.trim();
+    let body = trimmed.strip_prefix("BEGIN;").unwrap_or(trimmed).trim_end();
+    let body = body.strip_suffix("COMMIT;").unwrap_or(body);
+    let run = || -> Result<()> {
+        // Immediate, so a competing start waits instead of migrating the
+        // same store at the same time; the version is re-read inside, so the
+        // start that waited finds the migration already applied and skips it.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let current: i64 = match conn.query_row("PRAGMA user_version", [], |row| row.get(0)) {
+            Ok(current) => current,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error.into());
+            }
+        };
+        if current >= version {
+            conn.execute_batch("ROLLBACK")?;
+            return Ok(());
+        }
+        let applied =
+            conn.execute_batch(body).and_then(|()| conn.pragma_update(None, "user_version", version)).map_err(anyhow::Error::from);
+        match applied {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(anyhow::Error::from),
+            Err(error) => {
+                // The rollback is best effort: the migration error is the one
+                // the caller needs, and a failed rollback leaves the
+                // connection unusable either way.
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    };
+    run().with_context(|| format!("store migration {version} did not apply; the data folder is unchanged at schema {}", version - 1))
+}
+
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_no_partial_statements_and_retries_whole() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The second statement fails after the first one ran: without one
+        // transaction the table would stay and every retry would fail on it.
+        let broken = "CREATE TABLE kept (id INTEGER); INSERT INTO missing VALUES (1);";
+        let error = apply(&conn, 1, broken).unwrap_err();
+        assert!(format!("{error:#}").contains("store migration 1 did not apply"), "{error:#}");
+        assert_eq!(user_version(&conn), 0, "the version bump rolled back with the migration");
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'kept'", [], |row| row.get(0)).unwrap();
+        assert_eq!(tables, 0, "no partial statement survives");
+        // The retry is the same migration whole, and it lands.
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        assert_eq!(user_version(&conn), 1);
+    }
+
+    #[test]
+    fn a_migration_with_its_own_transaction_commits_with_its_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, 1, "\n    BEGIN;\n    CREATE TABLE kept (id INTEGER);\n    COMMIT;\n    ").unwrap();
+        assert_eq!(user_version(&conn), 1);
+        // A failing wrapped migration rolls back the same way.
+        assert!(apply(&conn, 2, "BEGIN; CREATE TABLE gone (id INTEGER); INSERT INTO missing VALUES (1); COMMIT;").is_err());
+        assert_eq!(user_version(&conn), 1);
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'gone'", [], |row| row.get(0)).unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn a_migration_a_competing_start_already_applied_is_skipped() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        // The same version again would fail on the existing table; the
+        // re-read inside the transaction skips it instead.
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        assert_eq!(user_version(&conn), 1);
+    }
+
+    #[test]
+    fn every_migration_applies_in_order_and_a_second_run_is_a_no_op() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+        migrate(&conn).unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+    }
 }
