@@ -1,6 +1,8 @@
 import { SplitWorkspace, SplitDragLayer, trackThreadDrag, finishSplitDrag, useSplitDragging } from './split/Workspace.tsx'
 import { startSplitView } from './split/store.ts'
 import { ThreadPage } from './ThreadPage.tsx'
+import { GroupChatPage } from './pals/GroupChat.tsx'
+import { useGroup, useGroupsUi } from './pals/groups.ts'
 import { CloseGuard } from './shell/CloseGuard.tsx'
 import { CloseDirtyDialog } from './tabs/CloseDirty.tsx'
 import { OutsideFileDialog } from './transcript/OutsideFileDialog.tsx'
@@ -428,6 +430,9 @@ function HomePage() {
 
 function ConversationPage() {
   const selectedId = useApp((s) => s.selectedId)
+  const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
+  const openGroupRecord = useGroup(openGroupId)
+  if (openGroupRecord) return <GroupChatPage group={openGroupRecord} />
   if (!selectedId) return <Draft />
   return <ThreadPage selectedId={selectedId} />
 }

@@ -38,16 +38,35 @@ export function PalGroupsArea() {
   )
 }
 
-/** Up to three member avatars, overlapping. */
+/** Up to three member avatars, overlapping cleanly with subtle separation rings. */
 export function GroupAvatars({ group, size = 18 }: { group: PalGroup; size?: number }) {
+  const t = useTheme()
   const pals = usePals((s) => s.pals)
   const members = group.members.map((member) => pals.find((pal) => pal.id === member.pal_id)).filter((pal): pal is Pal => !!pal).slice(0, 3)
-  const step = Math.round(size * 0.55)
-  const width = members.length ? size + step * (members.length - 1) : size
+  const ring = size >= 36 ? 2 : 1.5
+  const outer = size + ring * 2
+  const step = Math.round(outer * 0.62)
+  const width = members.length ? outer + step * (members.length - 1) : outer
   return (
-    <div style={{ position: 'relative', display: 'flex', width, height: size, flexShrink: 0 }}>
+    <div style={{ position: 'relative', display: 'flex', width, height: outer, flexShrink: 0 }}>
       {members.map((pal, i) => (
-        <div key={pal.id} style={{ position: 'absolute', top: 0, left: i * step, display: 'flex' }}>
+        <div
+          key={pal.id}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: i * step,
+            display: 'flex',
+            width: outer,
+            height: outer,
+            borderRadius: outer / 2,
+            borderWidth: ring,
+            borderColor: t.surface,
+            backgroundColor: t.surface,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
           <PalAvatar pal={pal} size={size} />
         </div>
       ))}

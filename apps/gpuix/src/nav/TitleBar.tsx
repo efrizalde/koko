@@ -63,6 +63,8 @@ import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { usePalForThread } from '../pals/store.ts'
 import { PalTitleActions } from '../pals/PalTitleActions.tsx'
+import { GroupTitleActions } from '../pals/GroupChat.tsx'
+import { useGroup as usePalGroup, useGroupsUi } from '../pals/groups.ts'
 
 export const TITLEBAR = 46
 export const RAIL = 52
@@ -402,6 +404,19 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const renaming = rename.open
   // A Pal's conversation shows the Pal (`pals/PalHeader.tsx`) in place of the thread title.
   const pal = usePalForThread(thread?.id)
+  const openGroupId = useGroupsUi((s) => s.open?.groupId ?? null)
+  const openGroupRecord = usePalGroup(openGroupId)
+  if (openGroupRecord && !inSplit) {
+    const box = size === 'md' ? 28 : 24
+    return (
+      <>
+        <div windowDrag style={{ flexGrow: 1, minWidth: 8, height: '100%' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: size === 'md' ? 8 : 4, flexShrink: 0 }}>
+          <GroupTitleActions group={openGroupRecord} size={box} inSplit={false} />
+        </div>
+      </>
+    )
+  }
   if (!thread) {
     // Home: only the panel toggles (`SurfaceHeader minimal`).
     return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Sheet } from '../kit/Sheet.tsx'
 import { CreateGroupDialog, DeleteGroupDialog } from './CreateGroup.tsx'
 import { CreatePalDialog } from './CreatePal.tsx'
-import { GroupChatSheet } from './GroupChat.tsx'
+import { GroupSettingsSheet } from './GroupChat.tsx'
 import { usePalGroupsFeed } from './groups.ts'
 import { DeletePalDialog } from './DeletePal.tsx'
 import { PalOnboardingDialog } from './Onboarding.tsx'
@@ -34,7 +34,7 @@ function GroupsLayer() {
   return (
     <>
       <CreateGroupDialog />
-      <GroupChatSheet />
+      <GroupSettingsSheet />
       <DeleteGroupDialog />
     </>
   )

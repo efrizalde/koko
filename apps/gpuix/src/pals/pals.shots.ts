@@ -13,6 +13,7 @@ const STATES: Record<string, { mode: string; page?: string }> = {
   floating: { mode: 'floating' },
   'floating-working': { mode: 'floating-working' },
   'pal-chat': { mode: 'pal-chat' },
+  'group-chat': { mode: 'group-chat' },
   'pal-detail': { mode: 'pal-detail' },
   empty: { mode: 'empty' },
   create: { mode: 'create' },

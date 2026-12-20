@@ -17,6 +17,7 @@ import {
   type PalId,
 } from '../../../../packages/koko-client/src/types.ts'
 import { mergeMessages } from '../../../../packages/koko-client/src/palGroups.ts'
+import { setNav } from '../nav/store.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getClient, useApp } from '../state.ts'
@@ -38,13 +39,15 @@ export interface GroupsState {
 
 export interface GroupsUi {
   creating: boolean
-  /** The group chat on screen, on its chat or its settings. */
+  /** The group chat shown in the main conversation stage. */
   open: { groupId: PalGroupId; view: 'chat' | 'settings' } | null
+  /** The group whose settings sheet is open. */
+  settings: PalGroupId | null
   deleting: PalGroupId | null
 }
 
 let state: GroupsState = { supported: null, groups: [], timelines: {} }
-let ui: GroupsUi = { creating: false, open: null, deleting: null }
+let ui: GroupsUi = { creating: false, open: null, settings: null, deleting: null }
 const listeners = new Set<() => void>()
 const uiListeners = new Set<() => void>()
 
@@ -61,6 +64,7 @@ export function setGroupsUi(patch: Partial<GroupsUi>) {
 /** Replace the state wholesale (fixtures and tests). */
 export const setGroupsState = (next: Partial<GroupsState>) => publish(next)
 export const getGroups = () => state
+export const getGroupsUi = () => ui
 
 export function useGroups<T>(select: (s: GroupsState) => T): T {
   return useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l) } }, () => select(state))
@@ -93,7 +97,12 @@ function drop(groupId: PalGroupId) {
   const timelines = { ...state.timelines }
   delete timelines[groupId]
   publish({ groups: state.groups.filter((group) => group.id !== groupId), timelines })
-  if (ui.open?.groupId === groupId) setGroupsUi({ open: null })
+  if (ui.open?.groupId === groupId || ui.settings === groupId) {
+    setGroupsUi({
+      open: ui.open?.groupId === groupId ? null : ui.open,
+      settings: ui.settings === groupId ? null : ui.settings,
+    })
+  }
 }
 
 function setTimeline(groupId: PalGroupId, patch: Partial<Timeline>) {
@@ -241,7 +250,14 @@ export async function stopRound(group: PalGroup): Promise<void> {
 
 export const openCreateGroup = () => setGroupsUi({ creating: true })
 export const closeCreateGroup = () => setGroupsUi({ creating: false })
-export const openGroup = (groupId: PalGroupId, view: 'chat' | 'settings' = 'chat') => setGroupsUi({ open: { groupId, view } })
-export const closeGroup = () => setGroupsUi({ open: null })
+export const openGroup = (groupId: PalGroupId, view: 'chat' | 'settings' = 'chat') => {
+  setNav({ page: 'home', settingsOpen: false })
+  setGroupsUi({ open: { groupId, view: 'chat' }, settings: view === 'settings' ? groupId : null })
+}
+export const closeGroup = () => {
+  if (ui.open || ui.settings) setGroupsUi({ open: null, settings: null })
+}
+export const openGroupSettings = (groupId: PalGroupId) => setGroupsUi({ settings: groupId })
+export const closeGroupSettings = () => setGroupsUi({ settings: null })
 export const askDeleteGroup = (groupId: PalGroupId) => setGroupsUi({ deleting: groupId })
 export const closeDeleteGroup = () => setGroupsUi({ deleting: null })

@@ -34,6 +34,7 @@ import { dialogOpen } from '../dialogs/store.ts'
 import { fullscreenLayerOpen } from '../shell/fullscreenLayer.ts'
 import { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { refocusTarget, takeThreadRowPress } from './openThreadFocus.ts'
+import { closeGroup } from '../pals/groups.ts'
 
 /** Not persisted: history starts fresh with each window. */
 export const NAV_HISTORY_LIMIT = 50
@@ -309,6 +310,7 @@ export function openThread(id: string, machineId?: string, jump?: SearchJumpTarg
 
 /** Explicit promotion and “Open in main” bypass side-chat routing. */
 export function openThreadInMain(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
+  closeGroup()
   cancelSideNavigation()
   traceThreadClick(id)
   // Opening a thread is intentional navigation: an archive hold (#722) ends.
@@ -388,6 +390,7 @@ function activeMachineFilter(): string | null {
  * pins the draft's machine so the chip shows it too.
  */
 export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator') {
+  closeGroup()
   // Creating a thread is intentional navigation: an archive hold (#722) ends.
   // The draft itself keeps its project visible under hide-empty.
   setNav({ page: 'home', heldProjects: [] })
@@ -425,6 +428,7 @@ export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator'
  * current page without changing the page. Spaces keep their chat this way.
  */
 export function selectChat(entry: NavEntry | undefined) {
+  closeGroup()
   if (entry?.kind === 'thread') {
     if (getState().selectedId !== entry.id) void selectThread(entry.id)
   } else if (entry?.kind === 'draft' && entry.draft.projectId) selectDraft(entry.draft.projectId, entry.draft.purpose)
@@ -433,6 +437,7 @@ export function selectChat(entry: NavEntry | undefined) {
 
 /** `selectFreeDraft`: without a project the composer would fall back to the most recent one. */
 function selectFreeDraft() {
+  closeGroup()
   selectDraft()
   patchDraft({ projectId: null, worktree: null, baseBranch: null })
 }

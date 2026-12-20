@@ -2,12 +2,14 @@
 // grid (all 5 bespoke portraits), Pal calm chat cards + desk strip, and Pal Detail right sidebar.
 import '../native/local-build.ts'
 import { render } from '@gpuix/react'
-import type { Pal, PalPreset, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, PalGroup, PalGroupMessage, PalPreset, Thread } from '../../../../packages/koko-client/src/types.ts'
 import type { TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import { set } from '../state.ts'
 import { setNav } from '../nav/store.ts'
 import { ink, Label, ThemeProvider, useTheme } from '../ui.tsx'
 import { CreatePalForm } from './CreatePal.tsx'
+import { GroupChatPage } from './GroupChat.tsx'
+import { setGroupsState } from './groups.ts'
 import { PalEmptyHero, PalFloatingHeader } from './PalChatHero.tsx'
 import { PalDeskStrip } from './PalDeskStrip.tsx'
 import { PalDetailPane } from './PalDetailPane.tsx'
@@ -151,7 +153,33 @@ const SAMPLE_TURN: TurnGroup = {
 const mode = process.env.PALS_FIXTURE ?? 'both'
 const page = (process.env.PALS_FIXTURE_PAGE || undefined) as PalSettingsPage | undefined
 
+const SAMPLE_GROUP: PalGroup = {
+  id: 'group-release',
+  name: 'Release crew',
+  members: [
+    { pal_id: 'riri', status: 'active' },
+    { pal_id: 'rhea', status: 'active' },
+    { pal_id: 'milo', status: 'active' },
+  ],
+  reply_mode: 'all',
+  speaking_mode: 'auto',
+  created_at: '2026-12-18T09:00:00Z',
+  updated_at: '2026-12-20T09:00:00Z',
+}
+
+const SAMPLE_GROUP_MESSAGES: PalGroupMessage[] = [
+  { id: 'gm-1', group_id: 'group-release', seq: 1, kind: 'message', author: { kind: 'user' }, text: 'Team, let us review the Nightly release notes and polish before shipping!', created_at: '2026-12-20T09:01:00Z' },
+  { id: 'gm-2', group_id: 'group-release', seq: 2, kind: 'message', author: { kind: 'pal', pal_id: 'riri' }, text: 'Already on it! The Windows Nightly build is green and all 5 Pal portraits are bundled cleanly.', created_at: '2026-12-20T09:01:12Z' },
+  { id: 'gm-3', group_id: 'group-release', seq: 3, kind: 'message', author: { kind: 'pal', pal_id: 'rhea' }, text: 'I checked the diff — zero TypeScript warnings and all 26 Pals tests pass. Only note: double-check the group composer Enter shortcut.', created_at: '2026-12-20T09:01:24Z' },
+  { id: 'gm-4', group_id: 'group-release', seq: 4, kind: 'message', author: { kind: 'pal', pal_id: 'milo' }, text: 'Tightened the changelog copy down to 4 crisp bullets so it reads in ten seconds.', created_at: '2026-12-20T09:01:36Z' },
+]
+
 setPalsState({ supported: true, pals: PALS, presets: PRESETS })
+setGroupsState({
+  supported: true,
+  groups: [SAMPLE_GROUP],
+  timelines: { 'group-release': { messages: SAMPLE_GROUP_MESSAGES, hasMore: false, loading: false } },
+})
 setChannelsState({
   supported: true,
   channels: [
@@ -194,6 +222,13 @@ function Fixture() {
         <div style={{ display: 'flex', flexDirection: 'column', width: 680, maxHeight: '100%', borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.v('--popover'), overflow: 'hidden' }}>
           <CreatePalForm />
         </div>
+      </div>
+    )
+  }
+  if (mode === 'group-chat') {
+    return (
+      <div testId="fixture-ready" style={{ display: 'flex', width: '100%', height: '100%', backgroundColor: t.surface }}>
+        <GroupChatPage group={SAMPLE_GROUP} />
       </div>
     )
   }
