@@ -7,7 +7,10 @@ import type {
   LimitsStale,
   PermissionMode,
   ProviderUsage,
+  Usage,
+  UsageRow,
 } from "../../state/protocol";
+import { count } from "../../state/format.ts";
 
 /** The composer's names for permission modes. */
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -168,3 +171,32 @@ export function staleLabel(stale: LimitsStale | undefined, signIn?: { agent: str
 /** Choices 1…max for a limit picker. */
 export const rangeChoices = (min: number, max: number) =>
   Array.from({ length: max - min + 1 }, (_, i) => min + i);
+
+/**
+ * Tokens a row processed, on the desktop basis: fresh input, cache reads and
+ * writes, and output. Subagent and other side work is already inside those
+ * totals (the `other_` fields are subsets), so it counts once, never twice.
+ */
+export function processedTokens(usage: Usage): number {
+  return usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens;
+}
+
+/** "1,200 processed tokens · 900 cache read", cache read apart when there is any. */
+export function usageTokenLabel(row: UsageRow): string {
+  const cacheRead = row.usage.cache_read_tokens;
+  return [count(processedTokens(row.usage), "processed token"), cacheRead ? count(cacheRead, "cache read", "cache read") : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The Cost section footer: an API estimate, not the bill, with partial pricing kept plain. */
+export function usageCostFooter(total: UsageRow): string {
+  const basis = "Processed tokens include cache and subagent work.";
+  if (total.unpriced && total.cost_usd === 0 && !total.cost_estimated)
+    return `No price known yet. Tap a model to set one. Priced totals are an API estimate, not your bill. ${basis}`;
+  if (total.unpriced)
+    return `Known amount only, some models have no price yet. Tap a model to set one. API estimate, not your bill. ${basis}`;
+  if (total.cost_estimated)
+    return `API estimate at list or your model prices, not your bill. ${basis}`;
+  return `API estimate from reported tokens, not your bill. ${basis}`;
+}
