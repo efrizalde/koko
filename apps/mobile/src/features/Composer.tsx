@@ -153,7 +153,7 @@ import {
   budgetLabel,
   formatBudgetBytes,
 } from "../../../../packages/koko-client/src/attachmentBudget";
-import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
+import { admitFiles, admitSeededParts, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
@@ -906,13 +906,26 @@ export const Composer = memo(function Composer({
     </Text>
   );
   const replaceTrigger = useRef(false);
+  const [error, setError] = useState<ErrorValue>("");
   const contextParts = useContextParts(thread?.id ?? "new");
   useEffect(() => {
     if (!contextParts.length) return;
+    // Seeded attachments count against the same budget as picked files:
+    // what fits joins the draft, the rest is refused by name.
+    const admission = admitSeededParts(
+      budget,
+      contextParts.filter((part) => !isInlinePart(part)),
+    );
+    if (admission.refused.length)
+      setError(
+        admission.refused
+          .map((refused) => `${refused.name}: ${refused.reason}`)
+          .join("\n"),
+      );
     setAttachments((prev) =>
       appendDraftAttachments(
         prev,
-        contextParts.filter((part) => !isInlinePart(part)),
+        admission.accepted,
         uploads.map((entry) => entry.meta.label),
       ),
     );
@@ -940,7 +953,6 @@ export const Composer = memo(function Composer({
   }, [contextParts, thread?.id, text, selection, moveCaret]);
   const [busy, setBusy] = useState(false);
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
-  const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
   // Text seeded from outside the composer (a file quote) lands above
   // whatever is drafted, unsent, and takes the keyboard.
@@ -1653,6 +1665,19 @@ export const Composer = memo(function Composer({
       const asset = picked.assets[0]!;
       if ((asset.size ?? 0) > MAX_ATTACHMENT_BYTES) {
         setError("Choose a file smaller than 25 MB.");
+        return;
+      }
+      // The replacement takes the stale file's place in the budget, so a
+      // larger pick is refused before it uploads when the draft is full.
+      const admission = admitFiles(
+        {
+          count: budget.count - 1,
+          bytes: budget.bytes - (held.part.size ?? 0),
+        },
+        [{ name: asset.name, size: asset.size }],
+      );
+      if (admission.refused.length) {
+        setError(`${asset.name}: ${admission.refused[0]!.reason}`);
         return;
       }
       setStashBusy(true);

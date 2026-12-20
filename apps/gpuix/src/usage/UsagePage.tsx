@@ -16,6 +16,7 @@ import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
 import { ActivityChart, dollars, providerColor, providerName } from './ActivityChart.tsx'
 import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
+import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
@@ -253,7 +254,7 @@ export function UsagePage() {
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })
-    if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue cost={total.cost_usd} period={period} /> })
+    if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue period={period} plans={Object.fromEntries(limits.filter(l => l.plan).map(l => [l.provider, l.plan!]))} agents={providers.some(p => p.turns > 0) ? providers.filter(p => p.turns > 0).map(p => ({ key: p.key, cost: p.cost_usd })) : [{ key: 'all', cost: total.cost_usd }]} /> })
   }
   const lastSection = sections[sections.length - 1]!.key
   const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''
@@ -281,13 +282,70 @@ function LimitCard({ entry, account, showDefault, showMachine, play, onPooled, o
   {signIn && <div testId={signIn.testId} onClick={signIn.onClick} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{signIn.label}</Label></div>}</div>
 }
 
-const storedPlan = Number(load('usage.plan-cost', null))
-let planCost: number | null = Number.isFinite(storedPlan) && storedPlan > 0 ? storedPlan : null
-function PlanValue({ cost, period }: { cost: number; period: Period }) {
-  const t = useTheme(); const [error, setError] = useState<string | null>(null); const [monthly, setMonthly] = useState(planCost); const [edit, setEdit] = useState(false); const [draft, setDraft] = useState('')
-  const periodCost = monthly && period !== 'all' ? monthly * (period === '24h' ? 1 : Number(period)) / 30 : null
-  const multiple = periodCost ? cost / periodCost : null
+type PlanAgent = { key: string; cost: number }
+const multipleLabel = (multiple: number) => `${multiple >= 10 ? Math.round(multiple).toLocaleString() : multiple.toFixed(1)}×`
+function PlanValue({ agents, plans, period }: { agents: PlanAgent[]; plans: Record<string, string>; period: Period }) {
+  const t = useTheme()
+  const [error, setError] = useState<string | null>(null)
+  const [manual, setManual] = useState<PlanPrices>(() => cleanPrices(load('usage.plan-costs', null)))
+  const [legacy, setLegacy] = useState<number | null>(() => { const n = Number(load('usage.plan-cost', null)); return Number.isFinite(n) && n > 0 ? n : null })
+  const [movedTo, setMovedTo] = useState<string | null>(null)
+  const [editKey, setEditKey] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const persist = (prices: PlanPrices, nextLegacy: number | null) => {
+    try { savePreference('usage.plan-costs', prices); savePreference('usage.plan-cost', nextLegacy); setManual(prices); setLegacy(nextLegacy); setError(null); return true }
+    catch { setError('Unable to save plan cost. Check your local preferences folder and try again.'); return false }
+  }
+  // Migrate the old single cost once the agents with turns are known. It is
+  // cleared from its old key either way, so it can never be counted twice.
+  const migrated = useRef(false)
+  useEffect(() => {
+    if (migrated.current || legacy === null || !agents.length) return
+    migrated.current = true
+    if (Object.keys(manual).length) { persist(manual, null); return }
+    const { prices, unassigned } = migrateLegacy(legacy, agents.map(a => a.key).filter(key => key !== 'all'))
+    if (!unassigned && persist(prices, null)) setMovedTo(Object.keys(prices)[0] ?? null)
+  }, [agents, legacy, manual])
+  const rows = agents.map(agent => {
+    const plan = plans[agent.key]
+    const price = effectivePrice(manual[agent.key], knownPlanPrice(agent.key, plan))
+    return { ...agent, plan, price, multiple: price ? valueMultiple(agent.cost, price.price, period) : null }
+  })
+  const combined = combinedMultiple(rows.map(r => ({ cost: r.cost, monthly: r.price?.price ?? null })), period)
+  const priced = rows.filter(r => r.price)
+  const periodSpent = priced.reduce((sum, r) => sum + (periodCost(r.price!.price, period) ?? 0), 0)
   const periodLabel = period === '24h' ? 'in the last 24 hours' : period === '7' ? 'in the last 7 days' : period === '30' ? 'in the last 30 days' : 'so far'
-  const save = () => { const n = Number(draft); const next = Number.isFinite(n) && n > 0 ? n : null; try { savePreference('usage.plan-cost', next); planCost = next; setMonthly(next); setEdit(false); setError(null) } catch { setError('Unable to save plan cost. Check your local preferences folder and try again.') } }
-  return <div style={{ ...column, gap: 8, padding: 18, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={13} weight={600}>Subscription value</Label>{edit ? <div style={row}><TextField label="Monthly plan cost" testId="usage-plan-input" autoFocus value={draft} onChange={v => setDraft(v.replace(/[^0-9.]/g, ''))} onSubmit={save} onKeyDown={e => { if (e.key === 'escape') setEdit(false) }} placeholder="200" width={96} /><Button variant="primary" onClick={save}>Save</Button></div> : <Button testId="usage-plan-edit" variant={monthly ? 'secondary' : 'primary'} onClick={() => { setDraft(monthly ? String(monthly) : ''); setEdit(true) }}>{monthly ? `$${monthly}/mo` : 'Set plan cost'}</Button>}</div>{error && <Label color={t.red} size={12}>{error}</Label>}{multiple !== null && <Label color={t.text} size={42} weight={600}>{`${multiple >= 10 ? Math.round(multiple).toLocaleString() : multiple.toFixed(1)}×`}</Label>}<Label color={t.textSecondary} size={12} lineHeight={19} style={{maxWidth:480}}>{multiple !== null ? `You ran ${usd(cost)} of pay-as-you-go compute on ${usd(periodCost!)} of subscription ${periodLabel}.` : monthly ? `${usd(cost)} of pay-as-you-go compute on your subscription ${periodLabel}. Pick a 7- or 30-day period to see your value multiple.` : 'Add your total plan cost per month to see how much pay-as-you-go compute your flat fee actually covers.'}</Label></div>
+  const save = (key: string) => {
+    const n = Number(draft)
+    const next = { ...manual }
+    if (Number.isFinite(n) && n > 0) next[key] = n; else delete next[key]
+    if (persist(next, legacy)) setEditKey(null)
+  }
+  const assignLegacy = (key: string) => { if (legacy !== null && persist({ ...manual, [key]: legacy }, null)) setMovedTo(key) }
+  return <div style={{ ...column, gap: 10, padding: 18, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}>
+    <Label color={t.text} size={13} weight={600}>Subscription value</Label>
+    {error && <Label color={t.red} size={12}>{error}</Label>}
+    {movedTo && <Label color={t.textSecondary} size={12}>{`Your old plan cost moved to ${providerName(movedTo)}. Change it below if that is wrong.`}</Label>}
+    {legacy !== null && <div style={{ ...column, gap: 8 }}>
+      <Label color={t.textSecondary} size={12} lineHeight={19}>{`Your old plan cost of $${legacy}/mo is not assigned to an agent yet. Pick the agent it belonged to.`}</Label>
+      <div style={{ ...row, flexWrap: 'wrap' }}>{agents.map(agent => <Button key={agent.key} testId={`usage-plan-assign-${agent.key}`} variant="secondary" onClick={() => assignLegacy(agent.key)}>{providerName(agent.key)}</Button>)}</div>
+    </div>}
+    {combined !== null && <Label color={t.text} size={42} weight={600}>{multipleLabel(combined)}</Label>}
+    <Label color={t.textSecondary} size={12} lineHeight={19} style={{ maxWidth: 480 }}>{combined !== null
+      ? `You ran ${usd(priced.reduce((sum, r) => sum + r.cost, 0))} of pay-as-you-go compute on ${usd(periodSpent)} of subscription ${periodLabel}${priced.length < rows.length ? ', counting only agents with a plan price' : ''}.`
+      : priced.length ? 'Pick a 7- or 30-day period to see your value multiple.'
+      : 'Add a plan cost per agent to see how much pay-as-you-go compute each flat fee actually covers.'}</Label>
+    {rows.map(agent => <div key={agent.key} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
+      <div style={row}>
+        {agent.key !== 'all' && <ProviderMark kind={agent.key} size={14} />}
+        <Label color={t.text} size={13}>{agent.key === 'all' ? 'All agents' : providerName(agent.key)}</Label>
+        {agent.plan && <Label color={t.textSecondary} size={12}>{agent.plan}</Label>}
+        {agent.multiple !== null && <Label color={t.text} size={13} weight={600}>{multipleLabel(agent.multiple)}</Label>}
+        <Label color={t.textSecondary} size={12}>{usd(agent.cost)}</Label>
+      </div>
+      {editKey === agent.key
+        ? <div style={row}><TextField label={`Monthly plan cost for ${providerName(agent.key)}`} testId={`usage-plan-input-${agent.key}`} autoFocus value={draft} onChange={v => setDraft(v.replace(/[^0-9.]/g, ''))} onSubmit={() => save(agent.key)} onKeyDown={e => { if (e.key === 'escape') setEditKey(null) }} placeholder="200" width={96} /><Button variant="primary" onClick={() => save(agent.key)}>Save</Button></div>
+        : <Button testId={`usage-plan-edit-${agent.key}`} variant={agent.price ? 'secondary' : 'primary'} onClick={() => { setDraft(manual[agent.key] ? String(manual[agent.key]) : ''); setEditKey(agent.key) }}>{agent.price ? `$${agent.price.price}/mo${agent.price.source === 'read' ? ' · read from account' : ''}` : 'Set plan cost'}</Button>}
+    </div>)}
+  </div>
 }

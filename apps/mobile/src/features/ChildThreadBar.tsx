@@ -1,7 +1,7 @@
 // The bar a child thread shows above its composer (parity P1-4): a provider subagent
 // or a delegated agent says what state it is in, for how long, and can be stopped.
 // The way back to the conversation that started it is the header breadcrumb.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { View } from "react-native";
 import {
   canStopDelegation,
@@ -25,22 +25,13 @@ import { showToast } from "../ui/Toast";
 import { Button, T } from "../ui/primitives";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { space } from "../ui/theme";
-
-function useTick(live: boolean) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
-  return now;
-}
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 export function ChildThreadBar({ thread }: { thread?: Thread | null }) {
   const view = useMachineView();
   const live = useThreadLive(thread?.id);
   const working = !!thread && isChildWorking(thread);
-  const now = useTick(working);
+  const now = useForegroundNow(working ? 1000 : null);
   const [stopping, setStopping] = useState(false);
   if (!thread || (!thread.subagent && !thread.delegation)) return null;
   const started = childStartedAt(thread);

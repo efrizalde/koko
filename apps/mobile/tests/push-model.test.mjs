@@ -6,7 +6,9 @@ import {
   firstScreenRowCount,
   initialPageSettled,
   nextPageSettled,
+  pageSettleEventForTransition,
   pushAnimation,
+  pushDurationMs,
   pushFrame,
   visibleRowCount,
 } from "../src/ui/pushModel.ts";
@@ -107,4 +109,18 @@ test("pushed pages defer below-fold work until the slide lands", () => {
   assert.match(thread, /created === "1" \? "instant" : "push"/);
   const library = readFileSync(new URL("../app/library.tsx", import.meta.url), "utf8");
   assert.match(library, /const settled = usePageSettled\(\)/);
+});
+
+test("settle follows the real transition end, reduced fade is short", () => {
+  assert.equal(pageSettleEventForTransition(false), "landed");
+  assert.equal(pageSettleEventForTransition(true), "system-back");
+  assert.equal(nextPageSettled(false, pageSettleEventForTransition(false)), true);
+  assert.equal(nextPageSettled(false, pageSettleEventForTransition(true)), true);
+  assert.equal(pushDurationMs(false), 320);
+  assert.equal(pushDurationMs(true), 150);
+  const hook = readFileSync(new URL("../src/ui/usePageSettled.ts", import.meta.url), "utf8");
+  assert.match(hook, /addListener\("transitionEnd"/);
+  assert.match(hook, /pushDurationMs\(reduced\)/);
+  const layout = readFileSync(new URL("../app/_layout.tsx", import.meta.url), "utf8");
+  assert.match(layout, /animationDuration: pushDurationMs\(reduced\)/);
 });

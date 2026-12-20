@@ -3,6 +3,7 @@
 // repository's edits are never hidden: headers start open, and only the user collapses one (the chevron turns, 250 ms).
 // Repositories keep a fixed order (primary first, then by path), so nothing jumps while the agent edits.
 import { toastProblem } from '../problems/toast.ts'
+import { autoFollowPull } from '../pulls/follow.ts'
 import { memo, useState, type ReactNode } from 'react'
 import { GROUP_COPY, groupFilesByRepo, includedMembers, prResultToast, stripRepoPrefix, type MemberLike, type RepoFileGroup } from '../../../../packages/koko-client/src/groups.ts'
 import type { Diff, FileChange, GitStatus, Thread, ThreadMember } from '../../../../packages/koko-client/src/types.ts'
@@ -122,6 +123,7 @@ export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, o
     setBusy(true)
     try {
       const result = await client.call('github.pr.create_group', { thread_id: thread.id, repos: plan.repos })
+      for (const opened of result.pull_requests) autoFollowPull(thread.project_id, opened.pull_request, opened.repo)
       if (threadClient(thread.id, machineId) !== client) return
       const first = result.pull_requests[0]?.pull_request
       toast(prResultToast(result.pull_requests.length, result.skipped ?? []), first ? { action: { label: GROUP_COPY.outsideChangeOpen, onClick: () => openWeb(first.url) } } : undefined)

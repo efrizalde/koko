@@ -10,6 +10,7 @@ import type {
   ScheduleTiming,
 } from "../../../../packages/koko-client/src/types";
 import { templatePrefill, type ScheduleTemplate } from "../../../../packages/koko-client/src/scheduleTemplates";
+import { daysOfTiming, missedDefaultForKind } from "../../../../packages/koko-client/src/scheduleTiming";
 import { zoneLabel, type ListedSchedule } from "./schedulesModel";
 
 /** The timing choices the editor offers. Daily is Days with every day picked. */
@@ -100,12 +101,8 @@ export function timingForChoice(choice: TimingChoice, from: ScheduleTiming, now 
   }
 }
 
-/** Days a Days timing runs on; daily is every day. */
-export function daysOf(timing: ScheduleTiming): number[] {
-  if (timing.kind === "daily") return [0, 1, 2, 3, 4, 5, 6];
-  if (timing.kind === "weekly") return [...new Set(timing.days)].sort((a, b) => a - b);
-  return [];
-}
+/** Days a Days timing runs on; daily is every day. Shared with the computer editor. */
+export const daysOf = daysOfTiming;
 
 /**
  * Tap a day chip. At least one day stays picked: dropping the last one changes nothing, so the
@@ -119,9 +116,9 @@ export function toggleDay(timing: ScheduleTiming, day: number): ScheduleTiming {
   return next.length === 7 ? { kind: "daily", time: timing.time } : { kind: "weekly", days: next, time: timing.time };
 }
 
-/** Clock times skip what was missed; intervals and one-time runs catch up once. */
+/** Clock times skip what was missed; intervals and one-time runs catch up once. Shared rule, by choice. */
 export function missedDefault(choice: TimingChoice): ScheduleDraft["missed"] {
-  return choice === "days" || choice === "cron" ? "skip" : "run_once";
+  return missedDefaultForKind(choice === "days" ? "weekly" : choice === "hours" ? "every_hours" : choice);
 }
 
 /**

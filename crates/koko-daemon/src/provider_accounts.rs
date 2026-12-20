@@ -292,6 +292,12 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
         }
         std::iter::once(binary.to_string_lossy().into_owned()).chain(args).collect()
     };
+    // Pi signs in inside its interactive session, which stays open after
+    // `/login`: the credentials file it writes is the completion signal.
+    let pi_auth = (instance.kind == ProviderKind::Pi)
+        .then(|| terminal_env.get("PI_CODING_AGENT_DIR").map(|dir| PathBuf::from(dir).join("auth.json")))
+        .flatten();
+    let pi_auth_before = pi_auth.as_deref().and_then(auth_file_mark);
     let terminal = state.terminals.create_with_env(
         None,
         None,
@@ -304,10 +310,10 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
     if instance.kind == ProviderKind::Pi {
         terminal.write(b"/login\r")?;
     }
-    // Pi signs in inside its interactive session, which stays open: its exit
-    // says nothing about the sign-in, so there is nothing to watch.
-    if instance.kind != ProviderKind::Pi {
-        watch_terminal_sign_in(state, instance, terminal.clone());
+    match pi_auth {
+        Some(auth) => watch_pi_sign_in(state, instance, terminal.clone(), auth, pi_auth_before),
+        None if instance.kind != ProviderKind::Pi => watch_terminal_sign_in(state, instance, terminal.clone()),
+        None => {}
     }
     Ok(terminal.info())
 }
@@ -343,6 +349,45 @@ fn watch_terminal_sign_in(state: &AppState, instance: ProviderInstance, terminal
             state.orchestrator.note_terminal_sign_in(&instance);
             state.account_identities.invalidate(&instance);
             state.provider_catalogs.invalidate().await;
+        }
+    });
+}
+
+/// Size and modification time of a credentials file, never its contents.
+type AuthFileMark = (u64, std::time::SystemTime);
+
+fn auth_file_mark(path: &Path) -> Option<AuthFileMark> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// A sign-in landed when the credentials file appears or changes and is not
+/// empty. An untouched or emptied file is a failed or cancelled sign-in.
+fn auth_file_signed_in(before: Option<AuthFileMark>, after: Option<AuthFileMark>) -> bool {
+    after.is_some_and(|(len, _)| len > 0) && after != before
+}
+
+/// Pi's `/login` writes `auth.json` and keeps its session open, so watch the
+/// file while the terminal lives instead of waiting for an exit that says
+/// nothing. Marking the account makes the next chat start a fresh process
+/// that reads the new credentials; live chats keep the old one.
+fn watch_pi_sign_in(
+    state: &AppState,
+    instance: ProviderInstance,
+    terminal: std::sync::Arc<crate::terminal::Terminal>,
+    auth: PathBuf,
+    before: Option<AuthFileMark>,
+) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        while terminal.info().alive {
+            if auth_file_signed_in(before, auth_file_mark(&auth)) {
+                state.orchestrator.note_terminal_sign_in(&instance);
+                state.account_identities.invalidate(&instance);
+                state.provider_catalogs.invalidate().await;
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     });
 }
@@ -766,6 +811,16 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pi_sign_in_is_the_credentials_file_changing() {
+        let then = std::time::SystemTime::UNIX_EPOCH;
+        let later = then + std::time::Duration::from_secs(1);
+        assert!(auth_file_signed_in(None, Some((10, then))), "a first login writes the file");
+        assert!(auth_file_signed_in(Some((10, then)), Some((12, later))), "signing in again rewrites it");
+        assert!(!auth_file_signed_in(Some((10, then)), Some((10, then))), "untouched is no sign-in");
+        assert!(!auth_file_signed_in(None, None), "a cancelled login writes nothing");
+        assert!(!auth_file_signed_in(Some((10, then)), Some((0, later))), "an emptied file is not a sign-in");
+    }
     #[test]
     fn precedence_and_default_isolation() {
         let mut p = ProviderSettings { default_account: Some("work".into()), ..Default::default() };

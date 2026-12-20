@@ -50,6 +50,7 @@ impl AcpFlavor for Wedge {
 /// - `silent`: never answers; reads until the cancel arrives, then returns.
 /// - `heartbeat`: sends usage and mode updates every 100ms, never progress.
 /// - `progress`: sends a message chunk every 100ms, then answers after ~1.2s.
+/// - `tool_update`: announces a running tool by update only, stays silent ~1.2s, then completes it and answers.
 /// - `stall_initialize` / `stall_new`: alive, but that startup step never answers.
 const FAKE_WEDGE: &str = r##"#!/usr/bin/env python3
 import json, os, select, sys, time
@@ -89,6 +90,13 @@ while True:
                 send({"method": "session/update", "params": {"sessionId": sid, "update":
                     {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}}})
                 time.sleep(0.1)
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+        elif mode == "tool_update":
+            send({"method": "session/update", "params": {"sessionId": sid, "update":
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress", "title": "Build"}}})
+            time.sleep(1.2)
+            send({"method": "session/update", "params": {"sessionId": sid, "update":
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}}})
             send({"id": mid, "result": {"stopReason": "end_turn"}})
         else:
             # Wedged: heartbeat updates if asked, otherwise nothing, until cancelled.
@@ -194,6 +202,17 @@ async fn steady_progress_is_never_failed_by_the_watchdog() {
     session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
     // ~1.2s of chunks against a 500ms bound: silence never reaches the bound.
     let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the progressing turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_announced_by_update_only_pauses_the_watchdog() {
+    let (_root, SpawnedSession { session, mut events }) = start("tool_update").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    // The tool runs silent for ~1.2s against a 500ms bound: waiting on a
+    // running tool is not agent silence, however the tool was announced.
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the tool turn ends");
     assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
     session.close().await.unwrap();
 }

@@ -158,7 +158,7 @@ import { secretMentionPart, type MentionPart } from '../../../packages/koko-clie
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
-import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
+import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
@@ -400,7 +400,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
+      above={<><AsideStack threadId={threadId} ask={askThread} />{armed && <ArmedSwitch threadId={threadId} thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -513,17 +513,34 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       model={choice?.model}
       effort={choice?.effort}
       onModelChange={async (model, effort) => {
-        if (provider) patchDraft({ models: { ...getData(pane.id).draft.models, [provider.kind]: { model, effort } } }, pane.id)
+        if (!provider) return
+        const stored = normalizeCompare(getData(pane.id).draft.compare)
+        patchDraft({
+          models: { ...getData(pane.id).draft.models, [provider.kind]: { model, effort } },
+          // The comparison entry that was the primary route follows the chip, effort included.
+          ...(stored.length ? { compare: retargetCompare(stored, currentRoute, { ...currentRoute, model, effort }) } : {}),
+        }, pane.id)
       }}
       onProviderChange={async (next, nextChoice) => {
         const models = nextChoice ? { ...getData(pane.id).draft.models, [next.kind]: nextChoice } : getData(pane.id).draft.models
         const nextStatus = providers.find((item) => item.kind === next.kind)
         // A Full-access-only harness (Antigravity) gets Full access from the derived mode; the draft keeps its own choice for switching back.
         const keepMode = !nextStatus || onlyFullAccess(nextStatus) || nextStatus.supported_permission_modes.includes(mode)
+        const stored = normalizeCompare(getData(pane.id).draft.compare)
+        const accountKey = accounts.find((a) => a.provider.kind === next.kind && a.provider.instance === next.instance)?.key
         patchDraft({
           provider: { ...next, pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default' },
           models,
           ...(keepMode ? {} : { mode: nextStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : nextStatus!.supported_permission_modes[0] ?? mode }),
+          ...(stored.length ? {
+            compare: retargetCompare(stored, currentRoute, {
+              provider: next,
+              ...(accountKey ? { accountKey } : {}),
+              pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default',
+              model: nextChoice?.model ?? models[next.kind]?.model,
+              effort: nextChoice?.effort ?? models[next.kind]?.effort,
+            }),
+          } : {}),
         }, pane.id)
       }}
       catalogLoading={loading}
@@ -543,7 +560,21 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
       compare={compareEnabled || compareSelections.length > 1 ? {
         selected: compareSelections,
-        onToggle: (clicked) => patchDraft({ compare: toggleCompare(compareSelections, currentRoute, clicked) }, pane.id),
+        onToggle: (clicked) => {
+          const next = toggleCompare(compareSelections, currentRoute, clicked)
+          const sole = soleCompareRoute(next, currentRoute)
+          if (!sole) return patchDraft({ compare: next }, pane.id)
+          // Unchecking the current model left one route standing: it becomes the draft's
+          // route, so the ordinary send runs it instead of the unchecked model.
+          const soleStatus = providers.find((item) => item.kind === sole.provider.kind)
+          const keepMode = !soleStatus || onlyFullAccess(soleStatus) || soleStatus.supported_permission_modes.includes(mode)
+          patchDraft({
+            compare: next,
+            provider: { ...sole.provider, pinAccount: sole.pinAccount ?? sole.provider.instance !== 'default' },
+            models: { ...getData(pane.id).draft.models, [sole.provider.kind]: { model: sole.model, effort: sole.effort } },
+            ...(keepMode ? {} : { mode: soleStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : soleStatus!.supported_permission_modes[0] ?? mode }),
+          }, pane.id)
+        },
         onClear: () => patchDraft({ compare: null }, pane.id),
       } : undefined}
       onAdvance={() => backgroundNote.current}
@@ -2598,14 +2629,15 @@ export function ComposerView(input: ComposerViewProps) {
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
           <div style={{ display: 'flex', flexDirection: 'column', ...(legacy ? { paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 } : { padding: 7 }) }}>
             {quoteChips}
-            {!details && attachments.length > 0 && <AttachmentStrip items={inPromptOrder(text, attachments).map(a => ({
+            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
               remove: () => removeAttachment(a),
               label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
               open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
             }))} />}
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
-              {details && notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
+              {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
+              {notices.map(({ notice, file }) => <PasteNotice key={notice.hash} paste={notice.paste} name={notice.name} token={notice.edit.token}
                 onPreview={file ? () => setTextPreviewId(file.id) : undefined}
                 onInline={() => finishPaste(notice, true)}
                 onKeep={() => { dismissPaste(notice.hash); focusEditor() }}

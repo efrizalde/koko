@@ -763,7 +763,9 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, parse_byte_range, png_name};
+    use super::{
+        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range, png_name,
+    };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
     #[test]
@@ -784,6 +786,16 @@ mod tests {
         assert!(parse_byte_range("bytes=0-1,5-6", 1000).is_none(), "multiple ranges fall back to the whole file");
         assert!(parse_byte_range("items=0-1", 1000).is_none());
         assert!(parse_byte_range("bytes=soon-", 1000).is_none());
+    }
+
+    #[test]
+    fn markdown_blob_paths_match_the_preview_kinds() {
+        for path in ["README.md", "docs/guide.MDX", "notes.markdown"] {
+            assert!(is_markdown_blob_path(path), "{path}");
+        }
+        for path in ["src/main.rs", "image.png", "archive.md.zip", "Makefile"] {
+            assert!(!is_markdown_blob_path(path), "{path}");
+        }
     }
 
     #[test]
@@ -1115,6 +1127,15 @@ struct DiffBlobQuery {
 }
 
 const MAX_DIFF_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// A Markdown diff preview renders the whole document, so its blob cap is the
+/// file preview's editable cap, far below the image cap.
+const MAX_DIFF_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
+
+/// Whether a diff blob path is a Markdown document the rich preview renders.
+fn is_markdown_blob_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
+}
 const DIFF_BLOB_HEADER_BYTES: usize = 64;
 
 fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'static str>) {
@@ -1273,10 +1294,22 @@ async fn get_thread_diff_blob(
                 Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to inspect blob").into_response(),
             };
         }
-        match repo.blob_bytes(&query.rev, rel_path, MAX_DIFF_IMAGE_BYTES).await {
+        let markdown = is_markdown_blob_path(rel_path);
+        let cap = if markdown { MAX_DIFF_MARKDOWN_BYTES } else { MAX_DIFF_IMAGE_BYTES };
+        match repo.blob_bytes(&query.rev, rel_path, cap).await {
             Ok(Some(data)) => {
-                let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
-                    return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                // Markdown blobs serve as text for the rich diff preview, and
+                // only when they really are UTF-8 text.
+                let mime = if markdown {
+                    if std::str::from_utf8(&data.bytes).is_err() {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not UTF-8 Markdown").into_response();
+                    }
+                    "text/markdown; charset=utf-8"
+                } else {
+                    let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                    };
+                    mime
                 };
                 let mut res = (
                     [
@@ -1296,9 +1329,11 @@ async fn get_thread_diff_blob(
                 res
             }
             Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
-            Err(koko_git::BlobReadError::TooLarge { .. }) => {
-                (StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 20 MB diff preview limit").into_response()
-            }
+            Err(koko_git::BlobReadError::TooLarge { .. }) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                if markdown { "Markdown exceeds 2 MB diff preview limit" } else { "image exceeds 20 MB diff preview limit" },
+            )
+                .into_response(),
             Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
             Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to read blob").into_response(),
         }

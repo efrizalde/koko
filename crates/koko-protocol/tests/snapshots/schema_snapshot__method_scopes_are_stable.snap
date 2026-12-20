@@ -504,6 +504,8 @@ expression: scopes
   - "orchestration:operate"
 - - files.search
   - "orchestration:read"
+- - files.search_content
+  - "orchestration:read"
 - - files.list
   - "orchestration:read"
 - - files.read

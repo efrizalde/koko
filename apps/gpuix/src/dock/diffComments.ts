@@ -33,6 +33,57 @@ export interface DiffComment {
 export const MAX_DIFF_COMMENTS = 50
 /** A range longer than this quotes its first lines and says so in the block. */
 export const MAX_QUOTED_LINES = 100
+/** Threads whose queued comments are kept across restarts. */
+export const MAX_DIFF_COMMENT_THREADS = 100
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isName = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const isLineNo = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0
+
+function parseStoredComment(value: unknown): DiffComment | null {
+  if (!isRecord(value)) return null
+  const { id, path, side, startLine, endLine, quoted, text, stale, source } = value
+  if (!isName(id) || !isName(path) || !isName(source) || typeof text !== 'string') return null
+  if (side !== 'new' && side !== 'old') return null
+  if (!isLineNo(startLine) || !isLineNo(endLine) || endLine < startLine) return null
+  if (typeof stale !== 'boolean') return null
+  if (!Array.isArray(quoted) || !quoted.length || quoted.length > MAX_QUOTED_LINES) return null
+  const lines: QuotedLine[] = []
+  for (const line of quoted) {
+    if (!isRecord(line) || typeof line.text !== 'string') return null
+    if (line.kind !== 'add' && line.kind !== 'del' && line.kind !== 'ctx') return null
+    lines.push({ kind: line.kind, text: line.text })
+  }
+  return { id, path, side, startLine, endLine, quoted: lines, text, stale, source }
+}
+
+/**
+ * Queued comments read back from the saved UI state, by thread. The state
+ * file is plain JSON the user can edit, so anything that does not match the
+ * comment shape is dropped instead of trusted, and the same caps the live
+ * queue enforces apply here.
+ */
+export function parseStoredDiffComments(value: unknown): Record<string, DiffComment[]> {
+  if (!isRecord(value)) return {}
+  const queues: Record<string, DiffComment[]> = {}
+  for (const [threadId, stored] of Object.entries(value)) {
+    if (!isName(threadId) || !Array.isArray(stored)) continue
+    const seen = new Set<string>()
+    const comments: DiffComment[] = []
+    for (const entry of stored) {
+      const comment = parseStoredComment(entry)
+      if (!comment || seen.has(comment.id)) continue
+      seen.add(comment.id)
+      comments.push(comment)
+      if (comments.length >= MAX_DIFF_COMMENTS) break
+    }
+    if (comments.length) queues[threadId] = comments
+    if (Object.keys(queues).length >= MAX_DIFF_COMMENT_THREADS) break
+  }
+  return queues
+}
 
 const lineNo = (line: DiffLine, side: DiffCommentSide) => (side === 'new' ? line.newNo : line.oldNo)
 

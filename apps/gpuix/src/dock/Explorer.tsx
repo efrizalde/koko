@@ -1,6 +1,6 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
-import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
+import { HtmlPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
@@ -18,8 +18,8 @@ import { isWindowVisible } from '../native/visibility.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
-import { PROJECT_ROOTS_FILES_FEATURE } from '../../../../packages/koko-client/src/types.ts'
+import type { FileContentMatch, FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
+import { FILES_SEARCH_CONTENT_FEATURE, PROJECT_ROOTS_FILES_FEATURE } from '../../../../packages/koko-client/src/types.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { G } from '../composer/glyphs.ts'
 import { folderFile } from './folders.ts'
@@ -36,6 +36,7 @@ import { useMachines } from '../machines/index.ts'
 import { sendPath } from '../machines/utilities.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
 import { Button } from '../kit/Button.tsx'
 import { callThread, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
@@ -114,6 +115,15 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<string[] | null>(null)
+  // Text mode searches file contents on the daemon, streamed in batches.
+  // An older daemon without the feature keeps the plain file search.
+  const canText = !!threadClientOrNull(thread.id)?.info?.features?.includes(FILES_SEARCH_CONTENT_FEATURE)
+  const [mode, setMode] = useState<'files' | 'text'>('files')
+  const textMode = canText && mode === 'text'
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
+  const [content, setContent] = useState<{ matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number } | null>(null)
+  const contentRun = useRef(0)
   const selectionRequest = useExplorerSelection(), threadId = useApp(s => s.selectedId)
   const reveal = useRef<string | null>(null)
   const [menu, setMenu] = useState<{ row: TreeRow; at: { x: number; y: number } } | null>(null)
@@ -243,12 +253,46 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   }, [selectionRequest, threadId, projectId, fetchDir])
   useEffect(() => {
     let current = true
-    if (!query.trim()) { setResults(null); return }
+    if (textMode || !query.trim()) { setResults(null); return }
     const timer = setTimeout(() => {
       void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...scope }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
     }, 200)
     return () => { current = false; clearTimeout(timer) }
-  }, [query, thread.id, ownProjectId(thread), rootKind])
+  }, [query, textMode, thread.id, ownProjectId(thread), rootKind])
+  // Content search: ask for capped batches until done, the cap, or Stop.
+  // A new query, toggle, or mode supersedes the run; its late batches drop.
+  useEffect(() => {
+    const run = ++contentRun.current
+    if (!textMode || !query.trim()) { setContent(null); return }
+    setContent({ matches: [], done: false, capped: false, skippedBinary: 0, skippedLarge: 0 })
+    const timer = setTimeout(() => {
+      void (async () => {
+        let cursor: string | undefined
+        let found: FileContentMatch[] = []
+        let skippedBinary = 0, skippedLarge = 0
+        try {
+          for (;;) {
+            const batch = await callThread(thread.id, 'files.search_content', {
+              project_id: ownProjectId(thread), query: query.trim(), case_sensitive: caseSensitive,
+              whole_word: wholeWord, limit: 100, panel: `explorer-content:${thread.id}`,
+              ...(cursor ? { cursor } : {}), ...scope,
+            })
+            if (contentRun.current !== run) return
+            found = [...found, ...batch.matches]
+            skippedBinary += batch.skipped_binary ?? 0
+            skippedLarge += batch.skipped_large ?? 0
+            cursor = batch.next_cursor
+            const capped = found.length >= CONTENT_MATCH_CAP && !!cursor
+            setContent({ matches: found.slice(0, CONTENT_MATCH_CAP), done: !cursor || capped, capped, skippedBinary, skippedLarge })
+            if (!cursor || capped) return
+          }
+        } catch (e) {
+          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setError(asError(e)) }
+        }
+      })()
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [query, textMode, caseSensitive, wholeWord, thread.id, ownProjectId(thread), rootKind, folder])
   const rows = useMemo(() => {
     if (results) return results.map((path, index): TreeRow => ({ key: path, path, name: path, kind: 'file', depth: 0, position: index + 1, setSize: results.length }))
     const out: TreeRow[] = []
@@ -320,10 +364,22 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
       {/* Never shrinks: a long tree squeezed this row until the field hung over the first rows (ADE-60). */}
       <div {...ISLAND} style={{ display: 'flex', width: '100%', height: 44, flexShrink: 0, alignItems: 'center', padding: 8 }}>
         {switcher}
-        <SearchField testId="dock-file-search" placeholder={folder ? `Search ${folder.alias}…` : 'Search files…'} label="Search files" value={query} onChange={setQuery} width="100%" />
+        <SearchField testId="dock-file-search" placeholder={textMode ? 'Search text…' : folder ? `Search ${folder.alias}…` : 'Search files…'} label={textMode ? 'Search text' : 'Search files'} value={query} onChange={setQuery} width="100%" />
       </div>
+      {canText && <div style={{ display: 'flex', width: '100%', flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
+        <Segmented size="sm" testId="dock-search-mode" aria-label="Search mode" value={mode} onChange={(value) => setMode(value === 'text' ? 'text' : 'files')} options={[{ value: 'files', label: 'Files' }, { value: 'text', label: 'Text' }]} />
+        {textMode && <>
+          <SearchToggle testId="dock-search-case" label="Aa" title="Match case" active={caseSensitive} onClick={() => setCaseSensitive((value) => !value)} />
+          <SearchToggle testId="dock-search-word" label="Word" title="Whole word" active={wholeWord} onClick={() => setWholeWord((value) => !value)} />
+        </>}
+      </div>}
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
-      <div ref={tree} testId="dock-file-tree-focus" tabIndex={0} role="tree" aria-label="Project files" onKeyDown={event => {
+      {textMode && query.trim() ? <ContentResults
+        content={content}
+        onStop={() => { contentRun.current++; setContent((previous) => previous ? { ...previous, done: true } : previous) }}
+        onOpen={(match) => { if (threadId) openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, match.path), line: match.line } : { kind: 'file', root: rootKind, path: match.path, line: match.line }) }}
+      /> : null}
+      <div ref={tree} testId="dock-file-tree-focus" tabIndex={0} role="tree" aria-label="Project files" style={{ display: textMode && query.trim() ? 'none' : 'flex', width: '100%', flexGrow: 1, minHeight: 0 }} onKeyDown={event => {
         byKey.current = true
         const index = Math.min(focus, rows.length - 1), row = rows[index]
         if (!row || !event.key || event.modifiers?.cmd || event.modifiers?.ctrl || event.modifiers?.alt) return
@@ -345,7 +401,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
         } else return
         setFocus(next)
         scrollToRow(next)
-      }} style={{ display: 'flex', width: '100%', flexGrow: 1, minHeight: 0 }}>
+      }}>
       <TreeHost ref={treeList} testId="dock-file-tree" {...(virtualTree ? { ...EXPLORER_SCROLL_LAYOUT, estimatedItemHeight: TREE_ROW_HEIGHT, overdraw: 0, onVisibleRange: (event: { startIndex?: number; endIndex?: number }) => {
         setTreeWindow(previous => treeWindowRange(rows.length, event.startIndex ?? 0, event.endIndex ?? 0, previous))
       } } : {})} style={{ display: 'flex', flexDirection: 'column', width: '100%', flexGrow: 1, minHeight: 0, overflowY: virtualTree ? undefined : 'scroll', overflowX: 'hidden' }}>
@@ -529,7 +585,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
       {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
-      {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : 'Unsaved'}</Label></div>}
+      {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : buffer.restored ? 'Restored draft' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
       <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="File actions" />}>
         <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
@@ -573,6 +629,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
+        : kind === 'html' ? <HtmlPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} />
         : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} conflicted={!!buffer?.conflict} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
@@ -683,3 +740,59 @@ const CodeChunk = memo(function CodeChunk({ document, start, end, mark, content,
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
   </div>
 })
+
+const CONTENT_MATCH_CAP = 1000
+
+/** A small pressed-state toggle for the Text search options. */
+function SearchToggle({ testId, label, title, active, onClick }: { testId: string; label: string; title: string; active: boolean; onClick: () => void }) {
+  const t = useTheme()
+  return <div testId={testId} role="button" tabIndex={0} aria-label={title} aria-pressed={active}
+    onClick={onClick} onKeyDown={(event) => { if (event.key === 'enter' || event.key === 'space') onClick() }}
+    style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: 8, paddingRight: 8, borderRadius: 7, cursor: 'pointer', backgroundColor: active ? t.selected : undefined, hover: { backgroundColor: t.buttonSecondaryHover } }}>
+    <Label color={active ? t.text : t.textSecondary} size={12} weight={500}>{label}</Label>
+  </div>
+}
+
+type ContentState = { matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number }
+
+/** Content matches grouped by file. The count and Stop stay visible while batches stream in. */
+function ContentResults({ content, onStop, onOpen }: { content: ContentState | null; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
+  const t = useTheme()
+  const matches = content?.matches ?? []
+  const files = new Set(matches.map((match) => match.path)).size
+  const skipped = [
+    content?.skippedBinary ? `${content.skippedBinary} binary` : '',
+    content?.skippedLarge ? `${content.skippedLarge} large` : '',
+  ].filter(Boolean).join(', ')
+  const status = !content || !content.done
+    ? `Searching… ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`
+    : content.capped
+      ? `Showing first ${matches.length} matches`
+      : matches.length
+        ? `${matches.length} ${matches.length === 1 ? 'match' : 'matches'} in ${files} ${files === 1 ? 'file' : 'files'}`
+        : 'No matches'
+  let lastPath = ''
+  return <div testId="dock-content-results" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 2, paddingBottom: 6, flexShrink: 0 }}>
+      <Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label>
+      {content && !content.done && <Button variant="ghost" size="sm" testId="dock-content-stop" onClick={onStop}>Stop</Button>}
+    </div>
+    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingBottom: 8 }}>
+      {matches.map((match, index) => {
+        const header = match.path !== lastPath ? match.path : null
+        lastPath = match.path
+        return <div key={`${match.path}:${match.line}:${index}`} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {header && <Label color={t.textTertiary} size={12} weight={500} truncate style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 2 }}>{header}</Label>}
+          <div testId={`dock-content-match-${match.path}-${match.line}`} role="button" tabIndex={0} aria-label={`${match.path} line ${match.line}`}
+            onClick={() => onOpen(match)} onKeyDown={(event) => { if (event.key === 'enter' || event.key === 'space') onOpen(match) }}
+            style={{ display: 'flex', alignItems: 'baseline', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 3, paddingBottom: 3, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+            <Label color={t.textTertiary} size={12} font={FONT_MONO} style={{ flexShrink: 0, minWidth: 28, textAlign: 'right' }}>{match.line}</Label>
+            <div style={{ display: 'flex', flexDirection: 'row', minWidth: 0, overflow: 'hidden' }}>
+              {[match.text.slice(0, match.match_start), match.text.slice(match.match_start, match.match_end), match.text.slice(match.match_end)].map((part, partIndex) => part ? <text key={partIndex} style={{ color: partIndex === 1 ? t.text : t.textSecondary, fontSize: 12, lineHeight: 16, fontFamily: FONT_MONO, whiteSpace: 'pre', flexShrink: 0, ...(partIndex === 1 ? { backgroundColor: t.selected, fontWeight: 600 } : {}) } as never}>{part}</text> : null)}
+            </div>
+          </div>
+        </div>
+      })}
+    </div>
+  </div>
+}

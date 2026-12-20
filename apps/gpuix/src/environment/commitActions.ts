@@ -51,6 +51,82 @@ export function aheadLabel(ahead: number): string {
   return ahead > 0 ? `↑${ahead} unpushed` : ''
 }
 
+/**
+ * Why stage, unstage, discard or stash pause, mirroring the daemon: an
+ * agent run pauses all of them, and a git operation in progress pauses the
+ * destructive ones. Staging a conflict resolution on a detached HEAD stays
+ * allowed, so conflicts and detachment do not block here.
+ */
+export function stagingBlocker(git: GitStatus | null, threadStatus: string, destructive: boolean): string | null {
+  if (threadStatus === 'running' || threadStatus === 'awaiting-approval') return 'An agent run is in progress. Staging pauses until it finishes.'
+  if (destructive && git?.operation) return `A git ${git.operation} is in progress. Finish or abort it first.`
+  return null
+}
+
+/**
+ * One git write per repository at a time, shared across surfaces: a commit
+ * started in the environment panel holds discard in the changes view for
+ * the same thread and folder, and the hold reason shows where it applies.
+ * Other threads and folders keep their own writes.
+ */
+const gitWrites = new Map<string, string>()
+const gitWriteListeners = new Set<() => void>()
+
+export function gitWriteKey(threadId: string, rootId?: string | null): string {
+  return rootId ? `${threadId}\0${rootId}` : threadId
+}
+
+export function gitWriteHold(key: string): string | null {
+  return gitWrites.get(key) ?? null
+}
+
+/** Start a write, or return null when this repository already has one running. The returned function ends the hold. */
+export function beginGitWrite(key: string, action: string): (() => void) | null {
+  if (gitWrites.has(key)) return null
+  gitWrites.set(key, `${action} is running in this repository.`)
+  for (const listener of gitWriteListeners) listener()
+  return () => {
+    gitWrites.delete(key)
+    for (const listener of gitWriteListeners) listener()
+  }
+}
+
+export function subscribeGitWrites(listener: () => void): () => void {
+  gitWriteListeners.add(listener)
+  return () => { gitWriteListeners.delete(listener) }
+}
+
+/**
+ * A commit takes the staged set by default once anything is staged, so
+ * shaping a commit is not undone by the commit button. With nothing staged
+ * the one-click commit still takes everything.
+ */
+export function defaultIncludeUnstaged(staged: number): boolean {
+  return staged === 0
+}
+
+/** The staged files by name, capped, for the commit form summary. */
+export function stagedSummary(git: GitStatus | null, group: boolean): string | null {
+  if (!git) return null
+  const names = group && git.repos?.length
+    ? git.repos.filter(repo => repo.included).flatMap(repo => unstageablePaths(repo.files).map(path => `${repo.name}: ${path}`))
+    : unstageablePaths(git.files)
+  const staged = stagedFiles(git, group)
+  if (!staged) return null
+  if (!names.length) return `${staged} staged ${staged === 1 ? 'file' : 'files'}`
+  const shown = names.slice(0, 3).join(', ')
+  return names.length > 3 ? `${shown}, and ${names.length - 3} more` : shown
+}
+
+/** What the commit form will commit, named before it runs. Null when nothing is staged. */
+export function commitSummary(git: GitStatus | null, group: boolean, includeUnstaged: boolean, dirtyFiles: number): string | null {
+  const staged = stagedSummary(git, group)
+  if (!staged) return null
+  return includeUnstaged
+    ? `Commits all ${dirtyFiles} ${dirtyFiles === 1 ? 'file' : 'files'}, staged included: ${staged}`
+    : `Commits staged only: ${staged}. Unstaged changes stay.`
+}
+
 /** Paths a Stage all / Unstage all would touch, from the per-file status. */
 export function stageablePaths(files: GitFileStatus[] | undefined): string[] {
   return (files ?? []).filter(file => file.unstaged || file.untracked).map(file => file.path)

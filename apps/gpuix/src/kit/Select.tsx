@@ -15,7 +15,8 @@
 // - Placement: `alignItemWithTrigger` (the desktop default, mouse-opened) lays the popup over the trigger with
 //   the selected row's text on the trigger's value text (popup 1px right of the trigger, rows `anchor + 20`
 //   wide), kept 10px inside the window. Otherwise it opens 4px below (`side`/`align`, composer: `end`).
-// - The popup fades and scales from its trigger, 150 ms in and 80 ms out.
+// - The popup fades and scales from its trigger, 150 ms in and 80 ms out on a pointer dismissal.
+//   A keyboard dismissal (Escape, Tab, Enter, Space) unmounts it at once.
 //
 // Keyboard (Base UI Select): on the trigger Enter, Space, ↓ and ↑ open; a typed letter selects the next
 // matching option without opening. In the popup ↑/↓, Home/End move the highlight (skipping disabled rows), a
@@ -124,7 +125,7 @@ export function Select({
   const selected = options.find((o): o is SelectOption => isOption(o) && o.value === value)
 
   const focusTrigger = () => { if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id) }
-  const setOpen = (next: boolean) => {
+  const setOpen = (next: boolean, instant = false) => {
     if (next) {
       // The padding-free wrapper: a padded element's reported bounds start at its content box.
       const b = rootRef.current ? renderer?.getElementBounds?.(rootRef.current.id) : null
@@ -134,13 +135,15 @@ export function Select({
       reveal.current = true
     }
     setOpenState(next)
+    // Keyboard dismissal drops the popup now; pointer keeps it for the exit (`leaving`).
+    if (!next && instant) setPresent(false)
     if (!next) focusTrigger()
   }
   const commit = (next: string) => {
     if (valueProp === undefined) setOwn(next)
     if (next !== value) onValueChange?.(next)
   }
-  const pick = (v: string) => { const o = enabled.find((e) => e.value === v); if (!o) return; commit(v); setOpen(false) }
+  const pick = (v: string, instant = false) => { const o = enabled.find((e) => e.value === v); if (!o) return; commit(v); setOpen(false, instant) }
   const move = (to: 'next' | 'prev' | 'first' | 'last') => {
     if (!enabled.length) return
     const i = enabled.findIndex((o) => o.value === active)
@@ -248,13 +251,13 @@ export function Select({
             setOpen(false)
           }}
           onKeyDown={(e) => {
-            if (e.key === 'escape') { if (escape.claim()) setOpen(false) }
-            else if (e.key === 'tab') setOpen(false)
+            if (e.key === 'escape') { if (escape.claim()) setOpen(false, true) }
+            else if (e.key === 'tab') setOpen(false, true)
             else if (e.key === 'down') move('next')
             else if (e.key === 'up') move('prev')
             else if (e.key === 'home') move('first')
             else if (e.key === 'end') move('last')
-            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active)
+            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active, true)
             else {
               const c = printable(e)
               const hit = c ? typeahead(c, active) : undefined

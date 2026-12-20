@@ -584,7 +584,11 @@ that becomes Stop while a turn runs. Every stop path (the control,
 Escape, a menu, a slash command) enters one pending state in that same
 control: disabled, labelled "Stopping…", repeats ignored, clearing on
 run end, failure, reconnect, or a timeout; no second control or banner
-announces it. Sent user messages reuse the composer
+announces it. An armed harness switch is one quiet row above the
+composer naming the target and its Cancel; while the send that executes
+it is in flight, that same row reads as switching with the handoff being
+written and Cancel is gone, since the delay is the handoff and there is
+nothing left to cancel. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
@@ -710,7 +714,10 @@ the same display menu carries word-level changes: one checkbox, off by
 default, that picks out the changed words inside a paired removed/added
 line with a stronger tint and semibold (weight as well as hue) in both
 layouts; a rewrite with little in common stays a plain row tint, and
-toggling never resets per-file open state.
+toggling never resets per-file open state. The same menu carries rich
+Markdown preview, on by default: a changed Markdown file opens as its
+rendered document with a quiet Preview and Source switch on the file, and
+Source keeps the patch and line comments.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
@@ -729,9 +736,14 @@ the footnote) sits in the header and body, not on the button.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
-key moves, and return focus to the trigger on close. Desktop sheets
-dock to an edge with a 60% scrim; mobile sheets are native form sheets
-on iOS and a custom equivalent on Android with identical anatomy.
+key moves, and return focus to the trigger on close. Dismissal follows
+the input that dismissed: Escape, or Enter or Space choosing a menu
+item, unmounts a menu, context menu or dialog at once with no exit;
+a pointer dismissal (clicking an item, pressing outside, the close
+button, a dialog's own buttons) plays the exit. The last input decides,
+submenus follow their root, and a busy dialog that declines Escape
+stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
 page-load failure is never a toast. A copy that would land on a folder

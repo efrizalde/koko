@@ -15,6 +15,15 @@ describe('side questions', () => {
     expect(parseAside('/fork')).toBeNull()
   })
 
+  test('a /btw repeated on the same line counts as one command', () => {
+    expect(parseAside('/btw /btw what is it doing?')).toBe('what is it doing?')
+    expect(parseAside('/btw  /btw\t/btw did it touch the store?')).toBe('did it touch the store?')
+    expect(parseAside('/btw /btw')).toBe('')
+    expect(parseAside('/btw what does /btw do?')).toBe('what does /btw do?')
+    expect(parseAside('/btw\n/btw what is it doing?')).toBe('/btw what is it doing?')
+    expect(parseAside('/btw /btwx hi')).toBe('/btwx hi')
+  })
+
   test('a card shows asking, then the answer and whether the turn was still running', async () => {
     let finish!: () => void
     const gate = new Promise<void>(resolve => { finish = resolve })

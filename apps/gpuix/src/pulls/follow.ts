@@ -5,7 +5,8 @@
 // while the window is not focused, one system notification, under the same
 // `notifications` setting as agent toasts. Following ends on merge, close, or
 // unfollow. A hidden window reads nothing and catches up when shown, like the
-// Actions watcher.
+// Actions watcher. Pull requests opened from a thread are followed on their
+// own, unless that is turned off in Settings, Notifications.
 import { useSyncExternalStore } from 'react'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
 import { mapWithConcurrency } from '@/lib/workload'
@@ -17,12 +18,14 @@ import { toast } from '../shell/toasts.tsx'
 import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
-import { getState } from '../state.ts'
-import { followDelayMs, followEnded, followEvents, followKey, readFollows, signatureOf, type FollowRecord, type FollowTarget } from './followModel.ts'
+import { getState, machineOfProjectId } from '../state.ts'
+import { followDelayMs, followEnded, followEvents, followKey, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowTarget } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
+const AUTO_KEY = 'pulls.autoFollow'
 let follows: FollowRecord[] | null = null
+let autoFollow: boolean | null = null
 const listeners = new Set<() => void>()
 const failures = new Map<string, number>()
 const dueAt = new Map<string, number>()
@@ -61,6 +64,40 @@ export function followPull(target: FollowTarget, detail: PrDetailResult) {
     signature: signatureOf(detail),
   }
   write([...read().filter(known => followKey(known) !== followKey(target)), record].slice(-50))
+  startFollowWatch()
+  schedule()
+}
+
+/** Whether pull requests opened from a thread are followed on their own. On by default. */
+export function useAutoFollow(): boolean {
+  return useSyncExternalStore(
+    listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    () => (autoFollow ??= readAutoFollow(load(AUTO_KEY, undefined))),
+  )
+}
+
+export function setAutoFollow(enabled: boolean) {
+  autoFollow = enabled
+  save(AUTO_KEY, enabled ? undefined : false)
+  for (const listener of [...listeners]) listener()
+}
+
+/**
+ * Follow a pull request just opened from a thread, unless auto-follow is off.
+ * No signature yet: the first read, due at once, is the baseline, so the
+ * opening itself announces nothing and later changes announce once each.
+ */
+export function autoFollowPull(projectId: string, pull: { number: number; title: string; url: string; state?: string }, repo?: string) {
+  if (!(autoFollow ??= readAutoFollow(load(AUTO_KEY, undefined)))) return
+  if (!Number.isInteger(pull.number) || pull.number <= 0 || (pull.state && pull.state.toUpperCase() !== 'OPEN')) return
+  const machine = machineOfProjectId(projectId)
+  const record: FollowRecord = {
+    projectId, number: pull.number, ...(repo ? { repo } : {}), ...(machine ? { machine } : {}),
+    title: pull.title, url: pull.url, signature: null,
+  }
+  const next = withAutoFollow(read(), record)
+  if (next === read()) return
+  write(next)
   startFollowWatch()
   schedule()
 }

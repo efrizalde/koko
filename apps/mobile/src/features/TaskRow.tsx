@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef } from "react";
 import { View } from "react-native";
 import type { TaskItem } from "../state/protocol";
 import { deleteTask } from "../state/tasks";
@@ -19,16 +19,12 @@ import { measureTrigger } from "../ui/measure";
 import { Check } from "../ui/CheckRow";
 import { ListRow, type SwipeAction } from "../ui/List";
 import { StatusGlyph } from "../ui/TaskGlyphs";
+import { useForegroundNow } from "../ui/useForegroundNow";
 import { attempt, changeStatus, openTask, taskMenuItems } from "./taskActions";
 
-/** A clock for elapsed times and ages; ticks once a minute while mounted. */
+/** A clock for elapsed times and ages; ticks once a minute in the foreground. */
 export function useMinuteClock() {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
+  return useForegroundNow(60_000);
 }
 
 /** What the row says under the title: what the agent is doing, the run's diff, or where the task lives. */
