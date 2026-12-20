@@ -1113,6 +1113,9 @@ impl koko_drivers::AgentDriver for SlowStartThere {
     fn kind(&self) -> ProviderKind {
         ProviderKind::Antigravity
     }
+    fn permission_mode_refusal(&self, _mode: PermissionMode) -> Option<koko_drivers::DriverError> {
+        None
+    }
     async fn probe(&self, binary: Option<&PathBuf>) -> ProviderStatus {
         ProviderStatus { kind: ProviderKind::Antigravity, ..self.scripted.probe(binary).await }
     }

@@ -1697,25 +1697,22 @@ impl Orchestrator {
                 .is_some_and(|info| info.status == DelegationStatus::Cancelled)
         };
         if !cancelled(self) {
-            match self.send_with_id(child_id, message_id, message, false, false, None).await {
-                Err(error) => {
-                    let reason = cap_error(format!("The agent could not start: {error}"));
-                    let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
-                    let _ = self.delegation_update(child_id, |info| {
-                        if info.status != DelegationStatus::Running {
-                            return false;
-                        }
-                        info.status = DelegationStatus::Failed;
-                        info.error = Some(reason.clone());
-                        info.terminal_reason = terminal_reason;
-                        info.completed_at = Some(Utc::now());
-                        true
-                    });
-                }
-                // A cancel that lands after this point is caught where the
-                // turn starts: the brief is not delivered under a cancelled
-                // delegation (`start_turn_with`).
-                Ok(_) => {}
+            // A cancel that lands after this point is caught where the
+            // turn starts: the brief is not delivered under a cancelled
+            // delegation (`start_turn_with`).
+            if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
+                let reason = cap_error(format!("The agent could not start: {error}"));
+                let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
+                let _ = self.delegation_update(child_id, |info| {
+                    if info.status != DelegationStatus::Running {
+                        return false;
+                    }
+                    info.status = DelegationStatus::Failed;
+                    info.error = Some(reason.clone());
+                    info.terminal_reason = terminal_reason;
+                    info.completed_at = Some(Utc::now());
+                    true
+                });
             }
         }
         let created = self.inner.store.thread_get(child_id).map_err(internal)?.unwrap_or(thread);
