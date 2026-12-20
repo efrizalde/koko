@@ -100,6 +100,17 @@ test("prices never open the skill panel, letter-led names still do", () => {
   assert.equal(at("/review").marker, "/");
 });
 
+test("the skill trigger opens after full-width punctuation and opening brackets", () => {
+  const at = text => composerTrigger(text, { start: text.length, end: text.length });
+  for (const text of ["你好，$review", "你好。$review", "（$review", "($review"])
+    assert.deepEqual(at(text), { marker: "$", query: "review", start: text.indexOf("$"), end: text.length }, text);
+  // Bracketed prices and punctuation inside the query stay prose.
+  for (const text of ["($20", "（$20", "，$20", "$review，", "，$review。"])
+    assert.equal(at(text), null, text);
+  // The other markers still need whitespace or the start.
+  for (const text of ["，@file", "，#123", "（/review"]) assert.equal(at(text), null, text);
+});
+
 test("connector login links wait for complete lines and reject credential-bearing URLs", async () => {
   const { connectorLoginOutput } = await import("../../../packages/koko-client/src/connectorLogin.ts");
   const read = connectorLoginOutput();

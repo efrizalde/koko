@@ -199,6 +199,13 @@ test("a skill followed by a closing bracket or quote is recognized", () => {
   }
 });
 
+test("a skill after full-width punctuation or a CJK bracket is recognized", () => {
+  for (const text of ["你好，$review。", "你好。$review，谢谢", "（$review）", "「$review」"]) {
+    const parts = buildStructuredTextParts(text, new Set(), [skill]);
+    assert.deepEqual(parts.map((part) => part.type), ["text", "skill", "text"], text);
+  }
+});
+
 test("a typed slash skill inside a fence stays code", () => {
   const parts = [{ type: "text", text: "```\n/review\n```\n/review" }];
   assert.deepEqual(convertTypedSlashSkills(parts, [skill]).map((part) => part.type), ["text", "skill"]);

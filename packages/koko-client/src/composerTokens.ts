@@ -119,10 +119,23 @@ export function chipInsertionEdit(value: string, start: number, end: number, ins
   return null
 }
 
-/** What may stand before a token: the start, whitespace, an opening bracket or a quote. Capture group 1 is that prefix. */
-const TOKEN_BEFORE = String.raw`(^|[\s([{"'“‘])`
+/** Full-width and CJK sentence punctuation: the sentence glue where no space follows. */
+const FULLWIDTH_PUNCTUATION = "，。．、；：？！｡､"
+/** Opening brackets, ASCII and full-width/CJK alike. */
+const OPENING_BRACKETS = "([{（［｛【「『《〈〔〖〘〚｟"
+/** Closing brackets, ASCII and full-width/CJK alike. */
+const CLOSING_BRACKETS = String.raw`)\]}）］｝】」』》〉〕〗〙〛｠`
+/**
+ * What a `$` skill trigger may directly follow besides whitespace: full-width
+ * punctuation or an opening bracket, so the list opens mid-sentence for
+ * writers who put no space after punctuation. Shared with the mobile
+ * composer trigger; the letter-led query rule still keeps prices closed.
+ */
+export const SKILL_TRIGGER_BEFORE = `${FULLWIDTH_PUNCTUATION}${OPENING_BRACKETS}`
+/** What may stand before a token: the start, whitespace, full-width punctuation, an opening bracket or a quote. Capture group 1 is that prefix. */
+const TOKEN_BEFORE = String.raw`(^|[\s${SKILL_TRIGGER_BEFORE}"'“‘])`
 /** What may end a token: whitespace, sentence punctuation, a closing bracket or a closing quote. */
-const TOKEN_AFTER = String.raw`(?=[\s,.;:!?)\]}"'”’]|$)`
+const TOKEN_AFTER = String.raw`(?=[\s,.;:!?${FULLWIDTH_PUNCTUATION}${CLOSING_BRACKETS}"'”’]|$)`
 
 /**
  * A picked mention that is not in the skill catalog (a Koko note or task),
@@ -383,7 +396,7 @@ function nextLabel(prefix: string, taken: Iterable<string>): string {
  * `/src/app.ts` do not count, so sending them never waits on the skill catalog. */
 export function hasTypedSlashCandidate(text: string): boolean {
   const fences = fencedCodeRanges(text)
-  for (const match of text.matchAll(/(^|[\s([{"'“‘])\/[A-Za-z0-9][\w.:-]*(?=[\s,;!?)}\]"'”’]|[.:](?:\s|$)|$)/g)) {
+  for (const match of text.matchAll(new RegExp(String.raw`${TOKEN_BEFORE}\/[A-Za-z0-9][\w.:-]*(?=[\s,;!?${FULLWIDTH_PUNCTUATION}${CLOSING_BRACKETS}"'”’]|[.:](?:\s|$)|$)`, "g"))) {
     const start = match.index + match[1]!.length
     if (!fences.some((range) => start < range.end && start + match[0].length - match[1]!.length > range.start)) return true
   }
@@ -441,10 +454,11 @@ export interface SkillTrigger {
 export function isSkillTriggerQuery(query: string): boolean {
   return /^(?:[A-Za-z][A-Za-z0-9:_-]*)?$/.test(query);
 }
+const SKILL_TRIGGER_PREFIX = new RegExp(`[\\s${SKILL_TRIGGER_BEFORE}]`);
 /** The `$` skill trigger ending at the caret, or null when the text is prose such as a price. */
 export function skillTriggerAt(text: string, caret: number): SkillTrigger | null {
   const dollar = text.lastIndexOf("$", caret - 1);
-  if (dollar < 0 || (dollar > 0 && !/\s/.test(text[dollar - 1]!))) return null;
+  if (dollar < 0 || (dollar > 0 && !SKILL_TRIGGER_PREFIX.test(text[dollar - 1]!))) return null;
   const query = text.slice(dollar + 1, caret);
   if (!isSkillTriggerQuery(query)) return null;
   return { start: dollar, query };

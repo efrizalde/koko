@@ -2,6 +2,7 @@ import {
   chipInsertionEdit,
   isSkillTriggerQuery,
   partToken,
+  SKILL_TRIGGER_BEFORE,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 /** Preserve the provider's native skill/plugin distinction on the wire. */
@@ -25,22 +26,27 @@ export interface ComposerTrigger {
   start: number;
   end: number;
 }
+// Groups: 1 whitespace prefix, 2 punctuation or bracket prefix, 3 marker, 4 query.
+const COMPOSER_TRIGGER = new RegExp(
+  String.raw`(?:^|(\s)|([${SKILL_TRIGGER_BEFORE}]))([$@/#])([^\s$@#]*)$`,
+);
 /** Match the token at the caret, never email addresses or a selected range. */
 export function composerTrigger(
   text: string,
   selection: { start: number; end: number },
 ): ComposerTrigger | null {
   if (selection.start !== selection.end) return null;
-  const match = /(?:^|\s)([$@/#])([^\s$@#]*)$/.exec(
-    text.slice(0, selection.start),
-  );
+  const match = COMPOSER_TRIGGER.exec(text.slice(0, selection.start));
   if (!match) return null;
+  // Full-width punctuation and opening brackets open only the skill list,
+  // as on the desktop; the other markers still need whitespace or the start.
+  if (match[2] && match[3] !== "$") return null;
   // Prices are prose: a `$` query must be letter-led, as on the desktop.
-  if (match[1] === "$" && !isSkillTriggerQuery(match[2]!)) return null;
+  if (match[3] === "$" && !isSkillTriggerQuery(match[4]!)) return null;
   return {
-    marker: match[1] as ComposerTrigger["marker"],
-    query: match[2]!,
-    start: selection.start - match[2]!.length - 1,
+    marker: match[3] as ComposerTrigger["marker"],
+    query: match[4]!,
+    start: selection.start - match[4]!.length - 1,
     end: selection.start,
   };
 }
