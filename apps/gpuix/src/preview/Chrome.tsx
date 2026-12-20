@@ -87,7 +87,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
   const pageControls = embedded && !!entry && entry.kind !== 'external'
   const zoom = s.zoom ?? DEFAULT_ZOOM
   const bookmarks = useBookmarks(), bookmark = entry && address ? bookmarkForAddress(bookmarks, address.full) : undefined
-  const toggleBookmark = () => { if (!entry || !address) return; if (bookmark) removeBookmark(bookmark.id); else saveBookmark({ id: newBookmarkId(), title: entry.title || address.full, address: address.full }) }
+  const toggleBookmark = () => { if (!entry || !address) return; if (bookmark) removeBookmark(bookmark.id); else saveBookmark({ id: newBookmarkId(), title: s.pageTitle || entry.title || address.full, address: address.full }) }
   const clearData = (kind: 'cookies' | 'cache') => {
     webHost.clearData(previewDocumentId(threadId), kind)
     // Reload so the signed-out / fresh-assets state is what the preview shows, not the page it replaced.
@@ -108,6 +108,8 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
       {!editing && entry?.fast?.on && <Tip label={`Loading over HTTP/2${entry.fast.rttMs !== undefined ? ` · ${entry.fast.rttMs} ms to ${entry.machine?.name ?? 'the machine'}` : ''}. Click to use plain HTTP.`}><div><Badge testId="preview-fast" variant="info" size="sm" icon={fastIcon} onClick={() => setPreviewFast(threadId, false)}>Fast</Badge></div></Tip>}
       {/* A user-muted page says so at rest; hidden pages are silenced on their own and restore on return. */}
       {!editing && s.muted && <Tip label="This page is muted. Click to unmute."><div><Badge testId="preview-muted" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: false })}>Muted</Badge></div></Tip>}
+      {/* A page playing sound says so at rest; one click mutes it, the same choice as the menu. */}
+      {!editing && !s.muted && s.audible && <Tip label="This page is playing sound. Click to mute."><div><Badge testId="preview-audible" variant="secondary" size="sm" onClick={() => setPreview(threadId, { muted: true })}>Playing</Badge></div></Tip>}
       {editing ? <TextField bare mono size="sm" ref={el => { input.current = el; if (addressRef) addressRef.current = el }} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
       : <div ref={addressRef} testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text', borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}

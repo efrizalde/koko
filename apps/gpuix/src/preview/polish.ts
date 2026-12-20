@@ -1,7 +1,8 @@
 // Pure policy for preview page polish (#309): how hidden and user mute
-// combine, how a crashed page may reload itself, and which local files are
-// watched for changes. `Surface.tsx` owns the live wiring; everything here
-// is testable without a page.
+// combine, how a crashed page may reload itself, which local files are
+// watched for changes, and how a page reports its title and audible state.
+// `Surface.tsx` owns the live wiring; everything here is testable without
+// a page.
 
 /** A page is silent while it is hidden, and stays silent on return only
  *  when the person muted it. The native hosts enforce the same rule; this
@@ -61,4 +62,73 @@ export function createDebounced(run: () => void, waitMs: number): { poke(): void
     },
     cancel() { clearTimeout(timer); timer = undefined },
   }
+}
+
+/** What a page reports about itself: its current title and whether any of
+ *  its media is playing sound. Server pages had neither after the first
+ *  probe, so a single-page app kept its opening title in the tab and a
+ *  playing page gave no sign in the chrome. */
+export interface PageState { title: string; audible: boolean }
+
+export const PAGE_STATE_MAX_TITLE = 256
+
+/** A page-state report is page data, so it is bounded again here: the
+ *  right kind, a short title, and a plain boolean. Anything else is
+ *  dropped, never shown. */
+export function validatePageState(data: unknown): PageState | null {
+  if (!data || typeof data !== 'object') return null
+  const { kind, title, audible } = data as Record<string, unknown>
+  if (kind !== 'page-state') return null
+  if (typeof title !== 'string' || title.length > PAGE_STATE_MAX_TITLE) return null
+  if (typeof audible !== 'boolean') return null
+  return { title, audible }
+}
+
+/**
+ * Installed in the page's isolated world (`webHost.frame`), like find and
+ * the recorder: the page shares the DOM but cannot reach this script's
+ * globals or the `kokoFrame` handler it reports through. It posts only on
+ * change. Audible means a media element that is playing, unmuted, and
+ * above zero volume; Web Audio output has no element to see, so a page
+ * sounding only through Web Audio still reports silent.
+ */
+export function installPageStateObserver() {
+  const w = window as unknown as { __kokoPageState?: () => void; webkit?: { messageHandlers?: { kokoFrame?: { postMessage(data: unknown): void } } } }
+  // Already installed in this document: report again, in case the host
+  // cleared its copy across a same-document navigation.
+  if (w.__kokoPageState) { w.__kokoPageState(); return }
+  let last = '', timer: ReturnType<typeof setTimeout> | undefined
+  const post = () => {
+    timer = undefined
+    const media = document.querySelectorAll('audio, video')
+    let audible = false
+    for (let i = 0; i < media.length; i++) {
+      const el = media[i] as HTMLMediaElement
+      if (!el.paused && !el.ended && !el.muted && el.volume > 0) { audible = true; break }
+    }
+    const state = { kind: 'page-state', title: (document.title || '').slice(0, 256), audible }
+    const key = JSON.stringify(state)
+    if (key === last) return
+    last = key
+    try { w.webkit?.messageHandlers?.kokoFrame?.postMessage(state) } catch { /* the host is gone; nothing to tell */ }
+  }
+  // Coalesce bursts: a busy app mutates its DOM constantly, and only the
+  // settled title and audible state matter.
+  const schedule = () => { if (timer === undefined) timer = setTimeout(post, 100) }
+  for (const type of ['play', 'pause', 'ended', 'volumechange', 'emptied']) document.addEventListener(type, schedule, true)
+  // A title edit, or a playing element leaving the page, fires no media
+  // event, so watch for those two shapes only.
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if ((record.target as Element).tagName === 'TITLE' || record.target.parentNode?.nodeName === 'TITLE') { schedule(); return }
+      for (const nodes of [record.addedNodes, record.removedNodes])
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i] as Element
+          if (node.tagName === 'AUDIO' || node.tagName === 'VIDEO') { schedule(); return }
+        }
+    }
+  })
+  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+  w.__kokoPageState = post
+  post()
 }
