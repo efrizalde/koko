@@ -544,11 +544,12 @@ export class MachineHub {
   }
 
   /**
-   * The app came back to the foreground: restart the grace for machines that are not live, then
-   * reconnect what dropped and look for better routes.
+   * The app came back to the foreground. A short absence (`probe`) only checks the live
+   * sockets; a long one (`full`) also restarts the grace for machines that are not live,
+   * reconnects what dropped and looks for better routes.
    */
-  async foreground(): Promise<void> {
-    if (!this.disposed) await this.set.foreground();
+  async foreground(kind: "probe" | "full" = "full"): Promise<void> {
+    if (!this.disposed) await this.set.foreground(kind);
   }
 
   dispose() {

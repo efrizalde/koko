@@ -111,6 +111,7 @@ import {
 
 import { versionAtLeast } from "./groups";
 import { shouldTryOtherAddresses } from "./addressFailover";
+import { createForegroundResumeTracker } from "./foregroundResume";
 
 export type Environment = Endpoint & { id: string; name: string };
 interface State {
@@ -1097,15 +1098,23 @@ export async function boot() {
       error: "Unable to read saved connections. Add your computer again.",
     });
   }
+  const foregroundResume = createForegroundResumeTracker();
   AppState.addEventListener("change", (next) => {
+    // Classify in the handler itself, from the stamp taken when the app
+    // entered the background, so queued work after a long suspension cannot
+    // shrink the absence. An overlay or the first activation asks for no
+    // reconnect work at all; a short absence only probes, a long one
+    // rechecks fully (`foregroundResume.ts`).
+    const returned = foregroundResume.note(next, Date.now());
     voteVisibility(next === "active");
-    if (next === "active") {
+    if (returned !== "none") {
       void client?.checkConnection("resume");
-      // Back in the app: warm the likely threads again once the machines
-      // have had their chance to reconnect. A resume that refreshes the
-      // lists warms from the fresher rows as well; the queue dedupes.
-      void (hub?.foreground().catch(() => {}) ?? Promise.resolve()).then(() => warmLikelyThreads());
-    } else {
+      const rechecked = hub?.foreground(returned).catch(() => {}) ?? Promise.resolve();
+      // Back after a long absence: warm the likely threads again once the
+      // machines have had their chance to reconnect. A resume that refreshes
+      // the lists warms from the fresher rows as well; the queue dedupes.
+      if (returned === "full") void rechecked.then(() => warmLikelyThreads());
+    } else if (next !== "active") {
       cacheFile?.flush();
       listCache().flush();
       void disk?.flush();

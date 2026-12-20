@@ -977,25 +977,29 @@ export class MachineSet {
   }
 
   /**
-   * The app returned to the foreground: restart the grace for every machine that is not live (the
-   * suspended stretch does not count against it), give every live machine the short resume check
-   * so a half-dead socket is replaced in seconds, then reconnect what dropped. A final state
-   * (revoked, paused, unpaired) shows at once however often the app resumes.
+   * The app returned to the foreground. A short absence (`probe`) only gives every live machine
+   * the short resume check, so a half-dead socket is replaced in seconds while a drop still
+   * inside its grace keeps that grace. A long absence (`full`) also restarts the grace for
+   * every machine that is not live (the suspended stretch does not count against it), then
+   * reconnects what dropped. A final state (revoked, paused, unpaired) shows at once however
+   * often the app resumes.
    */
-  async foreground(): Promise<void> {
-    const now = this.clock.now();
-    for (const slot of this.slots.values()) {
-      const before = this.phaseOf(slot);
-      const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
-      if (droppedAt === slot.droppedAt) continue;
-      slot.droppedAt = droppedAt;
-      this.armPhaseTimer(slot);
-      if (this.phaseOf(slot) !== before) this.touch(slot, "status");
+  async foreground(kind: "probe" | "full" = "full"): Promise<void> {
+    if (kind === "full") {
+      const now = this.clock.now();
+      for (const slot of this.slots.values()) {
+        const before = this.phaseOf(slot);
+        const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
+        if (droppedAt === slot.droppedAt) continue;
+        slot.droppedAt = droppedAt;
+        this.armPhaseTimer(slot);
+        if (this.phaseOf(slot) !== before) this.touch(slot, "status");
+      }
     }
     const live = [...this.slots.values()].filter((slot) => slot.inner && LIVE.has(slot.status) && !slot.record.paused);
     await Promise.all([
       ...live.map((slot) => slot.inner!.checkConnection("resume").catch(() => {})),
-      this.networkChanged(),
+      ...(kind === "full" ? [this.networkChanged()] : []),
     ]);
   }
 
