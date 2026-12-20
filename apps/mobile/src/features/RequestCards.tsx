@@ -51,6 +51,7 @@ import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitiv
 import { haptics } from "../ui/haptics";
 import { MONO, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** The harness's short name in card copy ("Decline and tell Claude …"). */
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", omp: "Pi", cursor: "Cursor" };
@@ -206,11 +207,7 @@ function StatusLine({ text, trailing, done = false }: { text: string; trailing?:
 
 /** "14:12 left", re-rendered once a second while on screen. */
 function TimeLeft({ endsAt }: { endsAt: string }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useForegroundNow(1000);
   const left = Date.parse(endsAt) - now;
   if (Number.isNaN(left)) return null;
   return (

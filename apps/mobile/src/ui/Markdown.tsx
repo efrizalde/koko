@@ -1,6 +1,6 @@
 import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
@@ -38,6 +38,7 @@ import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
 import { useDiffDisplay } from "../state/diffDisplay";
+import { useForegroundNow } from "./useForegroundNow";
 import { diffPaletteColors, hideWhitespaceOnlyPatch, whitespaceHiddenLabel } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
@@ -617,22 +618,17 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
   const [attempt, setAttempt] = useState(0);
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
-  const [waited, setWaited] = useState(0);
   const [aspect, setAspect] = useState(() => (source?.uri ? imageAspects.get(source.uri) : undefined));
   // The reply column's width, measured on layout: a tall image's frame is derived from it.
   const [columnWidth, setColumnWidth] = useState(0);
   const [open, setOpen] = useState(false);
   const label = imagePlaceholderText(image);
   const loading = !!source && !failure && !loaded;
-  useEffect(() => {
-    if (!loading) return;
-    const timer = setInterval(() => setWaited(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [loading, startedAt]);
+  const now = useForegroundNow(loading ? 1000 : null);
+  const waited = loading ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
   const retry = () => {
     setFailure(null);
     setLoaded(false);
-    setWaited(0);
     setStartedAt(Date.now());
     setAttempt((n) => n + 1);
   };
