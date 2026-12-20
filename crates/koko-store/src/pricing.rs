@@ -227,7 +227,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn cache_savings_need_a_priced_cache_read() {
         // 1M cache reads at $0.5 against the $5 input rate save $4.50.
         assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(0, 0, 1_000_000)), Some(4.5));
