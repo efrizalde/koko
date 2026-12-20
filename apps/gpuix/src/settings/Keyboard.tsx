@@ -54,7 +54,15 @@ export function Keyboard() {
       if (key === 'escape') { stop(); return true }
       if (key === 'backspace' || key === 'delete') { setCommandBinding(recording, null); stop(); return true }
       const chord = chordFromEvent(event)
-      if (!chord) return true // a modifier alone, or the other command key: keep waiting
+      if (!chord) {
+        // A modifier alone keeps waiting. A press the runtime matcher can
+        // never match (AltGr text, the other command key) is named in the
+        // row status instead of saving a binding that cannot fire.
+        if (!['shift', 'alt', 'ctrl', 'control', 'cmd', 'command', 'meta', 'super', 'win'].includes(key)) {
+          setError('That chord cannot be captured here; it types a character on this layout, or the system keeps it. Press another chord, or Escape to cancel.')
+        }
+        return true
+      }
       const verdict = validateChord(chord)
       if (!verdict.ok) { setError(verdict.error ?? 'That chord cannot be used.'); return true }
       const conflict = conflictingCommand(recording, chord)

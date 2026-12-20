@@ -13,7 +13,7 @@
 // chords must leave ⌘, (Settings) and the zoom chords free on macOS too.
 import { useSyncExternalStore } from 'react'
 import { load, save } from '../shell/persist.ts'
-import { isMacKeys, type KeyMods } from '../platform/keys.ts'
+import { isAltGrText, isMacKeys, type KeyMods } from '../platform/keys.ts'
 
 export interface Chord {
   key: string
@@ -129,8 +129,15 @@ export function sameChord(a: Chord, b: Chord): boolean {
   return isMacKeys() ? a.mod === b.mod && a.ctrl === b.ctrl : (a.mod || a.ctrl) === (b.mod || b.ctrl)
 }
 
-/** Whether a key event is exactly this chord: modifiers exact, no extra command key held. */
+/**
+ * Whether a key event is exactly this chord: modifiers exact, no extra
+ * command key held. AltGr text off macOS never matches: Windows sends it as
+ * Ctrl+Alt with the composed character, so a `mod+alt+…` binding would
+ * otherwise steal a character the layout types (German AltGr+Q is `@`),
+ * the same exclusion every built-in shortcut path already makes.
+ */
 export function chordMatches(chord: Chord, event: { key?: string | null; keyChar?: string | null; modifiers?: KeyMods }): boolean {
+  if (!isMacKeys() && isAltGrText(event)) return false
   const m = event.modifiers
   if (!!m?.alt !== chord.alt || !!m?.shift !== chord.shift) return false
   if (isMacKeys() ? !!m?.cmd !== chord.mod || !!m?.ctrl !== chord.ctrl : !!m?.ctrl !== (chord.mod || chord.ctrl) || !!m?.cmd) return false
@@ -220,26 +227,30 @@ export function validateChord(chord: Chord): ChordVerdict {
 }
 
 /**
- * The chord a key event records, or null for a modifier press or the
- * Windows / Super key off macOS (the shell keeps it). On macOS ⌘ records
- * as `mod` and ⌃ as literal `ctrl`, so the effort pair re-records as
- * itself; off macOS Control is the primary and records as `mod`, which
- * `sameChord` still reads as the shipped `ctrl` chord there. A shifted
- * comma or period records under its unshifted name (`chordKeyName`).
+ * The chord a key event records, or null for a modifier press and for any
+ * press the runtime matcher could never match, so recording never saves a
+ * binding that cannot fire or that only steals typed text: the Windows /
+ * Super key off macOS (the shell keeps it) and AltGr text combinations
+ * there both read as null through `chordMatches`, with no layout signal
+ * special-cased here. On macOS ⌘ records as `mod` and ⌃ as literal
+ * `ctrl`, so the effort pair re-records as itself; off macOS Control is
+ * the primary and records as `mod`, which `sameChord` still reads as the
+ * shipped `ctrl` chord there. A shifted comma or period records under its
+ * unshifted name (`chordKeyName`).
  */
-export function chordFromEvent(event: { key?: string | null; modifiers?: KeyMods }): Chord | null {
+export function chordFromEvent(event: { key?: string | null; keyChar?: string | null; modifiers?: KeyMods }): Chord | null {
   const raw = (event.key ?? '').toLowerCase()
   if (!raw || MODIFIER_KEYS.has(raw)) return null
   const m = event.modifiers
-  if (!isMacKeys() && m?.cmd) return null
   const shift = !!m?.shift
-  return {
+  const chord: Chord = {
     key: chordKeyName(raw, shift),
     mod: isMacKeys() ? !!m?.cmd : !!m?.ctrl,
     ctrl: isMacKeys() ? !!m?.ctrl : false,
     alt: !!m?.alt,
     shift,
   }
+  return chordMatches(chord, event) ? chord : null
 }
 
 /**
