@@ -17,6 +17,7 @@ fn snooze_update(thread: &Thread, snoozed_until: Option<Option<chrono::DateTime<
         snooze_indefinitely,
         interaction_mode: None,
     }
+    promote_side_chat: false,
 }
 
 #[tokio::test]

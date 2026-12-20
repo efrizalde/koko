@@ -18,6 +18,7 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         snoozed_until: None,
         snooze_indefinitely: None,
     }
+    promote_side_chat: false,
 }
 
 #[tokio::test]

@@ -476,6 +476,7 @@ mod schedule_tests {
             interaction_mode: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            promote_side_chat: false,
         };
         t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
         agent.finish("").await;

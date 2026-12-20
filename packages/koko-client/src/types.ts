@@ -3703,6 +3703,8 @@ export interface ThreadsUpdateParams {
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
   interaction_mode?: InteractionMode;
+  /** Promote a side chat to a normal thread; clears its side chat marker. */
+  promote_side_chat?: boolean;
 }
 
 export interface ThreadsArchiveParams {

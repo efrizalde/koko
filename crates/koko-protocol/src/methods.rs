@@ -2654,6 +2654,11 @@ pub struct ThreadsUpdateParams {
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_mode: Option<crate::InteractionMode>,
+    /// Promote a side chat to a normal thread: clears its side chat marker
+    /// so it lists and navigates as a regular thread. One way; promoting a
+    /// thread that is not a side chat leaves it as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub promote_side_chat: bool,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
