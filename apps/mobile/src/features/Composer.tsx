@@ -1188,13 +1188,14 @@ export const Composer = memo(function Composer({
 
   const lastPrompt = useRef("");
   useEffect(() => {
+    if (!prompt) lastPrompt.current = "";
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
       // An edited failed message comes back without overwriting what was typed meanwhile:
       // it appends after the draft, the way the desktop restore does, so folded
       // pastes anchored in that draft stay put. When it replaces the draft
       // whole instead, its folded pastes go with the draft they anchored in.
-      const next = text.trim() && !text.includes(prompt) ? `${text}\n\n${prompt}` : prompt;
+      const next = !text.trim() ? prompt : text.includes(prompt) ? text : [text, prompt].join("\n\n");
       if (next === prompt) {
         setFoldedPastes([]);
         setPasteNoticeId(null);

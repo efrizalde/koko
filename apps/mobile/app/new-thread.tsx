@@ -3,17 +3,16 @@ import { markThreadTap } from "../src/state/devTiming";
 import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ScrollView, View, useWindowDimensions } from "react-native";
-import { KeyboardStickyView } from "react-native-keyboard-controller";
+import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { FadeIn, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { MachineChip } from "../src/features/MachineChip";
 import { MachineGlyph } from "../src/features/MachineGlyph";
-import { SpaceSwitcher } from "../src/features/Spaces";
 import { resetDraftChoices, setDraft, useDraft } from "../src/state/draft";
 import { plural } from "../src/state/format";
-import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
+import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
 import { ensureThread, machineHub, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
@@ -44,17 +43,15 @@ import { UserMessageBubble } from "../src/features/UserMessageBubble";
 /** Rows in Continue. */
 const PICKUP_ROWS = 3;
 
-const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] = [
-  { icon: "hammer", title: "Build something new", prompt: "Help me build " },
+const STARTERS: readonly { icon: IconName; title: string; prompt: string; projectPrompt?: string }[] = [
+  { icon: "hammer", title: "Build", prompt: "Help me build " },
   {
-    icon: "safari",
-    title: "Explore this project",
-    prompt: "Explore this project and explain how it is organized.",
+    icon: "safari", title: "Explore", prompt: "Help me explore ",
+    projectPrompt: "Explore this project and explain how it is organized.",
   },
   {
-    icon: "doc.badge.plus",
-    title: "Review recent changes",
-    prompt: "Review the recent changes in this project. Look for bugs and improvements.",
+    icon: "doc.badge.plus", title: "Review", prompt: "Review this and suggest improvements: ",
+    projectPrompt: "Review the recent changes in this project. Look for bugs and improvements.",
   },
 ];
 
@@ -137,6 +134,7 @@ function NewThreadScreen() {
   const { regular, sidebarOpen, toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
   const chrome = useChromeInsets();
+  const keyboard = useKeyboardState(state => state.height);
   const sendMotion = useSendTransition();
   const [focused, setFocused] = useState(true);
   useFocusEffect(
@@ -146,20 +144,24 @@ function NewThreadScreen() {
     }, []),
   );
   const outgoing =
-    sendMotion.outgoing?.sourceThreadId === DRAFT_SEND_THREAD
+    sendMotion.outgoing?.sourceThreadId === DRAFT_SEND_THREAD && !sendMotion.outgoing.opened
       ? sendMotion.outgoing
       : null;
   useEffect(() => {
-    if (focused && outgoing?.receipt && sendMotion.flight?.id !== outgoing.id)
-      // On a wide layout the home screen is the detail pane, so swap it in place
-      // rather than pushing another entry onto the detail stack.
-      (regular ? router.navigate : router.push)({
-        pathname: "/thread/[id]",
-        params: { id: outgoing.receipt.threadId, created: "1" },
-      });
+    if (!focused || !outgoing?.receipt || sendMotion.flight?.id === outgoing.id) return;
+    // The transcript may arrive after Back. Keep the pending bubble on the
+    // destination, but never replay this navigation when the draft regains focus.
+    sendMotion.opened(outgoing.id);
+    const open = regular ? router.navigate : hero ? router.replace : router.push;
+    open({
+      pathname: "/thread/[id]",
+      params: { id: outgoing.receipt.threadId, created: "1" },
+    });
   }, [
     focused,
     regular,
+    hero,
+    sendMotion.opened,
     outgoing?.receipt?.threadId,
     outgoing?.id,
     sendMotion.flight?.id,
@@ -174,12 +176,10 @@ function NewThreadScreen() {
   useEffect(() => {
     if (!connected && answering) loadSpacesThroughNetwork();
   }, [connected, answering, view.version]);
-  // Home works in the active space: a draft project from another space gives way to this one's first.
+  // A first Free chat has no project row yet. The daemon creates it lazily.
   const spaceProjects = useSpaceProjects();
-  const project =
-    spaceProjects.find((p) => p.id === draft.projectId) ??
-    spaceProjects.find((p) => isFreeChatProject(p.id)) ??
-    (isFreeChatProject(draft.projectId) ? undefined : spaceProjects[0]);
+  const project = spaceProjects.find(p => p.id === draft.projectId && !isFreeChatProject(p.id));
+  const projectId = project?.id ?? FREE_CHAT_PROJECT_ID;
   const workspaceLabel = draft.worktree ? "Worktree" : "This checkout";
   // Where the thread runs (`state/machineTarget.ts`): the last machine used for the project, else the one the phone is at.
   const target = useMachineTarget(project);
@@ -187,7 +187,7 @@ function NewThreadScreen() {
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
-  const recent = useMemo(() => continueThreads(lists.threads, project?.id, progressOf), [lists.threads, project?.id, progressVersion]);
+  const recent = useMemo(() => continueThreads(lists.threads, projectId, progressOf), [lists.threads, projectId, progressVersion]);
   // Home's overview (#436): the same shelves the thread list shows, counted
   // only from what the phone holds in this space. A count with none is
   // omitted, and the whole block hides when nothing runs or waits.
@@ -240,8 +240,7 @@ function NewThreadScreen() {
   useEffect(() => {
     // Reconciliation, not a choice: the saved defaults may still be loading,
     // and these fills must not block them (`state/draft.ts`).
-    if (project && project.id !== draft.projectId)
-      setDraft({ projectId: project.id }, { choice: false });
+    if (!draft.projectId) setDraft({ projectId }, { choice: false });
     if (
       providers.length &&
       !providers.some((p) => p.kind === draft.provider && p.available)
@@ -261,22 +260,21 @@ function NewThreadScreen() {
     if (selected && !selected.supported_permission_modes.includes(draft.permission)) {
       setDraft({ permission: selected.supported_permission_modes[0] ?? "supervised" }, { choice: false });
     }
-  }, [project?.id, providers, draft.projectId, draft.provider, draft.permission]);
+  }, [projectId, providers, draft.projectId, draft.provider, draft.permission]);
   async function send(message: UserMessage) {
-    if (!project) throw new Error("Add a project before starting a thread.");
     const provider = { kind: draft.provider, instance: draft.instance };
     // The checkout on the chosen machine; the machine that owns the project instance gets the request.
     const chosen = chosenMachine?.project ?? project;
     const worktree = draft.worktree && supportsWorktree(chosen);
     const params = {
-      project_id: chosen.id,
+      ...(chosen ? { project_id: chosen.id } : {}),
       provider,
       permission_mode: draft.permission,
       use_worktree: worktree,
       ...(draft.model ? { model: draft.model } : {}),
       ...(draft.effort ? { effort: draft.effort } : {}),
       // A group names a base branch per repository instead.
-      ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
+      ...(chosen && draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
       fresh_base: true,
       ...groupCreateFields(chosen, draft, worktree),
       ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
@@ -311,7 +309,7 @@ function NewThreadScreen() {
           worktree,
           machineId: chosenMachine.machineId,
           machineName: chosenMachine.name,
-          thread: optimisticThread({ id: threadId, projectId: project.id, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message, quotedFrom: draft.quotedFrom ?? undefined }),
+          thread: optimisticThread({ id: threadId, projectId, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message, quotedFrom: draft.quotedFrom ?? undefined }),
         },
         // The first create already ran above; a retry or an edited first message queues again.
         (firstMessage, id) => {
@@ -328,7 +326,7 @@ function NewThreadScreen() {
     }
     if (chosenMachine || !supportsOptimisticCreate()) {
       // Another machine (or an older daemon) names the thread itself: wait for it, read that machine's list, then open the thread.
-      const thread = await rpc("threads.create", { ...params, message });
+      const thread = await rpc("threads.create", { ...params, message }, chosenMachine?.machineId);
       await refresh(chosenMachine?.machineId).catch(() => {});
       await ensureThread(thread.id).catch(() => {});
       resetDraftChoices();
@@ -346,7 +344,7 @@ function NewThreadScreen() {
         worktree,
         thread: optimisticThread({
           id: threadId,
-          projectId: project.id,
+          projectId,
           provider,
           model: draft.model || null,
           effort: draft.effort || null,
@@ -402,7 +400,7 @@ function NewThreadScreen() {
         contentContainerStyle={{
           flexGrow: 1,
           paddingTop: space.xl,
-          paddingBottom: chrome.bottom + space.lg,
+          paddingBottom: chrome.bottom + space.lg + Math.max(0, keyboard - insets.bottom),
           width: "100%",
           maxWidth: CONTENT_MAX_WIDTH,
           alignSelf: "center",
@@ -417,15 +415,9 @@ function NewThreadScreen() {
           </View>
         ) : (
           <Animated.View
-            entering={FadeIn.duration(280).reduceMotion(ReduceMotion.System)}
+            entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
             style={{ flexGrow: 1, justifyContent: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
           >
-            {/* The space Home works in, always shown so New space and Manage spaces stay one tap away; switching refills Continue and the project chip. */}
-            {reachable && (
-              <View style={{ alignSelf: "center", marginBottom: space.md }}>
-                <SpaceSwitcher compact always />
-              </View>
-            )}
             <T variant="largeTitle" accessibilityRole="header" style={{ textAlign: "center" }}>
               What are we building?
             </T>
@@ -522,21 +514,9 @@ function NewThreadScreen() {
             )}
           </View>
         )}
-        {reachable && !outgoing && !pickup && !showOverview && (
-          <View>
-            {SUGGESTIONS.map((item) => (
-              <ListRow
-                key={item.title}
-                title={item.title}
-                leading={item.icon}
-                onPress={() => setPrompt(item.prompt)}
-              />
-            ))}
-          </View>
-        )}
       </ScrollView>
       <KeyboardStickyView
-        offset={{ closed: 0, opened: insets.bottom }}
+        offset={{ closed: 0, opened: Math.min(insets.bottom, keyboard) }}
         style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}
       >
         <ChromeBar edge="bottom" style={{ position: "relative" }}>
@@ -550,6 +530,23 @@ function NewThreadScreen() {
               gap: space.xs,
             }}
           >
+            {reachable && !outgoing && (
+              <ScrollView
+                horizontal
+                keyboardShouldPersistTaps="always"
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ paddingHorizontal: space.md, gap: space.sm }}
+                style={{ flexGrow: 0 }}
+              >
+                {STARTERS.map(item => (
+                  <Tap key={item.title} label={item.title} onPress={() => setPrompt(project && item.projectPrompt ? item.projectPrompt : item.prompt)}
+                    style={{ flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 12, borderRadius: radius.full, backgroundColor: colors.raised }}>
+                    <Icon name={item.icon} size={15} color={colors.secondary} />
+                    <T variant="footnote">{item.title}</T>
+                  </Tap>
+                ))}
+              </ScrollView>
+            )}
             <View
               style={{
                 flexDirection: "row",
@@ -562,9 +559,9 @@ function NewThreadScreen() {
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 1, minWidth: 0 }}>
                 <FooterChip
                   icon="folder"
-                  label={project ? `Change project, ${project.name}` : "Add a project"}
-                  value={project?.name ?? (reachable ? "Choose a project" : "No computer connected")}
-                  chevron={!!project}
+                  label={project ? "Change project, " + project.name : "Free chat, choose a project"}
+                  value={project?.name ?? (reachable ? "Free chat" : "No computer connected")}
+                  chevron={reachable}
                   onPress={() => router.push(reachable ? "/project-picker" : "/connect")}
                 />
                 {reachable ? <MachineChip target={target} /> : null}
@@ -601,7 +598,7 @@ function NewThreadScreen() {
               <Composer
                 autoFocus={hero}
                 onSend={send}
-                disabled={!answering || !project}
+                disabled={!answering}
                 prompt={prompt}
                 onPromptConsumed={() => setPrompt("")}
               />

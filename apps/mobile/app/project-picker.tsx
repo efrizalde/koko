@@ -3,7 +3,7 @@ import { useState } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
 import { prepareSearchQuery, rankSearchMatches, searchTextMatch } from "../../../packages/koko-client/src/searchText";
-import { setDraft, useDraft } from "../src/state/draft";
+import { beginFreeChat, setDraft, useDraft } from "../src/state/draft";
 import { homeOf, shortPath } from "../src/state/projectList";
 import { isFreeChatProject } from "../src/state/protocol";
 import { currentClient } from "../src/state/runtime";
@@ -31,6 +31,17 @@ export default function ProjectPicker() {
       contentContainerStyle={{ padding: gutter(width), gap: space.lg, flexGrow: 1 }}
     >
       <SearchField value={query} onChangeText={setQuery} placeholder="Search projects" />
+      {!query.trim() && (
+        <InsetGroup>
+          <ListRow
+            title="Free chat"
+            subtitle="Start without a project"
+            leading="bubble.left"
+            checked={!projects.some(p => p.id === draft.projectId)}
+            onPress={() => { beginFreeChat(); router.back(); }}
+          />
+        </InsetGroup>
+      )}
       {shown.length ? (
         <InsetGroup>
           {shown.map((p) => (
@@ -44,7 +55,7 @@ export default function ProjectPicker() {
               leading={isGroupProject(p) ? "square.stack.3d.up" : "folder"}
               checked={p.id === draft.projectId}
               onPress={() => {
-                setDraft({ projectId: p.id, baseBranch: "" });
+                setDraft({ projectId: p.id, baseBranch: "", worktree: isFreeChatProject(draft.projectId) ? p.is_git : draft.worktree });
                 router.back();
               }}
             />
