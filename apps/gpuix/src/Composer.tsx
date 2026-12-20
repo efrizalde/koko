@@ -158,7 +158,7 @@ import { secretMentionPart, type MentionPart } from '../../../packages/koko-clie
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
-import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
+import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
@@ -513,17 +513,34 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       model={choice?.model}
       effort={choice?.effort}
       onModelChange={async (model, effort) => {
-        if (provider) patchDraft({ models: { ...getData(pane.id).draft.models, [provider.kind]: { model, effort } } }, pane.id)
+        if (!provider) return
+        const stored = normalizeCompare(getData(pane.id).draft.compare)
+        patchDraft({
+          models: { ...getData(pane.id).draft.models, [provider.kind]: { model, effort } },
+          // The comparison entry that was the primary route follows the chip, effort included.
+          ...(stored.length ? { compare: retargetCompare(stored, currentRoute, { ...currentRoute, model, effort }) } : {}),
+        }, pane.id)
       }}
       onProviderChange={async (next, nextChoice) => {
         const models = nextChoice ? { ...getData(pane.id).draft.models, [next.kind]: nextChoice } : getData(pane.id).draft.models
         const nextStatus = providers.find((item) => item.kind === next.kind)
         // A Full-access-only harness (Antigravity) gets Full access from the derived mode; the draft keeps its own choice for switching back.
         const keepMode = !nextStatus || onlyFullAccess(nextStatus) || nextStatus.supported_permission_modes.includes(mode)
+        const stored = normalizeCompare(getData(pane.id).draft.compare)
+        const accountKey = accounts.find((a) => a.provider.kind === next.kind && a.provider.instance === next.instance)?.key
         patchDraft({
           provider: { ...next, pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default' },
           models,
           ...(keepMode ? {} : { mode: nextStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : nextStatus!.supported_permission_modes[0] ?? mode }),
+          ...(stored.length ? {
+            compare: retargetCompare(stored, currentRoute, {
+              provider: next,
+              ...(accountKey ? { accountKey } : {}),
+              pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default',
+              model: nextChoice?.model ?? models[next.kind]?.model,
+              effort: nextChoice?.effort ?? models[next.kind]?.effort,
+            }),
+          } : {}),
         }, pane.id)
       }}
       catalogLoading={loading}
@@ -543,7 +560,21 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
       compare={compareEnabled || compareSelections.length > 1 ? {
         selected: compareSelections,
-        onToggle: (clicked) => patchDraft({ compare: toggleCompare(compareSelections, currentRoute, clicked) }, pane.id),
+        onToggle: (clicked) => {
+          const next = toggleCompare(compareSelections, currentRoute, clicked)
+          const sole = soleCompareRoute(next, currentRoute)
+          if (!sole) return patchDraft({ compare: next }, pane.id)
+          // Unchecking the current model left one route standing: it becomes the draft's
+          // route, so the ordinary send runs it instead of the unchecked model.
+          const soleStatus = providers.find((item) => item.kind === sole.provider.kind)
+          const keepMode = !soleStatus || onlyFullAccess(soleStatus) || soleStatus.supported_permission_modes.includes(mode)
+          patchDraft({
+            compare: next,
+            provider: { ...sole.provider, pinAccount: sole.pinAccount ?? sole.provider.instance !== 'default' },
+            models: { ...getData(pane.id).draft.models, [sole.provider.kind]: { model: sole.model, effort: sole.effort } },
+            ...(keepMode ? {} : { mode: soleStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : soleStatus!.supported_permission_modes[0] ?? mode }),
+          }, pane.id)
+        },
         onClear: () => patchDraft({ compare: null }, pane.id),
       } : undefined}
       onAdvance={() => backgroundNote.current}
