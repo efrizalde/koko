@@ -719,11 +719,18 @@ impl Orchestrator {
         }
         let target = self.thread_target(thread.id)?.target;
         let mode = self.pending_permission_for(thread, &target.provider)?.unwrap_or(thread.permission_mode);
+        // The retargeted rows are created for the new harness now, so
+        // their revocation stamp is the new target's current one (#720).
+        let stamp = Self::encode_stamp(self.revocation_stamp(&target.provider));
         let (target, mode) = (serde_json::to_string(&target)?, serde_json::to_string(&mode)?);
         let keys: Vec<(String, String)> = queued
             .iter()
             .flat_map(|message| {
-                [(format!("queue_target:{}", message.id), target.clone()), (format!("queue_permission:{}", message.id), mode.clone())]
+                [
+                    (format!("queue_target:{}", message.id), target.clone()),
+                    (format!("queue_permission:{}", message.id), mode.clone()),
+                    (format!("queue_revoked:{}", message.id), stamp.clone()),
+                ]
             })
             .collect();
         let rows: Vec<(&str, &str)> = keys.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
