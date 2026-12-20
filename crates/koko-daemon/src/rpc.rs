@@ -1839,7 +1839,8 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: SettingsUpdateParams = parse(params)?;
             // Antigravity's MCP list is machine-wide: change it only when the switch flips, and refuse
             // the switch when someone else's `koko` entry holds the name. A missing `agy` is not an error.
-            let was_on = state.settings.get().antigravity.koko_tools;
+            let before = state.settings.get();
+            let was_on = before.antigravity.koko_tools;
             let wants = p.settings.antigravity.koko_tools;
             if wants && !was_on {
                 match crate::antigravity_mcp::turn_on(&p.settings).await {
@@ -1865,6 +1866,22 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 tracing::warn!(%error, "could not remove Koko's Antigravity MCP entry");
             }
             state.orchestrator.usage().settings_changed();
+            // A provider disabled or an account removed by this edit is
+            // withdrawn (#720): running turns stop like a user stop, and
+            // work queued before the edit stays refused after a re-enable.
+            for kind in updated.disabled_providers.difference(&before.disabled_providers) {
+                state.orchestrator.revoke_provider(*kind, "the provider was disabled").await;
+            }
+            for (kind, provider) in &before.providers {
+                for instance in provider.accounts.keys() {
+                    if !updated.providers.get(kind).is_some_and(|next| next.accounts.contains_key(instance)) {
+                        state
+                            .orchestrator
+                            .revoke_account(&ProviderInstance { kind: *kind, instance: instance.clone() }, "the account was removed")
+                            .await;
+                    }
+                }
+            }
             ok(updated)
         }
         SettingsNetworkViewMethod::NAME => ok(crate::settings_share::network_view(state).await),

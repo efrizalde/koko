@@ -261,15 +261,274 @@ impl Orchestrator {
             .map_err(|error| TargetUnavailable { reason: error.to_string() })
     }
 
-    /// Whether a send may proceed on `target`: what the thread already runs
-    /// is never refused here (a held borrowed login keeps working while its
-    /// lender is offline, for one); only a target that differs from the
-    /// running one is revalidated (#496).
+    /// Whether a send may proceed on `target`. A provider the person
+    /// disabled, or an account they removed or signed out, refuses even
+    /// when it is what the thread already runs (#720): withdrawing it is
+    /// the instruction. Anything else the thread already runs is never
+    /// refused here (a held borrowed login keeps working while its lender
+    /// is offline, for one); only a target that differs from the running
+    /// one is revalidated (#496).
     pub(super) async fn send_target_usable(&self, thread: &Thread, target: &SessionTarget) -> Result<(), TargetUnavailable> {
+        if let Some(reason) = self.revoked_reason(&target.provider) {
+            return Err(TargetUnavailable { reason });
+        }
         if !self.target_differs(thread, target).unwrap_or(true) {
             return Ok(());
         }
         self.revalidate_target(thread, target).await
+    }
+
+    /// Why `provider` may not be used because the person withdrew it
+    /// (#720): its provider is disabled, the account is gone, or it was
+    /// signed out here. A borrowed login whose lender is offline is not
+    /// withdrawn, so it is not named here.
+    pub(super) fn revoked_reason(&self, provider: &ProviderInstance) -> Option<String> {
+        let settings = self.inner.settings.get();
+        if settings.disabled_providers.contains(&provider.kind) {
+            return Some(format!("{} is disabled on this machine. Enable it in Settings › Agent providers.", provider.kind.display_name()));
+        }
+        if provider.instance != "default"
+            && settings.providers.get(&provider.kind).is_none_or(|settings| !settings.accounts.contains_key(&provider.instance))
+        {
+            return Some(format!("This {} account isn't set up on this machine.", provider.kind.display_name()));
+        }
+        if self.ensure_account_signed_in(provider).is_err() {
+            return Some(format!("{} is signed out on this machine.", self.account_label(provider)));
+        }
+        None
+    }
+
+    fn provider_revoked_key(kind: ProviderKind) -> String {
+        format!("provider_revoked:{kind}")
+    }
+
+    fn account_revoked_key(provider: &ProviderInstance) -> String {
+        format!("account_revoked:{}:{}", provider.kind, provider.instance)
+    }
+
+    fn revocation_generation(&self, key: &str) -> u64 {
+        self.inner.store.meta_get(key).ok().flatten().and_then(|saved| saved.parse().ok()).unwrap_or(0)
+    }
+
+    /// The revocation generations a send on `provider` is admitted under
+    /// (#720): its provider's and its account's. A queued message or a
+    /// turn stamped with older generations was created before the person
+    /// withdrew the provider or account, and stays refused even if it is
+    /// enabled or signed in again moments later. A fresh send stamps the
+    /// current generations and works.
+    pub(super) fn revocation_stamp(&self, provider: &ProviderInstance) -> (u64, u64) {
+        (
+            self.revocation_generation(&Self::provider_revoked_key(provider.kind)),
+            self.revocation_generation(&Self::account_revoked_key(provider)),
+        )
+    }
+
+    /// Every revocation generation now, by meta key: a send captures this
+    /// as it arrives, so a disable and re-enable while it is being
+    /// admitted still counts as a revocation for that send.
+    pub(super) fn revocation_snapshot(&self) -> HashMap<String, u64> {
+        let mut snapshot = HashMap::new();
+        for prefix in ["provider_revoked:", "account_revoked:"] {
+            if let Ok(rows) = self.inner.store.meta_list_prefix(prefix) {
+                for (key, saved) in rows {
+                    if let Ok(generation) = saved.parse() {
+                        snapshot.insert(key, generation);
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
+    pub(super) fn stamp_from_snapshot(snapshot: &HashMap<String, u64>, provider: &ProviderInstance) -> (u64, u64) {
+        (
+            snapshot.get(&Self::provider_revoked_key(provider.kind)).copied().unwrap_or(0),
+            snapshot.get(&Self::account_revoked_key(provider)).copied().unwrap_or(0),
+        )
+    }
+
+    pub(super) fn encode_stamp(stamp: (u64, u64)) -> String {
+        format!("{}:{}", stamp.0, stamp.1)
+    }
+
+    fn decode_stamp(saved: &str) -> Option<(u64, u64)> {
+        let (provider, account) = saved.split_once(':')?;
+        Some((provider.parse().ok()?, account.parse().ok()?))
+    }
+
+    /// Whether work stamped `stamp` for `provider` predates a revocation
+    /// of that provider or account (#720).
+    pub(super) fn stamp_revoked(&self, provider: &ProviderInstance, stamp: (u64, u64)) -> bool {
+        let current = self.revocation_stamp(provider);
+        stamp.0 < current.0 || stamp.1 < current.1
+    }
+
+    /// The refusal for a queued message created before its target was
+    /// withdrawn (#720), or `None` when it may dispatch. A row queued
+    /// before stamps existed reads as generation zero, so a revocation
+    /// after the upgrade still holds it.
+    pub(super) fn queued_stamp(&self, message_id: MessageId) -> Option<(u64, u64)> {
+        self.inner.store.meta_get(&format!("queue_revoked:{message_id}")).ok().flatten().and_then(|saved| Self::decode_stamp(&saved))
+    }
+
+    pub(super) fn queued_revoked(&self, message_id: MessageId, target: &SessionTarget) -> Option<TargetUnavailable> {
+        let stamp = self.queued_stamp(message_id).unwrap_or((0, 0));
+        self.stamp_revoked(&target.provider, stamp).then(|| TargetUnavailable {
+            reason: format!(
+                "{} was turned off, removed, or signed out after this message was queued, so it was not sent",
+                self.account_label(&target.provider)
+            ),
+        })
+    }
+
+    /// The person explicitly released queued work after a revocation:
+    /// resuming the queue, editing a row, or unpausing it is a fresh
+    /// decision to send, so those rows stamp the current generations
+    /// (#720). A row whose target is still withdrawn keeps its old stamp
+    /// and stays refused. Automatic dispatch never restamps.
+    pub(super) fn restamp_queued(&self, thread_id: ThreadId, message_id: Option<MessageId>) {
+        let Ok(queued) = self.inner.store.queue_list(Some(thread_id)) else { return };
+        for row in queued.iter().filter(|row| message_id.is_none_or(|id| id == row.id)) {
+            let target = self
+                .inner
+                .store
+                .meta_get(&format!("queue_target:{}", row.id))
+                .ok()
+                .flatten()
+                .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok())
+                .or_else(|| self.thread_target(thread_id).map(|state| state.target).ok());
+            if let Some(target) = target
+                && self.revoked_reason(&target.provider).is_none()
+            {
+                let stamp = Self::encode_stamp(self.revocation_stamp(&target.provider));
+                if let Err(error) = self.inner.store.meta_set(&format!("queue_revoked:{}", row.id), &stamp) {
+                    tracing::warn!(%thread_id, %error, "could not restamp a released queued message");
+                }
+            }
+        }
+    }
+
+    /// Why a turn about to write its request must not (#720): the provider
+    /// or account is withdrawn now, or was withdrawn and restored after
+    /// the turn was admitted. Checked immediately before the request is
+    /// written, so a revocation during session startup still stops it.
+    pub(super) fn turn_revoked(&self, thread: &Thread, turn_id: TurnId) -> Option<String> {
+        if let Some(reason) = self.revoked_reason(&thread.provider) {
+            return Some(reason);
+        }
+        let stamp =
+            self.inner.store.meta_get(&format!("turn_revoked:{turn_id}")).ok().flatten().and_then(|saved| Self::decode_stamp(&saved))?;
+        self.stamp_revoked(&thread.provider, stamp).then(|| {
+            format!(
+                "{} was turned off, removed, or signed out after this turn started, so it was not sent. Send a new message to continue.",
+                self.account_label(&thread.provider)
+            )
+        })
+    }
+
+    /// The person disabled a provider (#720): queued work and retries
+    /// created before now stay refused after a re-enable, and running
+    /// turns on it are interrupted like a user stop.
+    pub async fn revoke_provider(&self, kind: ProviderKind, cause: &str) {
+        self.revoke(&Self::provider_revoked_key(kind), |provider| provider.kind == kind, cause).await;
+    }
+
+    /// The person removed or signed out one account (#720): the same
+    /// revocation as [`Self::revoke_provider`], for that account only.
+    /// Other accounts of the provider are untouched.
+    pub async fn revoke_account(&self, provider: &ProviderInstance, cause: &str) {
+        let provider = provider.clone();
+        self.revoke(&Self::account_revoked_key(&provider), |candidate| candidate == &provider, cause).await;
+    }
+
+    async fn revoke(&self, key: &str, matches: impl Fn(&ProviderInstance) -> bool, cause: &str) {
+        // The generation moves first, under the command gate that queueing
+        // and turn admission also take, so nothing stamped from here on
+        // can predate the revocation.
+        {
+            let _command = match self.inner.commands.lock() {
+                Ok(command) => command,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let next = self.revocation_generation(key) + 1;
+            if let Err(error) = self.inner.store.meta_set(key, &next.to_string()) {
+                tracing::warn!(%error, "could not record an account revocation");
+            }
+        }
+        // Waits to continue on the withdrawn account end now, so a
+        // re-enable does not resume them either.
+        if let Ok(rows) = self.inner.store.meta_list_prefix("account_wait:") {
+            for (wait_key, saved) in rows {
+                let Some(thread_id) = wait_key.strip_prefix("account_wait:").and_then(|id| id.parse::<ThreadId>().ok()) else {
+                    continue;
+                };
+                if serde_json::from_str::<super::account_switch::PendingWait>(&saved).is_ok_and(|wait| matches(&wait.account))
+                    && let Err(error) = self.cancel_account_wait(thread_id, "Stopped waiting: the account was turned off.")
+                {
+                    tracing::warn!(%thread_id, %error, "could not cancel a wait on a withdrawn account");
+                }
+            }
+        }
+        // Every thread with work on it: a running turn, a turn between
+        // sessions waiting to be sent again, or background work in a live
+        // or retained session.
+        let mut threads: Vec<ThreadId> = Vec::new();
+        let mut note = |thread_id: ThreadId| {
+            if !threads.contains(&thread_id) {
+                threads.push(thread_id);
+            }
+        };
+        if let Ok(running) = self.inner.store.threads_running() {
+            for thread in running.iter().filter(|thread| matches(&thread.provider)) {
+                note(thread.id);
+            }
+        }
+        let sessions: Vec<(ThreadId, Arc<LiveSession>)> =
+            self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();
+        for (thread_id, live) in sessions {
+            let owner = self
+                .inner
+                .store
+                .meta_get(&format!("live_owner:{thread_id}"))
+                .ok()
+                .flatten()
+                .and_then(|saved| serde_json::from_str::<ProviderInstance>(&saved).ok());
+            let owned = owner.as_ref().is_some_and(&matches)
+                || self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| matches(&thread.provider));
+            if owned && (live.turn.lock().await.is_some() || live.tasks.lock().await.values().any(|task| task.status.is_active())) {
+                note(thread_id);
+            }
+        }
+        for thread_id in self.inner.resends.thread_ids() {
+            if self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| matches(&thread.provider)) {
+                note(thread_id);
+            }
+        }
+        // Retained background work on the withdrawn account ends; retained
+        // work on another account of the same thread keeps running.
+        let retained: Vec<((ThreadId, String), (ProviderInstance, Arc<LiveSession>))> =
+            self.inner.retained_sessions.lock().await.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+        for ((thread_id, identity), (owner, _live)) in retained {
+            if !matches(&owner) {
+                continue;
+            }
+            let removed = { self.inner.retained_sessions.lock().await.remove(&(thread_id, identity)) };
+            if let Some((_, live)) = removed {
+                self.interrupt_runtime_tasks(thread_id, &live, "The account was turned off.").await;
+                live.mark_released();
+                self.revoke_native_session(&live);
+                if let Err(error) = live.session.close().await {
+                    tracing::warn!(%thread_id, %error, "a retained session on a withdrawn account did not close cleanly");
+                }
+            }
+        }
+        futures::future::join_all(threads.into_iter().map(|thread_id| async move {
+            if let Err(error) = self.interrupt_turn(thread_id, cause).await {
+                tracing::debug!(%thread_id, %error, "a turn on a withdrawn account had nothing left to stop");
+            }
+        }))
+        .await;
+        self.inner.queue_wakeup.notify_one();
     }
 
     /// Identity of the armed harness switch on `thread` (#218): present only

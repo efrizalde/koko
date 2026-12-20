@@ -3610,6 +3610,11 @@ impl Orchestrator {
         // work after it starts. Queued dispatch is the daemon's own work: it
         // checks admission is open instead, and holds while draining.
         let drain_epoch = self.inner.drain.epoch();
+        // Revocation generations as the send arrives (#720): a provider or
+        // account withdrawn and restored while this send is admitted still
+        // counts as withdrawn for it, the way a queued message stamped
+        // before the withdrawal stays refused.
+        let revocations_at_entry = self.revocation_snapshot();
         // The daemon-wide workspace lock serializes worktree and checkout operations across threads. A send needs it only
         // when it may restore or work inside a managed worktree, or apply a permission change; otherwise another thread's
         // worktree removal or PR checkout would hold this message back for its whole git run. The thread's own admission
@@ -3723,16 +3728,24 @@ impl Orchestrator {
         // Revalidate the target at send time (#496): a pick that died since
         // it was chosen (provider disabled, account deleted, signed out or
         // disconnected, effort no longer offered) sends nothing and leaves
-        // the thread on its current model. A queued message held by a dead
-        // queued target retries against the thread's current target, so
-        // picking another model or account releases it in place; a direct
-        // send with a pending pick queues with guidance instead of failing.
-        if let Err(unavailable) = self.send_target_usable(&current, &selected_target).await {
+        // the thread on its current model. A queued message created before
+        // its target was withdrawn stays refused even after a re-enable
+        // (#720). A queued message held either way retries against the
+        // thread's current target, so picking another model or account
+        // releases it in place; a direct send with a pending pick queues
+        // with guidance instead of failing.
+        let held = match self.send_target_usable(&current, &selected_target).await {
+            Err(unavailable) => Some(unavailable),
+            Ok(()) if queued => self.queued_revoked(message_id, &selected_target),
+            Ok(()) => None,
+        };
+        if let Some(unavailable) = held {
             let mut released = false;
             if queued
                 && let Ok(state) = self.thread_target(thread_id)
                 && state.target != selected_target
                 && !self.harness_updating(state.target.provider.kind)
+                && self.queued_revoked(message_id, &state.target).is_none()
                 && self.send_target_usable(&current, &state.target).await.is_ok()
             {
                 selected_mode = self.pending_permission_for(&current, &state.target.provider)?;
@@ -3962,6 +3975,16 @@ impl Orchestrator {
         self.admit_target(&mut thread, selected_target.clone())?;
         let turn_id = Uuid::now_v7();
         self.inner.store.meta_set(&format!("turn_target:{turn_id}"), &serde_json::to_string(&thread.provider)?)?;
+        // The revocation generations this turn was created under (#720):
+        // a queued message keeps its queueing stamp, a direct send the
+        // generations as it arrived. The write check before the request
+        // is sent refuses if either moved since.
+        let stamp = if queued {
+            self.queued_stamp(message_id).unwrap_or_else(|| Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider))
+        } else {
+            Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider)
+        };
+        self.inner.store.meta_set(&format!("turn_revoked:{turn_id}"), &Self::encode_stamp(stamp))?;
         self.record_turn_settings(&thread, turn_id)?;
         if thread.title == DEFAULT_TITLE {
             thread.title = title_from_message(&message);
@@ -4065,6 +4088,10 @@ impl Orchestrator {
         self.inner.store.meta_set_many(&[
             (&format!("queue_target:{}", message.id), &serde_json::to_string(&target)?),
             (&format!("queue_permission:{}", message.id), &serde_json::to_string(&mode)?),
+            // Created under these revocation generations (#720): if the
+            // target is withdrawn before dispatch, this row stays refused
+            // even after a re-enable, until another target releases it.
+            (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
@@ -4101,7 +4128,10 @@ impl Orchestrator {
         // An edit never pauses or unpauses: the row keeps the flag it had,
         // whatever the editing client sent (an older client sends none).
         message.paused = existing.paused;
+        let (thread_id, id) = (message.thread_id, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueueUpdated { message })?;
+        // Editing a row is a fresh decision to send it (#720).
+        self.restamp_queued(thread_id, Some(id));
         Ok(())
     }
 
@@ -4125,6 +4155,10 @@ impl Orchestrator {
         }
         item.paused = paused;
         self.emit(thread_id, None, EventPayload::MessageQueueUpdated { message: item })?;
+        if !paused {
+            // Unpausing a row is a fresh decision to send it (#720).
+            self.restamp_queued(thread_id, Some(id));
+        }
         self.inner.queue_wakeup.notify_one();
         Ok(())
     }
@@ -4480,6 +4514,11 @@ impl Orchestrator {
                 target
             }
         };
+        // A steer writes to the account at once, so a withdrawn target
+        // refuses it here (#720); the turn itself is being interrupted.
+        if let Some(reason) = self.revoked_reason(&target.provider) {
+            return Err(anyhow!(reason));
+        }
         // Images for a text-only model stop before the turn is interrupted
         // or anything is delivered; the message stays where it was.
         if let Some(refusal) = self.image_refusal(thread.project_id, &target, &params.message).await {
@@ -5241,12 +5280,18 @@ impl Orchestrator {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
-            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-            let compacted = live.session.compact().await;
-            if compacted.is_ok() {
-                self.identity_forget(thread.id);
+            // Permission is re-checked immediately before the request is
+            // written (#720): a revocation during startup stops it here.
+            if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+            } else {
+                live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                let compacted = live.session.compact().await;
+                if compacted.is_ok() {
+                    self.identity_forget(thread.id);
+                }
+                compacted
             }
-            compacted
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
@@ -5331,15 +5376,23 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
-                    // The idle bound in force as this turn is sent; a later change is the next turn's.
-                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-                    // A harness with a native plan mode runs a Plan turn in
-                    // it; other turns restore the mode Koko selected, and a
-                    // native plan selected independently is preserved.
-                    if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
-                        tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
-                    }
-                    let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
+                    // Permission is re-checked immediately before the
+                    // request is written (#720): a revocation during
+                    // startup, or one already restored, stops it here and
+                    // no further request goes to that account.
+                    let sent = if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                        Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+                    } else {
+                        // The idle bound in force as this turn is sent; a later change is the next turn's.
+                        live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                        // A harness with a native plan mode runs a Plan turn in
+                        // it; other turns restore the mode Koko selected, and a
+                        // native plan selected independently is preserved.
+                        if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
+                            tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
+                        }
+                        live.session.send_message(&message_id.to_string(), &provider_message).await
+                    };
                     if sent.is_ok() {
                         if let Some(line) = &identity_update {
                             self.identity_seen(&thread, &live, line);
