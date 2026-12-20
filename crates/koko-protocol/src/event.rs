@@ -697,6 +697,10 @@ pub enum NoticeLevel {
 pub struct EventNotification {
     pub subscription_id: SubscriptionId,
     pub event: ThreadEvent,
+    /// Other subscriptions on this socket that receive this same event. Sent only for
+    /// grouped live `tool_call_output_delta` notifications to opted-in subscriptions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_subscription_ids: Vec<SubscriptionId>,
 }
 
 /// Sent after all subscription replay events through `head_seq` have been queued.

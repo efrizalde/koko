@@ -187,6 +187,7 @@ export function relocateHeldSecrets(held: readonly SecretMatch[], text: string):
 
 const safeDecode = (value: string) => { try { return decodeURIComponent(value) } catch { return value } }
 
+const DIFF_CHUNK = 2048
 /**
  * What `next` inserted compared to `previous`: the common prefix and suffix are kept, the rest is the insert.
  * A replacement counts (selecting text and pasting a key over it, even over longer text); `null` when nothing new is there (a deletion, or no change).
@@ -194,11 +195,20 @@ const safeDecode = (value: string) => { try { return decodeURIComponent(value) }
 export function insertedRange(previous: string, next: string): { start: number; end: number } | null {
   if (next.startsWith(previous)) return next.length === previous.length ? null : { start: previous.length, end: next.length }
   if (previous.startsWith(next)) return null
-  let start = 0
   const max = Math.min(previous.length, next.length)
-  while (start < max && previous[start] === next[start]) start++
+  let start = 0
+  // Compare large matching runs natively in chunks, then finish inside the first differing chunk.
+  while (start + DIFF_CHUNK <= max && previous.slice(start, start + DIFF_CHUNK) === next.slice(start, start + DIFF_CHUNK)) start += DIFF_CHUNK
+  while (start < max && previous.charCodeAt(start) === next.charCodeAt(start)) start++
   let tail = 0
-  while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++
+  const remaining = max - start
+  while (tail + DIFF_CHUNK <= remaining) {
+    const fromPrevious = previous.length - tail - DIFF_CHUNK
+    const fromNext = next.length - tail - DIFF_CHUNK
+    if (previous.slice(fromPrevious, fromPrevious + DIFF_CHUNK) !== next.slice(fromNext, fromNext + DIFF_CHUNK)) break
+    tail += DIFF_CHUNK
+  }
+  while (tail < max - start && previous.charCodeAt(previous.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail)) tail++
   const end = next.length - tail
   return end > start ? { start, end } : null
 }

@@ -2421,6 +2421,7 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
@@ -2468,6 +2469,7 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
@@ -2691,6 +2693,7 @@ pub async fn run() -> Result<()> {
                     after_seq: after,
                     include_tool_output: None,
                     gap_snapshot: None,
+                    shared_live_tool_output_deltas: None,
                 })
                 .await?;
             render::watch(&client, sub.subscription_id, json).await?;

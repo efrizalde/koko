@@ -41,6 +41,9 @@ export interface StartupThreadIndex {
 }
 /** How long a cold restore waits on the in-flight index before falling back to the page. */
 export const STARTUP_INDEX_WAIT_MS = 350
+/** Buffered live events folded per turn before yielding to input; small opens drain in one pass. */
+export const DRAIN_BATCH = 128
+const DRAIN_BUDGET_MS = 4
 export interface OpenOptions {
   threadId: string
   /** A copy to show first, and to resume from when the daemon is capable. */
@@ -109,24 +112,64 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
   const live = new Promise<void>((resolve, reject) => { resolveLive = resolve; rejectLive = reject })
   // Callers that ignore either must not see an unhandled rejection.
   ready.catch(() => {}); live.catch(() => {})
-  const fail = (error: unknown) => { rejectReady(error); rejectLive(error) }
-  /** Stopped: nothing more is applied, and whoever awaits the open is released. */
-  const halt = () => { stopped = true; sub?.unsubscribe(); resolveReady(); resolveLive() }
-
   /** Highest event folded; events at or below it are already in the state. */
   let applied = 0
-  /** Live events wait here until the page and any gap read are in. */
+  /** Live events wait here until the page and any gap read are in, and while a large backlog drains. */
   let buffer: ThreadEvent[] | null = []
+  /** Clears the drain timer and settles a pending cooperative drain. */
+  let cancelDrain: (() => void) | undefined
+  const fail = (error: unknown) => {
+    stopped = true
+    cancelDrain?.()
+    buffer = null
+    sub?.unsubscribe()
+    rejectReady(error)
+    rejectLive(error)
+  }
+  /** Stopped: nothing more is applied, and whoever awaits the open is released. */
+  const halt = () => {
+    stopped = true
+    cancelDrain?.()
+    buffer = null
+    sub?.unsubscribe()
+    resolveReady()
+    resolveLive()
+  }
+
   const fold = (event: ThreadEvent) => {
     if (stopped || event.seq <= applied) return
     applied = event.seq
     h.set(applyEvent(h.get(), event), 'event', event)
   }
-  const deliver = (event: ThreadEvent) => { if (buffer) buffer.push(event); else fold(event) }
-  const drain = () => {
-    const pending = buffer ?? []
-    buffer = null
-    for (const event of pending) fold(event)
+  const deliver = (event: ThreadEvent) => {
+    if (stopped) return
+    if (buffer) buffer.push(event)
+    else fold(event)
+  }
+  // Yield to input between slices. A live queue grows while we yield, whereas a
+  // gap page must finish before any buffered live event can advance the cursor.
+  const drain = async (queue: ThreadEvent[]) => {
+    let read = 0
+    while (!stopped && read < queue.length) {
+      const deadline = performance.now() + DRAIN_BUDGET_MS
+      const end = Math.min(queue.length, read + DRAIN_BATCH)
+      while (!stopped && read < end) {
+        fold(queue[read++]!)
+        if (performance.now() >= deadline) break
+      }
+      if (stopped || read === queue.length) break
+      if (read >= 1024 && read * 2 >= queue.length) {
+        queue.splice(0, read)
+        read = 0
+      }
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 0)
+        cancelDrain = () => { clearTimeout(timer); resolve() }
+      })
+      cancelDrain = undefined
+    }
+    // Switch to direct delivery synchronously, ahead of the next microtask.
+    if (queue === buffer) buffer = null
   }
 
   if (cached) h.set({ ...cached.data, loaded: true, loadingEarlier: false }, 'cache')
@@ -210,12 +253,13 @@ export function openThreadStream(owner: KokoClient, options: OpenOptions, h: Ope
           // Events between the page and the subscription's start may be in neither: read them.
           for (let more = true; more && !stopped;) {
             const range = await owner.call('events.range', { thread_id: threadId, after_seq: applied, limit: 500 })
-            for (const event of range.events) fold(event)
+            await drain(range.events)
             more = range.has_more && range.events.length > 0
           }
         }
         if (stopped) return
-        drain()
+        if (buffer) await drain(buffer)
+        if (stopped) return
         await liveNow()
         resolveLive()
       } catch (error) { fail(error) }

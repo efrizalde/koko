@@ -105,6 +105,19 @@ describe('composer drafts', () => {
     expect(drafts.drop('k', true, plain)).toBe(false)
   })
 
+  test('typing into an existing draft does not re-announce its sidebar key', () => {
+    const listed: Record<string, true>[] = []
+    const drafts = createDraftStore<string>(() => [], () => {}, 0, (keys) => listed.push(sidebarDraftKeys(keys)))
+    drafts.keep('main:thread:thread-1', 'a', [])
+    drafts.keep('main:thread:thread-1', 'ab', [])
+    drafts.keep('main:thread:thread-1', 'abc', [])
+    expect(listed).toEqual([{ 'thread:thread-1': true }])
+    drafts.drop('main:thread:thread-1')
+    expect(listed).toEqual([{ 'thread:thread-1': true }, {}])
+    drafts.drop('main:thread:thread-1')
+    expect(listed).toHaveLength(2)
+  })
+
   test('only the newest hundred are written out', () => {
     const { drafts, saved } = store()
     for (let i = 0; i < 105; i++) drafts.keep(`k${i}`, `t${i}`, [])

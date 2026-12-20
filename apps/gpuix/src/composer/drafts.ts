@@ -79,15 +79,17 @@ export function createDraftStore<A>(
     keys: () => [...drafts.keys()],
     /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
+      const existed = drafts.has(key)
       if (text || attachments.length || quotes.length) {
         if (!same(drafts.get(key), text, attachments, quotes, queuedEdit)) bump(key)
         drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}), ...(queuedEdit ? { queuedEdit } : {}) })
       } else {
-        if (drafts.has(key)) bump(key)
+        if (existed) bump(key)
         drafts.delete(key)
       }
       schedule()
-      changed()
+      // The sidebar marks only which keys exist, so typing into an existing draft does not re-announce them.
+      if (existed !== drafts.has(key)) changed()
     },
     /** The draft instance now stored under `key`: capture before an async send, pass to `drop`. */
     token(key: string) { return versions.get(key) ?? 0 },
@@ -96,12 +98,13 @@ export function createDraftStore<A>(
      *  a late success must not clear the current draft. Returns whether it dropped. */
     drop(key: string, flushNow = false, token?: number) {
       if (token !== undefined && token !== (versions.get(key) ?? 0)) return false
-      if (drafts.delete(key)) bump(key)
+      const deleted = drafts.delete(key)
+      if (deleted) bump(key)
       if (flushNow) {
         dirty = true
         persistNow()
       }
-      changed()
+      if (deleted) changed()
       return true
     },
     /** Replaces everything with what storage holds (another environment became active). */

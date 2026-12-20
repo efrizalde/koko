@@ -8,8 +8,9 @@ import { onFrame } from '../native/frame.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { ToolOutputHydrator } from './hydrateToolOutput.ts'
 import { startupMark } from '../perf/startup.ts'
-import { memoryStep } from '../perf/memoryLog.ts'
+import { addMemoryContext, memoryStep } from '../perf/memoryLog.ts'
 import { createStreamTopology } from './streamBlocks.ts'
+import { BoundedRetention, estimateRetainedBytes, type RetentionStats } from './storeRetention.ts'
 import { pendingFor, removePending, settledPending, subscribePending, withPending } from '../composer/pending.ts'
 // Transcript-side state and actions, mirroring `apps/desktop/src/state/rpc.ts`
 // for the parts the transcript owns: approvals, saved tool output, turn diffs,
@@ -94,9 +95,16 @@ export function useRowState<T>(key: string, initial: T): [T, (value: T) => void]
 /** Forget row state when another thread opens, so ids never leak across threads. */
 export function resetRowState() {
   rowState.clear()
-  patches.clear()
   diffs.clear()
+  patches.clear()
   threadDiffVersions.clear()
+  patchLoads.clear()
+  childThreads.clear()
+  earlierErrors.clear()
+  pinnedDiffs.clear()
+  pinnedChildThreads.clear()
+  diffLoads.clear()
+  childLoads.clear()
 }
 
 // ---- tiny external stores ----
@@ -115,7 +123,45 @@ function createCell<T>(initial: T) {
       listeners.add(l)
       return () => listeners.delete(l)
     },
+    get subscriberCount() { return listeners.size },
   }
+}
+
+// ---- bounded cache helpers ----
+
+/** Threads selected in any pane; caches keep their entries ahead of inactive ones. */
+function shownThreadIds(): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const paneId of getPaneIds()) {
+    const id = getPaneState(paneId).selectedId
+    if (id) ids.add(id)
+  }
+  return ids
+}
+
+function shownThreadSyncKeys(): ReadonlySet<string> {
+  const keys = new Set<string>()
+  for (const paneId of getPaneIds()) {
+    const pane = getPaneState(paneId)
+    if (pane.selectedId) keys.add(threadSyncKey(pane.selectedId, pane.selectedMachineId))
+  }
+  return keys
+}
+
+/** Cache namespace for a thread on the machine `rpc` addresses: thread ids are unique per machine only. */
+function threadScope(threadId: ThreadId): string {
+  return threadSyncKey(threadId, machineOfThreadId(threadId))
+}
+
+function pin(map: Map<string, number>, key: string) {
+  map.set(key, (map.get(key) ?? 0) + 1)
+}
+
+function unpin(map: Map<string, number>, key: string) {
+  const count = map.get(key)
+  if (count === undefined) return
+  if (count === 1) map.delete(key)
+  else map.set(key, count - 1)
 }
 
 // ---- clipboard ----
@@ -193,21 +239,55 @@ export function hydrateToolOutput(threadId: ThreadId, block: ToolBlock): Promise
 
 // ---- turn diffs (`loadDiff`, `loadFileDiff`) ----
 
-const diffs = new Map<string, Diff | null>()
-const threadDiffVersions = new Map<string, number>()
+export const DIFF_RETENTION = { entries: 1024, bytes: 8 * 1024 * 1024 } as const
+export const PATCH_RETENTION = { entries: 256, bytes: 16 * 1024 * 1024 } as const
+export const CHILD_THREAD_RETENTION = { entries: 64, bytes: 4 * 1024 * 1024 } as const
+const DIFF_VERSION_RETENTION = { entries: 256, bytes: 256 * 16 } as const
+const EARLIER_ERROR_LIMIT = 64
+
+/** Estimated retained bytes of one turn diff record (metadata files plus any patch text). */
+function estimateDiffBytes(diff: Diff | null): number {
+  if (!diff) return 0
+  let bytes = 128 + (diff.from.length + diff.to.length + diff.patch.length) * 2
+  for (const file of diff.files) {
+    bytes += 96 + (file.path.length + (file.old_path?.length ?? 0) + (file.repo?.length ?? 0)) * 2
+  }
+  for (const repo of diff.repos ?? []) bytes += 96 + (repo.repo.length + repo.from.length + repo.to.length) * 2
+  return bytes
+}
+
+const pinnedDiffs = new Map<string, number>()
+const diffs = new BoundedRetention<string, Diff | null>({
+  maxEntries: DIFF_RETENTION.entries,
+  maxBytes: DIFF_RETENTION.bytes,
+  weigh: (diff, key) => key.length * 2 + 64 + estimateDiffBytes(diff),
+  isPinned: key => pinnedDiffs.has(key),
+  protectedOwners: shownThreadIds,
+})
+const threadDiffVersions = new BoundedRetention<string, number>({
+  maxEntries: DIFF_VERSION_RETENTION.entries,
+  maxBytes: DIFF_VERSION_RETENTION.bytes,
+  weigh: () => 16,
+  protectedOwners: shownThreadIds,
+})
+// Invalidate only requests that are in flight. Evicting an old generation counter
+// could otherwise make a pre-revert response look current again.
+const patchLoads = new Set<{ scope: string }>()
 const diffCell = createCell(0)
-const diffLoads = new Set<string>()
+const diffLoads = new Map<string, number>()
+let diffLoadToken = 0
 const diffReads = new DeferredReads(4)
 
+const diffKey = (scope: string, turnId: TurnId) => `${scope}:${turnId}`
 function bumpThreadDiffVersion(threadId: ThreadId) {
-  threadDiffVersions.set(threadId, (threadDiffVersions.get(threadId) ?? 0) + 1)
+  threadDiffVersions.set(threadId, (threadDiffVersions.peek(threadId) ?? 0) + 1, threadId)
 }
 
 /** Seed a loaded turn diff in tests without issuing an RPC. */
 export function setLoadedTurnDiffForTest(threadId: ThreadId, turnId: TurnId, diff: Diff | null) {
-  const key = `${threadId}:${turnId}`
+  const key = diffKey(threadScope(threadId), turnId)
   if (diff === null) diffs.delete(key)
-  else diffs.set(key, diff)
+  else diffs.set(key, diff, threadId)
   bumpThreadDiffVersion(threadId)
   diffCell.set(diffCell.get() + 1)
 }
@@ -215,32 +295,38 @@ export function setLoadedTurnDiffForTest(threadId: ThreadId, turnId: TurnId, dif
 /** Read an already-fetched turn diff synchronously without triggering an RPC. */
 export function loadedTurnDiff(threadId: ThreadId | null | undefined, turnId: TurnId): Diff | undefined {
   if (!threadId) return undefined
-  return diffs.get(`${threadId}:${turnId}`) ?? undefined
+  return diffs.peek(diffKey(threadScope(threadId), turnId)) ?? undefined
 }
 
 /** Re-render only when a fetched diff resolves or resets for `threadId`. */
 export function useThreadDiffVersion(threadId: ThreadId | null | undefined): number {
-  return useSyncExternalStore(diffCell.subscribe, () => (threadId ? (threadDiffVersions.get(threadId) ?? 0) : 0))
+  return useSyncExternalStore(diffCell.subscribe, () => (threadId ? (threadDiffVersions.peek(threadId) ?? 0) : 0))
 }
 
 export function useTurnDiff(threadId: ThreadId, turnId: TurnId, enabled: boolean): Diff | undefined {
-  const key = `${threadId}:${turnId}`
-  const diff = useSyncExternalStore(diffCell.subscribe, () => diffs.get(key))
+  const scope = threadScope(threadId)
+  const key = diffKey(scope, turnId)
+  const diff = useSyncExternalStore(diffCell.subscribe, () => diffs.peek(key))
+  // A mounted card keeps its diff even when other threads fill the cache.
+  useEffect(() => {
+    pin(pinnedDiffs, key)
+    return () => { unpin(pinnedDiffs, key); diffs.trim() }
+  }, [key])
   const client = liveClient(threadId)
   if (enabled && client && !diffs.has(key) && !diffLoads.has(key)) {
-    diffLoads.add(key)
+    const token = ++diffLoadToken
+    diffLoads.set(key, token)
     const owner = activeEnvironment()
     const session = getThreadSession(threadId)
-    const valid = () => owner === activeEnvironment() && client === liveClient(threadId) && session === getThreadSession(threadId)
+    const valid = () => owner === activeEnvironment() && diffLoads.get(key) === token && client === liveClient(threadId) && session === getThreadSession(threadId)
     // A fast thread switch used to stack another 30 metadata reads on the
     // startup burst and exhaust the daemon's request lane. Newest queued rows
     // go first; closed sessions never issue their queued reads.
     void diffReads.run(() => valid() ? client.call('threads.diff', { thread_id: threadId, turn_id: turnId, include_patch: false }) : Promise.resolve(null))
-      .then(d => { if (valid()) { diffs.set(key, d); bumpThreadDiffVersion(threadId) } })
-      .catch(() => { if (valid()) { diffs.set(key, null); bumpThreadDiffVersion(threadId) } }) // no git, no diff
+      .then(d => { if (valid()) { diffs.set(key, d, threadId); bumpThreadDiffVersion(threadId) } })
+      .catch(() => { if (valid()) { diffs.set(key, null, threadId); bumpThreadDiffVersion(threadId) } }) // no git, no diff
       .finally(() => {
-        if (owner !== activeEnvironment()) return
-        diffLoads.delete(key)
+        if (diffLoads.get(key) === token) diffLoads.delete(key)
         diffCell.set(diffCell.get() + 1)
       })
   }
@@ -262,28 +348,48 @@ export interface FilePatch {
   text: string
   truncated: boolean
 }
-const patches = new Map<string, FilePatch>()
-const patchKey = (threadId: ThreadId, turnId: TurnId, path: string) => `${threadId}:${turnId}:${path}`
+const patches = new BoundedRetention<string, FilePatch>({
+  maxEntries: PATCH_RETENTION.entries,
+  maxBytes: PATCH_RETENTION.bytes,
+  weigh: (patch, key) => key.length * 2 + 64 + patch.text.length * 2,
+  protectedOwners: shownThreadIds,
+})
+const patchKey = (scope: string, turnId: TurnId, path: string) => `${scope}:${turnId}:${path}`
 
 /** A file's loaded patch, kept across row remounts (virtual list, disclosures). */
-export const filePatch = (threadId: ThreadId, turnId: TurnId, path: string): FilePatch | null => patches.get(patchKey(threadId, turnId, path)) ?? null
+export const filePatch = (threadId: ThreadId, turnId: TurnId, path: string): FilePatch | null =>
+  patches.get(patchKey(threadScope(threadId), turnId, path)) ?? null
 
 export async function loadFilePatch(threadId: ThreadId, path: string, turnId: TurnId): Promise<FilePatch> {
   const owner = activeEnvironment()
-  const result = await loadFileDiff(threadId, path, turnId)
-  const patch = { text: hunksOnly(result.patch ?? ''), truncated: !!result.patch_truncated }
-  if (owner === activeEnvironment()) patches.set(patchKey(threadId, turnId, path), patch)
-  return patch
+  const scope = threadScope(threadId)
+  const session = getThreadSession(threadId)
+  const request = { scope }
+  patchLoads.add(request)
+  try {
+    const result = await loadFileDiff(threadId, path, turnId)
+    const patch = { text: hunksOnly(result.patch ?? ''), truncated: !!result.patch_truncated }
+    if (patchLoads.has(request) && owner === activeEnvironment() && session === getThreadSession(threadId)) {
+      patches.set(patchKey(scope, turnId, path), patch, threadId)
+    }
+    return patch
+  } finally {
+    patchLoads.delete(request)
+  }
 }
 
 export async function revertTo(threadId: ThreadId, turnId: TurnId, restoreFiles = true) {
   const paneId = getFocusedPaneId()
   const generation = getPane(paneId)?.generation
   const owner = activeEnvironment()
+  const scope = threadScope(threadId)
   const result = await rpc(threadId).call('threads.revert', { thread_id: threadId, turn_id: turnId, restore_files: restoreFiles })
   if (owner !== activeEnvironment()) return result
-  for (const key of [...diffs.keys()]) if (key.startsWith(`${threadId}:`)) diffs.delete(key)
-  for (const key of [...patches.keys()]) if (key.startsWith(`${threadId}:`)) patches.delete(key)
+  const prefix = `${scope}:`
+  diffs.deleteWhere(key => key.startsWith(prefix))
+  patches.deleteWhere(key => key.startsWith(prefix))
+  for (const key of [...diffLoads.keys()]) if (key.startsWith(prefix)) diffLoads.delete(key)
+  for (const request of patchLoads) if (request.scope === scope) patchLoads.delete(request)
   bumpThreadDiffVersion(threadId)
   diffCell.set(diffCell.get() + 1)
   if (getPane(paneId)?.generation === generation) void reloadPaneThread(paneId, threadId)
@@ -309,9 +415,27 @@ export async function forkThread(threadId: ThreadId, turnId: TurnId | null, envi
 export const earlierError = createCell<string | null>(null)
 const earlierErrors = new Map<string, ReturnType<typeof createCell<string | null>>>()
 const earlierLoads = new WeakMap<NonNullable<ReturnType<typeof historySession>>, Promise<boolean>>()
+
+/** Drop the oldest inactive, unsubscribed error cells: empty cells first, then errors. A visible or subscribed error stays. */
+function trimEarlierErrors(limit = EARLIER_ERROR_LIMIT) {
+  if (earlierErrors.size <= limit) return
+  const shown = shownThreadSyncKeys()
+  const evictable = (key: string, cell: ReturnType<typeof createCell<string | null>>) => cell.subscriberCount === 0 && !shown.has(key)
+  for (const pass of [0, 1] as const) {
+    for (const [key, cell] of earlierErrors) {
+      if (earlierErrors.size <= limit) return
+      if (!evictable(key, cell) || (pass === 0 && cell.get() !== null)) continue
+      earlierErrors.delete(key)
+    }
+  }
+}
+
 function errorFor(id: string) {
-  let cell = earlierErrors.get(id)
-  if (!cell) { cell = createCell<string | null>(null); earlierErrors.set(id, cell) }
+  const existing = earlierErrors.get(id)
+  if (existing) return existing
+  trimEarlierErrors(EARLIER_ERROR_LIMIT - 1)
+  const cell = createCell<string | null>(null)
+  earlierErrors.set(id, cell)
   return cell
 }
 export function useEarlierError() {
@@ -458,7 +582,14 @@ export function usePacedAssistant(block: Extract<Block, {kind: 'assistant'}>) {
 
 // ---- child threads (subagents and delegations a thread launched) ----
 
-const childThreads = new Map<string, { at: number; threads: Thread[] }>()
+const pinnedChildThreads = new Map<string, number>()
+const childThreads = new BoundedRetention<string, { at: number; threads: Thread[] }>({
+  maxEntries: CHILD_THREAD_RETENTION.entries,
+  maxBytes: CHILD_THREAD_RETENTION.bytes,
+  weigh: (entry, key) => 64 + key.length * 2 + estimateRetainedBytes(entry.threads),
+  isPinned: key => pinnedChildThreads.has(key),
+  protectedOwners: shownThreadIds,
+})
 const childCell = createCell(0)
 const childLoads = new Set<string>()
 const EMPTY_THREADS: Thread[] = []
@@ -469,30 +600,62 @@ const CHILDREN_STALE_MS = 5000
  *  { parent_thread_id }`, a read), so launch rows can open their thread. */
 export function useChildThreads(parentId: ThreadId, enabled: boolean): Thread[] {
   useSyncExternalStore(childCell.subscribe, childCell.get)
-  const cached = childThreads.get(parentId)
+  // The children are on the parent's machine: they open there (`openThread(child.id, child.machineId)`).
+  const machineId = machineOfThreadId(parentId)
+  const key = threadSyncKey(parentId, machineId)
+  const cached = childThreads.peek(key)
   const live = useNav(s => s.children)
   useEffect(() => {
-    if (!enabled || childLoads.has(parentId)) return
-    const current = childThreads.get(parentId)
+    if (!enabled) return
+    pin(pinnedChildThreads, key)
+    return () => { unpin(pinnedChildThreads, key); childThreads.trim() }
+  }, [key, enabled])
+  useEffect(() => {
+    if (!enabled || childLoads.has(key)) return
+    const current = childThreads.peek(key)
     if (current && Date.now() - current.at < CHILDREN_STALE_MS) return
-    childLoads.add(parentId)
+    childLoads.add(key)
     const owner = activeEnvironment()
-    // The children are on the parent's machine: they open there (`openThread(child.id, child.machineId)`).
-    const machineId = machineOfThreadId(parentId)
     rpc(parentId)
       .call('threads.list', { parent_thread_id: parentId })
-      .then((result) => { if (owner === activeEnvironment()) childThreads.set(parentId, { at: Date.now(), threads: machineId ? result.threads.map((child) => ({ ...child, machineId })) : result.threads }) })
+      .then((result) => { if (owner === activeEnvironment()) childThreads.set(key, { at: Date.now(), threads: machineId ? result.threads.map((child) => ({ ...child, machineId })) : result.threads }, parentId) })
       .catch(() => {})
       .finally(() => {
-        if (owner !== activeEnvironment()) return
-        childLoads.delete(parentId)
-        childCell.set(childCell.get() + 1)
+        childLoads.delete(key)
+        if (owner === activeEnvironment()) childCell.set(childCell.get() + 1)
       })
-  }, [parentId, enabled])
+  }, [parentId, key, machineId, enabled])
   return useMemo(() => {
     const merged = new Map((cached?.threads ?? EMPTY_THREADS).map(child => [child.id, child]))
     for (const child of Object.values(live)) if (child.parent_thread_id === parentId) merged.set(child.id, child)
     return [...merged.values()].filter(child => child.status !== 'archived')
   }, [cached, live, parentId])
 }
+
+export interface TranscriptStoreCacheStats {
+  diffs: RetentionStats
+  patches: RetentionStats
+  diffVersions: RetentionStats
+  childThreads: RetentionStats
+  earlierErrors: { entries: number; bytes: number }
+  pinnedDiffs: number
+  pinnedChildThreads: number
+}
+
+/** Retained entry and estimated byte counts of the transcript store's bounded caches. */
+export function transcriptStoreCacheStats(): TranscriptStoreCacheStats {
+  let earlierErrorBytes = 0
+  for (const cell of earlierErrors.values()) earlierErrorBytes += 64 + (cell.get()?.length ?? 0) * 2
+  return {
+    diffs: diffs.stats(),
+    patches: patches.stats(),
+    diffVersions: threadDiffVersions.stats(),
+    childThreads: childThreads.stats(),
+    earlierErrors: { entries: earlierErrors.size, bytes: earlierErrorBytes },
+    pinnedDiffs: pinnedDiffs.size,
+    pinnedChildThreads: pinnedChildThreads.size,
+  }
+}
+
+addMemoryContext('transcriptCaches', transcriptStoreCacheStats)
 

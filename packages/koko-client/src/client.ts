@@ -527,8 +527,15 @@ export class KokoClient {
   ): Subscription {
     // A snapshot nobody takes would silently skip events: ask for one only with a handler.
     const { gap_snapshot, ...rest } = params;
+    const base = onSnapshot && gap_snapshot ? params : rest;
+    // New clients understand grouped live deltas, so they opt in unless the
+    // caller turned it off. Older daemons ignore the unknown param; a false or
+    // absent value keeps the legacy one-notification-per-subscription stream.
+    const subscribeParams: EventsSubscribeParams = { ...base };
+    if (base.shared_live_tool_output_deltas ?? true) subscribeParams.shared_live_tool_output_deltas = true;
+    else delete subscribeParams.shared_live_tool_output_deltas;
     const sub: EventSubscription = {
-      params: onSnapshot && gap_snapshot ? params : rest,
+      params: subscribeParams,
       handler,
       onSubscribed,
       onReady,
@@ -903,17 +910,44 @@ export class KokoClient {
     } else if ("method" in frame) {
       if (frame.method === EVENT_NOTIFICATION) {
         const params = frame.params as EventNotification;
-        const sub =
-          params?.event && this.byRemoteId.get(params.subscription_id);
-        // Only this subscription's own frames are its replay progress; other traffic is
-        // socket liveness and must not keep a stuck replay alive.
-        if (sub) this.replayProgress(sub);
-        if (
-          sub &&
-          (sub.lastSeq === undefined || params.event.seq > sub.lastSeq)
-        ) {
-          sub.lastSeq = params.event.seq;
-          sub.handler(params.event);
+        const event = params?.event;
+        const additional = params?.additional_subscription_ids;
+        // Only a live tool output delta groups subscriptions. A frame naming
+        // extra IDs for anything else is treated as a legacy single-target frame.
+        if (event && event.kind === "tool_call_output_delta" && additional && additional.length > 0) {
+          // One grouped live delta for several of this socket's subscriptions:
+          // deliver to each current one, keeping its own replay progress, seq
+          // dedup and handler isolation. Resolve byRemoteId before each target
+          // so an earlier handler's unsubscribe or disconnect skips stale ones.
+          // The delta event is flat, so a shallow clone isolates each handler
+          // from another handler's mutation of seq, delta or tool_call_id.
+          const seq = event.seq;
+          let failure: { error: unknown } | undefined;
+          const seen = new Set<SubscriptionId>();
+          for (const id of [params.subscription_id, ...additional]) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const target = this.byRemoteId.get(id);
+            if (!target) continue;
+            this.replayProgress(target);
+            if (target.lastSeq !== undefined && seq <= target.lastSeq) continue;
+            target.lastSeq = seq;
+            try {
+              target.handler({ ...event });
+            } catch (error) {
+              failure ??= { error };
+            }
+          }
+          if (failure) throw failure.error;
+        } else if (event) {
+          const sub = this.byRemoteId.get(params.subscription_id);
+          // Only this subscription's own frames are its replay progress; other traffic is
+          // socket liveness and must not keep a stuck replay alive.
+          if (sub) this.replayProgress(sub);
+          if (sub && (sub.lastSeq === undefined || event.seq > sub.lastSeq)) {
+            sub.lastSeq = event.seq;
+            sub.handler(event);
+          }
         }
       } else if (frame.method === EVENTS_READY_NOTIFICATION) {
         const ready = frame.params as EventsReadyNotification;

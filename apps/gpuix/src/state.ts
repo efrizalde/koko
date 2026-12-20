@@ -511,15 +511,25 @@ addMemoryContext('panes', () => [...panes].map(([id, pane]) => ({
 })))
 addMemoryContext('sessions', () => sessions.size)
 export function getThreadOpen(id: string) { return sessionOf(id)?.open ?? [...panes.values()].find(p => p.selectedId === id)?.open }
-export function setThreadOpen(id: string, open: ThreadState, textOnly = false, machineId?: MachineId) {
-  setSessionOpen(id, machineId ?? machineOfThreadId(id), open, textOnly)
+export function setThreadOpen(id: string, open: ThreadState, paced = false, machineId?: MachineId) {
+  setSessionOpen(id, machineId ?? machineOfThreadId(id), open, paced)
 }
-export function setSessionOpen(id: string, owner: MachineId | undefined, open: ThreadState, textOnly = false) {
-  const session = sessions.get(sessionKey(id, owner))
-  if (session) { session.open = open; scheduleCacheWrite(sessionKey(id, owner), session) }
-  for (const [paneId, pane] of panes) if (pane.selectedId === id && pane.machineId === owner) panes.set(paneId, { ...pane, open })
-  mirrorFocus()
-  if (textOnly && isWindowVisible() && process.env.KOKO_STREAM_EVENT_FRAME !== '0') publication.next()
+export function setSessionOpen(id: string, owner: MachineId | undefined, open: ThreadState, paced = false) {
+  const key = sessionKey(id, owner)
+  const session = sessions.get(key)
+  if (session) { session.open = open; scheduleCacheWrite(key, session) }
+  let shown = false
+  let focused = false
+  for (const [paneId, pane] of panes) {
+    if (pane.selectedId !== id || pane.machineId !== owner) continue
+    panes.set(paneId, { ...pane, open })
+    shown = true
+    if (paneId === focusedPaneId) focused = true
+  }
+  // A hidden lingering session keeps its state and cache current without waking pages that cannot draw it.
+  if (!shown) return
+  if (focused) mirrorFocus()
+  if (paced && isWindowVisible() && process.env.KOKO_STREAM_EVENT_FRAME !== '0') publication.next()
   else emit()
 }
 
@@ -1006,10 +1016,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
         if (source === 'event') {
           // A snapshot from before this event cannot repair newly exposed older
           // rows. Demand loading keeps its existing in-flight event replay.
-          session.history.clear()
-          setSessionOpen(id, machine, next, event!.kind === 'assistant_text_delta' || event!.kind === 'assistant_thinking_delta')
-          for (const listener of threadEventListeners) listener(id, event!, machine)
-          if (state.selectedId === id && state.selectedMachineId === machine) for (const listener of openEventListeners) listener(event!)
+          applyThreadEvent(id, machine, next, event!)
           return
         }
         if (source !== 'cache') { session.history.clear(); stopSyncing(key) }
@@ -1055,6 +1062,15 @@ const threadEventListeners = new Set<(id: string, event: ThreadEvent, machineId?
 export function onThreadEvent(listener: (id: string, event: ThreadEvent, machineId?: MachineId) => void) {
   threadEventListeners.add(listener)
   return () => { threadEventListeners.delete(listener) }
+}
+/** Fold one live event into its session, publish the state and notify observers in event order. */
+export function applyThreadEvent(id: ThreadId, owner: MachineId | undefined, next: ThreadState, event: ThreadEvent) {
+  historySession(id, owner)?.history.clear()
+  // Text, thinking and tool-output deltas arrive in bursts; join only their UI publication at the next display frame.
+  const paced = event.kind === 'assistant_text_delta' || event.kind === 'assistant_thinking_delta' || event.kind === 'tool_call_output_delta'
+  setSessionOpen(id, owner, next, paced)
+  for (const listener of threadEventListeners) listener(id, event, owner)
+  if (state.selectedId === id && state.selectedMachineId === owner) for (const listener of openEventListeners) listener(event)
 }
 
 export async function send(text: string) { return sendFromPane(focusedPaneId, text) }

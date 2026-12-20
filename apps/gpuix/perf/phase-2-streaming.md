@@ -184,3 +184,69 @@ Remote schedule moves failed intermittently with four concurrent tests. The harn
 - The preference receipt scored 50/100 T2 Crate + Contract. Formatting passed in 19.3 s and daemon Clippy in 159.9 s. Nextest stopped at a remote schedule failure after 1,714 passes in 764.59 s, so that automated receipt remained at 0% local. A follow-up selection passed 737 of 739 in 240.22 s. Both failures were remote schedule fixtures. The host-key test also had an intermittent open-stream warning.
 - After changing the schedule fixture, formatting passed and the 12 schedule tests passed twice. The second run included remaining modules, the host-key case and preference regressions, with 41/41 passes in 32.37 s and no open-stream warnings. The daemon security profile passed 16/16 in 4.46 s. Comparing names against the Nextest inventory verified a clean pass for each of 2,465 enabled daemon unit tests and four network integration tests across runs. Ten ignored tests were excluded. No single green full run was recorded. Clippy preceded the last test-only runtime change.
 - The batch as a whole scored 100/100 T3, including Cargo.lock. Cross-platform, release and workspace gates remain outstanding. The six earlier live provider failures were not retried. CI includes workspace Nextest and the GPUIX suite on eligible changes. Windows process probes, the new script checks and native frame measurements still need explicit coverage. No CI workflow was changed.
+
+## 20 December follow-up on concurrent streams and draft input
+
+The comparison starts at 58c8030a. Workloads use synthetic data. The desktop,
+shared client and daemon were measured separately. The numbers cannot be added
+together to predict end-to-end latency.
+
+### Where time went
+
+| Workload | Before | After | Interpretation |
+| --- | ---: | ---: | --- |
+| 3,500 live tool deltas on two overlapping subscriptions | 7,000 frames, 2,090,786 B | 3,500 frames, 1,293,893 B | 38.1% less wire data, all 7,000 deliveries preserved |
+| Sidebar wake checks on 3,500 unrelated updates with 100 threads | 350,000 visits | 0 after 100 initial visits | Rescan only when the thread list changes |
+| React input, 100 KiB draft with attachment, two run medians | 21.29 / 19.78 ms | 0.92 / 1.15 ms | About 20x in this specific JS path. Plain text had no consistent gain |
+| Timed cache saves, 16 threads and about 20 MB, Node, three runs | 33.8–50.1 ms maximum loop gap | 6.1–6.8 ms | One automatic serialization per task |
+| Total time for those timed saves | 58–75 ms | 102–104 ms | More time for other work between saves |
+| Explicit flush, synchronous portion | 44–47 ms | 57–63 ms | UTF-8 sizing adds cost. Flush still preserves close ordering |
+
+The live protocol change requires opt-in and matching payload settings on
+the same connection. Replay and older clients keep independent notifications.
+The desktop still folds all events. A synthetic 3,500-chunk burst produced
+one visible publication on the next frame. The 16-stream regression received
+all 7,680 events across two cases, with zero hidden-session publications
+and 120 visible publications over 120 ticks. Approvals, failures and
+completion still publish immediately. Account listing shares the slow lane
+with other expensive RPCs. Saturation tests check that standard requests and
+interrupts can still proceed. Provider probe time itself did not improve.
+
+A 3,500-event replay originally ran for about 152 ms without yielding.
+An intermediate 128-event batch version measured up to 8.6 ms per slice
+and 164–179 ms overall. The final implementation also checks elapsed time
+after each event, yielding at 4 ms or 128 events on both live backlogs and
+gap pages. One event can overrun this soft budget.
+
+### Retained data
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| 200 threads × 25 turn diffs | 5,000 entries, +3.19 MB heap | 1,024 entries, +1.16 MB heap |
+| 1,000 patches × 16 KiB | 1,000 entries, 32.83 MB estimated | 256 entries, 8.42 MB estimated |
+| 200 parents × 10 children | 200 entries, 1.30 MB estimated | 64 entries, 0.42 MB estimated |
+
+Mounted rows can temporarily exceed retention limits. Parsed disk-cache
+entries also have a 16 MiB serialized-size budget alongside the 16-entry
+limit. Serialization size only approximates heap usage. Save timestamps
+expire on subsequent writes after the throttle window and clear on deletion
+or reset. These experiments do not establish a reduction in whole-app RSS.
+
+### Native typing diagnosis
+
+Windows background GPUIX fixture, 40 synthetic keys per case. These are
+milliseconds from automation request to confirmed painted text, including
+polling. They exclude keyboard hardware and monitor presentation. Rust builds
+overlapped these first runs, so use them to locate stalls. Each p99 here is
+effectively the slowest of 40 observations.
+
+| Case | Baseline p95 / p99 | Before draft layout work, p95 / p99 |
+| --- | ---: | ---: |
+| Existing thread, idle | 24.7 / 25.3 | 26.5 / 27.7 |
+| Selected tool stream, 3,500 events/s | 86.3 / 120.8 | 27.6 / 28.0 |
+| Fresh draft, 16 workers, 3,500 events/s total | 391.9 / 440.4 | 252.1 / 290.3 |
+
+Fresh draft layout alone still took 69 ms p95. Reducing the aggregate rate
+to one event per second also reproduced the stall. This fixture cannot
+attribute the problem to a particular provider. Neither input timing nor
+WebSocket frame counts measure display FPS.

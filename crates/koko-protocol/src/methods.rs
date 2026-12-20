@@ -6904,6 +6904,11 @@ pub struct EventsSubscribeParams {
     /// through `head_seq` (its `thread_id` and `through_seq` are replaced). Older daemons ignore it and replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_snapshot: Option<ThreadsGetParams>,
+    /// Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on this
+    /// socket that also opt in receive one `event` notification with `additional_subscription_ids`.
+    /// Omit or set false for one notification per subscription. Replays stay one per subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_live_tool_output_deltas: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventsSubscribeResult {
