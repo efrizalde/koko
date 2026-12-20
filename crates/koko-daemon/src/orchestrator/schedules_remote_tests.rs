@@ -390,7 +390,12 @@ mod schedule_remote_tests {
 
         // The kept thread moves from b back to a, arriving there as a new thread.
         let arrived = quiet_thread(&home.a, home.schedule.project_id).await;
-        let a_name = home.b.state.orchestrator.remote_hub().and_then(|hub| hub.target(&home.a.id())).unwrap().name;
+        // Until b sees a's capabilities it treats a as an older home and replaces a moved thread.
+        let a_name = eventually(|| async {
+            let target = home.b.state.orchestrator.remote_hub()?.target(&home.a.id())?;
+            target.features?.iter().any(|f| f == features::SCHEDULES_MOVED_THREAD_V1).then_some(target.name)
+        })
+        .await;
         home.b.state.store.thread_set_moved(kept, Some(&departed(&home.a.id(), &a_name, arrived))).unwrap();
 
         let skipped = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
