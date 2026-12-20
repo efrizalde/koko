@@ -2336,6 +2336,7 @@ export interface DaemonDrainBlocker {
   category: DaemonDrainCategory;
   count?: number | null;
   detail: string;
+  devices?: string[];
 }
 
 export interface DaemonDrainParams {

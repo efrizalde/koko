@@ -159,6 +159,10 @@ pub struct DaemonDrainBlocker {
     pub count: Option<u32>,
     /// What the count is made of, for the person reading the report.
     pub detail: String,
+    /// The machines this work involves, by name where known. Empty for
+    /// work that stays on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
