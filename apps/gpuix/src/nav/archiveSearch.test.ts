@@ -1,7 +1,7 @@
 // Archive search filters compose into one daemon call; hits say why they matched.
 import { expect, test } from 'bun:test'
 import type { ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
-import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, updatedAfterFor, withoutRestoredHits } from './archiveSearch.ts'
+import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, archivedBatchCount, filtersActive, foldArchivedHits, matchReason, updatedAfterFor, withoutRestoredHits } from './archiveSearch.ts'
 
 const now = new Date('2026-12-08T12:00:00Z')
 
@@ -60,4 +60,16 @@ test('restoring a parent drops its cascaded children from the hits, separately a
   expect(withoutRestoredHits(hits, 'p').map((h) => h.thread.id)).toEqual(['separate', 'other-child'])
   // Restoring a cascaded child on its own drops only that child.
   expect(withoutRestoredHits(hits, 'c1').map((h) => h.thread.id)).toEqual(['p', 'c2', 'separate', 'other-child'])
+})
+
+test('the archived count carries a batch whole, on archive and on restore', () => {
+  // A top-level thread and the finished children that went with it.
+  expect(archivedBatchCount({}, 2)).toBe(3)
+  expect(archivedBatchCount({}, 0)).toBe(1)
+  // A child archived on its own is not counted; its finished children are.
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {} }, 2)).toBe(2)
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {} }, 0)).toBe(0)
+  // A child that went with its parent is counted, so restoring it alone
+  // takes one off the count.
+  expect(archivedBatchCount({ parent_thread_id: 'p', delegation: {}, archived_with: 'p' }, 0)).toBe(1)
 })

@@ -10,6 +10,7 @@ import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
 import { getPane, getPaneIds, getState, localClient, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { archivedBatchCount } from './archiveSearch.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { isArchiveNewActivity } from '../../../../packages/koko-client/src/problems.ts'
@@ -165,12 +166,19 @@ export async function archiveThread(threadId: ThreadId) {
   markArchived(threadId)
   if (listed?.machineId) machineHub().set.removeThread(listed.machineId, threadId)
   else noteConfirmedArchive(threadId)
-  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1 + archivedChildren)
+  // The Archived count moves by the whole batch (#457): a child thread lives
+  // only in the children map, and archiving one counts its finished children
+  // even though the child itself is not counted. Another machine's threads
+  // are not in this machine's count. Undo takes the same number back off.
+  const child = listed ? undefined : (getNav().children[threadId] as (Thread & { machineId?: MachineId }) | undefined)
+  const counted = listed && !listed.machineId ? archivedBatchCount(listed, archivedChildren) : child && !child.machineId ? archivedBatchCount(child, archivedChildren) : 0
+  const countedProjectId = listed?.project_id ?? child?.project_id
+  if (counted && countedProjectId) countArchived(countedProjectId, counted)
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
     // place in the lists instead of jumping to the top.
     undoToast(archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived', () =>
-      void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
+      void unarchiveThread(threadId, owner, listed?.updated_at, counted).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
   }
   // Hold the project in place (#722): if this was its last visible thread,
@@ -191,23 +199,24 @@ export async function archiveThread(threadId: ThreadId) {
 }
 
 /** Bring an archived thread back (`threads.unarchive`): idle, at the top of its list, ready to continue. `owner` is the
- *  machine it is on when that is not the one the user is at. */
-export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string): Promise<Thread> {
+ *  machine it is on when that is not the one the user is at. `knownRestored` is how many of the restored batch the
+ *  Archived count carries, when the caller knows it (the archive Undo, the archived list's folded row); the result
+ *  does not name the children that came back with it (#457), so a caller that does not know leaves it out and the
+ *  list read below settles the count. */
+export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string, knownRestored?: number): Promise<Thread> {
   const thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
   markUnarchived(threadId)
   const local = owner === threadClient(null)
   if (local) noteConfirmedThread(thread)
+  if (local) {
+    const restored = knownRestored ?? (thread.parent_thread_id ? 0 : 1)
+    if (restored) countArchived(thread.project_id, -restored)
+  }
   if (local && !thread.parent_thread_id) {
-    countArchived(thread.project_id, -1)
     if (!getState().threads.some((t) => t.id === threadId && !(t as StateThread).machineId)) set({ threads: [thread, ...getState().threads].sort(byPinnedThenRecent) })
     else replaceThread(thread)
-    // Children archived with it came back too (#457), and the result does
-    // not name them, so the archived count above only drops the parent.
-    // A list read carries the daemon's count and settles it.
-    void refreshLists()
-  } else {
-    void refreshLists()
   }
+  void refreshLists()
   return thread
 }
 
