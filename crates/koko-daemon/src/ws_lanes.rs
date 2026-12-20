@@ -164,6 +164,7 @@ const SLOW: &[&str] = &[
     "threads.worktree.inspect",
     "threads.worktree.remove",
     "files.search",
+    "files.search_content",
     "threads.find",
     "threads.export",
     "previews.probe",

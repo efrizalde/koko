@@ -134,6 +134,9 @@ pub mod features {
     /// `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree) rather than the
     /// project root. A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const FILES_THREAD_ROOT_V1: &str = "files.thread_root.v1";
+    /// `files.search_content`: literal content search over a project, streamed in capped batches.
+    /// A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
+    pub const FILES_SEARCH_CONTENT_V1: &str = "files.search_content.v1";
     /// `projects.roots.preview` and `projects.roots.apply`: a project can hold additional folders
     /// anywhere on this machine (`Project.roots`, #997). Clients hide the Folders editor without it.
     pub const PROJECT_ROOTS_V1: &str = "projects.roots.v1";
