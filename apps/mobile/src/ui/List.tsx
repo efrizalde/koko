@@ -243,7 +243,12 @@ export type SwipeAction = {
   icon: IconName;
   /** accent: pin · positive: done · negative: delete · neutral: archive. */
   tone: "accent" | "positive" | "negative" | "neutral";
-  onPress: () => void;
+  /**
+   * How the action fired: a tap on the revealed button, or a full swipe.
+   * A full swipe already fired the threshold and commit haptics, so a
+   * handler that confirms success by feel must skip "full" or it doubles.
+   */
+  onPress: (via: "tap" | "full") => void;
   /** A full swipe (past 60 % of the row) commits this action; the outermost one only. */
   full?: boolean;
 };
@@ -301,19 +306,22 @@ function SwipeActions({
         />
       )}
       {actions.map((action) => (
-        <View key={action.title} style={{ width: ACTION_WIDTH, alignSelf: "stretch" }}>
+        // The fill stays on the wrapper so Tap's press scale moves only the
+        // icon and label; the colour surface stays full bleed, edge to edge.
+        <View
+          key={action.title}
+          style={{ width: ACTION_WIDTH, alignSelf: "stretch", backgroundColor: fill(action.tone) }}
+        >
           <Tap
             label={action.title}
-            feedback="none"
             onPress={() => {
               close();
-              action.onPress();
+              action.onPress("tap");
             }}
             style={{
               flex: 1,
               alignItems: "center",
               gap: space.xs,
-              backgroundColor: fill(action.tone),
             }}
           >
             <Animated.View style={action === outer ? lift : undefined}>
@@ -358,7 +366,7 @@ export function Swipeable({
     if (!action?.full) return;
     haptics.commit();
     close();
-    action.onPress();
+    action.onPress("full");
   };
   return (
     <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
