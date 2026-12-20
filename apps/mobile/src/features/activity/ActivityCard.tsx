@@ -6,7 +6,7 @@ import { recordReplyStyleText } from "../../state/replySuggestions";
 // header and full-form requests still route through `onOpen`.
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, StyleSheet, View } from "react-native";
+import { Keyboard, View } from "react-native";
 import { canSteer, isSteerTurnEnded } from "../../../../../packages/koko-client/src/steering.ts";
 import {
   clearStopPending,
@@ -244,7 +244,7 @@ function SuggestionBlock({
   disabled: boolean;
   busy: boolean;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const short: { text: string; index: number }[] = [];
   const long: { text: string; index: number }[] = [];
   choices.forEach((text, index) => (isLongSuggestion(text) ? long : short).push({ text, index }));
@@ -281,12 +281,14 @@ function SuggestionBlock({
                 maxWidth: "100%",
                 paddingHorizontal: 10,
                 borderRadius: radius.full,
-                backgroundColor: colors.accentSoft,
+                backgroundColor: dark ? "#76B6FF21" : "#2476D911",
+                borderWidth: 1,
+                borderColor: dark ? "#99CDFF24" : "#448AFF1C",
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <T variant="footnote" tone="accent" style={{ fontWeight: "600" }}>
+              <T variant="footnote" tone="accent" style={{ fontWeight: "600", color: dark ? "#AAD9FF" : "#125BAF" }}>
                 {text}
               </T>
             </Tap>
@@ -463,11 +465,11 @@ function tileFor(
   if (kind === "working") return { background: colors.raised, working: true };
   if (kind === "failed") return { background: colors.negativeSoft, icon: "exclamationmark.triangle", color: colors.negative };
   if (kind === "waiting") return { background: colors.warningSoft, icon: "shield", color: colors.warning };
-  return { background: colors.raised, icon: "checkmark.circle", color: colors.secondary };
+  return { background: colors.accentSoft, icon: "checkmark.circle", color: colors.accent };
 }
 
 export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const approvals = useAppValue((state) => state.approvals);
   const lists = useLists(null);
   const connection = useThreadConnection(thread.id);
@@ -922,9 +924,11 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
         padding: space.lg,
         borderRadius: radius.lg,
         borderCurve: "continuous",
-        backgroundColor: colors.card,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: colors.line,
+        backgroundColor: dark ? "#BCCFFF10" : "#FFFFFFAD",
+        borderWidth: 1,
+        borderColor: dark ? "#A8D5FF29" : "#FFFFFF",
+        borderTopColor: dark ? "#CBE3FF44" : "#FFFFFF",
+        boxShadow: dark ? "0 5px 14px #02081230" : "0 4px 14px #2B548012",
         gap: space.sm,
       }}
     >

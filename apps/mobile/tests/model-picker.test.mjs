@@ -227,7 +227,7 @@ const catalog = [sonnet, opus];
 const byId = new Map(catalog.map((model) => [model.id, model]));
 const catalogRow = (choice) => byId.get(choice.id);
 
-test("starred models come first in starred order while Agent default stays in the rest", () => {
+test("starred models come first in starred order without a synthetic default row", () => {
   const choices = modelChoices(catalog, "", "").models;
   const favorites = [
     { kind: "claude-code", id: "sonnet" },
@@ -235,12 +235,13 @@ test("starred models come first in starred order while Agent default stays in th
   ];
   const ordered = orderModelChoices(choices, favorites, "claude-code", "default", catalogRow);
   assert.deepEqual(ordered.favorites.map((choice) => choice.id), ["sonnet", "opus"]);
-  assert.deepEqual(ordered.rest.map((choice) => choice.id), [""]);
+  assert.deepEqual(ordered.rest.map((choice) => choice.id), []);
   const reversed = orderModelChoices(choices, [...favorites].reverse(), "claude-code", "default", catalogRow);
   assert.deepEqual(reversed.favorites.map((choice) => choice.id), ["opus", "sonnet"]);
   // Another account's stars do not reorder this account.
   const otherAccount = orderModelChoices(choices, favorites, "claude-code", "work", catalogRow);
   assert.deepEqual(otherAccount.favorites, []);
+  assert.deepEqual(otherAccount.rest.map(c => c.id), catalog.map(c => c.id));
 });
 
 test("picking a favorite recalls its effort and Fast mode; stale or refused effort falls back", () => {

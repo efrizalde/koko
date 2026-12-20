@@ -1,5 +1,6 @@
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -175,6 +176,8 @@ function Feed() {
   if (!filters.includes(filter)) filters.unshift(filter);
   return (
     <View style={{ flex: 1, backgroundColor: colors.background, paddingTop: insets.top }}>
+      <LinearGradient pointerEvents="none" colors={dark ? ["#14343E", "#0B1220", "#151A2F", "#143D49"] : ["#CDEDEB", "#F4F9FF", "#E5EAFF", "#D1F1F0"]}
+        start={{ x: 0, y: 0 }} end={{ x: 0.8, y: 1 }} style={{ position: "absolute", inset: 0 }} />
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 10 }}>
         <Brand size={48} />
         {app.activeId && (
@@ -285,7 +288,7 @@ function Feed() {
         keyExtractor={(e) => e.thread.id}
         initialNumToRender={4}
         windowSize={5}
-        contentContainerStyle={{ padding: 14, gap: 12, paddingBottom: 90 }}
+        contentContainerStyle={{ padding: 14, gap: 12, paddingBottom: 178 + insets.bottom }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         onScroll={onScroll}
@@ -333,16 +336,21 @@ function Feed() {
           </>
         }
       />
+      <LinearGradient
+        pointerEvents="none"
+        colors={dark ? ["#0D182500", "#0D1825FF", "#0D1825FF", "#0D182580"] : ["#E8F1FC00", "#E8F1FCFF", "#E8F1FCFF", "#E8F1FC90"]}
+        locations={[0, 0.47, 0.65, 1]}
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: (collapsed || typing ? 92 : 172) + insets.bottom }}
+      />
       {!typing && !collapsed && (
         <Animated.View
           entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
           exiting={FadeOut.duration(140).reduceMotion(ReduceMotion.System)}
           style={{
             position: "absolute",
-            bottom: 0,
+            bottom: 76 + insets.bottom,
             start: 0,
             end: 0,
-            backgroundColor: colors.background,
             paddingHorizontal: 18,
             paddingVertical: 8,
           }}
@@ -352,7 +360,11 @@ function Feed() {
             onPress={() => router.push("/new-thread")}
             style={{
               minHeight: 52,
-              backgroundColor: dark ? "#B9F66C" : colors.accent,
+              overflow: "hidden",
+              backgroundColor: dark ? "#BAF677" : colors.accent,
+              borderWidth: 1,
+              borderColor: "#FFFFFF70",
+              boxShadow: "0 5px 18px #06142B40",
               borderRadius: radius.full,
               flexDirection: "row",
               gap: 9,
@@ -360,6 +372,12 @@ function Feed() {
               justifyContent: "center",
             }}
           >
+            <LinearGradient
+              pointerEvents="none"
+              colors={["#FFFFFF65", "#FFFFFF00", "#00000012"]}
+              locations={[0, 0.33, 1]}
+              style={{ position: "absolute", inset: 0 }}
+            />
             <Icon name="square.and.pencil" size={20} color={dark ? "#10200A" : colors.onAccent} />
             <T variant="headline" style={{ color: dark ? "#10200A" : colors.onAccent }}>
               New thread

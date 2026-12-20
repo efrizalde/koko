@@ -290,7 +290,7 @@ export function orderModelChoices<T extends ModelChoice>(
   }
   return {
     favorites: favoriteChoices,
-    rest: choices.filter((choice) => !favoriteChoices.includes(choice)),
+    rest: choices.filter((choice) => !!choice.id && !favoriteChoices.includes(choice)),
   };
 }
 

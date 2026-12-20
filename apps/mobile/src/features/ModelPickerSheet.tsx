@@ -3,6 +3,7 @@
 // control, Fast / UltraCode / permission chips on one row, and Cancel /
 // Reset / Apply. The same body renders in the composer's sheet and in the
 // `/composer-options` route (ThreadPanels' "Switch model").
+import { ActivitySurface } from "../ui/ActivitySurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Keyboard,
@@ -144,25 +145,28 @@ export function ModelPickerSheet({
           />
           <SafeAreaView
             edges={["bottom"]}
+            mode="margin"
             accessibilityViewIsModal
             onAccessibilityEscape={onClose}
             style={{
-              width: "100%",
+              width: "96%",
+              marginBottom: 10,
               maxWidth: wide ? 560 : undefined,
               alignSelf: "center",
               maxHeight,
-              backgroundColor: colors.surface,
-              borderTopLeftRadius: radius.xl,
-              borderTopRightRadius: radius.xl,
+              borderRadius: radius.xl,
               overflow: "hidden",
             }}
           >
+            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              <ActivitySurface variant="glass" style={[StyleSheet.absoluteFill, { borderRadius: radius.xl }]} />
+            </View>
             <ModelPickerPanel
               thread={thread}
               initialPanel={initialPanel}
               onClose={onClose}
               showGrabber
-              bottomInset={8}
+              bottomInset={14}
             />
           </SafeAreaView>
         </KeyboardAvoidingView>
@@ -191,7 +195,8 @@ export function ModelPickerPanel({
   bottomInset?: number;
 }) {
   const draft = useDraft();
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
+  const insetFill = dark ? "#D2E6FF14" : "#45689812";
   const providers = useComposerProviders(thread);
   const { settings } = useSettings();
   const { accounts: accountSummaries } = useAccounts();
@@ -280,7 +285,8 @@ export function ModelPickerPanel({
     }
   }
 
-  const selectedModel = findModel(provider?.models ?? [], model);
+  const defaultModel = provider?.models?.find(item => item.is_default);
+  const selectedModel = model ? findModel(provider?.models ?? [], model) : defaultModel;
   const selectedModelId = selectedModel?.id ?? model ?? "";
   const byId = useMemo(() => indexModelChoices(provider?.models ?? []), [provider?.models]);
   const catalogRow = useCallback((choice: ModelChoice) => byId.get(choice.id), [byId]);
@@ -291,7 +297,7 @@ export function ModelPickerPanel({
   const visibleModels = useMemo(
     () =>
       allChoices.filter(
-        (choice) => !choice.id || modelOffered(refusals, choice.id, selectedModel?.id ?? model),
+        (choice) => !!choice.id && modelOffered(refusals, choice.id, selectedModel?.id ?? model),
       ),
     [allChoices, refusals, selectedModel?.id, model],
   );
@@ -520,7 +526,7 @@ export function ModelPickerPanel({
   function resetDraft() {
     if (busy) return;
     const reasoning = resetModelReasoning(selectedModel, model);
-    setModel(reasoning.model);
+    setModel(defaultModel && !isRefusedModel(refusals, defaultModel.id) ? "" : reasoning.model);
     if (status.kind === "slider") setEffort(reasoning.effort);
     setPermission(resetPermissionChoice(permissionOptions, offeredPermission, locked));
   }
@@ -733,7 +739,7 @@ export function ModelPickerPanel({
     onPress: () => void;
   }) {
     const tone = active ? colors.onProminent : traitLocked ? colors.muted : colors.ink;
-    const fill = active ? colors.prominent : colors.raised;
+    const fill = active ? colors.prominent : insetFill;
     const content = (
       <View
         style={{
@@ -796,7 +802,7 @@ export function ModelPickerPanel({
             gap: 5,
             paddingHorizontal: 10,
             borderRadius: radius.full,
-            backgroundColor: full ? colors.warningSoft : colors.raised,
+            backgroundColor: full ? colors.warningSoft : insetFill,
           }}
         >
           <Icon name={PERMISSION_ICON[offeredPermission]} size={16} color={tone} />
@@ -963,6 +969,7 @@ export function ModelPickerPanel({
 
   function renderModelRow(choice: ModelChoice) {
     const row = catalogRow(choice);
+    const isDefault = defaultModel?.id === choice.id;
     const favorite = row ? favoriteForModel(favorites, kind, row, instance) : undefined;
     const starred = !!favorite;
     const checked = selectedModelId === choice.id;
@@ -975,7 +982,7 @@ export function ModelPickerPanel({
           .filter(Boolean)
           .join(" · ")
       : null;
-    const description = [choice.id ? row?.description ?? null : `${providerName} picks its own default`, favoriteDetail, multiBackend && row?.provider ? backendLabel(row.provider) : null]
+    const description = [isDefault ? "Default" : null, row?.description, favoriteDetail, multiBackend && row?.provider ? backendLabel(row.provider) : null]
       .filter(Boolean)
       .join(" · ");
     const subtitle = refused ? "Not available for this agent" : choice.custom ? "Custom model ID" : null;
@@ -1002,9 +1009,16 @@ export function ModelPickerPanel({
         }}
       >
         <View style={{ flex: 1, minWidth: 0 }}>
-          <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ fontWeight: "500" }}>
-            {choice.display_name}
-          </T>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
+              {choice.display_name}
+            </T>
+            {isDefault && (
+              <View style={{ borderRadius: 12, backgroundColor: dark ? "#BEFA7620" : colors.accentSoft, paddingHorizontal: 8, paddingVertical: 3 }}>
+                <T variant="caption" tone="accent" style={{ color: dark ? "#C2FA8C" : colors.accent, fontWeight: "600" }}>Default</T>
+              </View>
+            )}
+          </View>
           {subtitle ? (
             <T variant="footnote" tone="secondary" numberOfLines={1}>
               {subtitle}
@@ -1597,7 +1611,7 @@ function ReasoningSegmented({
         flexDirection: "row",
         padding: 2,
         borderRadius: radius.full,
-        backgroundColor: colors.raised,
+        backgroundColor: dark ? "#08152655" : "#45689812",
       }}
     >
       {options.map((option) => {
@@ -1616,7 +1630,7 @@ function ReasoningSegmented({
               minHeight: 40,
               borderRadius: radius.full,
               alignItems: "center",
-              backgroundColor: selected ? (dark ? colors.line : colors.surface) : "transparent",
+              backgroundColor: selected ? (dark ? "#D5EBFF30" : colors.surface) : "transparent",
               ...(selected && !dark ? { boxShadow: "0 1px 3px #0000001A" } : null),
             }}
           >

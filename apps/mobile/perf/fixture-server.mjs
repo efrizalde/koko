@@ -249,7 +249,7 @@ wss.on("connection", (socket) =>
               supports_model_switch: false,
               instances: ["default"],
               models: feedMode ? [
-                { id: "sample", display_name: "Sample model", efforts: ["low", "medium", "high"] },
+                { id: "sample", is_default: true, display_name: "Sample model", efforts: ["low", "medium", "high"] },
                 { id: "small", display_name: "Small model", efforts: ["low", "medium"] },
               ] : [],
             },

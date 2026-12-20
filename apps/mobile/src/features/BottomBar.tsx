@@ -10,7 +10,6 @@ import { router, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect } from "react";
 import {
   I18nManager,
-  Platform,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -37,7 +36,7 @@ import { MenuButton } from "../ui/ActionMenu";
 import type { MenuItem } from "../ui/menuModel";
 import { Icon, Tap, type IconName } from "../ui/primitives";
 import { radius, useTheme } from "../ui/theme";
-import { useMaterial } from "../ui/useMaterial";
+import { useAppValue } from "../state/runtime";
 
 export type BottomBarSection = {
   title: string;
@@ -117,9 +116,7 @@ function DockGlyph({
   selected: boolean;
   size?: number;
 }) {
-  const { colors } = useTheme();
-  const material = useMaterial();
-  const translucent = Platform.OS === "ios" && !material.solid;
+  const { colors, dark } = useTheme();
   return (
     <>
       {selected ? (
@@ -132,13 +129,13 @@ function DockGlyph({
             start: 0,
             end: 0,
             borderRadius: radius.full,
-            backgroundColor: translucent ? colors.surface : colors.raised,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: colors.line,
+            backgroundColor: dark ? "#D5E9FF30" : "#FFFFFFAF",
+            borderWidth: 1,
+            borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
           }}
         />
       ) : null}
-      <Icon name={icon} size={size} color={selected ? colors.accent : colors.ink} />
+      <Icon name={icon} size={size} color={selected ? (dark ? "#C2FA8C" : colors.accent) : colors.ink} />
     </>
   );
 }
@@ -176,6 +173,8 @@ function DockTab({
 export function BottomBar() {
   const { regular } = useLayout();
   const pathname = usePathname();
+  const paired = useAppValue(state => !!state.activeId);
+  const floating = pathname === "/" && paired;
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
   const { colors, dark } = useTheme();
@@ -251,16 +250,18 @@ export function BottomBar() {
 
   return (
     <View
+      pointerEvents="box-none"
       style={{
+        ...(floating ? { position: "absolute" as const, left: 0, right: 0, bottom: 0 } : {}),
         paddingTop: DOCK_TOP,
-        paddingBottom: insets.bottom,
+        paddingBottom: insets.bottom + (floating ? 10 : 0),
         paddingHorizontal: DOCK_EDGE,
-        backgroundColor: colors.background,
+        backgroundColor: floating ? "transparent" : colors.background,
       }}
     >
       <LinearGradient
         pointerEvents="none"
-        colors={[colors.background, colors.accentSoft]}
+        colors={floating ? ["transparent", dark ? "#05111F95" : "#DDEBFF9A"] : [colors.background, colors.accentSoft]}
         style={StyleSheet.absoluteFill}
       />
       <View

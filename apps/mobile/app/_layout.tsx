@@ -3,7 +3,9 @@ import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
 import { Platform, useWindowDimensions, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, type ReactNode } from "react";
+import { BlurTargetView } from "expo-blur";
+import { GlassTarget } from "../src/ui/ActivitySurface";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
   Gesture,
   GestureDetector,
@@ -217,6 +219,7 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 function Navigation() {
+  const backdrop = useRef<View>(null);
   const { colors, dark } = useTheme();
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
@@ -237,7 +240,8 @@ function Navigation() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <NavigationBar style={dark ? "light" : "dark"} />
-      <View style={{ flex: 1 }}>
+      <GlassTarget.Provider value={backdrop}>
+      <BlurTargetView ref={backdrop} style={{ flex: 1 }}>
       <Shell>
       <Stack
         screenLayout={
@@ -404,8 +408,9 @@ function Navigation() {
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
       </Stack>
       </Shell>
-      </View>
+      </BlurTargetView>
       <BottomBar />
+      </GlassTarget.Provider>
       <PreviewRequests />
       <ShareImageHost />
       <ToastHost />
