@@ -12,7 +12,7 @@ import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { muted } from '../nav/overlay.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { useApp } from '../state.ts'
+import { getClient, useApp } from '../state.ts'
 import { Shimmer } from '../transcript/motion.tsx'
 import { hydrateToolOutput, useChildThreads } from '../transcript/store.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
@@ -419,9 +419,10 @@ export const PalTurnActionCards = memo(function PalTurnActionCards({
   threadId: ThreadId
 }) {
   const pals = usePals((s) => s.pals)
+  const connected = useApp((s) => s.status === 'open')
   const actions = useMemo(() => extractPalTurnActions(group.work, pals, pal.id), [group.work, pals, pal.id])
   const hasThreadActions = actions.some((action) => action.kind === 'thread_action')
-  const childThreads = useChildThreads(threadId, hasThreadActions)
+  const childThreads = useChildThreads(threadId, connected && !!getClient() && hasThreadActions)
 
   // Hydrate omitted tool outputs so delegated thread ids and relay replies appear cleanly.
   useEffect(() => {

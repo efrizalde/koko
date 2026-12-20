@@ -15,6 +15,7 @@ const STATES: Record<string, { mode: string; page?: string }> = {
   'pal-chat': { mode: 'pal-chat' },
   'group-chat': { mode: 'group-chat' },
   'pal-detail': { mode: 'pal-detail' },
+  'pal-detail-tabs': { mode: 'pal-detail-tabs' },
   empty: { mode: 'empty' },
   create: { mode: 'create' },
   memory: { mode: 'drawer', page: 'memory' },

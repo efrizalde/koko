@@ -12,13 +12,14 @@ import { GroupChatPage } from './GroupChat.tsx'
 import { setGroupsState } from './groups.ts'
 import { PalEmptyHero, PalFloatingHeader } from './PalChatHero.tsx'
 import { PalDeskStrip } from './PalDeskStrip.tsx'
-import { PalDetailPane } from './PalDetailPane.tsx'
+import { PalDetailPane, type PalDetailTab } from './PalDetailPane.tsx'
 import { PalSettingsView } from './PalSettings.tsx'
 import { PalsSection } from './PalsSection.tsx'
 import { PalTurnActionCards } from './PalTurnCards.tsx'
 import { PalMemoryReceipts } from './Receipts.tsx'
 import { setPalsState, type PalSettingsPage } from './store.ts'
 import { setChannelsState } from './channels/store.ts'
+import { setSchedules } from '../schedules/store.ts'
 
 const capabilities = { memory: true, tasks: true, automations: false, own_skills: false, model: { provider: { kind: 'claude-code' as const, instance: 'default' }, model: 'claude-sonnet-4-5', effort: 'high' } }
 function pal(id: string, name: string, avatar: Pal['profile']['avatar'], patch: Partial<Pal> = {}, profile: Partial<Pal['profile']> = {}): Pal {
@@ -39,7 +40,7 @@ function pal(id: string, name: string, avatar: Pal['profile']['avatar'], patch: 
 const PALS: Pal[] = [
   pal('riri', 'Riri', { kind: 'preset', id: 'riri' }, { built_in: true, pinned: true, created_at: '2026-11-01T09:00:00Z' }, {
     description: 'Your first Pal: fresh, helpful, bright and a bit cheeky.',
-    soul: 'Fresh, bright and quick to help.',
+    soul: 'Warm, sharp, and quick to help without corporate filler. Keeps your release threads tidy and flags risks early.',
     user_context: 'Mobile engineer. Prefers concise answers.',
   }),
   pal('scout', 'Scout', { kind: 'preset', id: 'researcher' }, { pinned: true, created_at: '2026-11-20T09:00:00Z', last_activity_at: '2026-12-19T08:00:00Z' }, { hue: 160 }),
@@ -196,12 +197,116 @@ setChannelsState({
   ],
 })
 setNav({ pending: { 'thread-rhea': { own: 'approval' } }, unread: { 'thread-scout': true } })
+setSchedules({
+  loaded: true,
+  schedules: {
+    'sched-1': {
+      id: 'sched-1',
+      holder: '',
+      name: 'Koko release watch',
+      prompt: 'Check open release MRs and summarize blockers.',
+      enabled: true,
+      timing: { kind: 'every_hours', hours: 6 },
+      next_run_at: '2026-12-20T20:53:00Z',
+      created_at: '2026-12-18T09:00:00Z',
+      thread_id: 'thread-riri',
+      thread_policy: 'continue',
+    } as never,
+    'sched-2': {
+      id: 'sched-2',
+      holder: '',
+      name: 'Dec 24 release checklist',
+      prompt: 'Remind me about release checklist items.',
+      enabled: true,
+      timing: { kind: 'once', at: '2026-12-24T10:30:00Z' },
+      next_run_at: '2026-12-24T10:30:00Z',
+      created_at: '2026-12-17T09:00:00Z',
+      thread_id: 'thread-riri',
+      thread_policy: 'continue',
+    } as never,
+    'sched-3': {
+      id: 'sched-3',
+      holder: '',
+      name: 'Nightly QA smoke digest',
+      prompt: 'Summarize nightly smoke test runs.',
+      enabled: false,
+      timing: { kind: 'daily', time: '09:00' },
+      created_at: '2026-12-16T09:00:00Z',
+      thread_id: 'thread-riri',
+      thread_policy: 'continue',
+    } as never,
+  },
+})
 set({
+  status: 'open',
   selectedId: 'thread-riri',
   threads: [
     ...(mode === 'floating-working' ? [{ id: 'thread-riri', status: 'running' } as never] : []),
     ...CHILD_THREADS,
+    {
+      id: 'task-3',
+      project_id: 'proj-koko',
+      parent_thread_id: 'thread-riri',
+      title: 'Summarize MR 3107 thread',
+      provider: { kind: 'claude-code', instance: 'default' },
+      status: 'idle',
+      permission_mode: 'supervised',
+      pinned: false,
+      created_at: '2026-12-20T16:40:00Z',
+      updated_at: '2026-12-20T17:17:00Z',
+    } as Thread,
   ],
+  open: {
+    thread: null,
+    loaded: true,
+    loading: false,
+    loadingEarlier: false,
+    nextBeforeSeq: null,
+    error: null,
+    blocks: [
+      {
+        kind: 'approval',
+        id: 'app-hist-1',
+        turnId: 'turn-1',
+        at: '2026-12-20T13:30:00Z',
+        seq: 12,
+        approval: {
+          id: 'app-hist-1',
+          thread_id: 'thread-riri',
+          turn_id: 'turn-1',
+          tool_name: 'web_fetch',
+          input: {},
+          summary: 'Fetch release assets from github.com/efrizalde/koko to verify the 0.3.8 installer manifest.',
+          suggestions: [],
+          created_at: '2026-12-20T13:30:00Z',
+        },
+        decision: { decision: 'allow_once' },
+      },
+      {
+        kind: 'approval',
+        id: 'app-hist-2',
+        turnId: 'turn-0',
+        at: '2026-12-19T18:00:00Z',
+        seq: 8,
+        approval: {
+          id: 'app-hist-2',
+          thread_id: 'thread-riri',
+          turn_id: 'turn-0',
+          tool_name: 'koko_computer_act',
+          input: { app: 'Figma' },
+          summary: 'Inspect the Koko Pals color tokens in Figma.',
+          suggestions: [],
+          created_at: '2026-12-19T18:00:00Z',
+        },
+        decision: { decision: 'allow_always' },
+      },
+    ],
+    pendingApprovals: [],
+    pendingQuestions: [],
+    diffs: {},
+    usage: null,
+    lastSeq: 12,
+  } as never,
 })
 
 const ririUnset: Pal = { ...PALS[0]!, profile: { ...PALS[0]!.profile, capabilities: { ...capabilities, model: {} } } }
@@ -235,9 +340,21 @@ function Fixture() {
   if (mode === 'pal-detail') {
     return (
       <div testId="fixture-ready" style={{ display: 'flex', width: '100%', height: '100%', backgroundColor: t.surface, justifyContent: 'flex-end' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', width: 380, height: '100%', borderLeftWidth: 1, borderColor: t.border, backgroundColor: t.content }}>
-          <PalDetailPane pal={PALS[0]!} thread={ririThread} width={380} />
+        <div style={{ display: 'flex', flexDirection: 'column', width: 340, height: '100%', borderLeftWidth: 1, borderColor: t.border, backgroundColor: t.content }}>
+          <PalDetailPane pal={PALS[0]!} thread={ririThread} width={340} />
         </div>
+      </div>
+    )
+  }
+  if (mode === 'pal-detail-tabs') {
+    const tabs: PalDetailTab[] = ['activity', 'approvals', 'identity', 'computer']
+    return (
+      <div testId="fixture-ready" style={{ display: 'flex', width: '100%', height: '100%', backgroundColor: t.surface }}>
+        {tabs.map((initialTab) => (
+          <div key={initialTab} style={{ display: 'flex', flexDirection: 'column', width: 330, height: '100%', borderRightWidth: 1, borderColor: t.border, backgroundColor: t.content }}>
+            <PalDetailPane pal={PALS[0]!} thread={ririThread} width={330} initialTab={initialTab} />
+          </div>
+        ))}
       </div>
     )
   }
@@ -296,7 +413,7 @@ function Fixture() {
   )
 }
 
-const width = mode === 'both' ? 1120 : mode === 'drawer' ? 860 : mode === 'sidebar' ? 280 : mode === 'pal-detail' ? 420 : 920
+const width = mode === 'pal-detail-tabs' ? 1320 : mode === 'both' ? 1120 : mode === 'drawer' ? 860 : mode === 'sidebar' ? 280 : mode === 'pal-detail' ? 420 : 920
 render(<ThemeProvider><Fixture /></ThemeProvider>, { title: 'Pals', width, height: Number(process.env.PALS_FIXTURE_HEIGHT) || 760, focus: false })
 process.stdin.on('end', () => process.exit(0))
 process.stdin.on('close', () => process.exit(0))

@@ -10,7 +10,7 @@ import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
-import { useApp } from '../state.ts'
+import { getClient, useApp } from '../state.ts'
 import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { palStateColor } from './PalAvatar.tsx'
@@ -21,9 +21,10 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
   const t = useTheme()
   const g = useGlass()
   const dark = t.variant === 'dark'
+  const connected = useApp((s) => s.status === 'open')
   const threads = useApp((s) => s.threads)
   const parentId = pal.canonical_thread_id ?? ''
-  const fetchedChildren = useChildThreads(parentId, !!parentId)
+  const fetchedChildren = useChildThreads(parentId, connected && !!getClient() && !!parentId)
   const [expanded, setExpanded] = useState(false)
   const [pillHover, setPillHover] = useState(false)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
