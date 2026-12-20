@@ -351,12 +351,12 @@ export async function loadProviders(forceRefresh = false) {
 }
 
 /** Ask the daemon for plan limits; `refresh` re-reads every provider now (the card does on open). */
-export function askLimits(refresh = false) {
+export function askLimits(refresh = false, { allAccounts = false } = {}) {
   // Windows provider probes can open consoles from their own subprocesses.
   if (!refresh && process.platform === 'win32' && !isWindowFocused()) return
   const client = getClient()
   if (!client) return
-  void client.call('usage.limits', { cached: true, ...(refresh ? { refresh: true } : {}) }).then((result) => { if (getClient() === client) applyLimits(result) }, () => {})
+  void client.call('usage.limits', { cached: true, all_accounts: allAccounts, refresh }).then((result) => { if (getClient() === client) applyLimits(result) }, () => {})
 }
 
 // ---- the reader's sidebar preferences, kept across launches per daemon ----

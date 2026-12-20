@@ -86,7 +86,6 @@ export function UsagePage() {
     headlines: rawForecast.headlines?.filter(p => !excluded.includes(p.provider)),
     use_before_reset: rawForecast.use_before_reset?.filter(p => !excluded.includes(p.provider)),
   }
-  const [accountRevision, refreshAccounts] = useState(0)
   const [pooledRevision, refetchPooled] = useState(0)
   const [readingLimits, setReadingLimits] = useState(false)
   const [dialog, setDialog] = useState<{ kind: 'pooled'; entry: ProviderLimits } | { kind: 'redeem'; entry: ProviderLimits } | { kind: 'pricing'; model?: string } | { kind: 'quota' } | null>(null)
@@ -98,7 +97,7 @@ export function UsagePage() {
     setReadingLimits(true)
     const unsubscribe = client.onNotification('usage.limits.changed', () => { if (!canceled) refetchPooled(n => n + 1) })
     void client.call('providers.accounts.list', {}).then(r => { if (!canceled) setAccounts(r.accounts) }, () => {})
-    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, untracked_providers: excluded, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => {
+    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, untracked_providers: excluded }).then(r => {
       if (canceled) return
       setAccountLimits(r.accounts ?? [])
       setMachines(r.machines ?? [])
@@ -106,7 +105,7 @@ export function UsagePage() {
       setForecast(r.forecast)
     }, () => {}).finally(() => { if (!canceled) setReadingLimits(false) })
     return () => { canceled = true; unsubscribe() }
-  }, [connection, accountRevision, pooledRevision, tab, excluded])
+  }, [connection, pooledRevision, tab, excluded])
   const accountFor = (entry: ProviderLimits) => accounts.find(a => a.key && entry.account_key && a.key === entry.account_key) ?? accounts.find(a => a.provider.kind === entry.provider && a.provider.instance === entry.instance)
   const groups = [...new Set([...limits.map(l => l.provider), ...accountLimits.map(l => l.provider)])].filter(kind => !excluded.includes(kind)).flatMap(kind => {
     const pooled = accountLimits.filter(entry => entry.provider === kind && entry.limits.length)
@@ -164,7 +163,7 @@ export function UsagePage() {
   const max = rows.reduce((n, r) => Math.max(n, amount(r, metric)), 0)
   const refreshAll = () => {
     if (tab === 'usage') refresh(n => n + 1)
-    else { refreshAccounts(n => n + 1); askLimits(true) }
+    else { askLimits(true, { allAccounts: true }); refetchPooled(n => n + 1) }
   }
   const sections: { key: string; content: ReactNode }[] = [
     { key: 'toolbar', content: <div style={{ ...row, justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
