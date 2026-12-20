@@ -1740,6 +1740,8 @@ mod commit_push_tests {
         // Stage a submodule update: it counts as staged even though the
         // setting hides it from a plain diff.
         std::fs::write(dir.join("sub/a.txt"), "two\n").unwrap();
+        git(&dir.join("sub"), &["config", "user.name", "Test"]);
+        git(&dir.join("sub"), &["config", "user.email", "test@example.com"]);
         git(&dir.join("sub"), &["commit", "-q", "-am", "edit"]);
         git(&dir, &["add", "sub"]);
         assert!(has_staged(&dir).await, "staged submodule update counts as staged");
