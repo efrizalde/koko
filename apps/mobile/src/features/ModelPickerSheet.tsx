@@ -3,10 +3,9 @@
 // control, Fast / UltraCode / permission chips on one row, and Cancel /
 // Reset / Apply. The same body renders in the composer's sheet and in the
 // `/composer-options` route (ThreadPanels' "Switch model").
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
-import { glide } from "../ui/LiquidLens";
+import Animated, { FadeInRight, FadeInLeft, useReducedMotion } from "react-native-reanimated";
 import { ActivitySurface } from "../ui/ActivitySurface";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Keyboard,
   Modal,
@@ -61,7 +60,7 @@ import type {
   ProviderKind,
   Thread,
 } from "../state/protocol";
-import { providerDisplayName } from "../state/protocol";
+import { isFreeChatProject, providerDisplayName } from "../state/protocol";
 import { errorText, loadThread, refresh, rpc, useThreadValue } from "../state/runtime";
 import { useSettings } from "../state/settings";
 import type { ThreadState } from "../state/transcript";
@@ -122,7 +121,7 @@ export function ModelPickerSheet({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const { wide } = useLayout();
-  const maxHeight = Math.max(320, height - insets.top - 24);
+  const maxHeight = Math.max(0, height - insets.top - 24);
   return (
     <Modal
       visible={visible}
@@ -136,7 +135,7 @@ export function ModelPickerSheet({
       <SafeAreaProvider>
         <KeyboardAvoidingView
           behavior="padding"
-          style={{ flex: 1, justifyContent: "flex-end" }}
+          style={{ flex: 1, justifyContent: "flex-end", paddingTop: insets.top + 8 }}
         >
           <Pressable
             accessible
@@ -158,6 +157,7 @@ export function ModelPickerSheet({
               maxWidth: wide ? 560 : undefined,
               alignSelf: "center",
               maxHeight,
+              flexShrink: 1,
               borderRadius: radius.xl,
               overflow: "hidden",
             }}
@@ -225,6 +225,8 @@ export function ModelPickerPanel({
   const [effort, setEffort] = useState<string>(baseEffort);
   const [permission, setPermission] = useState<PermissionMode>(basePermission);
   const [panel, setPanel] = useState<PickerPanel>(initialPanel);
+  const firstPanel = useRef(true);
+  useEffect(() => { firstPanel.current = false; }, []);
   const [usageFromMain, setUsageFromMain] = useState(false);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -253,7 +255,7 @@ export function ModelPickerPanel({
     permissionOptions.find((option) => option.value === offeredPermission)?.short ??
     permissionShortLabel(offeredPermission);
 
-  const projectId = thread?.project_id ?? (draft.projectId || undefined);
+  const projectId = thread?.project_id ?? (isFreeChatProject(draft.projectId) ? undefined : draft.projectId || undefined);
   const refreshRefusals = useCallback(() => {
     void rpc("picker.refusals", {
       provider: { kind, instance },
@@ -408,6 +410,10 @@ export function ModelPickerPanel({
 
   function chooseCustom(id: string) {
     setModel(id);
+    closeSearch();
+  }
+
+  function closeSearch() {
     setQuery("");
     setSearchOpen(false);
     Keyboard.dismiss();
@@ -415,6 +421,7 @@ export function ModelPickerPanel({
 
   function chooseModel(choice: ModelChoice) {
     if (busy) return;
+    if (searchOpen) closeSearch();
     const row = catalogRow(choice);
     if (choice.custom) {
       chooseCustom(choice.id);
@@ -1133,7 +1140,7 @@ export function ModelPickerPanel({
     if (ultraReason) notes.push(ultraReason);
     return (
       <View style={bodyStyle}>
-        <View
+        {!searchOpen && <View
           style={{
             flexDirection: "row",
             alignItems: "center",
@@ -1172,18 +1179,11 @@ export function ModelPickerPanel({
           </Tap>
           <IconButton
             name="magnifyingglass"
-            label={searchOpen ? "Hide model search" : "Search models"}
+            label="Search models"
             disabled={busy}
             color={colors.secondary}
             size={19}
-            onPress={() => {
-              if (searchOpen) {
-                setSearchOpen(false);
-                setQuery("");
-              } else {
-                setSearchOpen(true);
-              }
-            }}
+            onPress={() => setSearchOpen(true)}
           />
           {thread ? (
             <IconButton
@@ -1198,95 +1198,104 @@ export function ModelPickerPanel({
               }}
             />
           ) : null}
-        </View>
+        </View>}
         {searchOpen ? (
-          <View style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}>
-            <SearchField
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search models"
-              fill={colors.raised}
-              autoFocus
-              onSubmit={() => {
-                if (customId && !visibleModels.length && modelOffered(refusals, customId, model)) {
-                  chooseCustom(customId);
-                }
-              }}
-            />
-          </View>
-        ) : null}
-        <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line, marginHorizontal: space.lg }} />
-        <ScrollView
-          style={scrollStyle}
-          contentContainerStyle={{ paddingTop: 4, paddingBottom: 4 }}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {favoriteChoices.map(renderModelRow)}
-          {otherChoices.map(renderModelRow)}
-          {customId && modelOffered(refusals, customId, model) ? (
-            <Tap
-              label={`Use ${customId}${isRefusedModel(refusals, customId) ? ", not available for this agent" : ""}`}
-              disabled={busy || isRefusedModel(refusals, customId)}
-              feedback="highlight"
-              onPress={() => chooseCustom(customId)}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.sm,
-                paddingHorizontal: space.lg,
-                minHeight: 48,
-              }}
-            >
-              <Icon name="cpu" size={17} color={colors.secondary} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <T variant="callout" numberOfLines={1} style={{ fontWeight: "500" }}>
-                  Use “{customId}”
-                </T>
-                {isRefusedModel(refusals, customId) ? (
-                  <T variant="footnote" tone="secondary">
-                    Not available for this agent
-                  </T>
-                ) : null}
-              </View>
-            </Tap>
-          ) : null}
-          {visibleModels.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
-            <T variant="footnote" tone="secondary" style={{ paddingHorizontal: space.lg, paddingVertical: 14 }}>
-              {searching ? `No models match “${query.trim()}”` : "No models listed. Search for an exact model ID."}
-            </T>
-          ) : null}
-          {shownCrossFavorites.length > 0 ? (
-            <>
-              <View
-                style={{
-                  height: StyleSheet.hairlineWidth,
-                  backgroundColor: colors.line,
-                  marginHorizontal: space.lg,
-                  marginVertical: 4,
+          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.md, paddingVertical: 6 }}>
+            <View style={{ flex: 1 }}>
+              <SearchField
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search models"
+                fill={colors.raised}
+                autoFocus
+                onSubmit={() => {
+                  if (customId && !visibleModels.length && modelOffered(refusals, customId, model)) {
+                    chooseCustom(customId);
+                  }
                 }}
               />
-              <T
-                variant="caption"
-                tone="secondary"
-                style={{ paddingHorizontal: space.lg, paddingTop: 4, paddingBottom: 2, fontWeight: "600" }}
-              >
-                Other favorites
-              </T>
-              {shownCrossFavorites.map(renderCrossFavorite)}
-            </>
-          ) : null}
-        </ScrollView>
-        {renderReasoning()}
-        {renderExtraTraits()}
-        {renderControlsRow()}
-        {notes.length > 0 ? (
-          <T variant="caption" tone="secondary" style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}>
-            {notes.join(" ")}
-          </T>
+            </View>
+            <IconButton name="xmark" label="Close model search" onPress={closeSearch} />
+          </View>
         ) : null}
-        <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />
-        {renderFooter()}
+        <View style={[scrollStyle, {
+          marginHorizontal: space.md, marginBottom: space.sm,
+          borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, overflow: "hidden",
+        }]}>
+          <ScrollView
+            style={scrollStyle}
+            contentContainerStyle={{ paddingTop: 4, paddingBottom: 4 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {favoriteChoices.map(renderModelRow)}
+            {otherChoices.map(renderModelRow)}
+            {customId && modelOffered(refusals, customId, model) ? (
+              <Tap
+                label={`Use ${customId}${isRefusedModel(refusals, customId) ? ", not available for this agent" : ""}`}
+                disabled={busy || isRefusedModel(refusals, customId)}
+                feedback="highlight"
+                onPress={() => chooseCustom(customId)}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.sm,
+                  paddingHorizontal: space.lg,
+                  minHeight: 48,
+                }}
+              >
+                <Icon name="cpu" size={17} color={colors.secondary} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <T variant="callout" numberOfLines={1} style={{ fontWeight: "500" }}>
+                    Use “{customId}”
+                  </T>
+                  {isRefusedModel(refusals, customId) ? (
+                    <T variant="footnote" tone="secondary">
+                      Not available for this agent
+                    </T>
+                  ) : null}
+                </View>
+              </Tap>
+            ) : null}
+            {visibleModels.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
+              <T variant="footnote" tone="secondary" style={{ paddingHorizontal: space.lg, paddingVertical: 14 }}>
+                {searching ? `No models match “${query.trim()}”` : "No models listed. Search for an exact model ID."}
+              </T>
+            ) : null}
+            {shownCrossFavorites.length > 0 ? (
+              <>
+                <View
+                  style={{
+                    height: StyleSheet.hairlineWidth,
+                    backgroundColor: colors.line,
+                    marginHorizontal: space.lg,
+                    marginVertical: 4,
+                  }}
+                />
+                <T
+                  variant="caption"
+                  tone="secondary"
+                  style={{ paddingHorizontal: space.lg, paddingTop: 4, paddingBottom: 2, fontWeight: "600" }}
+                >
+                  Other favorites
+                </T>
+                {shownCrossFavorites.map(renderCrossFavorite)}
+              </>
+            ) : null}
+          </ScrollView>
+        </View>
+        {!searchOpen && <>
+          {renderReasoning()}
+          {renderExtraTraits()}
+          {renderControlsRow()}
+          {notes.length > 0 ? (
+            <T variant="caption" tone="secondary" style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}>
+              {notes.join(" ")}
+            </T>
+          ) : null}
+          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />
+          {renderFooter()}
+        </>}
       </View>
     );
   }
@@ -1585,13 +1594,16 @@ export function ModelPickerPanel({
           <ErrorBanner error={error} />
         </View>
       ) : null}
-      {panel === "providers"
-        ? renderProviders()
-        : panel === "permissions"
-          ? renderPermissions()
-          : panel === "usage"
-            ? renderUsage()
-            : renderMain()}
+      <Animated.View
+        key={panel}
+        style={bodyStyle}
+        entering={firstPanel.current ? undefined : (panel === "main" ? FadeInLeft : FadeInRight).duration(155)}
+      >
+        {panel === "providers" ? renderProviders()
+          : panel === "permissions" ? renderPermissions()
+          : panel === "usage" ? renderUsage()
+          : renderMain()}
+      </Animated.View>
     </View>
   );
 }
@@ -1609,68 +1621,58 @@ function ReasoningSegmented({
   disabled?: boolean;
 }) {
   const { colors, dark } = useTheme();
-  const index = options.findIndex(option => option.value === value);
-  const position = useSharedValue(Math.max(index, 0));
-  const count = Math.max(1, options.length);
+  const reduced = useReducedMotion();
+  const rail = useRef<ScrollView>(null);
+  const [width, setWidth] = useState(0);
+  const [frames, setFrames] = useState<Record<string, { x: number; width: number }>>({});
+  const active = frames[value];
   useEffect(() => {
-    if (index >= 0) position.value = withSpring(index, glide);
-  }, [index, position]);
-  const indicator = useAnimatedStyle(() => ({
-    start: `${100 * position.value / count}%` as const,
-  }));
+    if (width && active) {
+      rail.current?.scrollTo({ x: Math.max(0, active.x + (active.width - width) / 2), animated: !reduced });
+    }
+  }, [width, active, reduced]);
   return (
-    <View
-      accessibilityRole="radiogroup"
-      accessibilityLabel="Reasoning effort"
-      style={{
-        flexDirection: "row",
-        padding: 2,
-        borderRadius: radius.full,
-        backgroundColor: colors.raised,
-      }}
-    >
-      {index >= 0 && (
-        <View pointerEvents="none" style={{ position: "absolute", inset: 2 }}>
-          <Animated.View style={[{
-            width: `${100 / count}%`, height: "100%", borderRadius: radius.full,
-            backgroundColor: colors.surface,
-            borderWidth: 1, borderColor: dark ? "#FFFFFF55" : "#FFFFFF",
-            boxShadow: "0 2px 5px #00000014",
-          }, indicator]} />
-        </View>
-      )}
-      {options.map((option) => {
-        const selected = option.value === value;
-        return (
-          <Tap
-            key={option.value || "default"}
-            label={option.reason ? `${option.label}, not available for this agent` : option.label}
-            selected={selected}
-            disabled={disabled || option.disabled}
-            feedback="none"
-            onPress={() => onChange(option.value)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 40,
-              borderRadius: radius.full,
-              alignItems: "center",
-
-            }}
-          >
-            <T
-              variant="footnote"
-              tone={selected ? "ink" : "secondary"}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.7}
-              style={selected ? { fontWeight: "600" } : undefined}
+    <View style={{ borderRadius: radius.full, overflow: "hidden", backgroundColor: colors.raised }}>
+      <ScrollView
+        ref={rail}
+        horizontal
+        onLayout={event => setWidth(event.nativeEvent.layout.width)}
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="radiogroup"
+        accessibilityLabel="Reasoning effort"
+        contentContainerStyle={{ flexGrow: 1, padding: 3 }}
+      >
+        {options.map(option => {
+          const selected = option.value === value;
+          return (
+            <View
+              key={option.value || "default"}
+              style={{ flexGrow: 1 }}
+              onLayout={event => {
+                const layout = event.nativeEvent.layout;
+                setFrames(old => ({ ...old, [option.value]: layout }));
+              }}
             >
-              {option.label}
-            </T>
-          </Tap>
-        );
-      })}
+              <Tap
+                label={option.reason ? option.label + ", not available for this agent" : option.label}
+                selected={selected}
+                disabled={disabled || option.disabled}
+                feedback="none"
+                onPress={() => onChange(option.value)}
+                style={{
+                  minHeight: 40, paddingHorizontal: 14, alignItems: "center", justifyContent: "center",
+                  borderRadius: radius.full, backgroundColor: selected ? colors.surface : "transparent",
+                  borderWidth: 1, borderColor: selected ? (dark ? "#FFFFFF44" : colors.line) : "transparent",
+                }}
+              >
+                <T variant="footnote" tone={selected ? "ink" : "secondary"} style={{ fontWeight: selected ? "600" : "400" }}>
+                  {option.label}
+                </T>
+              </Tap>
+            </View>
+          );
+        })}
+      </ScrollView>
     </View>
   );
 }

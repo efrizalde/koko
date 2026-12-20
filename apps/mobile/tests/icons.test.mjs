@@ -116,6 +116,7 @@ test("one glyph, one meaning: the registry covers every glyph exactly once", () 
 // list: a new multi-title icon fails here until its titles are shown to be
 // one meaning, or the distinct action gets its own glyph shape.
 const SAME_MEANING_MULTI_TITLE = new Set([
+  "magnifyingglass", // Search within a list of models or within a thread.
   "archivebox", // Archive / Archive thread
   "arrow.clockwise", // Refresh changes / Reload page
   "arrow.up.doc", // Create a draft pull request / Create pull request…
