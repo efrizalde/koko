@@ -25,7 +25,7 @@ import { editableHasFocus } from '../platform/editableFocus.ts'
 import { editorHasFocus } from './editorFocus.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { subscribeWindowSelection } from '../transcript/quoteSelection.ts'
-import { armPreviewSelectAll, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection } from './previewCopy.ts'
+import { armPreviewSelectAll, claimPreviewFocus, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection } from './previewCopy.ts'
 
 const OUTLINE_ICON = glyph('check-list')
 const HIDE_ICON = glyph('panel-right-close')
@@ -123,13 +123,14 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
   const sectionNodes = useRef(new Map<number, PublicInstance>())
   const tops = useRef<(number | undefined)[]>([])
   const listTop = useRef(0)
-  // Selection in a long preview (#773): a pointer press here claims this
-  // preview as the selection surface (the last preview pressed wins, so a
-  // Select All never arms a preview pressed earlier), sections stay painted
-  // while text is selected, and Select All arms the whole-file copy in
-  // `previewCopy.ts`. The arm and the retention end together when the
-  // selection collapses.
+  // Selection in a long preview (#773): a pointer press or keyboard focus
+  // here claims this preview as the selection surface (the last preview
+  // claimed wins, so a Select All never arms a preview claimed earlier),
+  // sections stay painted while text is selected, and Select All arms the
+  // whole-file copy in `previewCopy.ts`. The arm and the retention end
+  // together when the selection collapses.
   const copyOwner = useRef({})
+  const focused = useRef(false)
   const [selecting, setSelecting] = useState(false)
   useEffect(() => subscribeWindowSelection((active) => {
     if (active === false) { setSelecting(false); disarmPreviewSelectAll() }
@@ -143,7 +144,10 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     if (event.key === 'escape') { disarmPreviewSelectAll(); return false }
     if (event.key !== 'a' || !isPrimaryChord(event.modifiers)) return false
     const region = getActiveRegion()
-    if (region !== 'dock' && region !== 'conversation') return false
+    // Focus inside this preview is the surer signal: a skill page preview
+    // sits outside the dock and conversation regions, and its Select All
+    // still belongs to the preview.
+    if (!focused.current && region !== 'dock' && region !== 'conversation') return false
     if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
     if (armPreviewSelectAll(copyOwner.current)) setSelecting(true)
     return false
@@ -270,9 +274,13 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     </div>
   }
 
-  return <div ref={root} onMouseDown={() => { claimPreviewSelection(copyOwner.current, () => committedRef.current); setSelecting(true) }}
+  return <div ref={root} tabIndex={0} aria-label={`Preview of ${file}`}
+    onMouseDown={() => { claimPreviewSelection(copyOwner.current, () => committedRef.current); setSelecting(true) }}
+    onFocus={() => { focused.current = true; claimPreviewFocus(copyOwner.current, () => committedRef.current) }}
+    onBlur={() => { focused.current = false }}
     onMouseUp={() => setTimeout(() => { if (!renderer?.getSelectedText?.()) setSelecting(false) }, 0)}
-    style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0,
+      focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
     <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} overdraw={selecting ? SELECTION_OVERDRAW : 0} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
       <div ref={column} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
         {doc && <FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} />}
