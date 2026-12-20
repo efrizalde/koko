@@ -34,6 +34,8 @@ import {
 import { useDiffDisplay } from "../../state/diffDisplay";
 import { useSpokenStatus } from "../../state/turnAnnounce";
 import type { DiffPalette } from "../../state/diffDisplayModel";
+import { MATERIAL_MODES } from "../../ui/materialModel";
+import { useMaterial } from "../../ui/useMaterial";
 import { ToggleRow } from "./common";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
@@ -66,6 +68,7 @@ function coverageNote(pack: IconPack): string {
 }
 
 export function AppearanceSettings() {
+  const material = useMaterial();
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { spokenStatus, setSpokenStatus } = useSpokenStatus();
@@ -233,6 +236,25 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
+      <SectionHeader title="Surface effects" inset />
+      <InsetGroup>
+        {MATERIAL_MODES.map(mode => (
+          <ListRow
+            key={mode}
+            title={{ adaptive: "Adaptive Glass", frosted: "Frosted", solid: "Solid" }[mode]}
+            subtitle={{
+              adaptive: "Lightweight edges and blur on supported overlays",
+              frosted: "Translucent tint without blur",
+              solid: "Opaque controls for the best performance",
+            }[mode]}
+            checked={material.mode === mode}
+            onPress={() => material.setMode(mode)}
+          />
+        ))}
+      </InsetGroup>
+      {material.edge && (
+        <SectionFooter inset>Device accessibility settings keep surfaces solid.</SectionFooter>
+      )}
       <SectionHeader
         title="Icons"
         inset
