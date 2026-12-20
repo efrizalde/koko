@@ -177,6 +177,15 @@ import {
   type QuoteChip,
 } from "../state/quoteChipsModel";
 import { ensureQuoteChipsPersistence } from "../state/quoteChips";
+import { draftCarryTarget } from "../../../../packages/koko-client/src/continueOn";
+import { ensureMovedDraftCarry } from "../state/movedDraft";
+import {
+  carryMovedDraft,
+  hasMovedDraft,
+  mergeMovedDraft,
+  subscribeMovedDrafts,
+  takeMovedDraft,
+} from "../state/movedDraftModel";
 import {
   clearSentText,
   failedSendTextRestore,
@@ -973,6 +982,123 @@ export const Composer = memo(function Composer({
     if (quoteChips.length > heldQuotes.current) input.current?.focus();
     heldQuotes.current = quoteChips.length;
   }, [quoteChips.length]);
+  // A thread that finished moving to another machine continues under a new
+  // id there; the unsent draft follows. Quote chips and staged uploads
+  // carry from their stores (`state/movedDraft.ts`), watched from here like
+  // the quote chip restore. This composer's own snapshot carries below, and
+  // the continued thread's composer merges what arrives beside its draft.
+  ensureMovedDraftCarry();
+  const moveTarget = draftCarryTarget(thread);
+  useEffect(() => {
+    if (!thread || !moveTarget) return;
+    const snapshot = draftRef.current;
+    if (
+      !snapshot.text.trim() &&
+      !snapshot.attachments.length &&
+      !snapshot.foldedPastes.length &&
+      !snapshot.selectedParts.length
+    )
+      return;
+    carryMovedDraft(moveTarget.threadId, moveTarget.operationId, {
+      fromThreadId: thread.id,
+      text: snapshot.text,
+      attachments: snapshot.attachments,
+      foldedPastes: snapshot.foldedPastes,
+      selectedParts: snapshot.selectedParts,
+      staleAttachments: [],
+    });
+  }, [thread?.id, moveTarget?.threadId, moveTarget?.operationId]);
+  const movedDraftWaiting = useSyncExternalStore(
+    subscribeMovedDrafts,
+    () => (thread ? hasMovedDraft(thread.id) : false),
+    () => false,
+  );
+  useEffect(() => {
+    if (!thread || !movedDraftWaiting) return;
+    const carried = takeMovedDraft(thread.id);
+    if (!carried) return;
+    const merged = mergeMovedDraft(draftRef.current, carried);
+    setText(merged.text);
+    setAttachments(merged.attachments);
+    setFoldedPastes(merged.foldedPastes);
+    setSelectedParts(merged.selectedParts);
+    const stale = new Set<string>();
+    for (const entry of carried.staleAttachments)
+      if (entry.part.type === "attachment") stale.add(entry.part.asset_id);
+    if (stale.size) {
+      setAttachments((current) => [
+        ...current,
+        ...carried.staleAttachments.filter((entry) => {
+          const part = entry.part;
+          return (
+            part.type !== "attachment" ||
+            !current.some(
+              (held) => held.part.type === "attachment" && held.part.asset_id === part.asset_id,
+            )
+          );
+        }),
+      ]);
+      setStaleAssets((current) => new Set([...current, ...stale]));
+    }
+    // Held attachments uploaded on the machine the thread left: move their
+    // bytes to this thread's machine, or flag each by name for re-attach.
+    void (async () => {
+      const from = { threadId: carried.fromThreadId };
+      const action = stashAttachmentAction(
+        resolvedOwnerMachine(from),
+        resolvedOwnerMachine(uploadOwner),
+      );
+      const movedParts = new Map<string, ContentPart>();
+      const failed: string[] = [];
+      for (const entry of carried.attachments) {
+        if (entry.part.type !== "attachment") continue;
+        if (action === "transfer") {
+          const result = await transferAsset(entry.part, from, uploadOwner);
+          if (result)
+            movedParts.set(entry.part.asset_id, {
+              type: "attachment",
+              asset_id: result.id,
+              name: result.name,
+              media_type: result.media_type,
+              size: result.size,
+            });
+          else failed.push(entry.part.name);
+        } else if (!(await assetExists(entry.part.asset_id, uploadOwner))) {
+          failed.push(entry.part.name);
+        }
+      }
+      if (movedParts.size)
+        setAttachments((current) =>
+          current.map((entry) =>
+            entry.part.type === "attachment" && movedParts.has(entry.part.asset_id)
+              ? { ...entry, part: movedParts.get(entry.part.asset_id)! }
+              : entry,
+          ),
+        );
+      const staleNames = [
+        ...carried.staleAttachments.flatMap((entry) =>
+          entry.part.type === "attachment" ? [entry.part.name] : [],
+        ),
+        ...failed,
+      ];
+      if (failed.length) {
+        const failedIds = new Set(
+          carried.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" && failed.includes(entry.part.name)
+              ? [entry.part.asset_id]
+              : [],
+          ),
+        );
+        setStaleAssets((current) => new Set([...current, ...failedIds]));
+      }
+      if (staleNames.length)
+        setError(
+          staleNames.length === 1
+            ? `${staleNames[0]} could not move to the other machine. Tap it to re-attach it, or long-press to remove it before sending.`
+            : `${staleNames.join(", ")} could not move to the other machine. Tap each one to re-attach it, or long-press to remove it before sending.`,
+        );
+    })();
+  }, [thread?.id, movedDraftWaiting]);
 
   const lastPrompt = useRef("");
   useEffect(() => {

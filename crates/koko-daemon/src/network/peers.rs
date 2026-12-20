@@ -382,6 +382,13 @@ pub struct PeerStatus {
     pub failures: u32,
 }
 
+/// Admission to probe one member at one address; release it with [`Peers::end_nudge_out`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NudgeClaim {
+    address: IpAddr,
+    token: u64,
+}
+
 /// A machine that answered the well-known endpoint and is not a member.
 #[derive(Debug, Clone)]
 pub struct FoundEntry {
@@ -408,8 +415,16 @@ struct PeersInner {
     nudges: HashMap<String, Instant>,
     /// Nodes that nudged this machine and did not answer yet: when, and how many times they were retried.
     awaited: HashMap<String, (Instant, u32)>,
-    /// When this machine last nudged a member that dials it.
-    nudged_out: HashMap<String, Instant>,
+    /// When this machine last nudged a member that dials it, and at which address.
+    nudged_out: HashMap<String, (IpAddr, Instant)>,
+    /// Nudge probes outstanding now, by member and address: the token lets only the probe that
+    /// owns the entry clear it.
+    nudged_in_flight: HashMap<(String, IpAddr), u64>,
+    /// The token of the next nudge probe.
+    next_nudge_token: u64,
+    /// Nudge attempts skipped because the same member and address were still being probed.
+    #[cfg(test)]
+    suppressed_nudges: u64,
     /// Cancelled to give up every dial in flight: the pass limit, or the user switching the
     /// network off and on. A wake, a stall and a tailnet change reuse dials instead (#600).
     attempts: CancellationToken,
@@ -670,7 +685,7 @@ impl Peers {
             for (at, _) in inner.awaited.values_mut() {
                 *at += gap;
             }
-            for at in inner.nudged_out.values_mut() {
+            for (_, at) in inner.nudged_out.values_mut() {
                 *at += gap;
             }
             if let Some(at) = &mut inner.pass_started {
@@ -764,18 +779,49 @@ impl Peers {
         }
     }
 
-    /// Whether this machine should nudge a member that dials it: not while it is linked, and once per `every`.
-    fn nudge_out_due(&self, machine_id: &str, every: Duration) -> bool {
+    /// Whether to nudge a member that dials this machine: not while it is linked, not within `every`
+    /// of the last nudge to that address, and not while a probe of the same member and address is
+    /// outstanding. A moved endpoint is a new address and may be probed at once; a wake
+    /// (`after_resume`) clears both gates so the member hears at once.
+    fn begin_nudge_out(&self, machine_id: &str, address: IpAddr, every: Duration) -> Option<NudgeClaim> {
         let mut inner = self.lock();
         if inner.links.get(machine_id).is_some_and(|link| !link.is_closed()) {
-            return false;
+            return None;
         }
+        let key = (machine_id.to_string(), address);
         let now = Instant::now();
-        if inner.nudged_out.get(machine_id).is_some_and(|at| now.duration_since(*at) < every) {
-            return false;
+        if inner.nudged_out.get(machine_id).is_some_and(|(at_address, at)| *at_address == address && now.duration_since(*at) < every) {
+            return None;
         }
-        inner.nudged_out.insert(machine_id.to_string(), now);
-        true
+        if inner.nudged_in_flight.contains_key(&key) {
+            #[cfg(test)]
+            {
+                inner.suppressed_nudges = inner.suppressed_nudges.saturating_add(1);
+            }
+            return None;
+        }
+        inner.nudged_out.insert(machine_id.to_string(), (address, now));
+        inner.next_nudge_token = inner.next_nudge_token.wrapping_add(1);
+        let claim = NudgeClaim { address, token: inner.next_nudge_token };
+        inner.nudged_in_flight.insert(key, claim.token);
+        Some(claim)
+    }
+
+    /// Release a nudge probe's claim once it finished, failed or was cancelled. Only the probe
+    /// that owns the entry clears it: a wake or a moved address may have superseded it.
+    fn end_nudge_out(&self, machine_id: &str, claim: NudgeClaim) {
+        let key = (machine_id.to_string(), claim.address);
+        let mut inner = self.lock();
+        if inner.nudged_in_flight.get(&key) == Some(&claim.token) {
+            inner.nudged_in_flight.remove(&key);
+        }
+    }
+
+    /// How many nudges were skipped because a probe of the same member and address was still
+    /// outstanding.
+    #[cfg(test)]
+    fn suppressed_nudges(&self) -> u64 {
+        self.lock().suppressed_nudges
     }
 
     /// Record the capabilities this machine now allows `machine_id` beyond its session's grant. `true`
@@ -811,6 +857,7 @@ impl Peers {
         self.reset_backoff();
         let mut inner = self.lock();
         inner.nudged_out.clear();
+        inner.nudged_in_flight.clear();
         inner.probed.clear();
         inner.awaited.clear();
         inner.resume_grace_until = Some(inner.resume_grace_until.map_or(grace_until, |at| at.max(grace_until)));
@@ -1787,6 +1834,12 @@ pub async fn pass(state: &AppState) -> Option<Duration> {
     // turn the flag back on after that call set it.
     let enabled = {
         let _guard = network.enabled_change.lock().await;
+        // A queued pass can resume after shutdown while the saved preference still says on.
+        if state.shutdown.is_cancelled() {
+            network.set_enabled(false);
+            network.peers.close_all();
+            return None;
+        }
         let enabled = state.settings.get().network.enabled;
         network.set_enabled(enabled);
         enabled
@@ -1947,15 +2000,37 @@ fn reopen_widened_sessions(network: &Network) {
 /// check, which the member takes as news (`Network::nudge_discovery`).
 fn nudge_dialer(state: &AppState, member: &str, node: &TsNode) {
     let network = &state.network;
-    let every = if node.online { Duration::from_secs(10).min(network.timing.tick_watching) } else { network.timing.offline_retry };
-    if !network.peers.nudge_out_due(member, every) {
+    let Some(address) = node.ip() else {
         return;
-    }
+    };
+    let every = if node.online { Duration::from_secs(10).min(network.timing.tick_watching) } else { network.timing.offline_retry };
+    let Some(claim) = network.peers.begin_nudge_out(member, address, every) else {
+        return;
+    };
+    let flight = NudgeFlight { network: state.network.clone(), member: member.to_string(), claim };
     let state = state.clone();
     let node = node.clone();
     tokio::spawn(async move {
-        probe_node(&state, node).await;
+        let _flight = flight;
+        tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => {}
+            _ = probe_node(&state, node) => {}
+        }
     });
+}
+
+/// Releases a nudge probe's single-flight claim on completion, failure or cancellation.
+struct NudgeFlight {
+    network: Arc<Network>,
+    member: String,
+    claim: NudgeClaim,
+}
+
+impl Drop for NudgeFlight {
+    fn drop(&mut self) {
+        self.network.peers.end_nudge_out(&self.member, self.claim);
+    }
 }
 
 impl Peers {
@@ -2436,11 +2511,49 @@ mod tests {
         peers.fail_slow("n", &timing, "asleep".into());
         assert!(!peers.due("m") && !peers.due("n"), "long waits were earned while it slept");
         assert!(peers.soonest_retry().unwrap() > Duration::from_secs(25));
-        assert!(peers.nudge_out_due("d", Duration::from_secs(30)));
-        assert!(!peers.nudge_out_due("d", Duration::from_secs(30)));
+        let address: IpAddr = "100.64.0.9".parse().unwrap();
+        let first = peers.begin_nudge_out("d", address, Duration::from_secs(30)).expect("the first nudge is due");
+        peers.end_nudge_out("d", first);
+        assert!(peers.begin_nudge_out("d", address, Duration::from_secs(30)).is_none(), "not again within every");
         peers.after_resume(Instant::now() + Duration::from_secs(60));
         assert!(peers.due("m") && peers.in_resume_grace() && peers.due("n") && peers.status("m").failures == 0);
-        assert!(peers.nudge_out_due("d", Duration::from_secs(30)), "the member that dials this one hears at once");
+        let woken = peers.begin_nudge_out("d", address, Duration::from_secs(30)).expect("the member that dials this one hears at once");
+        peers.end_nudge_out("d", woken);
+    }
+
+    #[test]
+    fn a_nudge_single_flights_one_member_and_address_until_released_woken_or_moved() {
+        let peers = Peers::default();
+        let every = Duration::ZERO;
+        let first_addr: IpAddr = "100.64.0.9".parse().unwrap();
+        let moved_addr: IpAddr = "100.64.0.10".parse().unwrap();
+
+        let first = peers.begin_nudge_out("m", first_addr, every).expect("first probe");
+        assert!(peers.begin_nudge_out("m", first_addr, every).is_none(), "the same member and address are already being probed");
+        assert_eq!(peers.suppressed_nudges(), 1);
+
+        // A moved endpoint is a new target and is not blocked by the old address's probe.
+        let moved = peers.begin_nudge_out("m", moved_addr, every).expect("a moved endpoint probes at once");
+        assert_eq!(peers.suppressed_nudges(), 1, "a moved endpoint is not a suppressed attempt");
+
+        // A wake clears the gate so the dialer hears at once; the pre-wake probe ending cannot
+        // release the probe the wake started.
+        peers.after_resume(Instant::now() + Duration::from_secs(60));
+        let woken = peers.begin_nudge_out("m", moved_addr, every).expect("the wake probes again");
+        peers.end_nudge_out("m", moved);
+        assert!(peers.begin_nudge_out("m", moved_addr, every).is_none(), "the wake's probe still holds the address");
+        assert_eq!(peers.suppressed_nudges(), 2);
+
+        peers.end_nudge_out("m", first);
+        peers.end_nudge_out("m", woken);
+        let again = peers.begin_nudge_out("m", moved_addr, every).expect("a finished probe releases the address");
+        peers.end_nudge_out("m", again);
+
+        // A live link suppresses the nudge regardless.
+        let link = PeerLink::new("m".into(), Direction::Dialed, None, vec![], Arc::new(NoSink));
+        peers.register(link.clone());
+        assert!(peers.begin_nudge_out("m", moved_addr, every).is_none());
+        link.close();
     }
 
     #[test]
@@ -2465,5 +2578,155 @@ mod tests {
     fn a_peers_ports_are_the_descriptors_or_the_default_range() {
         assert_eq!(candidate_ports(Some(4180)), vec![4180]);
         assert_eq!(candidate_ports(None), vec![4173, 4174, 4175, 4176, 4177, 4178, 4179]);
+    }
+
+    #[derive(Clone)]
+    struct HeldProbe {
+        hits: Arc<std::sync::atomic::AtomicUsize>,
+        arrived: Arc<Notify>,
+        release: Arc<tokio::sync::Semaphore>,
+        keys: Arc<crate::network::keys::MachineKeys>,
+    }
+
+    impl HeldProbe {
+        fn hits(&self) -> usize {
+            self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn arrived(&self) {
+            tokio::time::timeout(Duration::from_secs(5), self.arrived.notified()).await.expect("the probe reached the held endpoint");
+        }
+    }
+
+    async fn held_probe_server(addr: SocketAddr) -> (HeldProbe, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let probe = HeldProbe {
+            hits: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            arrived: Arc::new(Notify::new()),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+            keys: Arc::new(crate::network::keys::MachineKeys::generate()),
+        };
+        let app = axum::Router::new().route(well_known::PATH, axum::routing::get(held_probe_answer)).with_state(probe.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (probe, server)
+    }
+
+    async fn held_probe_answer(
+        axum::extract::State(probe): axum::extract::State<HeldProbe>,
+        axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+        headers: axum::http::HeaderMap,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        use base64::Engine as _;
+        let hit = probe.hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        probe.arrived.notify_one();
+        if let Ok(permit) = probe.release.acquire().await {
+            permit.forget();
+        }
+        if hit == 1 {
+            return (axum::http::StatusCode::NOT_FOUND, "not koko").into_response();
+        }
+        let nonce = query.get("nonce").map(String::as_str).unwrap_or_default();
+        let host = headers.get(axum::http::header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let at = well_known::now_rfc3339();
+        let signing_key = probe.keys.signing_public_b64();
+        let proof =
+            base64::engine::general_purpose::STANDARD.encode(probe.keys.sign(&well_known::proof_message(nonce, "probe-b", &at, host)));
+        let answer = WellKnown {
+            machine_id: "probe-b".into(),
+            name: "b".into(),
+            os: "test".into(),
+            arch: "test".into(),
+            version: "0".into(),
+            network_protocol: koko_protocol::NETWORK_PROTOCOL,
+            features: Vec::new(),
+            signing_key,
+            sealing_key: probe.keys.sealing_public_b64(),
+            network_id: None,
+            ts_name: None,
+            port: None,
+            at,
+            proof,
+        };
+        axum::Json(answer).into_response()
+    }
+
+    fn probe_node_at(node_id: &str, ip: IpAddr) -> TsNode {
+        TsNode {
+            node_id: node_id.into(),
+            host_name: node_id.into(),
+            dns_name: format!("{node_id}.fake.ts.net"),
+            ips: vec![ip],
+            online: true,
+            tags: Vec::new(),
+            user_id: Some(1),
+            shared_in: false,
+        }
+    }
+
+    async fn wait_for_no_in_flight(peers: &Peers) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !peers.lock().nudged_in_flight.is_empty() {
+            assert!(Instant::now() < deadline, "timed out waiting for in-flight probes to settle");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn nudges_to_one_member_address_do_not_overlap_a_delayed_probe() {
+        use crate::network::harness::{Cluster, NodeSpec};
+        let Some(cluster) = Cluster::new(&[NodeSpec::owner("a"), NodeSpec::owner("b"), NodeSpec::owner("c")]) else { return };
+        let cluster = cluster.timing(|timing| timing.tick_watching = Duration::ZERO);
+        let a = cluster.start("a", false).await;
+        let member = "m-remote";
+        let b_node = probe_node_at("nb", cluster.fake("b").ip);
+        let c_node = probe_node_at("nc", cluster.fake("c").ip);
+        let (b_probe, b_server) = held_probe_server(SocketAddr::new(cluster.listen_ip("b"), *PORT_RANGE.start())).await;
+        let (c_probe, c_server) = held_probe_server(SocketAddr::new(cluster.listen_ip("c"), *PORT_RANGE.start())).await;
+
+        // Nudges arriving while the first probe is held share that probe.
+        for _ in 0..8 {
+            nudge_dialer(&a.state, member, &b_node);
+        }
+        b_probe.arrived().await;
+        assert_eq!(b_probe.hits(), 1, "one delayed probe, not one per nudge");
+        assert_eq!(a.state.network.peers.suppressed_nudges(), 7);
+        for _ in 0..8 {
+            nudge_dialer(&a.state, member, &b_node);
+        }
+        assert_eq!(a.state.network.peers.suppressed_nudges(), 15);
+        assert_eq!(a.state.network.peers.lock().nudged_in_flight.len(), 1, "the held probe still owns the only flight");
+        assert_eq!(b_probe.hits(), 1, "the blocked nudges started no second probe");
+
+        // A moved endpoint is a different target and is probed at once.
+        nudge_dialer(&a.state, member, &c_node);
+        c_probe.arrived().await;
+        assert_eq!(c_probe.hits(), 1);
+        assert_eq!(b_probe.hits(), 1, "the old endpoint did not start another probe");
+        assert_eq!(a.state.network.peers.suppressed_nudges(), 15, "a moved endpoint is not blocked by the old one");
+
+        // A wake lets this machine nudge the dialer at once, even with a pre-wake probe held.
+        a.state.network.peers.after_resume(Instant::now() + Duration::from_secs(60));
+        nudge_dialer(&a.state, member, &b_node);
+        b_probe.arrived().await;
+        assert_eq!(b_probe.hits(), 2, "the wake's nudge reached the endpoint");
+        assert_eq!(a.state.network.peers.suppressed_nudges(), 15, "the wake's nudge was not suppressed");
+
+        // Let the held error and success answers through: every flight is released.
+        b_probe.release.add_permits(2);
+        c_probe.release.add_permits(1);
+        wait_for_no_in_flight(&a.state.network.peers).await;
+
+        // After a release, a later nudge probes again; shutdown cancels it and releases its flight.
+        nudge_dialer(&a.state, member, &b_node);
+        b_probe.arrived().await;
+        assert_eq!(b_probe.hits(), 3);
+        assert_eq!(a.state.network.peers.lock().nudged_in_flight.len(), 1, "the third probe is held until shutdown");
+        a.state.shutdown.cancel();
+        wait_for_no_in_flight(&a.state.network.peers).await;
+        b_server.abort();
+        c_server.abort();
     }
 }

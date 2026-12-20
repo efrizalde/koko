@@ -203,12 +203,13 @@ export function useCompletion({
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
   const [threadRefs, setThreadRefs] = useState<ComposerThreadReference[]>(() => referenceDrafts.get(draftKey)?.threads ?? [])
   const [pullRefs, setPullRefs] = useState<ComposerPullReference[]>(() => referenceDrafts.get(draftKey)?.pulls ?? [])
+  const hasText = text.length > 0
   useEffect(() => {
-    if (!text) { referenceDrafts.delete(draftKey); return }
     referenceDrafts.delete(draftKey)
+    if (!hasText) return
     referenceDrafts.set(draftKey, { mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
     if (referenceDrafts.size > 100) referenceDrafts.delete(referenceDrafts.keys().next().value!)
-  }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs, pullRefs])
+  }, [draftKey, hasText, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })

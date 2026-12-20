@@ -16,7 +16,7 @@ import { ThreadNotes } from "../src/features/ThreadNotes";
 import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, wakeThread } from "../src/features/threadActions";
 import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
-import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
+import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
 import {
   errorText,
@@ -166,7 +166,7 @@ export default function Workspace() {
                   ? SNOOZE_PRESETS.map((preset) => (
                       <ListRow
                         key={preset.id}
-                        title={`Snooze ${preset.label.toLowerCase()}`}
+                        title={`Snooze ${snoozePresetLabel(preset).replace(/^./, (c) => c.toLowerCase())}`}
                         leading="moon"
                         onPress={() => void run(() => snoozeThread(thread, preset.choice(new Date())))}
                       />

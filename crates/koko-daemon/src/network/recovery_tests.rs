@@ -99,7 +99,6 @@ async fn a_restarted_peer_is_dialed_again_at_once_not_after_its_backoff() {
     eventually("a loses b", WAIT, || a.state.network.peers.link(b_id).is_none()).await;
     eventually("a's attempts fail and it waits", WAIT, || a.state.network.peers.status(b_id).failures >= 1).await;
     drop(b);
-    tokio::time::sleep(Duration::from_millis(200)).await;
 
     let b = cluster.start_as("b", b_id, false).await;
     eventually("a and the restarted b are linked", SOON, || linked(&a, &b)).await;

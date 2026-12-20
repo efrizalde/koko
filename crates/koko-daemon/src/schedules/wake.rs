@@ -11,6 +11,12 @@
 //! window while locked, so an unattended machine that stays awake still runs its schedules. Sampling gaps
 //! and further clock jumps reset the stability and input timers, so a dark wake shorter than the stability
 //! window never starts a run: the next sample after it re-suspends is a gap, and the timers start over.
+//!
+//! The strict gate ([`WakeGate::strict`], #600) is for the remote read and auto-retry paths only: a
+//! dark wake or a locked false wake never opens it, however long the machine stays awake locked. Only
+//! an unlock, or sustained input while unlocked, counts as a real wake there. Where the platform
+//! exposes no lock signal, the stable window still carries the confirmation, so a missed signal
+//! cannot freeze those paths forever. The rest of the app keeps the normal gate above.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -95,6 +101,8 @@ pub enum WakeEvent {
 
 #[derive(Debug)]
 pub struct WakeGate {
+    /// Strict gates (#600) never open on the locked fallback: a locked false wake is not awake.
+    strict: bool,
     confirmed: bool,
     started: bool,
     last_wall: DateTime<Utc>,
@@ -108,6 +116,11 @@ pub struct WakeGate {
     /// the platform exposes neither signal there is none, so lateness stays plain there.
     pending_sleep_evidence: bool,
     last_sleep_evidence: bool,
+    /// When the current or most recent pending episode began, for giving held time back (#600).
+    /// With lock or display evidence at the resume sample it is the last awake sample before the
+    /// sleep, so the sleep itself is held too. Without evidence it is the resume sample, so a
+    /// bare clock jump is never guessed into held time.
+    held_since: Option<DateTime<Utc>>,
 }
 
 impl Default for WakeGate {
@@ -122,6 +135,7 @@ impl WakeGate {
     /// display asleep, which is how a daemon starting inside a background wake is caught.
     pub fn new() -> Self {
         WakeGate {
+            strict: false,
             confirmed: true,
             started: false,
             last_wall: DateTime::UNIX_EPOCH,
@@ -132,11 +146,26 @@ impl WakeGate {
             last_release: None,
             pending_sleep_evidence: false,
             last_sleep_evidence: false,
+            held_since: None,
         }
+    }
+
+    /// The strict gate for remote runs (#600): after a resume, only an unlock or sustained input
+    /// while unlocked is a real wake. A dark wake or a locked false wake that falls back to sleep
+    /// restores the pending state through the sampling gap, and one that stays awake locked still
+    /// never confirms. Where no lock signal exists, the stable window confirms instead.
+    pub fn strict() -> Self {
+        WakeGate { strict: true, ..Self::new() }
     }
 
     pub fn is_confirmed(&self) -> bool {
         self.confirmed
+    }
+
+    /// When the current or most recent pending episode began (#600). Read it with the
+    /// [`WakeEvent::Confirmed`] that ends the episode to give the held time back once.
+    pub fn held_since(&self) -> Option<DateTime<Utc>> {
+        self.held_since
     }
 
     /// The signal that opened the gate most recently; held runs record it.
@@ -182,6 +211,7 @@ impl WakeGate {
                 self.confirmed = false;
                 self.stable_since = Some(sample.mono);
                 self.pending_sleep_evidence = true;
+                self.held_since = Some(sample.wall);
                 return Some(WakeEvent::Pending);
             }
             return None;
@@ -191,13 +221,17 @@ impl WakeGate {
         let divergence = (wall_delta - mono_delta.as_millis() as i64).unsigned_abs();
         let jumped = divergence > CLOCK_DIVERGENCE.as_millis() as u64;
         if self.confirmed {
-            if jumped || mono_delta > MAX_CONFIRMED_GAP {
+            // The strict gate's consumers sample irregularly (a follower between long polls, the
+            // outbox between passes), so a plain sampling gap while awake is not a suspend there:
+            // only the clocks diverging, which is what sleep does to them, closes it (#600).
+            if jumped || (!self.strict && mono_delta > MAX_CONFIRMED_GAP) {
                 self.confirmed = false;
                 self.stable_since = Some(sample.mono);
                 self.input_since = None;
                 self.last_release = None;
                 self.last_sleep_evidence = false;
                 self.pending_sleep_evidence = locked_or_asleep;
+                self.held_since = Some(if locked_or_asleep { self.last_wall } else { sample.wall });
                 return Some(WakeEvent::Pending);
             }
             return None;
@@ -230,7 +264,9 @@ impl WakeGate {
             self.input_since = None;
         }
         if locked_or_asleep {
-            if stable_for >= LOCKED_FALLBACK {
+            // The strict gate has no locked fallback (#600): staying awake locked is a false
+            // wake, not a real one, so only an unlock or later sustained input opens it.
+            if !self.strict && stable_for >= LOCKED_FALLBACK {
                 return self.confirm(WakeRelease::LockedFallback);
             }
         } else if stable_for >= STABLE_WINDOW {

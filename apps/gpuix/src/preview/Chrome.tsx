@@ -32,7 +32,7 @@ import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, 
 import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
 import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '../pick/hub.ts'
-import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
+import { APPEARANCES, appearanceDescription, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { bookmarkForAddress, newBookmarkId, removeBookmark, saveBookmark, useBookmarks } from './bookmarks.ts'
@@ -128,7 +128,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
         <MenuItem id="console" testId="preview-console-toggle" label="Console" checked={!!s.consoleOpen} disabled={!pageControls} onSelect={() => setPreview(threadId, { consoleOpen: !s.consoleOpen })} />
         <MenuItem id="mute" testId="preview-mute" label="Mute page" checked={!!s.muted} disabled={!pageControls} onSelect={() => setPreview(threadId, { muted: !s.muted })} />
         <MenuSub id="appearance" testId="preview-appearance" label="Appearance" icon={A.appearanceToggle} hint={APPEARANCES.find(a => a.id === (s.appearance ?? 'system'))?.label} disabled={!pageControls}>
-          {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
+          {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} description={appearanceDescription(process.platform, a.id)} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
         </MenuSub>
         <div testId="preview-zoom" role="group" aria-label="Zoom" onMouseDown={() => {}} style={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 26, paddingLeft: 8, paddingRight: 4, opacity: pageControls ? 1 : 0.64 }}>
           <Label color={t.text} style={{ flexGrow: 1 }}>Zoom</Label>

@@ -13,6 +13,8 @@ export const N = {
   usage: glyph('chart-column-increasing'),
   settings: glyph('settings-01'),
   search: glyph('search-01'),
+  /** Show current thread: a crosshair on the row, not the search magnifier. */
+  revealCurrent: glyph('crosshair'),
   bell: glyph('notification-03'),
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),

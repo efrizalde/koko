@@ -67,7 +67,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -90,6 +90,7 @@ import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './req
 import { scheduleHoldId } from './requests/scheduleProposal.ts'
 import { isCardHeld, isSensitiveCard, releaseCard, noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore, sidebarDraftKeys, type StoredDraft } from './composer/drafts.ts'
+import { draftCarryTarget } from '../../../packages/koko-client/src/continueOn.ts'
 import { queuedEditRef, queuedEditState, type QueuedEditRef } from './composer/queuedEdit.ts'
 import {
   draftReferences,
@@ -868,6 +869,35 @@ const drafts = createDraftStore<Attachment>(
 // composer mounts, so navigating away never strands it. A completed send drops and flushes it, and the
 // mark follows the store, so no duplicate draft is left behind.
 setComposerDrafts(sidebarDraftKeys(drafts.keys()))
+// A thread that finished moving to another machine continues under a new id there; its unsent draft
+// follows (`drafts.carryThread`), whether or not the thread is open, so the move never eats the
+// half-written message. Only a confirmed departure carries: a move that fails or is kept here
+// leaves the draft where it was, and a replayed list finds nothing left under the old id.
+let carriedFor: StateThread[] | null = null
+let carriedOpen: string | null = null
+subscribe(() => {
+  const { threads, open } = getState()
+  const openKey = open.thread ? `${open.thread.id}:${open.thread.moved?.state ?? ''}:${open.thread.moved?.peer_thread_id ?? ''}` : null
+  if (threads === carriedFor && openKey === carriedOpen) return
+  carriedFor = threads
+  carriedOpen = openKey
+  const listed: StateThread[] = open.thread && !threads.some((thread) => thread.id === open.thread!.id)
+    ? [...threads, open.thread as StateThread]
+    : threads
+  for (const thread of listed) {
+    const target = draftCarryTarget(thread)
+    if (!target) continue
+    const local = machineHub().localMachineId
+    drafts.carryThread(thread.id, target.threadId, target.machineId, (attachment) => {
+      // The upload lives on the machine the thread left. Naming that machine makes the continued
+      // composer's machine-switch effect upload it again there; one that cannot be read back is
+      // flagged by name for re-attach instead of vanishing. Already on the target: leave it.
+      if (attachment.machine === target.machineId && target.machineId !== local) return attachment
+      const machine = target.machineId === local ? '' : attachment.machine || thread.machineId || local || 'another-machine'
+      return machine === (attachment.machine ?? '') ? attachment : { ...attachment, machine }
+    })
+  }
+})
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
 const keptSecrets = new Set<string>()

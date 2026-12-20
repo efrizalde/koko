@@ -48,7 +48,15 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   const node = useRef<PublicInstance | null>(null)
   // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
   // then re-serializes. The value and references are unchanged on renders that only touch other composer state.
-  const projection = useMemo(() => tokenText(props.value, references), [props.value, references])
+  // `onChange` already projected the value it emitted, so the render that commits that value reuses it.
+  const projectionCache = useRef<{ value: string; references: readonly TokenReference[]; doc: TokenText } | null>(null)
+  const projection = useMemo(() => {
+    const cached = projectionCache.current
+    if (cached && cached.value === props.value && cached.references === references) return cached.doc
+    const doc = tokenText(props.value, references)
+    projectionCache.current = { value: props.value, references, doc }
+    return doc
+  }, [props.value, references])
   const live = useRef(projection)
   live.current = projection
   const [history] = useState(() => new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
@@ -97,7 +105,9 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     lastEmitted.current = value; uncommitted.current.push(value)
     if (uncommitted.current.length > 32) uncommitted.current.shift()
     caret.current = { start: at, end: at, reversed: false }
-    live.current = doc ?? tokenText(value, refs)
+    const nextDoc = doc ?? tokenText(value, refs)
+    live.current = nextDoc
+    if (refs === references) projectionCache.current = { value, references, doc: nextDoc }
     if (record) history.record({ doc: historyDoc(value), start: at, end: at }, typed)
     props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
   }

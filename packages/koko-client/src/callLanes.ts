@@ -44,6 +44,7 @@ export const SLOW_METHODS: readonly string[] = [
   "usage.quota_sources.set",
   "usage.reset_credit.redeem",
   "providers.list",
+  "providers.accounts.list",
   "providers.accounts.usage",
   "providers.accounts.catalog",
   "git.status",

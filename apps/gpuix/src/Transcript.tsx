@@ -19,7 +19,7 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
-import { calendarDateKey } from './shared/lib/format.ts'
+import { createRowDates } from './transcript/rowDates.ts'
 import { Icon } from './icons.tsx'
 import { useIconMotion } from './motion/iconMotion.ts'
 import { MatrixLoader } from './MatrixLoader.tsx'
@@ -36,8 +36,9 @@ import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
 import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
 import { EventNoticeRow, isEventNotice } from './transcript/EventNotices.tsx'
+import { compactionEventLabel, noticeCompaction } from './transcript/Compaction.tsx'
 import { leftOffAfter, leftOffTurn, rememberLeftOff } from './transcript/leftOff.ts'
-import { eventShown, pauseLabel, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
+import { eventShown, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
 import { harnessSwitchNotice } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { branchChangeText, permissionChangeText, settingsChangeText } from '../../../packages/koko-client/src/transcript.ts'
@@ -114,6 +115,16 @@ type TurnNodes = Map<string, {row?: PublicInstance | null; user?: PublicInstance
 type CodeState = { collapsed?: boolean; expanded: boolean; wrap: boolean; source?: boolean }
 type SavedAnchor = { key: string; offset: number; tail: boolean; code: Record<string, CodeState> }
 const scrollAnchors = new Map<string, SavedAnchor>()
+
+/** Offscreen rows keep only their small props; JSX is built once when the row is first rendered. Exported for its focused test. */
+export type LazyRowNode = { materialize: () => ReactNode }
+export const lazyRow = <P,>(build: (props: P) => ReactNode, props: P): LazyRowNode => {
+  let node: ReactNode
+  let built = false
+  return { materialize: () => { if (!built) { node = build(props); built = true } return node } }
+}
+export const materializeRowNode = (node: ReactNode | LazyRowNode): ReactNode =>
+  typeof node === 'object' && node !== null && 'materialize' in node ? (node as LazyRowNode).materialize() : node
 
 function useTranscriptScrollbar(dark: boolean) {
   const [scrolling, setScrolling] = useState(false)
@@ -329,7 +340,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   // Every answer block/chunk is a direct virtual-list item. Expanding a 5k
   // line fence never mounts 5k native rows, nor adds a nested scroller.
   /** `event`: a wavy event line, for the density setting and the thread menu's jump list (`transcript/eventLines.ts`). */
-  type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode; estimate?: number; event?: { label: string; importance: EventImportance; at?: string }}
+  type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode | LazyRowNode; estimate?: number; event?: { label: string; importance: EventImportance; at?: string }}
   type CodeSlice = [string, CodeState | undefined][]
   const EMPTY_CODE_SLICE: CodeSlice = []
   const sameCodeSlice = (slice: CodeSlice, next: Record<string, CodeState>) => {
@@ -339,12 +350,17 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; lastOfTurn: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; gap: string; diff: Diff | undefined; filesKey: string; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const membersKey = threadMembers ? threadMembers.map((m) => `${m.path}:${m.included}:${m.missing ?? false}`).join('|') : ''
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const dates = useMemo(createRowDates, [threadId, zone])
   const rows = useMemo(() => {
     const keep = new Set<string>()
+    let previousDayKey = ''
     const next = turns.flatMap((turn, i) => {
       const key = keyOf(turn, i)
       const at = turnTimestamp(turn)
-      const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && calendarDateKey(at) !== calendarDateKey(turnTimestamp(turns[i - 1]!))))
+      const dayKey = dates.timestamp(turn, at).day
+      const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && dayKey !== previousDayKey))
+      previousDayKey = dayKey
       const running = turn.running || (i === turns.length - 1 && threadRunning && !turn.end)
       const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
       const diff = !running && lastOfTurn && turn.end ? loadedTurnDiff(threadId, turn.turnId) : undefined
@@ -366,7 +382,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         rowCache.set(key, { turn, date, isLast, lastOfTurn, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, gap: gapKey, diff, filesKey, rows })
         return rows
       }
-      const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
+      const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: lazyRow(buildTurnItem, { nodes: turnNodes.current, turn, threadId: threadId!, isLast: i === turns.length - 1, threadRunning: i === turns.length - 1 && threadRunning, dateAt: startsDay ? at : null }) }]
       let codeSlice: CodeSlice = EMPTY_CODE_SLICE
       const remember = () => { rowCache.set(key, {turn, date, isLast, lastOfTurn, running, codeSlice, math:mathOn, gap: gapKey, diff, filesKey, rows:result}); return result }
       // The skipped middle of a turn too long for the opening page (#532): a clear gap
@@ -384,11 +400,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       const answerText = turn.answer?.text ?? ''
       const answerSeq = turn.answer?.seq ?? -1
       const parts = markdownParts(answerText)
-      // The answer's reference definitions ride into every prose piece, so a definition after a fence or in a
-      // later piece still resolves the uses before it.
-      const answerDefinitions = referenceDefinitionText(collectReferenceDefinitions(answerText).values())
       // Where each piece sits in the answer's text, so find can tell which row holds a match (`find/jump.ts`).
       let cursor = 0
+      const definitionsForAnswer = lazyDefinitions(answerText)
       const locate = (text: string, from: number) => { const at = text ? answerText.indexOf(text, from) : -1; return at < 0 ? from : at }
       for (let partIndex = 0; partIndex < parts.length; partIndex++) {
         const part = parts[partIndex]!
@@ -408,8 +422,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           } else {
             // A Markdown image on its own line (`splitImages`): the image itself, or why it cannot show.
             // A linked local clip keeps its clickable filename (and file menu) above the player (#417).
+            const definitions = part.link ? definitionsForAnswer() : undefined
             result.push({ key: partKey, turn, estimate: part.link ? 340 : 234, node: <Row>{part.link
-              ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><Prose text={part.link} definitions={answerDefinitions} linkedVideos={false} /><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} /></div>
+              ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><Prose text={part.link} definitions={definitions} linkedVideos={false} /><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} /></div>
               : <ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} />}</Row> })
           }
         } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
@@ -468,21 +483,21 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
             if (chunkIndex > 0) result.push({ key: `${partKey}:${chunkIndex}:before`, turn, estimate: chunkGap(chunks[chunkIndex - 1]!, chunk), node: <div style={{ height: chunkGap(chunks[chunkIndex - 1]!, chunk) }} /> })
             const start = locate(chunk, cursor)
             cursor = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk}><Prose text={chunk} definitions={answerDefinitions} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: lazyRow(buildAnswerPiece, { definitionsForAnswer, seq: answerSeq, answer: answerText, start, text: chunk }) })
           }
         }
       }
-      const toggleFilesExpanded = () => {
-        const stateKey = turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`
-        writeRowState(pane.id, rowStateScope, stateKey, !expanded)
-        setFilesStateRev((n) => n + 1)
-      }
-      const toggleFilesShowAll = () => {
-        writeRowState(pane.id, rowStateScope, `files-all:${turn.turnId}`, !showAll)
-        setFilesStateRev((n) => n + 1)
-      }
       const virtualizeFiles = !!diff && diff.files.length > MAX_VISIBLE_CHANGED_FILES && expanded && showAll
       if (virtualizeFiles && diff) {
+        const toggleFilesExpanded = () => {
+          const stateKey = turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`
+          writeRowState(pane.id, rowStateScope, stateKey, !expanded)
+          setFilesStateRev((n) => n + 1)
+        }
+        const toggleFilesShowAll = () => {
+          writeRowState(pane.id, rowStateScope, `files-all:${turn.turnId}`, !showAll)
+          setFilesStateRev((n) => n + 1)
+        }
         const prepared = prepareEditedFiles(diff, threadMembers)
         if (hasTurnFooterPre(turn)) {
           result.push({ key: `${key}:footer:pre`, turn, estimate: 40, node: <Row><TurnFooterPre group={turn} threadId={threadId!} lastOfTurn={lastOfTurn} /></Row> })
@@ -532,7 +547,6 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
                   turnId={turn.turnId}
                   diffRange={diffRangeFor(diff, f)}
                   first={fi === 0 || firstRepo}
-                  repo={repo?.repo.path}
                   discarded={turn.discarded}
                 />
               </Row>
@@ -571,20 +585,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           key: `${key}:footer`,
           turn,
           estimate: footerEstimate,
-          node: (
-            <Row>
-              <TurnFooter
-                group={turn}
-                threadId={threadId!}
-                isLast={isLast}
-                lastOfTurn={lastOfTurn}
-                filesExpanded={diff && diff.files.length > 0 ? expanded : undefined}
-                filesShowAll={diff && diff.files.length > MAX_VISIBLE_CHANGED_FILES ? showAll : undefined}
-                onToggleFilesExpanded={toggleFilesExpanded}
-                onToggleFilesShowAll={toggleFilesShowAll}
-              />
-            </Row>
-          ),
+          node: lazyRow(buildTurnFooter, { turn, threadId: threadId!, isLast, lastOfTurn, diff, expanded, showAll, paneId: pane.id, rowStateScope, setFilesStateRev }),
         })
       }
       // Context refreshes (Coordinator): each is its own row after the turn it followed, settling in place.
@@ -593,8 +594,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       // after the turn. Account lines also show here while the turn runs, as before; the others wait for it to settle.
       for (const block of turn.work) {
         if (!isEventNotice(block) || (running && !accountNotice(block.data))) continue
-        const importance: EventImportance = accountNotice(block.data) ? 'always' : harnessSwitchNotice(block.data) ? 'important' : 'minor'
-        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: block.text, importance, at: block.at }, node: <Row><EventNoticeRow block={block} threadId={threadId!} /></Row> })
+        // A harness compaction changes what the next turn runs with, like a harness switch; a background copy is incidental.
+        const importance: EventImportance = accountNotice(block.data) ? 'always' : harnessSwitchNotice(block.data) || noticeCompaction(block) ? 'important' : 'minor'
+        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: compactionEventLabel(block) ?? block.text, importance, at: block.at }, node: <Row><EventNoticeRow block={block} threadId={threadId!} /></Row> })
       }
       // `/clear`, model/effort, permission and branch changes, agent updates and the fork boundary: one wavy event line
       // each (two for a permission and branch change together), between this turn and the next.
@@ -607,14 +609,14 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
     // Lines that depend on more than one turn, so they stay out of the per-turn cache: a rewind before the first turn it
     // took out, and a pause between two turns hours apart on the same day.
-    const prompts = new Map(navigationItems.map(item => [item.id, item.label]))
     const withSpans: RenderRow[] = []
+    let prompts: Map<string, string> | undefined
     let previous: TurnGroup | null = null
     for (const row of next) {
       if (row.turn !== previous) {
         if (previous) {
           const at = turnTimestamp(row.turn)
-          const label = pauseLabel(previous.end?.at ?? turnTimestamp(previous), at)
+          const label = dates.pause(row.turn, previous.end?.at ?? turnTimestamp(previous), at)
           if (label) withSpans.push({ key: `pause:${row.turn.turnId}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label, importance: 'minor', at }, node: <Row><PauseRow label={label} at={at} /></Row> })
         }
         const revert = row.turn.reverted
@@ -622,7 +624,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           const from = turns.indexOf(row.turn)
           const removedTurns = turns.slice(Math.max(0, from)).filter(turn => turn.rewound)
           const count = revert.removedTurnIds?.length ?? removedTurns.length
-          const removed = removedTurns.flatMap(turn => { const label = turn.user ? prompts.get(turn.user.id) : undefined; return label ? [label] : [] })
+          const labels = prompts ??= new Map(navigationItems.map(item => [item.id, item.label]))
+          const removed = removedTurns.flatMap(turn => { const label = turn.user ? labels.get(turn.user.id) : undefined; return label ? [label] : [] })
           withSpans.push({ key: `rewind:${revert.id}`, turn: row.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: rewindLabel(count, revert.filesRestored), importance: 'important', at: revert.at }, node: <Row><RewindRow block={revert} count={count} removed={removed} /></Row> })
         }
         previous = row.turn
@@ -636,12 +639,12 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       if (at >= 0) withSpans.splice(at + 1, 0, { key: `left-off:${leftOffTurnId}`, turn: withSpans[at]!.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Where you left off', importance: 'important' }, node: <Row><LeftOffRow at={leftOffAt} /></Row> })
     }
     return eventDensity === 'all' ? withSpans : withSpans.filter(row => !row.event || eventShown(eventDensity, row.event.importance))
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
+  }, [dates, turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
   surfaceLive.current = { surfaceNode, count }
-  const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, Date.parse(turnTimestamp(turn) ?? '') + 3000])), [turns])
+  const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, dates.timestamp(turn, turnTimestamp(turn)).ms + 3000])), [dates, turns])
   const now = Date.now()
   const rowKeys = useMemo(() => rows.map(row => row.key), [rows])
   const estimates = useMemo(() => rows.map(row => row.estimate ?? 160), [rows])
@@ -1017,11 +1020,12 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
             const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.selected.has(row.key) || row.turn.running || (threadRunning && row.turn === turns.at(-1)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
+            const node = materializeRowNode(row.node)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
             // Only an unmounted placeholder uses the measured height.
-            if(cached?.mounted === mounted && (mounted || cached.height === height) && cached.node === row.node) return cached.element
-            const element = <TranscriptSlot key={row.key} rowKey={row.key} height={height} mounted={mounted} measure={mountWindow.measure} sync={mountWindow.sync}>{row.node}</TranscriptSlot>
-            if(cacheSlots) slotCache.set(row.key, {mounted, height, node:row.node, element})
+            if(cached?.mounted === mounted && (mounted || cached.height === height) && cached.node === node) return cached.element
+            const element = <TranscriptSlot key={row.key} rowKey={row.key} height={height} mounted={mounted} measure={mountWindow.measure} sync={mountWindow.sync}>{node}</TranscriptSlot>
+            if(cacheSlots) slotCache.set(row.key, {mounted, height, node, element})
             return element
           }),
           <BottomSpace key="__bottom" nodeRef={bottomRef} testId={`transcript-bottom:${pane.id}`} />,
@@ -1130,6 +1134,46 @@ const AnswerPiece = memo(function AnswerPiece({ seq, answer, start, text, code =
   return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp} onMouseDown={handlers.onMouseDown} onAuxClick={handlers.onAuxClick}>{children}</Row>
 })
 
+function buildTurnItem(props: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {
+  return <TurnItem nodes={props.nodes} turn={props.turn} threadId={props.threadId} isLast={props.isLast} threadRunning={props.threadRunning} dateAt={props.dateAt} />
+}
+// Share one parse across all visible prose chunks and linked images, without retaining the row builder.
+function lazyDefinitions(answer: string) {
+  let definitions: string | undefined
+  return () => definitions ??= referenceDefinitionText(collectReferenceDefinitions(answer).values())
+}
+
+function buildAnswerPiece(props: { definitionsForAnswer: () => string; seq: number; answer: string; start: number; text: string }) {
+  // The answer's reference definitions ride into every prose piece, so a definition after a fence or in a
+  // later piece still resolves the uses before it.
+  return <AnswerPiece seq={props.seq} answer={props.answer} start={props.start} text={props.text}><Prose text={props.text} definitions={props.definitionsForAnswer()} /></AnswerPiece>
+}
+function buildTurnFooter(props: { turn: TurnGroup; threadId: string; isLast: boolean; lastOfTurn: boolean; diff: Diff | undefined; expanded: boolean; showAll: boolean; paneId: string; rowStateScope: Map<string, unknown> | null; setFilesStateRev: (update: (n: number) => number) => void }) {
+  const { turn, paneId, rowStateScope, expanded, showAll, setFilesStateRev } = props
+  const toggleFilesExpanded = () => {
+    const stateKey = turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`
+    writeRowState(paneId, rowStateScope, stateKey, !expanded)
+    setFilesStateRev((n) => n + 1)
+  }
+  const toggleFilesShowAll = () => {
+    writeRowState(paneId, rowStateScope, `files-all:${turn.turnId}`, !showAll)
+    setFilesStateRev((n) => n + 1)
+  }
+  return (
+    <Row>
+      <TurnFooter
+        group={turn}
+        threadId={props.threadId}
+        isLast={props.isLast}
+        lastOfTurn={props.lastOfTurn}
+        filesExpanded={props.diff && props.diff.files.length > 0 ? expanded : undefined}
+        filesShowAll={props.diff && props.diff.files.length > MAX_VISIBLE_CHANGED_FILES ? showAll : undefined}
+        onToggleFilesExpanded={toggleFilesExpanded}
+        onToggleFilesShowAll={toggleFilesShowAll}
+      />
+    </Row>
+  )
+}
 const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning, dateAt, nodes }: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {
   const id = turn.user?.id
   const attach = useCallback((key: 'row' | 'user', node: PublicInstance | null) => {

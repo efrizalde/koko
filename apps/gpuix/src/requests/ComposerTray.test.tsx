@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -41,8 +41,14 @@ const client = {
     return Promise.resolve({})
   },
 }
-const realState = await import('../state.ts')
+// A copy, not the namespace: Bun patches a mocked module's namespace in place, so the namespace itself would become the mock.
+const realState = { ...(await import('../state.ts')) }
 mock.module('../state.ts', () => ({ ...realState, getClient: () => client, localClient: () => client, threadClient: () => client, requireThreadClient: () => client, projectClient: () => client }))
+// Module mocks outlive this file in Bun's one test process: hand the real store back, or later files see this fake
+// daemon (whose features lack Antigravity named accounts, which disables that tile in `dialogs/Account.test.tsx`).
+afterAll(() => {
+  mock.module('../state.ts', () => realState)
+})
 const { ActivityScope, FooterActivity } = await import('../composer/ActivitySlot.tsx')
 const { ComposerTray, peekHeight } = await import('./ComposerTray.tsx')
 const { ThemeProvider } = await import('../ui.tsx')

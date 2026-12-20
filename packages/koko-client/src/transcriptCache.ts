@@ -7,9 +7,12 @@
 // after an update fully applied (`schedule` reads both at write time); every
 // record carries the client's schema version, and a mismatched or unreadable
 // record is deleted and treated as a miss; the least recently used records go
-// first past 64 threads or 64 MB; writes are behind (500 ms after the first
-// change, then at most every 10 s per thread); removing a machine or unpairing
-// wipes its records. Eviction only ever runs on a successfully read, validated
+// first past 64 threads or 64 MB; the parsed copies kept warm are capped at 16
+// entries and 16 MB of their serialized UTF-8 bytes; writes are behind (500 ms
+// after the first change, then at most every 10 s per thread), with automatic
+// serializations spread one per macrotask so a burst never blocks input, while
+// explicit `flush` writes everything before resolving; removing a machine or
+// unpairing wipes its records. Eviction only ever runs on a successfully read, validated
 // index (#475): a failed or partial index read deletes nothing, keeps the
 // known index untouched, and is retried on the next operation, with repeated
 // failures visible through `indexHealth()` instead of silent repeated skips.
@@ -49,13 +52,19 @@ export interface TranscriptCacheStore {
 export interface TranscriptCacheLimits {
   maxEntries: number;
   maxBytes: number;
+  /** Bound on the serialized UTF-8 bytes of parsed hot entries kept in memory. */
+  maxHotBytes?: number;
   /** Optional record TTL in ms since `usedAt`; expired rows are deleted and missed on load. */
   ttlMs?: number;
 }
 
+const MAX_HOT_ENTRIES = 16;
+const MAX_HOT_BYTES = 16 * 1024 * 1024;
+
 export const TRANSCRIPT_CACHE_LIMITS: TranscriptCacheLimits = {
   maxEntries: 64,
   maxBytes: 64 * 1024 * 1024,
+  maxHotBytes: MAX_HOT_BYTES,
 };
 
 export interface TranscriptCacheTiming {
@@ -95,12 +104,61 @@ export interface TranscriptCacheOptions<T> {
 type Read<T> = () => CachedTranscript<T> | undefined;
 
 interface Pending<T> {
+  machineId: string;
+  threadId: string;
   read: Read<T>;
   timer: unknown;
+  /** Deadline elapsed; queued for the automatic one-per-macrotask write pump. */
+  ready: boolean;
 }
 
 const keyOf = (machineId: string, threadId: string) => `${machineId}\u0000${threadId}`;
-const MAX_HOT_ENTRIES = 16;
+
+function fallbackUtf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (
+      code >= 0xd800 && code <= 0xdbff && i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Serialized UTF-8 byte length, shared by the record and parsed-hot byte bounds. */
+const utf8ByteLength: (text: string) => number = (() => {
+  const nodeBuffer: unknown = Reflect.get(globalThis, "Buffer");
+  if (
+    (typeof nodeBuffer === "object" || typeof nodeBuffer === "function") &&
+    nodeBuffer !== null && "byteLength" in nodeBuffer
+  ) {
+    const byteLength = nodeBuffer.byteLength;
+    if (typeof byteLength === "function") {
+      return (text: string) => {
+        const size: unknown = Reflect.apply(byteLength, nodeBuffer, [text, "utf8"]);
+        return typeof size === "number" ? size : fallbackUtf8ByteLength(text);
+      };
+    }
+  }
+  if (typeof TextEncoder !== "undefined") {
+    const encoder = new TextEncoder();
+    return (text: string) => encoder.encode(text).byteLength;
+  }
+  return fallbackUtf8ByteLength;
+})();
+
+function rowByteLength(row: TranscriptCacheRow): number {
+  return Number.isFinite(row.bytes) && row.bytes >= 0
+    ? row.bytes
+    : utf8ByteLength(typeof row.body === "string" ? row.body : "");
+}
+
 /** Consecutive index failures at which the failure counts as persistent, not transient. */
 export const INDEX_FAILURE_PERSISTENT_AFTER = 3;
 
@@ -147,6 +205,8 @@ interface HotEntry<T> {
   lastSeq: number;
   data: T;
   usedAt: number;
+  /** Serialized UTF-8 size of the record, the parsed-hot byte budget cost. */
+  bytes: number;
 }
 
 export class TranscriptCache<T> {
@@ -167,6 +227,10 @@ export class TranscriptCache<T> {
   private readonly pending = new Map<string, Pending<T>>();
   private readonly lastWrite = new Map<string, number>();
   private readonly hot = new Map<string, HotEntry<T>>();
+  /** Keys whose deadline elapsed, awaiting one serialization per macrotask. */
+  private readonly ready: string[] = [];
+  private pumpTimer: unknown;
+  private pumpToken = 0;
   /** Store operations run one at a time, in order. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -189,8 +253,11 @@ export class TranscriptCache<T> {
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
+      this.lastWrite.clear();
       this.hot.clear();
       for (const key of [...this.pending.keys()]) this.cancel(key);
+      this.ready.length = 0;
+      this.cancelPump();
     }
   }
 
@@ -206,7 +273,9 @@ export class TranscriptCache<T> {
   setLimits(limits: Partial<TranscriptCacheLimits>): Promise<void> {
     if (limits.maxEntries !== undefined) this.limits.maxEntries = limits.maxEntries;
     if (limits.maxBytes !== undefined) this.limits.maxBytes = limits.maxBytes;
+    if ("maxHotBytes" in limits) this.limits.maxHotBytes = limits.maxHotBytes;
     if ("ttlMs" in limits) this.limits.ttlMs = limits.ttlMs;
+    this.trimHot();
     return this.serial(() => this.evict(""), undefined);
   }
 
@@ -238,7 +307,7 @@ export class TranscriptCache<T> {
               this.hot.delete(key);
               return this.loadFromStore(key, machineId, threadId);
             }
-            this.rememberHot(key, { lastSeq: mem.lastSeq, data: mem.data, usedAt: now });
+            this.rememberHot(key, { lastSeq: mem.lastSeq, data: mem.data, usedAt: now, bytes: mem.bytes });
             row.usedAt = now;
             await this.store.touch(machineId, threadId, now);
             return { lastSeq: mem.lastSeq, data: mem.data };
@@ -274,8 +343,9 @@ export class TranscriptCache<T> {
       await this.store.remove(machineId, threadId);
       return undefined;
     }
-    index.set(key, { machineId, threadId, schema: row.schema, bytes: row.bytes, usedAt: now });
-    this.rememberHot(key, { lastSeq: row.lastSeq, data, usedAt: now });
+    const bytes = rowByteLength(row);
+    index.set(key, { machineId, threadId, schema: row.schema, bytes, usedAt: now });
+    this.rememberHot(key, { lastSeq: row.lastSeq, data, usedAt: now, bytes });
     await this.store.touch(machineId, threadId, now);
     return { lastSeq: row.lastSeq, data };
   }
@@ -310,19 +380,21 @@ export class TranscriptCache<T> {
       last === undefined
         ? this.timing.firstDelayMs
         : Math.max(this.timing.firstDelayMs, last + this.timing.intervalMs - now);
-    const entry: Pending<T> = { read, timer: undefined };
-    entry.timer = this.timers.setTimeout(() => void this.writePending(machineId, threadId), delay);
+    const entry: Pending<T> = { machineId, threadId, read, timer: undefined, ready: false };
     this.pending.set(key, entry);
+    entry.timer = this.timers.setTimeout(() => this.markReady(key, entry), delay);
   }
 
   /** Write every scheduled save now (app going to the background, window closing). */
   async flush(): Promise<void> {
-    const keys = [...this.pending.values()];
-    for (const entry of keys) this.timers.clearTimeout(entry.timer);
-    const writes = [...this.pending.keys()].map((key) => {
-      const [machineId, threadId] = key.split("\u0000") as [string, string];
-      return this.writePending(machineId, threadId);
-    });
+    const entries = [...this.pending.values()];
+    for (const entry of entries) {
+      if (entry.timer !== undefined) this.timers.clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    this.ready.length = 0;
+    this.cancelPump();
+    const writes = entries.map((entry) => this.writePending(entry.machineId, entry.threadId, entry));
     await Promise.all(writes);
     await this.queue;
   }
@@ -345,9 +417,13 @@ export class TranscriptCache<T> {
   /** Drop one thread's record (deleted or archived thread). Explicit: never blocked by a failed index read. */
   forget(machineId: string, threadId: string): Promise<void> {
     const key = keyOf(machineId, threadId);
+    this.lastWrite.delete(key);
     this.hot.delete(key);
     this.cancel(key);
+    this.stopPumpIfIdle();
     return this.serial(async () => {
+      // An earlier queued write may have repopulated the hot copy after cancellation.
+      this.hot.delete(key);
       this.index?.delete(key);
       await this.store.remove(machineId, threadId);
     }, undefined);
@@ -356,9 +432,12 @@ export class TranscriptCache<T> {
   /** Remove everything cached for a machine that left the network. Explicit: never blocked by a failed index read. */
   wipeMachine(machineId: string): Promise<void> {
     const prefix = `${machineId}\u0000`;
+    for (const key of this.lastWrite.keys()) if (key.startsWith(prefix)) this.lastWrite.delete(key);
     for (const key of [...this.hot.keys()]) if (key.startsWith(prefix)) this.hot.delete(key);
     for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.cancel(key);
+    this.stopPumpIfIdle();
     return this.serial(async () => {
+      for (const key of this.hot.keys()) if (key.startsWith(prefix)) this.hot.delete(key);
       if (this.index) for (const [key, row] of this.index) if (row.machineId === machineId) this.index.delete(key);
       await this.store.removeMachine(machineId);
     }, undefined);
@@ -366,9 +445,13 @@ export class TranscriptCache<T> {
 
   /** Remove everything (unpaired). The bounded manual reset: works even when the index cannot be read. */
   clear(): Promise<void> {
+    this.lastWrite.clear();
     this.hot.clear();
     for (const key of [...this.pending.keys()]) this.cancel(key);
+    this.ready.length = 0;
+    this.cancelPump();
     return this.serial(async () => {
+      this.hot.clear();
       await this.store.clear();
       this.index = new Map();
       this.indexLoad = undefined;
@@ -405,16 +488,69 @@ export class TranscriptCache<T> {
 
   private cancel(key: string) {
     const entry = this.pending.get(key);
-    if (entry) this.timers.clearTimeout(entry.timer);
+    if (entry) {
+      if (entry.timer !== undefined) this.timers.clearTimeout(entry.timer);
+      entry.ready = false;
+    }
     this.pending.delete(key);
   }
 
-  private writePending(machineId: string, threadId: string): Promise<void> {
+  private markReady(key: string, entry: Pending<T>) {
+    if (!this.enabled || this.pending.get(key) !== entry || entry.ready) return;
+    entry.timer = undefined;
+    entry.ready = true;
+    this.ready.push(key);
+    this.schedulePump();
+  }
+
+  private schedulePump() {
+    if (this.pumpTimer !== undefined) return;
+    const token = ++this.pumpToken;
+    this.pumpTimer = this.timers.setTimeout(() => {
+      if (token !== this.pumpToken) return;
+      this.pumpTimer = undefined;
+      this.pumpStep();
+    }, 0);
+  }
+
+  private cancelPump() {
+    if (this.pumpTimer !== undefined) this.timers.clearTimeout(this.pumpTimer);
+    this.pumpTimer = undefined;
+    this.pumpToken++;
+  }
+
+  /** One automatic serialization per macrotask, so a clustered deadline burst yields to input between writes. */
+  private pumpStep() {
+    if (!this.enabled) {
+      this.ready.length = 0;
+      return;
+    }
+    while (this.ready.length > 0) {
+      const key = this.ready.shift()!;
+      const entry = this.pending.get(key);
+      if (!entry || !entry.ready) continue;
+      entry.ready = false;
+      void this.writePending(entry.machineId, entry.threadId, entry);
+      break;
+    }
+    if (this.ready.length > 0) this.schedulePump();
+  }
+
+  private stopPumpIfIdle() {
+    if (this.pending.size !== 0) return;
+    this.ready.length = 0;
+    this.cancelPump();
+  }
+
+  private writePending(machineId: string, threadId: string, expected?: Pending<T>): Promise<void> {
     if (!this.enabled) return Promise.resolve();
     const key = keyOf(machineId, threadId);
     const entry = this.pending.get(key);
-    if (!entry) return Promise.resolve();
+    if (!entry || (expected && entry !== expected)) return Promise.resolve();
     this.pending.delete(key);
+    if (entry.timer !== undefined) this.timers.clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.ready = false;
     let snapshot: CachedTranscript<T> | undefined;
     try {
       snapshot = entry.read();
@@ -431,13 +567,20 @@ export class TranscriptCache<T> {
       return Promise.resolve();
     }
     const usedAt = this.now();
+    // Keep only the current throttle window. Reinsertion orders keys by last save,
+    // so removing expired timestamps costs amortized constant time per write.
+    for (const [id, time] of this.lastWrite) {
+      if (usedAt - time < this.timing.intervalMs) break;
+      this.lastWrite.delete(id);
+    }
+    this.lastWrite.delete(key);
     this.lastWrite.set(key, usedAt);
     const row: TranscriptCacheRow = {
       machineId,
       threadId,
       schema: this.schema,
       lastSeq: snapshot.lastSeq,
-      bytes: body.length,
+      bytes: utf8ByteLength(body),
       usedAt,
       body,
     };
@@ -452,17 +595,33 @@ export class TranscriptCache<T> {
       }
       await this.store.write(row);
       index.set(key, { machineId, threadId, schema: row.schema, bytes: row.bytes, usedAt });
-      this.rememberHot(key, { lastSeq: snapshot.lastSeq, data: snapshot.data, usedAt });
+      this.rememberHot(key, { lastSeq: snapshot.lastSeq, data: snapshot.data, usedAt, bytes: row.bytes });
       await this.evict(key);
     }, undefined);
   }
 
   private rememberHot(key: string, entry: HotEntry<T>) {
     this.hot.delete(key);
+    if (!this.enabled || entry.bytes > this.hotBudget()) return;
     this.hot.set(key, entry);
-    if (this.hot.size > MAX_HOT_ENTRIES) {
+    this.trimHot();
+  }
+
+  private hotBudget() {
+    const budget = this.limits.maxHotBytes ?? MAX_HOT_BYTES;
+    return Number.isFinite(budget) && budget >= 0 ? budget : MAX_HOT_BYTES;
+  }
+
+  private trimHot() {
+    const maxBytes = this.hotBudget();
+    let bytes = 0;
+    for (const entry of this.hot.values()) bytes += entry.bytes;
+    while (this.hot.size > MAX_HOT_ENTRIES || (bytes > maxBytes && this.hot.size > 0)) {
       const oldest = this.hot.keys().next().value;
-      if (oldest !== undefined) this.hot.delete(oldest);
+      if (oldest === undefined) break;
+      const removed = this.hot.get(oldest);
+      this.hot.delete(oldest);
+      if (removed) bytes -= removed.bytes;
     }
   }
 

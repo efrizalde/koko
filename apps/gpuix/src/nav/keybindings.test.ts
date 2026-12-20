@@ -163,6 +163,41 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('')).toHaveLength(9)
 })
 
+test('search matches modifiers and keys in any order, names and symbols alike', () => {
+  resetAllBindings()
+  const restore = setKeyPlatform('darwin')
+  try {
+    setCommandBinding('cite-selection', 'mod+shift+l')
+    // The issue example: a reordered query finds Shift+Command+L.
+    expect(searchCommands('l+shift+cmd').map((command) => command.id)).toEqual(['cite-selection'])
+    expect(searchCommands('shift command l').map((command) => command.id)).toEqual(['cite-selection'])
+    expect(searchCommands('⌘⇧L').map((command) => command.id)).toEqual(['cite-selection'])
+    // cmd, command and the symbol all find Command shortcuts, and only those.
+    for (const query of ['cmd', 'command', '⌘']) {
+      const ids = searchCommands(query).map((command) => command.id)
+      expect(ids).toContain('cite-selection')
+      expect(ids).toContain('recent-thread-switcher')
+      expect(ids).not.toContain('lower-reasoning-effort')
+    }
+    // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
+    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['lower-reasoning-effort', 'raise-reasoning-effort'])
+    expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
+    expect(searchCommands('comma').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
+  } finally {
+    restore()
+    resetAllBindings()
+  }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // Off macOS the platform label reads Ctrl, so ctrl finds the primary chords too.
+    expect(searchCommands('ctrl+o').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+    expect(searchCommands('o+control').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+    expect(searchCommands('cmd+o').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+  } finally {
+    restoreWin()
+  }
+})
+
 test('previous and next turn ship unbound and are searchable in settings', () => {
   expect(TURN_COMMANDS.map(command => command.id)).toEqual(['previous-turn', 'next-turn'])
   for (const command of TURN_COMMANDS) {

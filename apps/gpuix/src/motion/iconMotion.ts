@@ -64,7 +64,7 @@ export type IconMotion =
   'previewBack' | 'previewForward' | 'previewBrowser' | 'pickElement' | 'devicePreview' | 'floatPreview' |
   'menuPreview' | 'zoomOut' | 'zoomIn' | 'zoomReset' | 'reloadPreview' | 'stopLoading' |
   'closePortForward' | 'dismissNotice' | 'removeRecent' | 'bookmarkPage' | 'hideDeviceBar' | 'returnTab' | 'closePreview' |
-  'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' |
+  'recordPreview' | 'dismissRecording' | 'installMachine' | 'accessMachine' | 'retryMachine' | 'search' | 'revealCurrent' |
   'resume' | 'notifications' | 'mentionJump' | 'dismissMentions' | 'dismissAll' | 'addRepository' |
   'keyboardShortcuts' | 'openFullDiff' | 'prevHunk' | 'nextHunk' |
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
@@ -284,6 +284,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   accessMachine: ARCHETYPES.pop,
   retryMachine: ARCHETYPES.spinCW,
   search: ARCHETYPES.zoomPop,
+  revealCurrent: ARCHETYPES.zoomPop,
   resume: ARCHETYPES.nudgeLeft,
   notifications: ARCHETYPES.bellSwing,
   mentionJump: ARCHETYPES.nudgeRight,

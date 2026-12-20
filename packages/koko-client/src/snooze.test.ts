@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, wakeCountdown, wakeLabel } from "./snooze.ts";
+import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeCountdown, wakeLabel } from "./snooze.ts";
 import type { Thread } from "./types.ts";
 
 const thread = (patch: Partial<Thread>): Thread => ({ id: "t", updated_at: "2026-12-15T00:00:00Z", ...patch }) as Thread;
@@ -13,6 +13,15 @@ describe("snooze presets", () => {
   test("tomorrow morning is 9am on the next local calendar day", () => {
     const at = morningAfter(now, 1);
     expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([16, 9, 0]);
+  });
+  test("far preset labels name the date, near ones stay short", () => {
+    const byId = (id: string) => SNOOZE_PRESETS.find((p) => p.id === id)!;
+    expect(snoozePresetLabel(byId("30m"), now)).toBe("30 minutes");
+    expect(snoozePresetLabel(byId("tomorrow"), now)).toBe("Tomorrow morning");
+    expect(snoozePresetLabel(byId("indefinitely"), now)).toBe("Indefinitely");
+    const week = snoozePresetLabel(byId("next-week"), now);
+    expect(week.startsWith("Next week \u00b7 ")).toBe(true);
+    expect(week).toContain("22");
   });
   test("next week is 9am seven calendar days out, indefinite has no deadline", () => {
     const week = SNOOZE_PRESETS.find((p) => p.id === "next-week")!.choice(now);

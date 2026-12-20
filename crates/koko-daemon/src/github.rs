@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use koko_git::{Repo, RepoState};
 use koko_protocol::methods::*;
+use koko_protocol::model::{ProjectRootId, ThreadId};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use serde_json::Value;
 use tokio::process::Command;
@@ -54,6 +55,89 @@ pub(crate) async fn run(cwd: &Path, program: &str, args: &[&str]) -> Result<Stri
         return Err(failed(cwd, program, args, &out.stderr).await);
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// Pushes running now, keyed by thread and folder, so `git.push_cancel`
+/// can stop the one its row started. A guard removes only its own entry:
+/// a second push for the same thread replaces the entry (cancel then
+/// reaches the newest) without the first guard evicting it on the way out.
+type LivePushes = std::collections::HashMap<(ThreadId, Option<ProjectRootId>), (u64, tokio_util::sync::CancellationToken)>;
+
+#[derive(Clone, Default)]
+pub struct Pushes {
+    live: std::sync::Arc<std::sync::Mutex<LivePushes>>,
+    next: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub struct PushGuard {
+    pushes: Pushes,
+    key: (ThreadId, Option<ProjectRootId>),
+    generation: u64,
+    token: tokio_util::sync::CancellationToken,
+}
+
+impl Pushes {
+    pub fn begin(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> PushGuard {
+        let generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = tokio_util::sync::CancellationToken::new();
+        let key = (thread_id, root_id);
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key, (generation, token.clone()));
+        PushGuard { pushes: self.clone(), key, generation, token }
+    }
+
+    /// Tell the running push for this thread and folder to stop. False when
+    /// none is running, so the push that already finished keeps its result.
+    pub fn cancel(&self, thread_id: ThreadId, root_id: Option<ProjectRootId>) -> bool {
+        let live = self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match live.get(&(thread_id, root_id)) {
+            Some((_, token)) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl PushGuard {
+    pub fn token(&self) -> &tokio_util::sync::CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PushGuard {
+    fn drop(&mut self) {
+        let mut live = self.pushes.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if live.get(&self.key).is_some_and(|(generation, _)| *generation == self.generation) {
+            live.remove(&self.key);
+        }
+    }
+}
+
+/// `run`, but a cancelled token stops the child instead of waiting it out.
+/// Dropping the wait drops the child, and `spawn` sets kill-on-drop, so the
+/// git process ends. Its transport may already have handed the push to the
+/// remote, which is why a cancelled push never claims the remote is clean.
+/// `Ok(None)` is the cancelled outcome, not a failure.
+pub(crate) async fn run_cancellable(
+    cwd: &Path,
+    program: &str,
+    args: &[&str],
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<String>> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let child = spawn(cwd, program, args, std::process::Stdio::null())?;
+    let out = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Ok(None),
+        out = child.wait_with_output() => out.with_context(|| format!("run {program}"))?,
+    };
+    if !out.status.success() {
+        return Err(failed(cwd, program, args, &out.stderr).await);
+    }
+    Ok(Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string()))
 }
 
 /// A failed call's error: the usual "{program} {args}: {stderr}" text. A `gh` call GitHub answered
@@ -691,13 +775,14 @@ pub(crate) fn parse_pr_extended(v: &Value) -> Option<PullRequest> {
 }
 
 pub async fn commit_all(cwd: &Path, message: &str) -> Result<String> {
-    run(cwd, "git", &["add", "-A", "--", "."]).await?;
-    run(cwd, "git", &["commit", "-q", "-m", message]).await?;
-    run(cwd, "git", &["rev-parse", "HEAD"]).await
+    commit_all_excluding(cwd, message, &[]).await
 }
 
 pub async fn has_changes(cwd: &Path) -> bool {
-    run(cwd, "git", &["status", "--porcelain"]).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
+    // A guard check, not display: settings that hide untracked files or
+    // submodule changes must not make a dirty checkout read as clean.
+    let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
 }
 
 /// `has_changes`, leaving out `exclude` (the nested members of a group folder).
@@ -707,6 +792,11 @@ pub async fn has_changes_excluding(cwd: &Path, exclude: &[String]) -> bool {
 
 /// `commit_all`, never adding `exclude` (the nested members of a group folder).
 pub async fn commit_all_excluding(cwd: &Path, message: &str, exclude: &[String]) -> Result<String> {
+    // Before staging: `git add -A` would mark a conflicted file resolved
+    // with its markers still inside, and the commit would keep them.
+    if let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::All, exclude).await {
+        bail!(blocker);
+    }
     let excludes = koko_git::exclude_pathspecs(exclude);
     let mut add = vec!["add", "-A", "--", "."];
     add.extend(excludes.iter().map(String::as_str));
@@ -734,12 +824,178 @@ pub async fn operation_in_progress(cwd: &Path) -> Option<String> {
     None
 }
 
+/// Which files a commit would include, for the conflict marker check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitScope {
+    /// Every tracked change, as `git add -A` would stage it.
+    All,
+    /// Only what is already staged.
+    Staged,
+    /// Any dirty tracked file, staged or not (the shared write blocker).
+    AnyDirty,
+}
+
+/// Counts of conflict marker lines by kind: start, base, end. The separator
+/// line is not counted, so a lone separator in ordinary content stays valid.
+fn marker_counts(content: &[u8], size: usize) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for line in content.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        for (index, mark) in (*b"<|>").into_iter().enumerate() {
+            // Exactly `size` marks, then a space or the end of the line.
+            // A longer run is a different size, not this file's marker.
+            if line.len() >= size && line[..size].iter().all(|byte| *byte == mark) && line.get(size).is_none_or(|byte| *byte == b' ') {
+                counts[index] += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The `conflict-marker-size` attribute for each path, defaulting to 7.
+/// Read from attributes directly, so a file marked binary for diffs (where
+/// no diff ever showed the markers) is still checked by its content.
+async fn marker_sizes(cwd: &Path, paths: &[String]) -> std::collections::HashMap<String, usize> {
+    let mut sizes = std::collections::HashMap::new();
+    if paths.is_empty() {
+        return sizes;
+    }
+    let mut args = vec!["check-attr", "-z", "conflict-marker-size", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    if let Ok(out) = run(cwd, "git", &args).await {
+        let mut fields = out.split('\0');
+        while let (Some(path), Some(_attr), Some(value)) = (fields.next(), fields.next(), fields.next()) {
+            if let Ok(size) = value.parse::<usize>()
+                && size > 0
+            {
+                sizes.insert(path.to_string(), size);
+            }
+        }
+    }
+    sizes
+}
+
+/// Marker counts the file already had before the merge: the most any one
+/// pre-merge version held (HEAD, the incoming head, the index stages).
+/// Marker lines already there, such as documentation about merges, are
+/// not the unresolved merge's doing and must not block the commit.
+async fn baseline_marker_counts(cwd: &Path, path: &str, size: usize) -> [usize; 3] {
+    let mut baseline = [0; 3];
+    for source in [
+        format!("HEAD:{path}"),
+        format!("MERGE_HEAD:{path}"),
+        format!("CHERRY_PICK_HEAD:{path}"),
+        format!("REVERT_HEAD:{path}"),
+        format!(":1:{path}"),
+        format!(":2:{path}"),
+        format!(":3:{path}"),
+    ] {
+        if let Ok(content) = run(cwd, "git", &["show", &source]).await {
+            let counts = marker_counts(content.as_bytes(), size);
+            for index in 0..3 {
+                baseline[index] = baseline[index].max(counts[index]);
+            }
+        }
+    }
+    baseline
+}
+
+/// Why this commit must pause: a file it would include is still unmerged,
+/// or holds more conflict markers than it had before the merge. `None`
+/// when clear, and always `None` outside a merge-like operation, so
+/// marker-like content written on purpose commits normally.
+async fn conflict_marker_blocker(cwd: &Path, scope: CommitScope, exclude: &[String]) -> Option<String> {
+    let porcelain = run(cwd, "git", &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await.ok()?;
+    let files = parse_porcelain_z(&porcelain);
+    if operation_in_progress(cwd).await.is_none() && !files.iter().any(|file| file.conflicted) {
+        return None;
+    }
+    let excluded = |path: &str| {
+        exclude.iter().any(|entry| {
+            let entry = entry.trim_end_matches('/');
+            path == entry || path.strip_prefix(entry).is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let candidates: Vec<&GitFileStatus> = files
+        .iter()
+        .filter(|file| !file.untracked && !excluded(&file.path))
+        .filter(|file| match scope {
+            CommitScope::All | CommitScope::AnyDirty => true,
+            CommitScope::Staged => file.staged,
+        })
+        .collect();
+    // An unmerged file included in a commit-everything would be staged as
+    // if resolved, whatever its content now holds.
+    if scope == CommitScope::All {
+        let unmerged: Vec<&str> = candidates.iter().filter(|file| file.conflicted).map(|file| file.path.as_str()).collect();
+        if !unmerged.is_empty() {
+            return Some(format!(
+                "{} still {} unresolved merge conflicts. Resolve them before committing.",
+                unmerged.join(", "),
+                if unmerged.len() == 1 { "has" } else { "have" }
+            ));
+        }
+    }
+    let paths: Vec<String> = candidates.iter().map(|file| file.path.clone()).collect();
+    let sizes = marker_sizes(cwd, &paths).await;
+    let mut blocked: Vec<&str> = Vec::new();
+    for file in candidates {
+        let size = sizes.get(&file.path).copied().unwrap_or(7);
+        let mut contents: Vec<Vec<u8>> = Vec::new();
+        if scope != CommitScope::Staged
+            && let Ok(content) = tokio::fs::read(cwd.join(&file.path)).await
+        {
+            contents.push(content);
+        }
+        if scope != CommitScope::All
+            && (file.staged || file.conflicted)
+            && let Ok(content) = run(cwd, "git", &["show", &format!(":{}", file.path)]).await
+        {
+            contents.push(content.into_bytes());
+        }
+        let mut baseline: Option<[usize; 3]> = None;
+        for content in &contents {
+            let counts = marker_counts(content, size);
+            if counts == [0; 3] {
+                continue;
+            }
+            let baseline = match baseline {
+                Some(baseline) => baseline,
+                None => {
+                    let found = baseline_marker_counts(cwd, file.old_path.as_deref().unwrap_or(&file.path), size).await;
+                    baseline = Some(found);
+                    found
+                }
+            };
+            if (0..3).any(|index| counts[index] > baseline[index]) {
+                blocked.push(&file.path);
+                break;
+            }
+        }
+    }
+    if blocked.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} still {} unresolved conflict markers. Resolve them before committing.",
+            blocked.join(", "),
+            if blocked.len() == 1 { "contains" } else { "contain" }
+        ))
+    }
+}
+
 /// Why committing or pushing must pause here, named for the person: a detached
 /// HEAD, unresolved conflicts, or a git operation in progress. `None` when clear.
 pub async fn write_blocker(cwd: &Path) -> Option<String> {
     let status = status(cwd).await.ok()?;
     if !status.is_git {
         return Some("This folder is not a git repository.".to_string());
+    }
+    // Name the file still holding conflict markers, not just a count.
+    if (status.conflicted_files > 0 || status.operation.is_some())
+        && let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::AnyDirty, &[]).await
+    {
+        return Some(blocker);
     }
     if status.conflicted_files > 0 {
         return Some(format!(
@@ -775,17 +1031,28 @@ pub async fn unpushed_count(cwd: &Path) -> u32 {
 
 /// Whether anything is staged (the index differs from HEAD).
 pub async fn has_staged(cwd: &Path) -> bool {
-    run(cwd, "git", &["diff", "--cached", "--name-only"]).await.is_ok_and(|names| !names.trim().is_empty())
+    // A staged submodule update counts even when submodule changes are
+    // hidden by setting; git itself would commit it.
+    let args = ["diff", "--cached", "--name-only", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.is_ok_and(|names| !names.trim().is_empty())
 }
 
 /// Commit with the exact `message`: every change when `include_unstaged`, else
 /// the staged changes only (unstaged and untracked files stay in the tree).
 pub async fn commit_changes(cwd: &Path, message: &str, include_unstaged: bool, exclude: &[String]) -> Result<String> {
-    if let Some(blocker) = write_blocker(cwd).await {
+    if include_unstaged {
+        if let Some(blocker) = write_blocker(cwd).await {
+            bail!(blocker);
+        }
+        return commit_all_excluding(cwd, message, exclude).await;
+    }
+    // Staged only: the marker check covers exactly the staged files, and
+    // runs first so it can name the file instead of a generic blocker.
+    if let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::Staged, exclude).await {
         bail!(blocker);
     }
-    if include_unstaged {
-        return commit_all_excluding(cwd, message, exclude).await;
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
     }
     if !has_staged(cwd).await {
         bail!("Nothing is staged. Stage files first, or include unstaged changes.");
@@ -1008,7 +1275,13 @@ pub async fn stash_action(cwd: &Path, action: &str, index: u32) -> Result<GitSta
 /// Push the current branch as its own action. A force push uses
 /// `--force-with-lease` and only when the confirmation names this exact
 /// branch and remote. A non-fast-forward rejection is explained, not raw.
-pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, confirm_remote: Option<&str>) -> Result<GitPushResult> {
+pub async fn push_branch(
+    cwd: &Path,
+    force: bool,
+    confirm_branch: Option<&str>,
+    confirm_remote: Option<&str>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<GitPushResult> {
     if let Some(blocker) = write_blocker(cwd).await {
         bail!(blocker);
     }
@@ -1024,14 +1297,37 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
     if force {
         // Refresh the remote-tracking branch so the lease guards the remote
         // tip as it stands now, the one the confirmation agreed to overwrite.
-        run(cwd, "git", &["fetch", &remote, &branch]).await?;
+        // The fetch talks to the remote too, so cancel stops it as well.
+        let fetched = match cancel {
+            Some(token) => run_cancellable(cwd, "git", &["fetch", &remote, &branch], token).await?,
+            None => Some(run(cwd, "git", &["fetch", &remote, &branch]).await?),
+        };
+        if fetched.is_none() {
+            return Ok(GitPushResult {
+                branch,
+                remote,
+                ahead: unpushed_count(cwd).await,
+                forced: force,
+                cancelled: true,
+                repos: Vec::new(),
+            });
+        }
     }
     let mut args = vec!["push", "-u"];
     if force {
         args.push("--force-with-lease");
     }
     args.extend([remote.as_str(), branch.as_str()]);
-    if let Err(error) = run(cwd, "git", &args).await {
+    // The checks above are local and quick. Stopping before the push
+    // starts is the same cancelled result with nothing sent.
+    let pushed = match cancel {
+        Some(token) => run_cancellable(cwd, "git", &args, token).await,
+        None => run(cwd, "git", &args).await.map(Some),
+    };
+    if let Ok(None) = pushed {
+        return Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: true, repos: Vec::new() });
+    }
+    if let Err(error) = pushed {
         let text = error.to_string();
         if text.contains("non-fast-forward") || text.contains("[rejected]") || text.contains("fetch first") {
             bail!(
@@ -1040,7 +1336,7 @@ pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, 
         }
         return Err(error);
     }
-    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, repos: Vec::new() })
+    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, cancelled: false, repos: Vec::new() })
 }
 
 /// Whether the repository has any remote at all.
@@ -1715,6 +2011,37 @@ mod commit_push_tests {
     }
 
     #[tokio::test]
+    async fn staged_and_change_checks_ignore_settings_that_hide_changes() {
+        let sub = repo("hide-sub");
+        let dir = repo("hide-main");
+        let sub_path = sub.to_str().unwrap().to_owned();
+        git(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]);
+        git(&dir, &["commit", "-q", "-m", "add sub"]);
+        git(&dir, &["config", "status.showUntrackedFiles", "no"]);
+        git(&dir, &["config", "diff.ignoreSubmodules", "all"]);
+        git(&dir, &["config", "submodule.sub.ignore", "all"]);
+        assert!(!has_changes(&dir).await, "genuinely clean");
+        assert!(!has_staged(&dir).await);
+
+        std::fs::write(dir.join("new.txt"), "hi\n").unwrap();
+        assert!(has_changes(&dir).await, "hidden untracked file is still a change");
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+        // Stage a submodule update: it counts as staged even though the
+        // setting hides it from a plain diff.
+        std::fs::write(dir.join("sub/a.txt"), "two\n").unwrap();
+        git(&dir.join("sub"), &["config", "user.name", "Test"]);
+        git(&dir.join("sub"), &["config", "user.email", "test@example.com"]);
+        git(&dir.join("sub"), &["commit", "-q", "-am", "edit"]);
+        git(&dir, &["add", "sub"]);
+        assert!(has_staged(&dir).await, "staged submodule update counts as staged");
+        assert!(has_changes(&dir).await);
+        commit_changes(&dir, "bump sub", false, &[]).await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&sub).unwrap();
+    }
+
+    #[tokio::test]
     async fn blockers_name_detached_head_conflicts_and_operations() {
         let dir = repo("blockers");
         git(&dir, &["checkout", "-q", "--detach"]);
@@ -1820,6 +2147,86 @@ mod commit_push_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A repository mid-merge: `a.txt` conflicted between main and side.
+    /// `before` is the file content both branches started from, with the
+    /// word `line` in it for each branch to change its own way.
+    fn conflicted_repo(name: &str, attributes: Option<&str>, before: &str) -> std::path::PathBuf {
+        let dir = repo(name);
+        if let Some(attributes) = attributes {
+            std::fs::write(dir.join(".gitattributes"), attributes).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        git(&dir, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(dir.join("a.txt"), before.replace("line", "side")).unwrap();
+        git(&dir, &["commit", "-q", "-a", "-m", "side"]);
+        git(&dir, &["checkout", "-q", "main"]);
+        std::fs::write(dir.join("a.txt"), before.replace("line", "main")).unwrap();
+        git(&dir, &["commit", "-q", "-a", "-m", "main"]);
+        let merge = std::process::Command::new("git").current_dir(&dir).args(["merge", "side"]).output().unwrap();
+        assert!(!merge.status.success(), "merge should conflict");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt");
+        dir
+    }
+
+    #[tokio::test]
+    async fn committing_everything_refuses_unresolved_conflict_markers() {
+        for (name, attributes) in [("markers", None), ("markers-binary", Some("a.txt -diff\n"))] {
+            let dir = conflicted_repo(name, attributes, "line\n");
+            assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<<"), "{name}");
+            let head = git(&dir, &["rev-parse", "HEAD"]);
+            let error = commit_all(&dir, "Merge side").await.unwrap_err().to_string();
+            assert!(error.contains("a.txt") && error.contains("unresolved"), "{name}: {error}");
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "{name}: no commit created");
+            // Refused before staging, so the conflict is still visible as one.
+            assert_eq!(git(&dir, &["status", "--porcelain"]), "UU a.txt", "{name}");
+            // Staged-only gets the same check for the files it includes.
+            git(&dir, &["add", "a.txt"]);
+            let error = commit_changes(&dir, "Merge side", false, &[]).await.unwrap_err().to_string();
+            assert!(error.contains("a.txt") && error.contains("conflict markers"), "{name}: {error}");
+            assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "{name}: still no commit");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn preexisting_markers_and_a_lone_separator_commit_normally() {
+        let before = "<<<<<<< example\nold\n=======\nolder\n>>>>>>> example\nline\n";
+        let dir = conflicted_repo("markers-before", None, before);
+        // Resolve the real conflict, keeping the marker example that was
+        // already in the file, plus a lone separator in ordinary content.
+        std::fs::write(dir.join("a.txt"), format!("{}resolved\n=======\n", before.replace("line\n", ""))).unwrap();
+        git(&dir, &["add", "a.txt"]);
+        commit_all(&dir, "Merge side").await.unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        assert!(git(&dir, &["show", "HEAD:a.txt"]).contains("<<<<<<< example"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Outside a merge, marker-like content written on purpose is fine.
+        let dir = repo("markers-docs");
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        commit_all(&dir, "Document merges").await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_custom_conflict_marker_size_is_honored() {
+        let dir = conflicted_repo("markers-size", Some("a.txt conflict-marker-size=11\n"), "line\n");
+        assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("<<<<<<<<<<<"), "11-wide markers");
+        git(&dir, &["add", "a.txt"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let error = commit_all(&dir, "Merge side").await.unwrap_err().to_string();
+        assert!(error.contains("a.txt") && error.contains("conflict markers"), "{error}");
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        // Seven-wide marker lines are not this file's markers, so a
+        // resolved file holding them as content commits normally.
+        std::fs::write(dir.join("a.txt"), "<<<<<<< example\nold\n=======\nolder\n>>>>>>> example\nresolved\n").unwrap();
+        commit_all(&dir, "Merge side").await.unwrap();
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn push_is_separate_explains_non_fast_forward_and_force_needs_confirmation() {
         let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
@@ -1827,7 +2234,7 @@ mod commit_push_tests {
         git(&bare, &["init", "-q", "--bare"]);
         let dir = repo("push");
         git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
-        let pushed = push_branch(&dir, false, None, None).await.unwrap();
+        let pushed = push_branch(&dir, false, None, None, None).await.unwrap();
         assert_eq!((pushed.branch.as_str(), pushed.remote.as_str(), pushed.ahead), ("main", "origin", 0));
 
         // Another clone advances the remote; this branch diverges.
@@ -1843,16 +2250,63 @@ mod commit_push_tests {
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "mine"]);
 
-        let error = push_branch(&dir, false, None, None).await.unwrap_err().to_string();
+        let error = push_branch(&dir, false, None, None, None).await.unwrap_err().to_string();
         assert!(error.contains("non-fast-forward") && error.contains("origin/main"), "{error}");
         // Force without the exact confirmation names what it would overwrite.
-        let error = push_branch(&dir, true, Some("main"), Some("upstream")).await.unwrap_err().to_string();
+        let error = push_branch(&dir, true, Some("main"), Some("upstream"), None).await.unwrap_err().to_string();
         assert!(error.contains("main on origin") && error.contains("Nothing was pushed"), "{error}");
-        let forced = push_branch(&dir, true, Some("main"), Some("origin")).await.unwrap();
+        let forced = push_branch(&dir, true, Some("main"), Some("origin"), None).await.unwrap();
         assert!(forced.forced && forced.ahead == 0);
         assert_eq!(git(&bare, &["log", "-1", "--format=%s", "main"]), "mine");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&other).unwrap();
+        std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_push_stops_the_child_and_reports_cancelled() {
+        // The registry reaches the running push by thread and folder, and
+        // only that one.
+        let pushes = Pushes::default();
+        let thread = uuid::Uuid::now_v7();
+        let guard = pushes.begin(thread, None);
+        assert!(!pushes.cancel(uuid::Uuid::now_v7(), None));
+        assert!(pushes.cancel(thread, None));
+        assert!(guard.token().is_cancelled());
+        drop(guard);
+        assert!(!pushes.cancel(thread, None), "a finished push is not there to cancel");
+
+        // A cancelled token ends the child instead of waiting it out.
+        let dir = repo("push-cancel-run");
+        let token = tokio_util::sync::CancellationToken::new();
+        let stop = token.clone();
+        let started = std::time::Instant::now();
+        let waiting = run_cancellable(&dir, "sleep", &["30"], &token);
+        tokio::pin!(waiting);
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => stop.cancel(),
+            _ = &mut waiting => panic!("sleep finished on its own"),
+        }
+        assert_eq!(waiting.await.unwrap(), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "cancel waited {:?}", started.elapsed());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_push_cancelled_before_it_sends_leaves_the_commit_local() {
+        let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare"]);
+        let dir = repo("push-cancelled");
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let result = push_branch(&dir, false, None, None, Some(&token)).await.unwrap();
+        assert!(result.cancelled && result.ahead > 0, "{result:?}");
+        // Nothing reached the remote, and the commit is still here.
+        assert!(git(&bare, &["branch", "--list"]).trim().is_empty());
+        assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "init");
+        std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
     }
 }

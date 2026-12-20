@@ -6,6 +6,8 @@ import { useEffect, useState } from 'react'
 import { osBadge } from '../native/badge.ts'
 import { notifications, type NotificationStatus } from '../native/notifications.ts'
 import { setOsBadgeEnabled, useOsBadgeEnabled } from '../shell/osBadge.ts'
+import { setSpokenStatusLevel, useSpokenStatusLevel, type SpokenStatusLevel } from '../shell/turnAnnounce.ts'
+import { Segmented } from '../kit/Segmented.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { Row, Section } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -15,6 +17,7 @@ import { updateSettings, useSettings } from './store.ts'
 export function Notifications() {
   const { settings } = useSettings()
   const badge = useOsBadgeEnabled()
+  const spoken = useSpokenStatusLevel()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
   const [busy, setBusy] = useState(false)
   useEffect(() => { let active = true; void notifications.status().then(value => { if (active) setPermission(value) }).catch(() => { if (active) setPermission('unsupported') }); return () => { active = false } }, [])
@@ -33,9 +36,14 @@ export function Notifications() {
     : process.platform === 'darwin'
       ? 'Dock count of threads waiting, failed, or unseen.'
       : 'Counts threads that need you, where desktops show it.'
+  const spokenDescription = spoken === 'off' ? 'Nothing is spoken to a screen reader.'
+    : spoken === 'status' ? 'A screen reader hears started, needs approval or input, finished, and failed, including background threads.'
+    : spoken === 'messages' ? 'Status, plus agent messages as they complete. The final reply is not read.'
+    : 'Status and messages, plus the current step.'
   return <>
     <Section id="agent-activity" title="Agent activity">
       <Row searchId="agent-notifications" title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row>
+      <Row searchId="spoken-status" title="Spoken status" description={spokenDescription}><Segmented testId="settings-spoken-status" aria-label="Spoken status" options={[{ value: 'off', label: 'Off' }, { value: 'status', label: 'Status' }, { value: 'messages', label: 'Messages' }, { value: 'everything', label: 'Everything' }]} value={spoken} onChange={(value) => setSpokenStatusLevel(value as SpokenStatusLevel)} /></Row>
       <Row searchId="badge-count" title="Show badge count" description={badgeDescription}><Switch aria-label="Show badge count" testId="settings-badge" disabled={!osBadge.supported} checked={badge} onCheckedChange={setOsBadgeEnabled} /></Row>
     </Section>
     <Section id="terminal-activity" title="Terminal">

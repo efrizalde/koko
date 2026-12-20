@@ -104,7 +104,9 @@ impl Orchestrator {
         }
         self.inner.store.meta_set(&ack_key(thread_id), &turn_id.to_string())?;
         // Resuming is the person deciding to send now: a wait for the limit
-        // to reset no longer applies, exactly as with a manual send.
+        // to reset no longer applies, exactly as with a manual send. It is
+        // also the explicit release for rows held by a revocation (#720).
+        self.restamp_queued(thread_id, None);
         self.cancel_account_wait(thread_id, "Stopped waiting: the queued messages were resumed.")?;
         // A failed thread dispatches from Idle; re-read so a newer turn's
         // state is never overwritten by this acknowledgement.

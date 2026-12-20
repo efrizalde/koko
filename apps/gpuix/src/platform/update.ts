@@ -543,7 +543,8 @@ export function drainBlockersText(blockers: DaemonDrainBlocker[]): string {
     .filter(blocker => blocker.count !== 0)
     .map(blocker => {
       const [one, many] = DRAIN_LABELS[blocker.category]
-      return blocker.count == null ? `${many} (unknown)` : `${blocker.count} ${blocker.count === 1 ? one : many}`
+      const devices = blocker.devices?.length ? ` (${blocker.devices.join(', ')})` : ''
+      return blocker.count == null ? `${many} (unknown)` : `${blocker.count} ${blocker.count === 1 ? one : many}${devices}`
     })
   return parts.length ? parts.join(', ') : 'work that could not be read'
 }

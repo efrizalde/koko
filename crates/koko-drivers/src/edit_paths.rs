@@ -618,13 +618,20 @@ mod tests {
 
     #[test]
     fn resolve_classifies_absolute_and_relative_paths_by_real_location() {
-        let cwd = Path::new("/repo");
-        assert_eq!(resolve_edit_path(cwd, "/repo/src/a.rs"), Some(PathBuf::from("/repo/src/a.rs")));
-        assert_eq!(resolve_edit_path(cwd, "src/../lib/a.rs"), Some(PathBuf::from("/repo/lib/a.rs")));
-        assert_eq!(resolve_edit_path(cwd, "../other/a.rs"), Some(PathBuf::from("/other/a.rs")));
-        assert_eq!(resolve_edit_path(cwd, "/repository/a.rs"), Some(PathBuf::from("/repository/a.rs")));
-        assert_eq!(resolve_edit_path(cwd, "https://example.com/a"), None);
-        assert_eq!(resolve_edit_path(cwd, "  "), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd_real = resolve_folder(&cwd);
+        let dir_real = resolve_folder(dir.path());
+        assert_eq!(resolve_edit_path(&cwd, cwd.join("src/a.rs").to_str().unwrap()), Some(cwd_real.join("src").join("a.rs")));
+        assert_eq!(resolve_edit_path(&cwd, "src/../lib/a.rs"), Some(cwd_real.join("lib").join("a.rs")));
+        assert_eq!(resolve_edit_path(&cwd, "../other/a.rs"), Some(dir_real.join("other").join("a.rs")));
+        assert_eq!(
+            resolve_edit_path(&cwd, dir.path().join("repository/a.rs").to_str().unwrap()),
+            Some(dir_real.join("repository").join("a.rs"))
+        );
+        assert_eq!(resolve_edit_path(&cwd, "https://example.com/a"), None);
+        assert_eq!(resolve_edit_path(&cwd, "  "), None);
     }
 
     #[cfg(unix)]

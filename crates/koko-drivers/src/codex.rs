@@ -2946,6 +2946,8 @@ fn usage_delta(previous: Option<&Usage>, total: &Usage, last: &Usage) -> Usage {
     }
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
