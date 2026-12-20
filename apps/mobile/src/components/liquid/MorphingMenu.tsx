@@ -185,7 +185,7 @@ export function MorphingMenu({
   const belowY = Math.max(top, autoTop);
   const maxHeight = Math.max(
     44,
-    resolved === "below" ? bottom - belowY : (placement === "above" ? origin.y - MENU_GAP : autoBottom) - top,
+    Math.min(height * 0.62, resolved === "below" ? bottom - belowY : (placement === "above" ? origin.y - MENU_GAP : autoBottom) - top),
   );
   const menuHeight = Math.min(contentHeight, maxHeight);
   const menuY =

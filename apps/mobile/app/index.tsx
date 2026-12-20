@@ -4,7 +4,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Animated from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming, withSpring } from "react-native-reanimated";
 import { beginFreeChat } from "../src/state/draft";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { useSpaceMenuItems } from "../src/features/Spaces";
@@ -56,7 +56,10 @@ type Filter = ActivitySection | "all";
 
 const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" | "suggestions">) {
   const { thread } = props;
-  const { suggestions } = useFeedReplySuggestions(thread);
+  const { suggestions } = useFeedReplySuggestions(thread, { max: 4 });
+  // Keep binary prompts compact. Preserve explicit alternatives and their order.
+  const reply = thread.latest_reply_preview ?? "";
+  const limit = /\b(?:or|atau)\b|(?:^|\n)\s*(?:[-*]|\d+[.)])\s/i.test(reply) ? 4 : 2;
   function open() {
     warmPressedThread(thread.id);
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
@@ -64,7 +67,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
   return (
     <ActivityCard
       {...props}
-      suggestions={suggestions.map((s) => s.text)}
+      suggestions={suggestions.slice(0, limit).map((s) => s.text)}
       onOpen={open}
     />
   );
@@ -72,56 +75,53 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
 
 // Keyboard and dock changes should update only the floating controls.
 function FeedComposer() {
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
   const collapsed = useActivityDockCollapsed();
   const create = useGlassTouch();
+  const hidden = collapsed || typing;
+  const show = useSharedValue(hidden ? 0 : 1);
+  useEffect(() => {
+    show.value = hidden ? withTiming(0, { duration: 145 })
+      : withSpring(1, { stiffness: 360, damping: 32 });
+  }, [hidden, show]);
+  const motion = useAnimatedStyle(() => ({
+    opacity: show.value,
+    transform: [{ translateY: (1 - show.value) * 22 }, { scale: 0.96 + show.value * 0.04 }],
+  }));
   return (
-    <>
-      <LinearGradient
-        pointerEvents="none"
-        colors={dark ? ["#10141900", "#101419FF", "#101419FF", "#10141980"] : ["#F9FAFC00", "#F9FAFCFF", "#F9FAFCFF", "#F9FAFC90"]}
-        locations={[0, 0.47, 0.65, 1]}
-        style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: (collapsed || typing ? 92 : 172) + insets.bottom }}
-      />
-      {!typing && !collapsed && (
-        <Animated.View
-          {...create.events}
-          style={[create.style, {
-            position: "absolute",
-            bottom: 82 + insets.bottom,
-            left: 0,
-            right: 0,
-            paddingHorizontal: 18,
-            paddingVertical: 8,
-          }]}
-        >
-          <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
-            <Tap
-              label="New thread in Free chat"
-              onPress={() => {
-                beginFreeChat();
-                router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
-              }}
-              style={{
-                minHeight: 52,
-                paddingHorizontal: 16,
-                flexDirection: "row",
-                gap: 10,
-                alignItems: "center",
-              }}
-            >
-              <Icon name="square.and.pencil" size={19} color={colors.secondary} />
-              <T numberOfLines={1} tone="secondary" style={{ flex: 1 }}>
-                Ask Koko to build something…
-              </T>
-              <Icon name="chevron.right" size={14} color={colors.secondary} />
-            </Tap>
-          </ActivitySurface>
-        </Animated.View>
-      )}
-    </>
+    <Animated.View
+      pointerEvents={hidden ? "none" : "box-none"}
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
+      style={[motion, { position: "absolute", bottom: 90 + insets.bottom, left: 18, right: 18 }]}
+    >
+      <Animated.View {...create.events} style={create.style}>
+        <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+          <Tap
+            label="New thread in Free chat"
+            onPress={() => {
+              beginFreeChat();
+              router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
+            }}
+            style={{
+              minHeight: 52,
+              paddingHorizontal: 16,
+              flexDirection: "row",
+              gap: 10,
+              alignItems: "center",
+            }}
+          >
+            <Icon name="square.and.pencil" size={19} color={colors.secondary} />
+            <T numberOfLines={1} tone="secondary" style={{ flex: 1 }}>
+              Ask Koko to build something…
+            </T>
+            <Icon name="chevron.right" size={14} color={colors.secondary} />
+          </Tap>
+        </ActivitySurface>
+      </Animated.View>
+    </Animated.View>
   );
 }
 
@@ -138,7 +138,9 @@ function Feed() {
   );
   const list = useListState();
   const machine = useMachineFilter();
-  const spaceId = currentSpaceId(useSpaces());
+  const spaces = useSpaces();
+  const spaceId = currentSpaceId(spaces);
+  const switchable = spaces.supported && spaces.spaces.length > 1;
   const spaceItems = useSpaceMenuItems();
   const prefs = useReplySuggestionSettings();
   const { colors } = useTheme();
@@ -239,7 +241,7 @@ function Feed() {
     <View style={{ flex: 1, backgroundColor: colors.page, paddingTop: insets.top }}>
 
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 10 }}>
-        <Brand size={48} />
+        <Brand size={36} />
         {app.activeId && (
           <View style={{ flexShrink: 1, minWidth: 0 }}>
             <MachineTitle />
@@ -258,7 +260,7 @@ function Feed() {
                 onPress: () => setFilter(s),
               })),
             },
-            ...spaceItems,
+            ...(!switchable ? spaceItems : []),
             {
               title: "Reply suggestions",
               children: [
@@ -286,9 +288,20 @@ function Feed() {
             <Icon name="slider.horizontal.3" size={21} color={colors.ink} />
           </View>
         </MenuButton>
-        <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />
+        {switchable ? (
+          <MenuButton label="Switch workspace or open settings" items={[
+            ...spaceItems,
+            { title: "Settings", icon: "gearshape", onPress: () => router.push("/settings") },
+          ]}>
+            <View style={{ flexDirection: "row", gap: 4, height: 44, alignItems: "center", maxWidth: 134 }}>
+              <T numberOfLines={1} variant="footnote" style={{ flexShrink: 1, fontWeight: "600" }}>
+                {spaces.spaces.find(space => space.id === spaceId)?.name ?? "Workspaces"}
+              </T>
+              <Icon name="chevron.down" size={13} color={colors.secondary} />
+            </View>
+          </MenuButton>
+        ) : <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />}
       </View>
-      <ActivityPills options={filters.map(key => ({ value: key, label: labels[key], count: key === "all" ? undefined : sections[key].count }))} value={filter} onChange={key => key === filter ? reset() : setFilter(key)} />
       {reconnecting && (
         <T tone="secondary" style={{ textAlign: "center" }}>
           Reconnecting…
@@ -305,71 +318,83 @@ function Feed() {
           </T>
         </Tap>
       )}
-      <FlatList
-        automaticallyAdjustKeyboardInsets
-        ref={feed}
-        data={data}
-        keyExtractor={(e) => e.thread.id}
-        initialNumToRender={4}
-        windowSize={5}
-        contentContainerStyle={{ padding: 14, paddingTop: 10, gap: 12, paddingBottom: 190 + insets.bottom }}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        onScroll={onScroll}
-        scrollEventThrottle={32}
-        refreshing={refreshing}
-        onRefresh={() => void load(true)}
-        onEndReached={() => {
-          if (scrolled.current && !error) void load(false);
-        }}
-        onEndReachedThreshold={0.6}
-        renderItem={({ item, index }) => {
-          const home = all.machineOfThread(item.thread.id);
-          return (
+      <View style={{ flex: 1 }}>
+        <FlatList
+          progressViewOffset={50}
+          automaticallyAdjustKeyboardInsets
+          ref={feed}
+          data={data}
+          keyExtractor={(e) => e.thread.id}
+          initialNumToRender={4}
+          windowSize={5}
+          contentContainerStyle={{ padding: 14, paddingTop: 56, gap: 12, paddingBottom: 190 + insets.bottom }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          onScroll={onScroll}
+          scrollEventThrottle={32}
+          refreshing={refreshing}
+          onRefresh={() => void load(true)}
+          onEndReached={() => {
+            if (scrolled.current && !error) void load(false);
+          }}
+          onEndReachedThreshold={0.6}
+          renderItem={({ item, index }) => {
+            const home = all.machineOfThread(item.thread.id);
+            return (
+              <>
+                <FeedCard
+                  thread={item.thread}
+                  sectionLabel={labels[item.section]}
+                  project={all.projectLabelOf(item.thread)}
+                  summary={summaries.get(item.thread.id)}
+                  machineName={home?.name}
+                  offline={home?.offline}
+                />
+                {index === 1 && data.length > 2 && (
+                  <T variant="footnote" tone="secondary" style={{ textAlign: "center", marginVertical: 14 }}>
+                    ↓ Scroll to see all your threads
+                  </T>
+                )}
+              </>
+            );
+          }}
+          ListEmptyComponent={
+            <ActivitySurface style={{ padding: space.lg }}>
+              <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
+              <T tone="secondary">
+                {filter === "all"
+                  ? "Start a thread to see its progress here."
+                  : "Choose All to see your other threads."}
+              </T>
+            </ActivitySurface>
+          }
+          ListFooterComponent={
             <>
-              <FeedCard
-                thread={item.thread}
-                sectionLabel={labels[item.section]}
-                project={all.projectLabelOf(item.thread)}
-                summary={summaries.get(item.thread.id)}
-                machineName={home?.name}
-                offline={home?.offline}
-              />
-              {index === 1 && data.length > 2 && (
-                <T variant="footnote" tone="secondary" style={{ textAlign: "center", marginVertical: 14 }}>
-                  ↓ Scroll to see all your threads
-                </T>
+              {!!error && <T>{error}</T>}
+              {more && (
+                <Tap
+                  label="Load older threads"
+                  onPress={() => void load(false)}
+                  style={{ minHeight: 48, justifyContent: "center" }}
+                >
+                  <T tone="accent" style={{ textAlign: "center" }}>
+                    Load older threads
+                  </T>
+                </Tap>
               )}
             </>
-          );
-        }}
-        ListEmptyComponent={
-          <ActivitySurface style={{ padding: space.lg }}>
-            <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
-            <T tone="secondary">
-              {filter === "all"
-                ? "Start a thread to see its progress here."
-                : "Choose All to see your other threads."}
-            </T>
-          </ActivitySurface>
-        }
-        ListFooterComponent={
-          <>
-            {!!error && <T>{error}</T>}
-            {more && (
-              <Tap
-                label="Load older threads"
-                onPress={() => void load(false)}
-                style={{ minHeight: 48, justifyContent: "center" }}
-              >
-                <T tone="accent" style={{ textAlign: "center" }}>
-                  Load older threads
-                </T>
-              </Tap>
-            )}
-          </>
-        }
-      />
+          }
+        />
+        <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0 }}>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[colors.background, colors.background + "FA", colors.background + "00"]}
+            locations={[0, 0.63, 1]}
+            style={{ position: "absolute", left: 0, right: 0, height: 56 }}
+          />
+          <ActivityPills options={filters.map(key => ({ value: key, label: labels[key], count: key === "all" ? undefined : sections[key].count }))} value={filter} onChange={key => key === filter ? reset() : setFilter(key)} />
+        </View>
+      </View>
       <FeedComposer />
     </View>
   );

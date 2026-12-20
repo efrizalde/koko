@@ -6,7 +6,7 @@ import { recordReplyStyleText } from "../../state/replySuggestions";
 // header and full-form requests still route through `onOpen`.
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, View } from "react-native";
+import { Keyboard, ScrollView, StyleSheet, View } from "react-native";
 import { canSteer, isSteerTurnEnded } from "../../../../../packages/koko-client/src/steering.ts";
 import {
   clearStopPending,
@@ -248,55 +248,41 @@ function SuggestionBlock({
   disabled: boolean;
   busy: boolean;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const short: { text: string; index: number }[] = [];
   const long: { text: string; index: number }[] = [];
   choices.forEach((text, index) => (isLongSuggestion(text) ? long : short).push({ text, index }));
   return (
-    <View style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name="sparkles" size={14} color={colors.secondary} />
-        <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
-          Suggested replies
-        </T>
-        {busy ? <Busy size="small" color={colors.secondary} accessibilityLabel="Sending" /> : null}
-        {showCustom ? (
-          <MiniIconButton
-            name="pencil"
-            label={customLabel}
-            onPress={onCustom}
-            disabled={disabled || busy}
-            color={colors.accent}
-          />
-        ) : null}
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <Icon name="sparkles" size={14} color={dark ? colors.prominent : colors.positive} />
+        <T variant="footnote" tone="secondary" style={{ flex: 1 }}>Suggested replies</T>
+        {busy && <Busy size="small" color={colors.secondary} accessibilityLabel="Sending" />}
+        {showCustom && !short.length && (
+          <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} />
+        )}
       </View>
-      {short.length > 0 ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          {short.map(({ text, index }) => (
-            <Tap
-              key={`${index}:${text}`}
-              label={`Suggested reply: ${text}`}
-              hint="Sends this reply"
-              disabled={disabled || busy}
-              onPress={() => onPickShort(text)}
-              hitSlop={5}
-              style={{
-                minHeight: 36,
-                maxWidth: "100%",
-                paddingHorizontal: 10,
-                borderRadius: radius.full,
-                backgroundColor: colors.accentSoft,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <T variant="footnote" tone="accent" style={{ fontWeight: "600", color: colors.accent }}>
-                {text}
-              </T>
-            </Tap>
-          ))}
+      {short.length > 0 && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+            style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 7, alignItems: "center" }}>
+            {short.map(({ text, index }) => (
+              <Tap key={text} label={"Suggested reply: " + text} hint="Sends this reply"
+                disabled={disabled || busy} onPress={() => onPickShort(text)}
+                style={{
+                  minHeight: 38, paddingHorizontal: 13, borderRadius: radius.full,
+                  backgroundColor: dark && index === 0 ? "#304127" : colors.raised,
+                  borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
+                }}>
+                <T variant="footnote" style={{ fontWeight: "600", color: dark && index === 0 ? colors.prominent : colors.ink }}>{text}</T>
+              </Tap>
+            ))}
+          </ScrollView>
+          {showCustom && (
+            <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} color={colors.ink} />
+          )}
         </View>
-      ) : null}
+      )}
       {long.map(({ text, index }) => (
         <Tap
           key={`${index}:${text}`}
@@ -314,7 +300,7 @@ function SuggestionBlock({
             paddingVertical: space.sm,
             borderRadius: radius.md,
             borderCurve: "continuous",
-            backgroundColor: colors.accentSoft,
+            backgroundColor: colors.raised,
           }}
         >
           <T variant="callout" numberOfLines={2} style={{ flex: 1 }}>
@@ -360,7 +346,7 @@ function ReviewBlock({
       </View>
       <View
         style={{
-          backgroundColor: colors.accentSoft,
+          backgroundColor: colors.raised,
           borderRadius: radius.md,
           borderCurve: "continuous",
           padding: space.md,
@@ -467,7 +453,7 @@ function tileFor(
   if (kind === "working") return { background: colors.raised, working: true };
   if (kind === "failed") return { background: colors.negativeSoft, icon: "exclamationmark.triangle", color: colors.negative };
   if (kind === "waiting") return { background: colors.warningSoft, icon: "shield", color: colors.warning };
-  return { background: colors.accentSoft, icon: "checkmark.circle", color: colors.accent };
+  return { background: colors.raised, icon: "checkmark.circle", color: colors.positive };
 }
 
 export function ActivityCard({ thread, sectionLabel, project, machineName, offline, summary, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
@@ -873,7 +859,7 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       ? "positive"
       : kind === "failed"
         ? "negative"
-        : "accent";
+        : "secondary";
 
   const title = thread.title?.trim() || "Untitled thread";
   const body =
