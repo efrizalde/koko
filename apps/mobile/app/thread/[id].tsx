@@ -1,6 +1,5 @@
 import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
-import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
 import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
@@ -25,17 +24,13 @@ import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
 import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
-import { WorkspaceMenu } from "../../src/features/WorkspaceMenu";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
-import { MachineGlyph } from "../../src/features/MachineGlyph";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
-import { machineParity } from "../../src/state/machineActions";
-import { threadMachineLine } from "../../src/state/threadMachineModel";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
 import { useLayout } from "../../src/state/layout";
 import {
@@ -50,7 +45,6 @@ import {
   rpc,
   threadMachine,
   useApp,
-  useMachineView,
   useNewChat,
   useThread,
   useThreadConnection,
@@ -79,11 +73,11 @@ import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
 import { usePageSettled } from "../../src/ui/usePageSettled";
+import { ThreadHeader } from "../../src/features/ThreadHeader";
 import {
   Empty,
   ErrorBanner,
   Icon,
-  IconButton,
   T,
   Tap,
 } from "../../src/ui/primitives";
@@ -140,116 +134,6 @@ function NewChatFailed({ chat, onEdit }: { chat: NewChat; onEdit: () => void }) 
           <T variant="label" tone="secondary">Dismiss</T>
         </Tap>
       </View>
-    </View>
-  );
-}
-
-/** The topmost known ancestor. A broken chain ends at the last parent id the daemon reported. */
-function mainConversation(thread: Thread, threads: readonly Thread[]): { id: string; title?: string } | null {
-  const byId = new Map(threads.map((item) => [item.id, item]));
-  const seen = new Set<string>([thread.id]);
-  let id = thread.parent_thread_id ?? null;
-  let found: { id: string; title?: string } | null = null;
-  while (id && !seen.has(id)) {
-    seen.add(id);
-    const parent = byId.get(id);
-    found = { id, title: parent?.title };
-    id = parent?.parent_thread_id ?? null;
-  }
-  return found;
-}
-
-/**
- * Title + subtitle (or, for a thread another thread started, a breadcrumb back to the
- * main conversation), with a chevron that says the title opens the thread's details.
- */
-function ThreadHeader({ thread, threadId, onFind }: { thread?: Thread | null; threadId: string; onFind: () => void }) {
-  // Every machine's projects and threads: the computer the phone is at may be away (#245).
-  const lists = useLists(null);
-  const { colors } = useTheme();
-  const { regular, wide, sidebarOpen, toggleSidebar, inspectorOpen, inspectorTab, toggleInspector } = useLayout();
-  const main = thread?.parent_thread_id ? mainConversation(thread, lists.threads) : null;
-  const subtitle = [thread ? lists.projectLabelOf(thread) : "Workspace", thread?.worktree?.branch].filter(Boolean).join(" · ");
-  // With two or more machines the subtitle also says where the thread runs, the machine the phone is at included (ADE-99 §2.2).
-  const view = useMachineView();
-  const hostId = thread ? machineHub().machineOfThread(thread.id) : undefined;
-  const host = hostId && machineParity(hostId) ? view.machines.find((m) => m.machineId === hostId) : undefined;
-  const hostLine = threadMachineLine(view.machines.length, host);
-  const openDetails = () => router.push({ pathname: "/workspace", params: { threadId, tab: "More" } });
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm, paddingVertical: 6 }}>
-      {regular ? (
-        !sidebarOpen ? <IconButton name="sidebar.left" label="Show sidebar" onPress={toggleSidebar} /> : null
-      ) : (
-        <IconButton
-          name="chevron.left"
-          label="Back"
-          onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
-        />
-      )}
-      <View style={{ flex: 1, paddingHorizontal: space.xs }}>
-        <Tap
-          label={`${thread?.title || "New thread"}. Open thread details`}
-          feedback="none"
-          onPress={openDetails}
-          style={{ minHeight: main ? 24 : 44, alignItems: "flex-start" }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, maxWidth: "100%" }}>
-            <T variant="headline" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {thread?.title || "New thread"}
-            </T>
-            <Icon name="chevron.down" size={10} color={colors.muted} />
-          </View>
-          {!main && (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" }}>
-              <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {subtitle}
-              </T>
-              {hostLine && host ? (
-                <View accessible accessibilityLabel={`Runs ${hostLine}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 2 }}>
-                  <MachineGlyph glyph={host.glyph} size={14} />
-                  <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-                    {hostLine}
-                  </T>
-                </View>
-              ) : null}
-            </View>
-          )}
-        </Tap>
-        {main && (
-          <Tap
-            label={`Back to main conversation${main.title ? `, ${main.title}` : ""}`}
-            feedback="none"
-            hitSlop={{ top: 4, bottom: 8 }}
-            onPress={() => router.dismissTo({ pathname: "/thread/[id]", params: { id: main.id } })}
-            style={{ flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 20, alignSelf: "flex-start" }}
-          >
-            <Icon name="arrow.turn.up.left" size={12} color={colors.accent} />
-            <T variant="footnote" tone="accent" numberOfLines={1} style={{ flexShrink: 1 }}>
-              {main.title || "Main conversation"}
-            </T>
-          </Tap>
-        )}
-      </View>
-      {isCoordinatorThread(thread) && thread && (
-        <IconButton
-          name="book.pages"
-          label="Project brief, setup and memory"
-          onPress={() =>
-            router.push({ pathname: "/project-space", params: { projectId: thread.coordinator_project_id! } })
-          }
-        />
-      )}
-      {wide && (
-        <IconButton
-          name="sidebar.right"
-          label={inspectorOpen ? "Hide inspector" : "Show inspector"}
-          color={inspectorOpen ? colors.accent : undefined}
-          onPress={() => toggleInspector(inspectorTab)}
-        />
-      )}
-      <IconButton name="magnifyingglass" label="Find in thread" onPress={onFind} />
-      <WorkspaceMenu thread={thread} />
     </View>
   );
 }
@@ -1324,7 +1208,7 @@ function ThreadScreenBody() {
             }
           />
         )}
-        <ChromeBar edge="top" scrollY={scrollY}>
+        <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
           <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
