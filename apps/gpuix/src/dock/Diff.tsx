@@ -26,6 +26,8 @@ import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-cli
 import { observeElementBounds } from '../native/layout.ts'
 import { UnifiedDiff } from './UnifiedDiff.tsx'
 import { BinaryDiff } from './BinaryDiff.tsx'
+import { MarkdownDiff } from './MarkdownDiff.tsx'
+import { previewKind } from './previewFiles.ts'
 import { diffRangeFor } from './binaryDiffInfo.ts'
 import { NativeDiffHeader } from '../native/DiffView.tsx'
 import { Label, useTheme } from '../ui.tsx'
@@ -462,6 +464,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <MenuSeparator />
           <MenuCheckboxItem id="hide-whitespace" label="Hide whitespace-only changes" checked={settings.hideWhitespace} onCheckedChange={(value) => setDiffSettings({ hideWhitespace: value })} />
           <MenuCheckboxItem id="word-diff" testId="diff-word-diff" label="Word-level changes" checked={settings.wordDiff} onCheckedChange={(value) => setDiffSettings({ wordDiff: value })} />
+          <MenuCheckboxItem id="rich-markdown" testId="diff-rich-markdown" label="Rich Markdown preview" checked={settings.richMarkdown} onCheckedChange={(value) => setDiffSettings({ richMarkdown: value })} />
           <MenuCheckboxItem id="default-open" label="Files open by default" checked={settings.defaultOpen} onCheckedChange={(value) => setDiffSettings({ defaultOpen: value })} />
           <MenuSeparator />
           <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !files.length} onSelect={() => void copyPatch()} />
@@ -563,6 +566,13 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
     return () => { current = false }
   }, [open, patch, patchOverride, file.path, file.binary, threadId, reload, source])
   const rawPatch = patchOverride ?? patch
+  // Rich Markdown (#302): a Markdown file opens as its rendered document,
+  // Source keeps the patch and line comments. The display menu toggle turns
+  // the preview off everywhere; per-file open state is untouched either way.
+  const markdown = !file.binary && previewKind(file.path) === 'markdown'
+  const [markdownView, setMarkdownView] = useState<'preview' | 'source'>('preview')
+  const richMarkdown = markdown && settings.richMarkdown
+  const showRichMarkdown = richMarkdown && markdownView === 'preview'
   const filtered = useMemo(() => rawPatch && settings.hideWhitespace ? hideWhitespaceOnly(rawPatch) : null, [rawPatch, settings.hideWhitespace])
   const shownPatch = filtered?.patch ?? rawPatch
   // Line comments (#105): a line click starts a draft (a second click while
@@ -592,14 +602,17 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
           <Label color={t.textTertiary} size={11}>{`${match.count} ${match.count === 1 ? 'match' : 'matches'} in this file`}</Label>
           {match.lines.slice(0, 5).map((line, i) => <Label key={i} color={t.textSecondary} size={11} truncate>{`${line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '} ${line.text.trim()}`}</Label>)}
         </div>}
-        {file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {richMarkdown && <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
+          <Segmented testId={`markdown-diff-view-${file.path}`} aria-label="Markdown diff view" size="sm" value={markdownView} onChange={(value) => setMarkdownView(value === 'source' ? 'source' : 'preview')} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />
+        </div>}
+        {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && !filtered.whitespaceOnly && whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines) && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
         {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
           <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
           {draft
             ? <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
-            : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            : showRichMarkdown ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Label>
               <Button size="sm" variant="ghost" testId={`diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
             </div>}

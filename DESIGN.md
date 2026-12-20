@@ -710,7 +710,10 @@ the same display menu carries word-level changes: one checkbox, off by
 default, that picks out the changed words inside a paired removed/added
 line with a stronger tint and semibold (weight as well as hue) in both
 layouts; a rewrite with little in common stays a plain row tint, and
-toggling never resets per-file open state.
+toggling never resets per-file open state. The same menu carries rich
+Markdown preview, on by default: a changed Markdown file opens as its
+rendered document with a quiet Preview and Source switch on the file, and
+Source keeps the patch and line comments.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript

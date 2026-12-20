@@ -17,10 +17,12 @@ export interface DiffSettings {
   defaultOpen: boolean
   /** Pick out the changed words inside a paired removed/added line (#302). */
   wordDiff: boolean
+  /** Render Markdown files as a rich preview instead of the raw patch (#302). On by default. */
+  richMarkdown: boolean
 }
 
 const PREF = 'diff.settings'
-const DEFAULTS: DiffSettings = { layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false }
+const DEFAULTS: DiffSettings = { layout: 'unified', palette: 'default', hideWhitespace: false, defaultOpen: true, wordDiff: false, richMarkdown: true }
 
 export function normalizeDiffSettings(value: unknown): DiffSettings {
   const raw = (typeof value === 'object' && value !== null ? value : {}) as Partial<DiffSettings>
@@ -30,6 +32,7 @@ export function normalizeDiffSettings(value: unknown): DiffSettings {
     hideWhitespace: raw.hideWhitespace === true,
     defaultOpen: raw.defaultOpen !== false,
     wordDiff: raw.wordDiff === true,
+    richMarkdown: raw.richMarkdown !== false,
   }
 }
 
