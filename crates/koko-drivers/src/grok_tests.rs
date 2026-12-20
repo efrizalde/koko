@@ -586,6 +586,8 @@ while True:
         elif scenario == "ignores_cancel":
             # Never answers this prompt, cancelled or not.
             pass
+        elif scenario == "compact_unsupported":
+            send({"id": mid, "error": {"code": -32601, "message": "Unknown command: /compact"}})
         elif scenario == "rate_limit":
             send({"id": mid, "error": {"code": -32003, "message": "Request failed"}})
         else:
@@ -701,6 +703,54 @@ async fn run_fake(fake: Fake<'_>, answer: ApprovalDecision) -> Run {
         .collect();
     let argv = serde_json::from_str(&std::fs::read_to_string(root.path().join("argv.json")).unwrap()).unwrap();
     Run { events: seen, received, argv }
+}
+
+/// The compact action against the fake `grok`.
+#[cfg(unix)]
+async fn run_compact(scenario: &str) -> Run {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake { scenario, mode: PermissionMode::Supervised, resume: None, env: &[], model: None };
+    let SpawnedSession { session, mut events } = spawn_fake(root.path(), &fake).await.unwrap();
+    session.compact().await.unwrap();
+    let mut seen = Vec::new();
+    let turn = async {
+        while let Some(event) = events.recv().await {
+            let done = matches!(event, DriverEvent::TurnCompleted { .. } | DriverEvent::TurnFailed { .. });
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), turn).await.expect("the compaction turn ends");
+    session.close().await.unwrap();
+    let received = std::fs::read_to_string(root.path().join("received.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let argv = serde_json::from_str(&std::fs::read_to_string(root.path().join("argv.json")).unwrap()).unwrap();
+    Run { events: seen, received, argv }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_compact_action_sends_groks_compact_command() {
+    let run = run_compact("compact").await;
+    let prompt = run.received.iter().find(|msg| msg["method"] == "session/prompt").expect("a prompt was sent");
+    assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": "/compact" }]), "{prompt}");
+    assert!(matches!(run.end(), DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", run.end());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_without_the_compact_command_asks_for_an_update_and_a_restart() {
+    let run = run_compact("compact_unsupported").await;
+    let DriverEvent::TurnFailed { problem, .. } = run.end() else { panic!("{:?}", run.end()) };
+    let problem = problem.as_ref().expect("a named problem");
+    assert_eq!((problem.kind, problem.title.as_deref()), (ProblemKind::UpdateNeeded, Some("Update Grok Build")), "{problem:?}");
+    let hint = problem.hint.as_deref().unwrap_or_default();
+    assert!(hint.contains("does not support the compact command") && hint.contains("restart this session"), "{hint}");
 }
 
 #[cfg(unix)]
