@@ -15,34 +15,90 @@ export function hunkIsWhitespaceOnly(lines: readonly DiffLine[]): boolean {
 }
 
 /**
- * The patch with whitespace-only hunks removed, file by file. A file left
- * with no hunks keeps its header and reads as whitespace-only, so the pane
- * can say so instead of showing an empty body.
+ * One hunk body with whitespace-only line pairs read as context: a removed
+ * line paired with the added line in the same position of its run, when the
+ * two carry the same text once whitespace is squeezed out. The pair becomes
+ * one context line in the added spelling, so hunk counts and line numbers
+ * stay exact and the real changes around it stay put.
  */
-export function hideWhitespaceOnly(patch: string): { patch: string; hiddenHunks: number; whitespaceOnly: boolean } {
+function ignoreWhitespaceLines(body: readonly string[]): { lines: string[]; hidden: number } {
+  const lines: string[] = []
+  let hidden = 0
+  let i = 0
+  while (i < body.length) {
+    if (!body[i]!.startsWith('-')) {
+      lines.push(body[i++]!)
+      continue
+    }
+    const dels: string[] = []
+    while (i < body.length && body[i]!.startsWith('-')) dels.push(body[i++]!)
+    const adds: string[] = []
+    while (i < body.length && body[i]!.startsWith('+')) adds.push(body[i++]!)
+    const paired = new Set<number>()
+    dels.forEach((del, n) => {
+      const add = adds[n]
+      if (add !== undefined && squeeze(del.slice(1)) === squeeze(add.slice(1))) paired.add(n)
+    })
+    dels.forEach((del, n) => lines.push(paired.has(n) ? ` ${adds[n]!.slice(1)}` : del))
+    adds.forEach((add, n) => {
+      if (!paired.has(n)) lines.push(add)
+    })
+    hidden += paired.size
+  }
+  return { lines, hidden }
+}
+
+/**
+ * The patch with whitespace-only changes ignored, file by file: whole
+ * whitespace-only hunks fold away, and inside a mixed hunk the
+ * whitespace-only line pairs read as context. A file left with no hunks
+ * keeps its header and reads as whitespace-only, so the pane can say so
+ * instead of showing an empty body.
+ */
+export function hideWhitespaceOnly(patch: string): { patch: string; hiddenHunks: number; hiddenLines: number; whitespaceOnly: boolean } {
   const files = parseUnifiedDiff(patch)
-  if (!files.length) return { patch, hiddenHunks: 0, whitespaceOnly: false }
+  if (!files.length) return { patch, hiddenHunks: 0, hiddenLines: 0, whitespaceOnly: false }
   let hiddenHunks = 0
+  let hiddenLines = 0
   const chunks = patch.split(/(?=^diff --git )/m).filter(Boolean)
   const kept = chunks.map((chunk) => {
     const file = parseUnifiedDiff(chunk)[0]
     if (!file || file.binary || !file.hunks.length) return chunk
-    const lines = chunk.split('\n')
     const out: string[] = []
     let hunkIndex = -1
-    let skipping = false
-    for (const line of lines) {
-      if (line.startsWith('@@ ')) {
-        hunkIndex++
-        skipping = hunkIsWhitespaceOnly(file.hunks[hunkIndex]?.lines ?? [])
-        if (skipping) hiddenHunks++
+    let hunk: string[] | null = null
+    const flush = () => {
+      if (!hunk) return
+      if (hunkIsWhitespaceOnly(file.hunks[hunkIndex]?.lines ?? [])) hiddenHunks++
+      else {
+        const ignored = ignoreWhitespaceLines(hunk.slice(1))
+        hiddenLines += ignored.hidden
+        out.push(hunk[0]!, ...ignored.lines)
       }
-      if (!skipping) out.push(line)
+      hunk = null
     }
+    for (const line of chunk.split('\n')) {
+      if (line.startsWith('@@ ')) {
+        flush()
+        hunkIndex++
+        hunk = [line]
+      } else if (hunk) hunk.push(line)
+      else out.push(line)
+    }
+    flush()
     return out.join('\n')
   })
   const whitespaceOnly = files.every((f) => f.binary || (f.hunks.length > 0 && f.hunks.every((h) => hunkIsWhitespaceOnly(h.lines))))
-  return { patch: kept.join(''), hiddenHunks, whitespaceOnly }
+  return { patch: kept.join(''), hiddenHunks, hiddenLines, whitespaceOnly }
+}
+
+/** One line naming what the whitespace filter hid, or null when it hid nothing. */
+export function whitespaceHiddenLabel(hiddenHunks: number, hiddenLines: number): string | null {
+  const parts = [
+    hiddenHunks > 0 ? `${hiddenHunks} whitespace-only ${hiddenHunks === 1 ? 'hunk' : 'hunks'}` : '',
+    hiddenLines > 0 ? `${hiddenLines} whitespace-only ${hiddenLines === 1 ? 'line' : 'lines'}` : '',
+  ].filter(Boolean)
+  return parts.length ? `${parts.join(' and ')} hidden.` : null
 }
 
 export interface PatchMatch {
