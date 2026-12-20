@@ -77,6 +77,7 @@ function harness() {
       }
       return gone
     },
+    addLayoutObserver() { return 1 }, removeLayoutObserver() {},
     setWindowKeyEvents() {}, setWindowSelectionChange() {},
     focusElement: (id: number) => { focused.push(id) },
   }
@@ -187,6 +188,24 @@ async function seedQueue(items: ReturnType<typeof queuedItem>[]) {
   serverQueue = [...items] as never
   patch({ queued: { parent: items } } as never)
 }
+
+test('queued controls reveal their tooltip on keyboard focus and keep the same button', () => {
+  const threads = [{ id: 'parent', status: 'running', provider: { kind: 'codex' } }]
+  const snapshot = { ...realState.getState(), threads: threads as never }
+  const data = queueData([queuedItem('a', 'first'), queuedItem('b', 'second')])
+  for (const action of ['move-up', 'edit', 'merge', 'pause', 'steer', 'remove']) {
+    const h = harness()
+    h.render(<realState.PaneProvider id="main" snapshot={snapshot}><ThemeProvider><ComposerTray data={data} /></ThemeProvider></realState.PaneProvider>)
+    const id = `queued-${action}-b`
+    const button = h.find(id)
+    expect(button).toBeTruthy()
+    expect(h.find('tooltip')).toBeFalsy()
+    h.fire(button, 'focus')
+    expect(h.find('tooltip')).toBeTruthy()
+    expect(h.find(id)).toBe(button)
+    h.fire(button, 'blur')
+  }
+})
 
 test('Steer now follows the queued thread across turn and provider changes in a mixed tray', () => {
   const h = harness()
