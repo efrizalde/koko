@@ -1,4 +1,6 @@
 import { isChildThread } from "../../../packages/koko-client/src/subagents";
+import { autoCompactMark } from "../../../packages/koko-client/src/compaction";
+import { useSettings } from "../src/state/settings";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView, View } from "react-native";
@@ -51,6 +53,7 @@ export default function Workspace() {
   }>();
   const app = useApp();
   const snapshot = useThread(threadId ?? "");
+  const { settings } = useSettings();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
@@ -249,12 +252,14 @@ export default function Workspace() {
               </InsetGroup>
               <SectionHeader title="Agent limits" />
               <InsetGroup>
-                {snapshot.providerUsage?.context && (
+                {snapshot.providerUsage?.context ? (
                   <ListRow
                     title="Context used"
-                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens`}
+                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens${(() => { const mark = snapshot.thread ? autoCompactMark(settings?.compaction?.auto_compact_tokens?.[snapshot.thread.provider.kind], snapshot.providerUsage.context.window_tokens) : null; return mark ? ` · ${mark.label}` : ""; })()}`}
                   />
-                )}
+                ) : snapshot.contextMeter ? (
+                  <ListRow title="Context used" subtitle={snapshot.contextMeter === "unknown" ? "Unknown after compaction. It updates on the next reply." : "Cleared. It updates on the next reply."} />
+                ) : null}
                 {snapshot.providerUsage?.limits?.map((limit) => (
                   <ListRow
                     key={limit.name}
