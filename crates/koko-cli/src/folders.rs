@@ -138,9 +138,7 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
             let mut drafts = kept(&project.roots);
             for draft in &mut drafts {
                 if draft.id == Some(id) {
-                    if let Some(canonical) = &canonical {
-                        draft.path = canonical.clone();
-                    }
+                    draft.path = canonical.clone().unwrap_or_else(|| draft.path.clone());
                 }
             }
             apply(client, project_id, preview.revision, drafts).await?
