@@ -63,6 +63,7 @@ import {
   styles,
 } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** A card that asks the user something (not a tool approval or a summoned
  *  sign-in/secret/pick card): these hoist into the question sheet (#599). */
@@ -237,13 +238,8 @@ function usePauseController(approvalId: string, enabled: boolean) {
 function DeadlineLine({ approvalId, deadline, chosen }: { approvalId: string; deadline: QuestionDeadline; chosen: string | null }) {
   const { colors } = useTheme();
   const progress = useRequestProgress(approvalId);
-  const [now, setNow] = useState(Date.now());
+  const now = useForegroundNow(progress?.phase === "held" ? null : 1000);
   const [holding, setHolding] = useState(false);
-  useEffect(() => {
-    if (progress?.phase === "held") return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [progress?.phase]);
   const state = deadlineState(deadline, progress, now);
   if (state.phase === "held")
     return (
