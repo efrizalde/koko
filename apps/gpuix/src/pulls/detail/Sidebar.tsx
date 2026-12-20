@@ -135,7 +135,7 @@ function Details({ detail, onTimeline }: { detail: PrDetailResult; onTimeline: (
       </InspectorRow>
       <InspectorRow label="Head" testId="pr-head">
         <Label color={t.text} size={12} lineHeight={20} font={FONT_MONO}>{detail.head_sha.slice(0, 7)}</Label>
-        <IconButton icon={A.copyCommit} motion="copyCommit" size="sm" glyph={12} label="Copy head commit" onClick={() => { copy(detail.head_sha); flashHead() }}><SwapOnChange kind="icon" active={headCopied ? 'done' : 'copy'} style={{ width: 12, height: 12 }}>{headCopied ? <Icon source={N.check} size={12} color={t.green} /> : <Icon source={glyph('copy-01')} size={12} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton icon={A.copyCommit} motion="copyCommit" size="sm" glyph={12} label={headCopied ? 'Copied' : 'Copy head commit'} onClick={() => { copy(detail.head_sha); flashHead() }}><SwapOnChange kind="icon" active={headCopied ? 'done' : 'copy'} style={{ width: 12, height: 12 }}>{headCopied ? <Icon source={N.check} size={12} color={t.green} /> : <Icon source={glyph('copy-01')} size={12} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </InspectorRow>
       {detail.comment_count !== undefined && <InspectorRow label="Comments" testId="pr-comments" onClick={onTimeline}>
         <Label color={detail.comment_count ? t.text : t.textSecondary} size={13} lineHeight={20}>{detail.comment_count ? `${detail.comment_count} ${detail.comment_count === 1 ? 'comment' : 'comments'}` : 'None yet'}</Label>
