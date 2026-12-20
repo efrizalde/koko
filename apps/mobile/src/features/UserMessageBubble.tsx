@@ -45,6 +45,7 @@ import {
   clampLinesOverflow,
 } from "../../../../packages/koko-client/src/messageClamp";
 import { MessagePart, imageSource, thumbnailSource } from "./MessagePart";
+import { useFindQuery } from "../ui/FindHighlight";
 import { AuthedImage } from "../ui/AuthedImage";
 
 /** The message as text: its words and mentions, in order. */
@@ -192,7 +193,9 @@ export function UserMessageBubble({
   // row never inherits another message's expansion.
   const typography = useType();
   const [expandedFor, setExpandedFor] = useState<string | null>(null);
-  const expanded = expandedFor === block.id;
+  // A landed find result shows its match, so the clamp lifts for that row.
+  const findQuery = useFindQuery();
+  const expanded = expandedFor === block.id || !!findQuery;
   const [measured, setMeasured] = useState<{ id: string; lines: number } | null>(null);
   const lineHeight = typography.body.lineHeight;
   const overflowing =
@@ -438,7 +441,7 @@ export function UserMessageBubble({
                 )}
               </View>
             ))}
-            {clampable && (overflowing || expanded) && (
+            {clampable && !findQuery && (overflowing || expanded) && (
               <Tap
                 label={expanded ? "Show less of your message" : "Show more of your message"}
                 expanded={expanded}

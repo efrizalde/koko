@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useMemo, useState, type ReactNode } fr
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
+import { FindText } from "./FindHighlight";
 import { Alert, confirm } from "./Alert";
 import { isMultiLineCommand } from "../../../../packages/koko-client/src/shellCode";
 import { errorText } from "../state/runtime";
@@ -75,14 +76,14 @@ function RefChip({ reference, label, checklist }: { reference: KokoRef; label: s
 }
 /** Plain text, with any bare `koko://note|task/<id>` in it drawn as a reference. */
 function RefText({ text, checklist }: { text: string; checklist?: boolean }) {
-  if (!(text.includes("koko://") || text.includes("koko://"))) return <>{text}</>;
+  if (!(text.includes("koko://") || text.includes("koko://"))) return <FindText text={text} />;
   return (
     <>
       {splitKokoRefs(text).map((part, i): ReactNode =>
         "ref" in part ? (
           <RefChip key={i} reference={part.ref} label={part.text} checklist={checklist} />
         ) : (
-          part.text
+          <FindText key={i} text={part.text} />
         ),
       )}
     </>
@@ -134,7 +135,7 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                   color: colors.ink,
                 }}
               >
-                {`\u2009${part.slice(1, -1)}\u2009`}
+                {"\u2009"}<FindText text={part.slice(1, -1)} />{"\u2009"}
               </Text>
             );
           const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
@@ -176,13 +177,13 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                   color: colors.accent,
                 }}
               >
-                <ReplyLinkIcon key={link[2]} href={link[2]!} />{String.fromCharCode(0x2009)}{link[1]}
+                <ReplyLinkIcon key={link[2]} href={link[2]!} />{String.fromCharCode(0x2009)}<FindText text={link[1]!} />
               </Text>
             );
           if (part.startsWith("*") && part.endsWith("*"))
             return (
               <Text key={i} style={{ fontStyle: "italic" }}>
-                {part.slice(1, -1)}
+                <FindText text={part.slice(1, -1)} />
               </Text>
             );
           return <RefText key={i} text={part} checklist={checklist} />;
@@ -263,7 +264,7 @@ function DiffLines({ text }: { text: string }) {
                 color: ink[run.kind],
               }}
             >
-              {run.text || " "}
+              {run.text ? <FindText text={run.text} /> : " "}
             </Text>
           </View>
         ) : null,
@@ -301,7 +302,7 @@ export function CodeBody({ text, diff = false, embedded = false }: { text: strin
           <DiffLines text={text} />
         ) : (
           <Text selectable style={codeStyle}>
-            {text}
+            <FindText text={text} />
           </Text>
         )}
       </ScrollContent>

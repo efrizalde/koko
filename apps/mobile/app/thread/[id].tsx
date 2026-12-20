@@ -70,6 +70,7 @@ import {
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { FindInThread } from "../../src/features/FindInThread";
+import { FindHighlightProvider } from "../../src/ui/FindHighlight";
 import { findExpandTurnIds, findHitKey, findRowIndex } from "../../src/state/findModel";
 import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
@@ -370,6 +371,7 @@ function ThreadScreenBody() {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [findHit, setFindHit] = useState<ThreadFindHit | null>(null);
+  const [findQuery, setFindQuery] = useState("");
   const findSaved = useRef<{ topKey: string; following: boolean; moved: boolean } | null>(null);
   const findJumpGeneration = useRef(0);
   // The computer is away: it reconnects by itself, and Try again asks it to now.
@@ -417,6 +419,7 @@ function ThreadScreenBody() {
     setExpandedTurns(new Set());
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     findSaved.current = null;
     findJumpGeneration.current++;
   }, [id, expansions]);
@@ -483,6 +486,7 @@ function ThreadScreenBody() {
     findJumpGeneration.current++;
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     Keyboard.dismiss();
     const saved = findSaved.current;
     findSaved.current = null;
@@ -500,8 +504,9 @@ function ThreadScreenBody() {
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
     }
   }, []);
-  const jumpToFindHit = useCallback((hit: ThreadFindHit) => {
+  const jumpToFindHit = useCallback((hit: ThreadFindHit, query: string) => {
     setFindHit(hit);
+    setFindQuery(query);
     const generation = ++findJumpGeneration.current;
     void (async () => {
       for (let pages = 0; pages < 400 && findJumpGeneration.current === generation; pages++) {
@@ -860,17 +865,19 @@ function ThreadScreenBody() {
             : undefined
         }
       >
-        <TranscriptRow
-          row={item}
-          threadId={id}
-          focused={focused}
-          expansions={expansions}
-          onToggleWork={toggleWork}
-          onLoadGap={loadGap}
-        />
+        <FindHighlightProvider query={item.key === findRowKey ? findQuery : ""}>
+          <TranscriptRow
+            row={item}
+            threadId={id}
+            focused={focused}
+            expansions={expansions}
+            onToggleWork={toggleWork}
+            onLoadGap={loadGap}
+          />
+        </FindHighlightProvider>
       </View>
     ),
-    [id, focused, expansions, toggleWork, loadGap, findRowKey, colors.accentSoft],
+    [id, focused, expansions, toggleWork, loadGap, findRowKey, findQuery, colors.accentSoft],
   );
   const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
@@ -1169,7 +1176,7 @@ function ThreadScreenBody() {
             keyExtractor={rowKey}
             getItemType={rowType}
             renderItem={renderItem}
-            extraData={[focused, findHit ? findHitKey(findHit) : ""]}
+            extraData={[focused, findHit ? findHitKey(findHit) : "", findQuery]}
             viewabilityConfig={viewabilityConfig}
             onViewableItemsChanged={({ viewableItems }) => {
               const top = viewableItems
