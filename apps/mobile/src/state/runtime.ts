@@ -1146,6 +1146,7 @@ async function openCandidate(endpoint: Endpoint) {
   const candidate = new KokoClient(
     { ...endpoint, url: normalized },
     {
+      commandId: randomUUID,
       createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
     },
   );
@@ -1388,6 +1389,7 @@ export function connect(id: string | null) {
   const thisGeneration = generation;
   let appliedDefaults = false;
   const next = new KokoClient(env, {
+    commandId: randomUUID,
     createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
   });
   client = next;
