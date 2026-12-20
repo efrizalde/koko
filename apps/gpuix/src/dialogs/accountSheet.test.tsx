@@ -5,6 +5,8 @@ import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import type { AccountLogin, AccountsShared, AccountSummary, DaemonUpdate } from '../../../../packages/koko-client/src/types.ts'
 import type { SignInItem } from '../accounts/queue.ts'
 import type { MachineAccounts } from '../accounts/unified.ts'
+import { showDialog, useDialog } from './store.ts'
+import { setNav } from '../nav/store.ts'
 import { harness } from './gpuixHarness.tsx'
 
 const real = {
@@ -32,6 +34,7 @@ const NEW = { features: ['accounts.write.v1', 'antigravity.accounts.v1', 'accoun
 const machineAccounts = (machineId: string, features: string[] | undefined): MachineAccounts => ({ machineId, name: machineId, isLocal: machineId === 'mac', online: !!features, state: features ? 'ready' : 'unreachable', accounts: [], providers: null, limits: [], globalLimits: [], features: features ?? [] })
 
 interface World {
+  localOnly?: boolean
   /** The accounts the other machine lists. */
   accounts?: AccountSummary[]
   info: Record<string, { features: string[]; scopes: string[]; version?: string }>
@@ -52,7 +55,8 @@ mock.module('../accounts/store.ts', () => ({
   refreshOfferInputs: async () => {},
   refreshAllAccounts: async () => {},
   useAccountsEverywhere: () => {
-    const machines = [machineAccounts('mac', ['accounts.shared.v1']), { ...machineAccounts('fedora', world.info.fedora?.features), accounts: world.accounts ?? [] }]
+    const machines = [machineAccounts('mac', world.info.mac?.features ?? ['accounts.shared.v1'])]
+    if (!world.localOnly) machines.push({ ...machineAccounts('fedora', world.info.fedora?.features), accounts: world.accounts ?? [] })
     return { machines, groups: [], shared: {}, supportsShared: true, primaryId: 'mac', legacy: false, loaded: true, sharing: null }
   },
 }))
@@ -247,4 +251,39 @@ describe('“Authorize”', () => {
     await settle()
     expect(own.calls.filter(([method]) => method === 'providers.accounts.login.handoff.cancel')).toEqual([['providers.accounts.login.handoff.cancel', { login_id: 'l1' }]])
   })
+})
+
+test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', () => {
+  const own = fakeClient({}, NEW.features)
+  world = { localOnly: true, info: { mac: NEW }, clients: { mac: own }, own }
+  setNav({ providersLoaded: true, providers: [{
+    kind: 'antigravity', display_name: 'Antigravity', available: true, supported_permission_modes: [],
+    supports_fork: false, supports_model_switch: true, models: [], instances: ['default'],
+  }] })
+  const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
+  function Observer() {
+    observed.dialog = useDialog()
+    return null
+  }
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Account close={() => {}} /></ThemeProvider>)
+    const tile = h.find('account-provider-antigravity')!
+    expect(h.listeners(tile).has('click')).toBe(true)
+    h.fire(tile, { eventType: 'click' })
+    expect(h.props(h.find('account-provider-antigravity')!)['aria-checked']).toBe(true)
+    const start = h.find('account-start')!
+    expect(h.listeners(start).has('click')).toBe(true)
+    h.fire(start, { eventType: 'click' })
+    // Read the store on mount after the synchronous showDialog call.
+    h.render(<Observer />)
+    const dialog = observed.dialog
+    const items = dialog?.kind === 'account' ? dialog.items : undefined
+    expect(items?.map(item => [item.machineId, item.kind, item.named, item.ownLogin ?? false, item.instance]))
+      .toEqual([['mac', 'antigravity', true, false, undefined]])
+  } finally {
+    h.close()
+    showDialog(null)
+    setNav({ providers: [], providersLoaded: false })
+  }
 })

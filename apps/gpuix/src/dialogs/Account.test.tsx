@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { harness } from './gpuixHarness.tsx'
-import { showDialog, useDialog } from './store.ts'
+import { showDialog } from './store.ts'
 
 const { accountPickerOptions, antigravityAccountsBlocked } = await import('./accountPicker.ts')
 const { Account, PickStep } = await import('./Account.tsx')
@@ -120,34 +120,6 @@ describe('PickStep Antigravity tile', () => {
         </ThemeProvider>,
       )
       expect(h.find('account-advanced')).toBeUndefined()
-    } finally {
-      h.close()
-    }
-  })
-
-  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', async () => {
-    setNav({ providers: ALL_PROVIDERS, providersLoaded: true })
-    const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
-    function Observer() {
-      const dialog = useDialog()
-      observed.dialog = dialog
-      return null
-    }
-    const h = harness()
-    try {
-      h.render(<ThemeProvider><Account close={() => {}} /></ThemeProvider>)
-      h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
-      // The picker must commit the selection before Continue has an enabled handler.
-      const ready = () => h.props(h.find('account-provider-antigravity')!)['aria-checked'] === true
-        && h.listeners(h.find('account-start')!).has('click')
-      const deadline = performance.now() + 2000
-      while (!ready() && performance.now() < deadline) await Bun.sleep(5)
-      expect(ready()).toBe(true)
-      h.fire(h.find('account-start')!, { eventType: 'click' })
-      // showDialog updates the store synchronously. Read a fresh snapshot on mount.
-      h.render(<ThemeProvider><Account close={() => {}} /><Observer /></ThemeProvider>)
-      const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
-      expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
     }
