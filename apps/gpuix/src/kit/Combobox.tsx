@@ -37,6 +37,7 @@ import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableF
 import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
+import { useEditMenu } from './EditMenu.tsx'
 
 const UNFOLD = glyph('unfold-more')
 const CHECK = glyph('tick-02')
@@ -122,6 +123,7 @@ export function Combobox({
     setOpenState(next)
   }
   const focusInput = () => { if (inputRef.current) renderer?.focusElement?.(inputRef.current.id) }
+  const editMenu = useEditMenu({ value: input, disabled, testId, elementId: () => inputRef.current?.id ?? null, focus: focusInput })
   const pick = (item: string) => {
     if (multiple) {
       setValue(selectedList.includes(item) ? selectedList.filter((v) => v !== item) : [...selectedList, item])
@@ -179,6 +181,7 @@ export function Combobox({
       onFocus={() => { editableFocus.onFocus(); setFocused(true) }}
       onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
       onClick={() => { if (!disabled && !open) setOpen(true) }}
+      onAuxClick={editMenu.onAuxClick}
       style={chips
         ? { flexGrow: 1, flexShrink: 1, width: 48, minWidth: 48, height: 24, paddingLeft: selectedList.length ? 2 : 8, fontFamily: FONT_UI, fontSize: 14, lineHeight: 20, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: 0 }
         : { flexGrow: 1, minWidth: 0, height: 30, paddingLeft: 12, paddingRight: showTrigger || showClear ? 28 : 12, fontFamily: FONT_UI, fontSize: 14, lineHeight: 21, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: 0 }}
@@ -300,6 +303,7 @@ export function Combobox({
         ))}
         {inputField(true)}
         {popup}
+        {editMenu.menu}
       </div>
     )
   }
@@ -323,6 +327,7 @@ export function Combobox({
       {inputField(false)}
       {showClear ? button('clear') : showTrigger ? button('trigger') : null}
       {popup}
+      {editMenu.menu}
     </div>
   )
 }

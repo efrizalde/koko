@@ -30,8 +30,9 @@ import { SettingsBreadcrumb } from '../settings/Breadcrumb.tsx'
 import { EnvironmentTrigger } from '../environment/Panel.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { toggleDock, useDock } from '../dock/store.ts'
-import { motion } from '@gpuix/react'
-import { memo, useState, type ReactNode } from 'react'
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
+import { memo, useRef, useState, type ReactNode } from 'react'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { Swap, SwapOnChange } from '../motion/kit.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
@@ -398,6 +399,9 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
     onFailure: (e) => { if (thread) toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }) },
   })
   const renaming = rename.open
+  const { renderer } = useGpuix()
+  const renameInput = useRef<PublicInstance | null>(null)
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: 'header-rename', elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
   if (!thread) {
     // Home: only the panel toggles (`SurfaceHeader minimal`).
     return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (
@@ -447,11 +451,13 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                   onChange={(e) => rename.change(e.value ?? '')}
                   onSubmit={() => void rename.submit()}
                   onFocus={editableFocus.onFocus}
-                  onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                  onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                   onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                  ref={ownerRef} testId="header-rename"
+                  onAuxClick={renameEditMenu.onAuxClick}
+                  ref={(el) => { ownerRef(el); renameInput.current = el }} testId="header-rename"
                   style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
                 />
+                {renameEditMenu.menu}
               </>
             ) : strip ? (
               <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />

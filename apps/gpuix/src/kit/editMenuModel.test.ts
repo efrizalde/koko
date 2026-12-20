@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { editReplacement, editRows, selectedText } from './editMenuModel.ts'
+import { claimEditClick, editReplacement, editRows, selectedText } from './editMenuModel.ts'
 
 const rows = (s: Parameters<typeof editRows>[0]) => Object.fromEntries(editRows(s).map(r => [r.action, r.disabled]))
 
@@ -18,6 +18,15 @@ describe('edit menu', () => {
     expect(rows(state)).toMatchObject({ cut: true, copy: true })
     expect(selectedText(state)).toBe('')
     expect(editReplacement(state, 'cut')).toBeNull()
+  })
+  test('a field right-click is claimed, other clicks reach the container', () => {
+    let stopped = 0
+    const stopPropagation = () => { stopped += 1 }
+    expect(claimEditClick({ button: 2, stopPropagation })).toBe(true)
+    expect(claimEditClick({ isRightClick: true, stopPropagation })).toBe(true)
+    expect(stopped).toBe(2)
+    expect(claimEditClick({ button: 0, stopPropagation })).toBe(false)
+    expect(stopped).toBe(2)
   })
   test('cut and paste replace exactly the selection', () => {
     const state = { value: 'hello world', start: 6, end: 11 }
