@@ -584,7 +584,11 @@ that becomes Stop while a turn runs. Every stop path (the control,
 Escape, a menu, a slash command) enters one pending state in that same
 control: disabled, labelled "Stopping…", repeats ignored, clearing on
 run end, failure, reconnect, or a timeout; no second control or banner
-announces it. Sent user messages reuse the composer
+announces it. An armed harness switch is one quiet row above the
+composer naming the target and its Cancel; while the send that executes
+it is in flight, that same row reads as switching with the handoff being
+written and Cancel is gone, since the delay is the handoff and there is
+nothing left to cancel. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
