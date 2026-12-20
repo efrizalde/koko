@@ -17,7 +17,7 @@ export const WEBVIEW2_BOOTSTRAPPER_URL = 'https://go.microsoft.com/fwlink/p/?Lin
  * Authenticode signature proves Microsoft signed it, and the build warns with the new pin to record here. The pinned
  * copy stays the offline fallback. Never ship a file that is neither pinned nor Microsoft-signed.
  */
-export const WEBVIEW2_BOOTSTRAPPER = { sha256: 'aa0d34bc63ae42c4f6164c2ee6ecfdf573004a2d073234ef23394a8d8ada2577', size: 1_993_952 }
+export const WEBVIEW2_BOOTSTRAPPER = { sha256: '8d44f412d5e751fa5b8c894c4454897f575a9be2872d6a50a50df41bf9639309', size: 2_001_120 }
 
 /** Its Authenticode signer: Microsoft Corporation, issued by a Microsoft Code Signing PCA. */
 export const WEBVIEW2_SIGNER = {
