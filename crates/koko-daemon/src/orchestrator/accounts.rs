@@ -506,12 +506,9 @@ impl Orchestrator {
         }
         // Retained background work on the withdrawn account ends; retained
         // work on another account of the same thread keeps running.
-        let retained: Vec<((ThreadId, String), (ProviderInstance, Arc<LiveSession>))> =
-            self.inner.retained_sessions.lock().await.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
-        for ((thread_id, identity), (owner, _live)) in retained {
-            if !matches(&owner) {
-                continue;
-            }
+        let retained_keys: Vec<_> =
+            self.inner.retained_sessions.lock().await.iter().filter(|(_, (owner, _))| matches(owner)).map(|(key, _)| key.clone()).collect();
+        for (thread_id, identity) in retained_keys {
             let removed = { self.inner.retained_sessions.lock().await.remove(&(thread_id, identity)) };
             if let Some((_, live)) = removed {
                 self.interrupt_runtime_tasks(thread_id, &live, "The account was turned off.").await;
@@ -1897,6 +1894,7 @@ impl Orchestrator {
     }
 
     /// How many threads have a turn running on this account right now.
+    #[cfg(test)]
     pub async fn running_turns_on(&self, provider: &ProviderInstance) -> usize {
         let sessions: Vec<(ThreadId, Arc<LiveSession>)> =
             self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();

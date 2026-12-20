@@ -1249,7 +1249,7 @@ async fn disabling_a_provider_interrupts_its_turn_and_holds_queued_work_after_re
     fixture.orchestrator.drain_queues().await.unwrap();
     assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
     assert_eq!(messages.lock().await.len(), 1, "no further request was written");
-    let blocked = fixture.orchestrator.queue_blocked(&[queued.clone()]).await;
+    let blocked = fixture.orchestrator.queue_blocked(std::slice::from_ref(&queued)).await;
     assert_eq!(blocked.len(), 1);
     assert!(blocked[0].reason.contains("disabled"), "{}", blocked[0].reason);
 
@@ -1281,7 +1281,7 @@ async fn disabling_a_provider_interrupts_its_turn_and_holds_queued_work_after_re
     fixture.orchestrator.drain_queues().await.unwrap();
     assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1, "the old row stays queued");
     assert_eq!(messages.lock().await.len(), 2, "the old row was not sent after re-enable");
-    let blocked = fixture.orchestrator.queue_blocked(&[queued.clone()]).await;
+    let blocked = fixture.orchestrator.queue_blocked(std::slice::from_ref(&queued)).await;
     assert_eq!(blocked.len(), 1);
     assert!(blocked[0].reason.contains("turned off"), "{}", blocked[0].reason);
 
