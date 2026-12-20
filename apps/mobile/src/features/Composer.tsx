@@ -282,9 +282,11 @@ function UploadChip({
   onPreview: () => void;
 }) {
   const { colors } = useTheme();
+  const reportedType = entry.meta.mimeType ?? entry.result?.media_type ?? "";
   const isImage =
-    (entry.meta.mimeType ?? entry.result?.media_type ?? "").startsWith("image/") ||
-    /\.(png|jpe?g|gif|webp|heic|heif|jfif|bmp|tiff?)$/i.test(entry.meta.name);
+    reportedType.startsWith("image/") ||
+    (attachmentMediaType(entry.meta.name, reportedType).startsWith("image/") &&
+      /\.(png|jpe?g|gif|webp|heic|heif|jfif|bmp|tiff?)$/i.test(entry.meta.name));
   const isText =
     entry.state === "done" &&
     !!entry.result &&
