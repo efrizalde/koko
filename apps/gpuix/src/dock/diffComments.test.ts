@@ -9,13 +9,13 @@ import {
   serializeDiffComments,
   type DiffComment,
 } from './diffComments.ts'
-import {
-  clearDiffComments,
-  diffCommentsFor,
-  queueDiffComment,
-  revalidateDiffComments,
-  staleDiffComments,
-} from './diffCommentQueue.ts'
+import { createDiffCommentQueue } from './diffCommentQueue.ts'
+
+function queueStore(initial?: unknown) {
+  let saved: Record<string, DiffComment[]> | undefined
+  const store = createDiffCommentQueue(() => initial, (queues) => { saved = queues })
+  return { store, saved: () => saved }
+}
 
 const PATCH = `diff --git a/src/a.ts b/src/a.ts
 --- a/src/a.ts
@@ -106,15 +106,47 @@ test('quoted backticks cannot close the fence early', () => {
 })
 
 test('the queue revalidates only its own source and file', () => {
-  clearDiffComments('t1')
-  queueDiffComment('t1', comment())
-  queueDiffComment('t1', comment({ id: 'c2', source: 'turn' }))
-  revalidateDiffComments('t1', 'src/a.ts', 'thread', PATCH.replace('const b = 3', 'const b = 30'))
-  const [thread, turn] = diffCommentsFor('t1')
+  const { store } = queueStore()
+  store.queue('t1', comment())
+  store.queue('t1', comment({ id: 'c2', source: 'turn' }))
+  store.revalidate('t1', 'src/a.ts', 'thread', PATCH.replace('const b = 3', 'const b = 30'))
+  const [thread, turn] = store.commentsFor('t1')
   expect(thread!.stale).toBe(true)
   expect(turn!.stale).toBe(false)
-  staleDiffComments('t1', 'turn')
-  expect(diffCommentsFor('t1')[1]!.stale).toBe(true)
-  clearDiffComments('t1')
-  expect(diffCommentsFor('t1')).toEqual([])
+  store.stale('t1', 'turn')
+  expect(store.commentsFor('t1')[1]!.stale).toBe(true)
+  store.clear('t1')
+  expect(store.commentsFor('t1')).toEqual([])
+})
+
+test('queued comments survive a restart through the saved state', () => {
+  const first = queueStore()
+  first.store.queue('t1', comment())
+  first.store.queue('t2', comment({ id: 'c2', stale: true }))
+  first.store.update('t1', 'c1', { text: 'edited before restart' })
+  const restarted = queueStore(first.saved())
+  expect(restarted.store.commentsFor('t1')).toEqual([{ ...comment(), text: 'edited before restart' }])
+  expect(restarted.store.commentsFor('t2')).toEqual([comment({ id: 'c2', stale: true })])
+  restarted.store.remove('t2', 'c2')
+  restarted.store.clear('t1')
+  expect(restarted.saved()).toBeUndefined()
+})
+
+test('saved comments that do not match the shape are dropped, not trusted', () => {
+  const { store } = queueStore({
+    t1: [
+      comment(),
+      comment(),
+      { ...comment({ id: 'c2' }), side: 'sideways' },
+      { ...comment({ id: 'c3' }), quoted: [{ kind: 'add' }] },
+      { ...comment({ id: 'c4' }), startLine: 0 },
+      'not a comment',
+    ],
+    t2: 'not a queue',
+    '': [comment({ id: 'c5' })],
+  })
+  expect(store.commentsFor('t1')).toEqual([comment()])
+  expect(store.commentsFor('t2')).toEqual([])
+  expect(queueStore('junk').store.commentsFor('t1')).toEqual([])
+  expect(queueStore(undefined).store.commentsFor('t1')).toEqual([])
 })
