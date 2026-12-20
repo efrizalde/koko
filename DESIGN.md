@@ -815,13 +815,23 @@ Rows keep one rhythm: 16px above and below a 22px label line. The
 events are: new session (`/clear`), model or effort change, permission
 mode change, branch change, agent updated, fork boundary, rewind
 ("Reverted 2 turns" or "Rewound 2 turns · files kept", placed before
-the first turn it took out), context refresh, compaction while idle,
-background compaction, harness switch, account switch or wait,
-scheduled run, child agents finished, pull request merged or closed,
-a pause of three hours or more on one day ("3 hours later"), system
-rows, and "Where you left off". The last uses the stronger `mark` tone
-(80% dark, 70% light) and comes with a "N new since you left" pill
-that jumps to it. A row with more to say opens into a ticket: its
+the first turn it took out), context refresh, the agent's own
+compaction, compaction while idle, background compaction, harness
+switch, account switch or wait, scheduled run, child agents finished,
+pull request merged or closed, a pause of three hours or more on one
+day ("3 hours later"), system rows, and "Where you left off". The last
+uses the stronger `mark` tone (80% dark, 70% light) and comes with a
+"N new since you left" pill that jumps to it. Every compaction speaks
+one vocabulary (`transcript/Compaction.tsx`): the shrink glyph in the
+brand accent, its title, the sizes before → after ("312K → 38K", the
+old size quieter) and a saving pill in the brand accent ("−88%"); a
+card with room draws one bar on the model's context scale: the current
+context in the brand accent, the rest of the size before in a quiet
+fill, and the room left to the model's maximum as an empty outline,
+with a one-line key ("46K now · 241K before · 759K left of 1M"). The agent's own
+compaction is one row in a running turn's work, "Compacting context…"
+under a shimmer that settles in place into its sizes, and becomes an
+event line once the turn ends. A row with more to say opens into a ticket: its
 waves become the top edge, the sides drop from the waves' ends, and an
 outline card with square top corners and a 12px-radius foot hangs
 below. The ticket has no fill, because a fill would cut through the

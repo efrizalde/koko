@@ -36,6 +36,7 @@ import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
 import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
 import { EventNoticeRow, isEventNotice } from './transcript/EventNotices.tsx'
+import { compactionEventLabel, noticeCompaction } from './transcript/Compaction.tsx'
 import { leftOffAfter, leftOffTurn, rememberLeftOff } from './transcript/leftOff.ts'
 import { eventShown, publishEvents, requestRowJump, rewindLabel, useEventDensity, useRowJump, type EventImportance } from './transcript/eventLines.ts'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
@@ -593,8 +594,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       // after the turn. Account lines also show here while the turn runs, as before; the others wait for it to settle.
       for (const block of turn.work) {
         if (!isEventNotice(block) || (running && !accountNotice(block.data))) continue
-        const importance: EventImportance = accountNotice(block.data) ? 'always' : harnessSwitchNotice(block.data) ? 'important' : 'minor'
-        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: block.text, importance, at: block.at }, node: <Row><EventNoticeRow block={block} threadId={threadId!} /></Row> })
+        // A harness compaction changes what the next turn runs with, like a harness switch; a background copy is incidental.
+        const importance: EventImportance = accountNotice(block.data) ? 'always' : harnessSwitchNotice(block.data) || noticeCompaction(block) ? 'important' : 'minor'
+        result.push({ key: `${key}:${block.id}`, turn, estimate: WAVE_ROW_ESTIMATE, event: { label: compactionEventLabel(block) ?? block.text, importance, at: block.at }, node: <Row><EventNoticeRow block={block} threadId={threadId!} /></Row> })
       }
       // `/clear`, model/effort, permission and branch changes, agent updates and the fork boundary: one wavy event line
       // each (two for a permission and branch change together), between this turn and the next.

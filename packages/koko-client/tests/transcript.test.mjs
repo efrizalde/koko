@@ -1001,7 +1001,7 @@ test("a turn without visuals has no visual position", () => {
 })
 
 
-test("omp /handoff keeps its compaction notices without an empty assistant reply", () => {
+test("omp /handoff keeps its compaction, as one row, without an empty assistant reply", () => {
   const events = [
     { ...start, message: { parts: [{ type: "text", text: "/handoff" }] } },
     { kind: "provider_notice", level: "info", text: "compacting context" },
@@ -1012,7 +1012,8 @@ test("omp /handoff keeps its compaction notices without an empty assistant reply
   const state = fold(events);
   for (const group of [groupTurns(state.blocks)[0], createTurnGrouper()(state.blocks)[0]]) {
     assert.equal(group.answer, null);
-    assert.deepEqual(group.work.map(block => block.text), ["compacting context", "Context compacted"]);
+    // The start and the finish are one row that settled in place.
+    assert.deepEqual(group.work.map(block => block.text), ["Context compacted"]);
   }
   const reloaded = seedFromGet({ thread: { last_seq: 5 }, notes: [], pending_approvals: [], transcript: [
     { role: "user", id: "u1", turn_id: T, at: AT, seq: 1, message: events[0].message },
