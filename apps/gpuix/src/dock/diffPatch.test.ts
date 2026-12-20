@@ -2,7 +2,7 @@
 // content lines only, split rows pair removals with additions, and word
 // segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, wordDiffSegments } from './diffPatch.ts'
+import { diffViewport, findInPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -45,6 +45,40 @@ test('a patch of only whitespace changes says so', () => {
   const result = hideWhitespaceOnly(only)
   expect(result.whitespaceOnly).toBe(true)
   expect(result.hiddenHunks).toBe(1)
+})
+
+test('whitespace-only lines inside a mixed hunk read as context', () => {
+  const mixed = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1,4 +1,4 @@
+ const a = 1
+-  indented()
+-const b = 2
++    indented()
++const b = 3
+ const c = 4`
+  const result = hideWhitespaceOnly(mixed)
+  expect(result.hiddenHunks).toBe(0)
+  expect(result.hiddenLines).toBe(1)
+  expect(result.whitespaceOnly).toBe(false)
+  // The pair becomes context in the added spelling; the real change stays,
+  // and the hunk header counts still match the body.
+  expect(result.patch).toContain('     indented()')
+  expect(result.patch).not.toContain('-  indented()')
+  expect(result.patch).toContain('-const b = 2')
+  expect(result.patch).toContain('+const b = 3')
+  const lines = parseUnifiedDiff(result.patch)[0]!.hunks[0]!.lines
+  expect(lines.map((l) => [l.kind, l.oldNo, l.newNo])).toEqual([
+    ['ctx', 1, 1],
+    ['ctx', 2, 2],
+    ['del', 3, null],
+    ['add', null, 3],
+    ['ctx', 4, 4],
+  ])
+  expect(whitespaceHiddenLabel(0, 1)).toBe('1 whitespace-only line hidden.')
+  expect(whitespaceHiddenLabel(1, 2)).toBe('1 whitespace-only hunk and 2 whitespace-only lines hidden.')
+  expect(whitespaceHiddenLabel(0, 0)).toBeNull()
 })
 
 test('find counts content lines, not headers', () => {

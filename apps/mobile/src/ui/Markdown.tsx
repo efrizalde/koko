@@ -38,7 +38,7 @@ import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
 import { useDiffDisplay } from "../state/diffDisplay";
-import { diffPaletteColors, hideWhitespaceOnlyPatch } from "../state/diffDisplayModel";
+import { diffPaletteColors, hideWhitespaceOnlyPatch, whitespaceHiddenLabel } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
 import {
@@ -229,10 +229,10 @@ function DiffLines({ text }: { text: string }) {
   const wash = dark ? "29" : "1F";
   const ink = { add: palette.add, del: palette.del, hunk: colors.secondary, plain: colors.ink };
   const fill = { add: palette.add + wash, del: palette.del + wash, hunk: undefined, plain: undefined };
-  const note = filtered && filtered.hiddenHunks > 0
+  const note = filtered
     ? filtered.whitespaceOnly
       ? "Whitespace-only changes hidden."
-      : `${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? "hunk" : "hunks"} hidden.`
+      : whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)
     : null;
   return (
     <View style={{ flexGrow: 1 }}>

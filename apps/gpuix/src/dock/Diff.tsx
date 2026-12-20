@@ -6,7 +6,7 @@ import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../n
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, hideWhitespaceOnly, patchCopyVerdict } from './diffPatch.ts'
+import { findInPatch, hideWhitespaceOnly, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
@@ -593,7 +593,7 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
           {match.lines.slice(0, 5).map((line, i) => <Label key={i} color={t.textSecondary} size={11} truncate>{`${line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '} ${line.text.trim()}`}</Label>)}
         </div>}
         {file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
-        {filtered && filtered.hiddenHunks > 0 && !filtered.whitespaceOnly && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{`${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? 'hunk' : 'hunks'} hidden.`}</Label>}
+        {filtered && !filtered.whitespaceOnly && whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines) && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
         {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
           <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
