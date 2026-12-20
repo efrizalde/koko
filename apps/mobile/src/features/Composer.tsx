@@ -1,3 +1,4 @@
+import { recordReplyStyleText } from "../state/replySuggestions";
 import {
   buildStructuredTextParts,
   convertTypedSlashSkills,
@@ -18,6 +19,7 @@ import {
   Keyboard,
   Platform,
   ScrollView,
+  StyleSheet,
   TextInput,
   Text,
   View,
@@ -118,12 +120,21 @@ import {
   type FoldedPaste,
 } from "../state/largePaste";
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
-import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
+import {
+  gutter,
+  maxScale,
+  radius,
+  space,
+  useTextScale,
+  useTheme,
+  useType,
+} from "../ui/theme";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { providerDisplayName } from "../state/protocol";
 import { SendButton } from "./ComposerControls";
 import type { ThreadState } from "../state/transcript";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -194,6 +205,18 @@ import {
   withoutSentItems,
 } from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
+import {
+  attachmentChipMaxWidth,
+  composerHeightCaps,
+  draftPartIcon,
+  draftPartOverlayIcon,
+  showAttachmentBudget,
+} from "../state/composerLayout";
+
+/** The composer plate radius (DESIGN.md); chips nest inside it at `radius.md`. */
+const COMPOSER_PLATE_RADIUS = 24;
+/** Attachment and upload thumbnails: compact enough for two rows in the tray. */
+const ATTACHMENT_THUMB = 64;
 
 const COMPOSER_REFLOW = LinearTransition.springify()
   .duration(300)
@@ -309,12 +332,15 @@ function UploadChip({
         collapsable={false}
         ref={registerView}
         style={{
-          borderRadius: 16,
-          backgroundColor: colors.raised,
+          borderRadius: radius.md,
+          borderCurve: "continuous",
+          backgroundColor: entry.state === "failed" ? colors.surface : colors.raised,
+          borderWidth: entry.state === "failed" ? 1 : 0,
+          borderColor: colors.negative,
           overflow: "hidden",
           ...(isImage
-            ? { width: 72, height: 72 }
-            : { maxWidth: Math.min(300, windowWidth - 72) }),
+            ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
+            : { maxWidth: attachmentChipMaxWidth(windowWidth) }),
         }}
       >
         <Tap
@@ -325,7 +351,11 @@ function UploadChip({
             else if (isText) onPreview();
             else if (entry.state === "done") onCancel();
           }}
-          style={isImage ? { width: 72, height: 72 } : { paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+          style={
+            isImage
+              ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
+              : { paddingLeft: space.md, paddingRight: 36, paddingVertical: space.sm }
+          }
         >
           {isImage ? (
             <AuthedImage
@@ -334,15 +364,23 @@ function UploadChip({
               source={entry.state === "done" && entry.result ? (thumbnailSource(entry.result, entry.meta.owner) ?? imageSource(entry.result, undefined, entry.meta.owner)) : { uri: entry.meta.uri }}
               fallbackSource={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : undefined}
               accessibilityLabel={entry.meta.name}
-              style={{ width: 72, height: 72, borderRadius: 16, opacity: entry.state === "failed" ? 0.55 : 1 }}
+              style={{ width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB, borderRadius: radius.md, opacity: entry.state === "failed" ? 0.55 : 1 }}
               resizeMode="cover"
             />
           ) : (
             <View style={styles.line}>
               <Icon
-                name={entry.state === "failed" ? "exclamationmark.arrow.triangle.2.circlepath" : isText ? "doc.plaintext" : "paperclip"}
-                size={14}
-                color={entry.state === "failed" ? colors.negative : undefined}
+                name={
+                  entry.state === "failed"
+                    ? "exclamationmark.arrow.triangle.2.circlepath"
+                    : draftPartIcon({
+                        type: "attachment",
+                        name: entry.result?.name ?? entry.meta.name,
+                        media_type: entry.result?.media_type ?? entry.meta.mimeType,
+                      })
+                }
+                size={15}
+                color={entry.state === "failed" ? colors.negative : colors.secondary}
               />
               <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
                 {entry.meta.name}
@@ -374,10 +412,20 @@ function UploadChip({
                 top: 0, right: 0, bottom: 0, left: 0,
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 2,
               }}
             >
-              <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: radius.full,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.surface,
+                }}
+              >
+                <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
+              </View>
             </View>
           )}
           {isImage && (
@@ -387,7 +435,7 @@ function UploadChip({
                 position: "absolute",
                 left: 3,
                 bottom: 3,
-                borderRadius: 999,
+                borderRadius: radius.full,
                 paddingHorizontal: 6,
                 paddingVertical: 2,
                 backgroundColor: colors.surface,
@@ -410,16 +458,32 @@ function UploadChip({
           disabled={busy}
           onPress={onCancel}
           hitSlop={10}
-          style={{
-            position: "absolute",
-            right: 3,
-            top: 3,
-            borderRadius: 12,
-            padding: 5,
-            backgroundColor: isImage ? colors.surface : "transparent",
-          }}
+          style={
+            isImage
+              ? {
+                  position: "absolute",
+                  right: 2,
+                  top: 2,
+                  minWidth: 28,
+                  minHeight: 28,
+                  borderRadius: radius.full,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: colors.surface,
+                }
+              : {
+                  position: "absolute",
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  minWidth: 32,
+                  paddingHorizontal: space.sm,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }
+          }
         >
-          <Icon name="xmark" size={11} />
+          <Icon name="xmark" size={12} color={colors.secondary} />
         </Tap>
       </View>
     </Animated.View>
@@ -451,7 +515,7 @@ function QuoteChipRow({
   editing: boolean;
   onEdit: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const type = useType();
   const jump = () => {
     requestPinJump(chip.sourceThreadId, {
@@ -468,36 +532,37 @@ function QuoteChipRow({
   return (
     <View
       style={{
-        borderRadius: 16,
+        borderRadius: radius.md,
+        borderCurve: "continuous",
         backgroundColor: colors.raised,
-        paddingHorizontal: 12,
-        paddingVertical: 6,
+        paddingHorizontal: space.md,
+        paddingVertical: space.xs,
         gap: 2,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="text.bubble" size={14} color={colors.muted} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Icon name="quote.bubble" size={15} color={colors.secondary} />
         {sourceAvailable ? (
           <Tap
             label="Jump to the quoted message"
             onPress={jump}
-            style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+            style={{ flex: 1, minHeight: 44, justifyContent: "center" }}
           >
             <T variant="footnote" numberOfLines={1}>
               {quoteChipPreview(chip.text)}
             </T>
-            <T variant="caption" tone="muted" numberOfLines={1}>
+            <T variant="caption" tone="secondary" numberOfLines={1}>
               {quoteChipLabel(chip)}
             </T>
           </Tap>
         ) : (
           // No jump to offer, so no control pretending at one: the face
           // stays plain readable text (a disabled Tap would dim the quote).
-          <View style={{ flex: 1, minHeight: 36, justifyContent: "center" }}>
+          <View style={{ flex: 1, minHeight: 44, justifyContent: "center" }}>
             <T variant="footnote" numberOfLines={1}>
               {quoteChipPreview(chip.text)}
             </T>
-            <T variant="caption" tone="muted" numberOfLines={1}>
+            <T variant="caption" tone="secondary" numberOfLines={1}>
               {quoteChipLabel(chip, false)}
             </T>
           </View>
@@ -506,30 +571,32 @@ function QuoteChipRow({
           label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
           onPress={onEdit}
           hitSlop={8}
-          style={{ padding: 6 }}
+          style={{ minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" }}
         >
-          <Icon name="pencil" size={14} color={editing || chip.comment ? colors.accent : colors.muted} />
+          <Icon name="pencil" size={15} color={editing || chip.comment ? colors.accent : colors.secondary} />
         </Tap>
         <Tap
           label="Remove quote"
           onPress={() => removeQuoteChip(draftKey, chip.id)}
           hitSlop={8}
-          style={{ padding: 6 }}
+          style={{ minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" }}
         >
-          <Icon name="xmark" size={12} color={colors.muted} />
+          <Icon name="xmark" size={13} color={colors.secondary} />
         </Tap>
       </View>
       {!!chip.comment && !editing && (
-        <T variant="footnote" tone="secondary" style={{ paddingStart: 22 }}>
+        <T variant="footnote" tone="secondary" style={{ paddingStart: 23 }}>
           {chip.comment}
         </T>
       )}
       {editing && (
-        <View style={{ paddingStart: 22, gap: 4 }}>
+        <View style={{ paddingStart: 23, gap: space.xs }}>
           <TextInput
             accessibilityLabel="Comment on this quote"
             placeholder="Your comment on this quote…"
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.secondary}
+            keyboardAppearance={dark ? "dark" : "light"}
+            maxFontSizeMultiplier={maxScale("body")}
             value={chip.comment}
             onChangeText={(value) => setQuoteChipComment(draftKey, chip.id, value)}
             multiline
@@ -588,10 +655,14 @@ export const Composer = memo(function Composer({
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
 }) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const type = useType();
   const { textScale } = useTextScale();
-  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
+  const keyboardHeight = useKeyboardState((state) =>
+    state.isVisible ? state.height : 0,
+  );
+  const caps = composerHeightCaps(windowHeight, keyboardHeight);
   const reduced = useReducedMotion();
   const sendTransition = useSendTransition();
   const inputBounds = useRef<View>(null);
@@ -869,6 +940,7 @@ export const Composer = memo(function Composer({
   const highlightedText = (
     <Text
       key={`${fontScale}:${textScale}`}
+      maxFontSizeMultiplier={maxScale("body")}
       style={[type.body, { letterSpacing: 0 }]}
     >
       {segments.map((segment, index) => {
@@ -1415,6 +1487,8 @@ export const Composer = memo(function Composer({
         : [];
       const message = buildMessage(skillItems);
       const receipt = await (steering ? onSteer! : onSend)(message);
+      // Learn only from the reader's own text, never serialized quotes or attachment data.
+      if (receipt && sentText.trim()) recordReplyStyleText(sentText);
       if (outgoingId !== undefined) {
         if (receipt) sendTransition.confirm(outgoingId, receipt, message);
         else sendTransition.cancel(outgoingId);
@@ -1795,8 +1869,9 @@ export const Composer = memo(function Composer({
     }
     if (!thread) return;
     if (name === "new") {
+      // Keep the draft's choices; the new-thread route reads them back.
       setDraft({ projectId: thread.project_id });
-      router.dismissTo("/");
+      router.dismissTo("/new-thread");
       return;
     }
     if (name === "activity") {
@@ -1944,12 +2019,12 @@ export const Composer = memo(function Composer({
     <View
       style={{
         paddingHorizontal: gutter(windowWidth),
-        paddingTop: 8,
-        paddingBottom: 8,
+        paddingTop: space.sm,
+        paddingBottom: space.sm,
         width: "100%",
         maxWidth: 760,
         alignSelf: "center",
-        gap: 6,
+        gap: space.sm,
       }}
     >
       <ErrorBanner error={error} />
@@ -1957,12 +2032,13 @@ export const Composer = memo(function Composer({
       {stashOpen && (
         <View
           style={{
-            borderRadius: 20,
+            borderRadius: radius.lg,
+            borderCurve: "continuous",
             backgroundColor: colors.surface,
-            borderWidth: 1,
+            borderWidth: StyleSheet.hairlineWidth,
             borderColor: colors.line,
-            padding: 12,
-            gap: 4,
+            padding: space.md,
+            gap: space.xs,
           }}
         >
           <View style={[styles.line, { gap: 8 }]}>
@@ -1983,7 +2059,10 @@ export const Composer = memo(function Composer({
           {stashEntries.length ? (
             <EdgeFadeScroll
               keyboardShouldPersistTaps="always"
-              style={{ maxHeight: 240, flexGrow: 0 }}
+              style={{
+                maxHeight: Math.min(240, caps.trayMaxHeight + 80),
+                flexGrow: 0,
+              }}
             >
               {stashEntries.map((entry) => {
                 const when = new Date(entry.at);
@@ -2162,18 +2241,19 @@ export const Composer = memo(function Composer({
         style={[
           composerMotion,
           {
-            borderRadius: 24,
+            borderRadius: COMPOSER_PLATE_RADIUS,
+            borderCurve: "continuous",
             overflow: "hidden",
             backgroundColor: colors.surface,
-            borderWidth: 1,
+            borderWidth: StyleSheet.hairlineWidth,
             borderColor: colors.line,
-            padding: 6,
-            boxShadow: `0 3px 12px ${colors.backdrop.slice(0, 7)}08`,
+            padding: space.xs,
+            boxShadow: dark ? undefined : "0 2px 10px #00000012",
           },
         ]}
       >
         {!departed && quoteChips.length > 0 && (
-          <View style={{ gap: 6, padding: 4 }}>
+          <View style={{ gap: space.xs, padding: space.xs }}>
             {quoteChips.map((chip) => (
               <QuoteChipRow
                 key={chip.id}
@@ -2205,13 +2285,13 @@ export const Composer = memo(function Composer({
                 }
               }}
               keyboardShouldPersistTaps="always"
-              style={{ maxHeight: 160, flexGrow: 0 }}
+              style={{ maxHeight: caps.trayMaxHeight, flexGrow: 0 }}
               contentContainerStyle={{
                 flexDirection: "row",
                 flexWrap: "wrap",
                 alignItems: "center",
-                gap: 8,
-                padding: 4,
+                gap: space.sm,
+                padding: space.xs,
               }}
             >
               {attachments.map((entry, index) => {
@@ -2280,7 +2360,8 @@ export const Composer = memo(function Composer({
                           : undefined
                       }
                       style={{
-                        borderRadius: 16,
+                        borderRadius: radius.md,
+                        borderCurve: "continuous",
                         backgroundColor: stale ? colors.negativeSoft : colors.raised,
                         borderWidth: stale ? 1 : 0,
                         borderColor: colors.negative,
@@ -2295,12 +2376,12 @@ export const Composer = memo(function Composer({
                         }}
                         style={
                           source
-                            ? { width: 72, height: 72 }
+                            ? { width: ATTACHMENT_THUMB, height: ATTACHMENT_THUMB }
                             : {
                                 ...styles.line,
-                                paddingLeft: 12,
-                                paddingRight: 28,
-                                maxWidth: Math.min(300, windowWidth - 72),
+                                paddingLeft: space.md,
+                                paddingRight: 36,
+                                maxWidth: attachmentChipMaxWidth(windowWidth),
                               }
                         }
                       >
@@ -2310,30 +2391,18 @@ export const Composer = memo(function Composer({
                             fallbackSource={thumb ? original : undefined}
                             accessibilityLabel={contextLabel(part)}
                             style={{
-                              width: 72,
-                              height: 72,
-                              borderRadius: 16,
+                              width: ATTACHMENT_THUMB,
+                              height: ATTACHMENT_THUMB,
+                              borderRadius: radius.md,
                             }}
                             resizeMode="cover"
                           />
                         ) : (
                           <>
                             <Icon
-                              color={stale ? colors.negative : undefined}
-                              name={
-                                stale
-                                  ? "exclamationmark.triangle"
-                                  : part.type === "thread_reference"
-                                    ? "text.bubble"
-                                    : part.type === "pull_request_reference"
-                                      ? "arrow.triangle.pull"
-                                      : part.type === "skill"
-                                        ? "sparkles"
-                                        : part.type === "file_mention"
-                                          ? "doc.plaintext"
-                                          : "paperclip"
-                              }
-                              size={14}
+                              color={stale ? colors.negative : colors.secondary}
+                              name={draftPartIcon(part, stale)}
+                              size={15}
                             />
                             <T
                               variant="footnote"
@@ -2348,7 +2417,7 @@ export const Composer = memo(function Composer({
                               </T>
                             )}
                             {stale && (
-                              <T variant="footnote" tone="negative" numberOfLines={1}>
+                              <T variant="footnote" tone="secondary" numberOfLines={1}>
                                 Upload expired
                               </T>
                             )}
@@ -2362,13 +2431,13 @@ export const Composer = memo(function Composer({
                             position: "absolute",
                             left: 3,
                             bottom: 3,
-                            borderRadius: 999,
+                            borderRadius: radius.full,
                             paddingHorizontal: 6,
                             paddingVertical: 2,
-                            backgroundColor: stale ? colors.negative : colors.surface,
+                            backgroundColor: colors.surface,
                           }}
                         >
-                          <T variant="caption" tone={stale ? "onAccent" : undefined}>
+                          <T variant="caption" tone={stale ? "negative" : undefined}>
                             {stale ? "expired · re-attach" : mention}
                           </T>
                         </View>
@@ -2379,25 +2448,27 @@ export const Composer = memo(function Composer({
                           source
                             ? {
                                 position: "absolute",
-                                right: 3,
-                                top: 3,
-                                borderRadius: 12,
+                                right: 2,
+                                top: 2,
+                                borderRadius: radius.full,
                                 padding: 5,
                                 backgroundColor: colors.surface,
                               }
-                            : { position: "absolute", right: 3, top: 3 }
+                            : {
+                                position: "absolute",
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                                width: 36,
+                                alignItems: "center",
+                                justifyContent: "center",
+                              }
                         }
                       >
                         <Icon
-                          name={
-                            stale
-                              ? "exclamationmark.arrow.triangle.2.circlepath"
-                              : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                                ? "doc.plaintext"
-                                : "xmark"
-                          }
-                          color={stale ? colors.negative : undefined}
-                          size={11}
+                          name={draftPartOverlayIcon(part, stale)}
+                          color={stale ? colors.negative : colors.secondary}
+                          size={12}
                         />
                       </View>
                     </Tap>
@@ -2431,20 +2502,21 @@ export const Composer = memo(function Composer({
                 >
                   <View
                     style={{
-                      borderRadius: 16,
+                      borderRadius: radius.md,
+                      borderCurve: "continuous",
                       backgroundColor: colors.raised,
                       overflow: "hidden",
-                      maxWidth: Math.min(300, windowWidth - 72),
+                      maxWidth: attachmentChipMaxWidth(windowWidth),
                     }}
                   >
                     <Tap
                       label={`Preview folded paste ${paste.name}, ${formatBytes(paste.bytes)}`}
                       disabled={busy}
                       onPress={() => setPasteNoticeId(paste.id)}
-                      style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+                      style={{ paddingLeft: space.md, paddingRight: 36, paddingVertical: space.sm }}
                     >
                       <View style={styles.line}>
-                        <Icon name="doc.plaintext" size={14} />
+                        <Icon name="doc.plaintext" size={15} color={colors.secondary} />
                         <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
                           {paste.name}
                         </T>
@@ -2458,22 +2530,38 @@ export const Composer = memo(function Composer({
                       disabled={busy}
                       onPress={() => removeFoldedPaste(paste)}
                       hitSlop={10}
-                      style={{ position: "absolute", right: 3, top: 3, borderRadius: 12, padding: 5 }}
+                      style={{
+                        position: "absolute",
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        minWidth: 36,
+                        paddingHorizontal: space.sm,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
                     >
-                      <Icon name="xmark" size={11} />
+                      <Icon name="xmark" size={12} color={colors.secondary} />
                     </Tap>
                   </View>
                 </Animated.View>
               ))}
             </EdgeFadeScroll>
-            <T
-              variant="caption"
-              tone="muted"
-              accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
-              style={{ paddingHorizontal: 4, paddingTop: 2 }}
-            >
-              {`Attachments ${budgetLabel(budget)}`}
-            </T>
+            {showAttachmentBudget(attachments.length, uploads.length) && (
+              <T
+                variant="caption"
+                tone="secondary"
+                accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
+                style={{
+                  paddingHorizontal: space.sm,
+                  paddingTop: space["2xs"],
+                  paddingBottom: space["2xs"],
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {`Attachments ${budgetLabel(budget)}`}
+              </T>
+            )}
           </View>
         )}
 
@@ -2512,17 +2600,18 @@ export const Composer = memo(function Composer({
         {!departed && pasteNotice && (
           <View
             style={{
-              borderRadius: 16,
+              borderRadius: radius.md,
+              borderCurve: "continuous",
               backgroundColor: colors.raised,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              gap: 4,
-              marginHorizontal: 4,
-              marginBottom: 4,
+              paddingHorizontal: space.md,
+              paddingVertical: space.sm,
+              gap: space.xs,
+              marginHorizontal: space.xs,
+              marginBottom: space.xs,
             }}
           >
             <View style={styles.line}>
-              <Icon name="doc.plaintext" size={14} />
+              <Icon name="doc.plaintext" size={15} color={colors.secondary} />
               <T variant="footnote" style={{ flexShrink: 1 }}>
                 {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
               </T>
@@ -2584,7 +2673,9 @@ export const Composer = memo(function Composer({
                         ? `Reply to ${agentName(thread.provider.kind)}…`
                         : "Ask Koko to build something…"))
             }
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={colors.secondary}
+            keyboardAppearance={dark ? "dark" : "light"}
+            maxFontSizeMultiplier={maxScale("body")}
             value={Platform.OS === "android" ? text : undefined}
             selection={requestedSelection}
             onScroll={(event) =>
@@ -2664,11 +2755,11 @@ export const Composer = memo(function Composer({
               { letterSpacing: 0,
                 color: androidHighlight ? "transparent" : colors.ink,
                 textAlignVertical: "top",
-                minHeight: 44,
-                maxHeight: 180,
-                paddingHorizontal: 9,
-                paddingTop: 8,
-                paddingBottom: 8,
+                minHeight: 40,
+                maxHeight: caps.inputMaxHeight,
+                paddingHorizontal: 10,
+                paddingTop: space.sm,
+                paddingBottom: space.sm,
               },
             ]}
           >
@@ -2685,8 +2776,8 @@ export const Composer = memo(function Composer({
                   top: 0,
                   left: 0,
                   right: 0,
-                  paddingHorizontal: 9,
-                  paddingVertical: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: space.sm,
                 },
                 highlightMotion,
               ]}
@@ -2710,6 +2801,7 @@ export const Composer = memo(function Composer({
                       : { ...current, [marker]: width },
                   );
                 }}
+                maxFontSizeMultiplier={maxScale("body")}
                 style={[
                   type.body,
                   {
@@ -2797,12 +2889,12 @@ export const Composer = memo(function Composer({
         />
       </Animated.View>
       {stashBusy && (
-        <T variant="footnote" tone="secondary">
+        <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
           Checking stashed attachments…
         </T>
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
-        <T variant="footnote" tone="secondary">
+        <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
           {busy && running
             ? steering
               ? "Steering…"
