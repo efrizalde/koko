@@ -135,7 +135,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
         <div testId="preview-zoom" role="group" aria-label="Zoom" onMouseDown={() => {}} style={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 26, paddingLeft: 8, paddingRight: 4, opacity: pageControls ? 1 : 0.64 }}>
           <Label color={t.text} style={{ flexGrow: 1 }}>Zoom</Label>
           <IconButton testId="preview-zoom-out" icon={zoomOutIcon} motion="zoomOut" size="sm" label="Zoom out" disabled={!pageControls || zoom <= 25} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, -1))} />
-          <div style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
+          <div testId="preview-zoom-value" role="status" aria-live="polite" aria-label={`Zoom ${zoomLabel(zoom)}`} style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
           <IconButton testId="preview-zoom-in" icon={A.zoomIn} motion="zoomIn" size="sm" label="Zoom in" disabled={!pageControls || zoom >= 500} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, 1))} />
           <IconButton testId="preview-zoom-reset" icon={zoomResetIcon} motion="zoomReset" size="sm" label="Reset zoom" disabled={!pageControls || zoom === DEFAULT_ZOOM} onClick={() => setPreviewZoom(threadId, DEFAULT_ZOOM)} />
         </div>
