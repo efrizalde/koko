@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { insertInTerminal, reusableTerminal, runInFreshTerminal, runInTerminal, runnableCode, type RunDeps, type RunTerminalClient } from './runInTerminal.ts'
 import type { MarkdownPart } from './markdown.tsx'
 import type { Group, Tab } from '../tabs/model.ts'
+import { clearSuggestion, suggestionFor } from '../terminal/suggestion.ts'
 
 const part = (patch: Partial<MarkdownPart>): MarkdownPart => ({ kind: 'code', text: 'ls', language: 'bash', closed: true, key: '0', ...patch })
 
@@ -133,6 +134,9 @@ describe('insertInTerminal', () => {
     expect(id).toBe('t1')
     expect(opened).toEqual(['t1'])
     expect(sentText(calls)).toBe('git status')
+    // The terminal marks the line as a suggestion until it is edited or run (#104).
+    expect(suggestionFor('t1')).toBe('git status')
+    clearSuggestion('t1')
   })
 
   test('creates a terminal when none is open, waits for its prompt, then inserts without running', async () => {

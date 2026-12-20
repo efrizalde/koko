@@ -6,6 +6,7 @@ import type { TerminalInfo } from '../../../../packages/koko-client/src/types.ts
 import { getFocusedPaneId, requireThreadClient } from '../state.ts'
 import { getGroup, groupsOfThread } from '../split/store.ts'
 import { openTerminalTab } from '../tabs/open.ts'
+import { noteInsertedSuggestion } from '../terminal/suggestion.ts'
 import { tabKey, type Group, type Tab } from '../tabs/model.ts'
 import type { MarkdownPart } from './markdown.tsx'
 
@@ -94,7 +95,10 @@ export async function runInTerminal(threadId: string, text: string, deps: RunDep
 export async function insertInTerminal(threadId: string, text: string, deps: RunDeps = defaultDeps): Promise<string> {
   const line = suggestedCommandText(text)
   if (!line) throw new Error('Only a single-line command can be inserted at the prompt without running it.')
-  return sendToThreadTerminal(threadId, line, deps)
+  const id = await sendToThreadTerminal(threadId, line, deps)
+  // Mark it in that terminal until the person edits or runs the line (#104).
+  noteInsertedSuggestion(id, line)
+  return id
 }
 
 async function sendToThreadTerminal(threadId: string, payload: string, deps: RunDeps): Promise<string> {

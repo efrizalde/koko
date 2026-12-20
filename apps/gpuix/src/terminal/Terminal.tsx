@@ -37,6 +37,7 @@ import { noteTerminalFocus, noteTerminalFocused, registerTerminalFocus } from '.
 import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
 import { createPasteGuard } from './pasteGuard.ts'
+import { clearSuggestion, keyEndsSuggestion, onSuggestionChange, suggestionFor } from './suggestion.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
 import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines, type CaretLine } from './screenReader.ts'
@@ -309,6 +310,14 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   // A selection that looks like it holds a secret (#104): held here, not staged, until the person says so.
   const [secretHold, setSecretHold] = useState<{ intent: 'explain' | 'fix'; text: string; provider: string } | null>(null)
+  // A suggested command inserted at this prompt without running (#104): marked
+  // by the bar below until the line is edited or run. The insert happens from
+  // the transcript, so the marker arrives through the shared registry.
+  const [suggestion, setSuggestion] = useState<string | null>(() => suggestionFor(info.id))
+  useEffect(() => {
+    setSuggestion(suggestionFor(info.id))
+    return onSuggestionChange(() => setSuggestion(suggestionFor(info.id)))
+  }, [info.id])
   const [match, setMatch] = useState(-1)
   const find = (query: string, backwards = false, from = match) => {
     setSearch(query)
@@ -350,6 +359,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const pickHistory = (entry: CommandHistoryEntry | undefined, run: boolean) => {
     if (!entry || exit !== null) return
     follow.current = true
+    clearSuggestion(info.id)
     send(run ? runText(entry) : insertText(entry))
     closeHistory()
   }
@@ -392,6 +402,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       const event = params as TerminalExitedNotification
       if (event.terminal_id !== info.id) return
       model.write(`\r\n\x1b[2m[process exited${event.exit_code != null ? ` with ${event.exit_code}` : ''}]\x1b[0m\r\n`)
+      clearSuggestion(info.id)
       setExit(event.exit_code ?? 0); update(v => v + 1)
       // A tab whose program ended closes itself.
       if (exitRef.current) closing = setTimeout(() => { if (live) exitRef.current?.() }, 600)
@@ -430,14 +441,14 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     () => readClipboardText(),
     (stdout) => {
       // xterm.js turns pasted newlines into carriage returns.
-      follow.current = true; send(terminalPaste(stdout.replace(/\r?\n/g, '\r'), model.bracketedPaste))
+      follow.current = true; clearSuggestion(info.id); send(terminalPaste(stdout.replace(/\r?\n/g, '\r'), model.bracketedPaste))
     },
     (error) => setError(asError(error)),
   )
   const machines = useMachines()
   const pasteFrom = (source: SendTarget) => void pasteGuard.run(
     (stale) => readClipboardFrom(source, stale),
-    (text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } },
+    (text) => { if (text !== null) { follow.current = true; clearSuggestion(info.id); send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } },
   )
   const copy = () => { const text = selectedText(model.lines(), selection, model.cols); if (text) copyText(text) }
   // Explain / fix (#104): stage the selection as a chip in this thread's draft with the ask preset.
@@ -588,6 +599,9 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         </div>}
       <Label color={t.textTertiary} size={10}>Enter inserts without running · Shift+Enter or Run runs it{historyTotal ? ` · ${historyTotal.total} of ${historyTotal.cap} kept on this machine` : ''}</Label>
     </div>}
+    {suggestion && exit === null && <div testId="terminal-suggestion" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>Suggested command at the prompt, not run. Edit it, or press Enter to run it.</Label>
+    </div>}
     {secretHold && <div testId="terminal-secret-hold" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
       <Label color={t.text} size={12} style={{ flexGrow: 1 }}>This selection looks like it contains {secretHold.provider === 'a key' || secretHold.provider === 'a private key' || secretHold.provider === 'a JWT' || secretHold.provider === 'a service URL' ? secretHold.provider : `a ${secretHold.provider} key`}. It has not been added to the draft or sent anywhere.</Label>
       <Button testId="terminal-secret-cancel" variant="ghost" size="sm" onClick={() => setSecretHold(null)}>Cancel</Button>
@@ -624,6 +638,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
           // Plain Up or Down recalls history at a shell prompt; the redraw
           // that follows is announced for screen readers (see above).
           if ((e.key === 'up' || e.key === 'down') && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl && !model.alternate && !model.mouseTracking && exit === null) pendingRecall.current = { at: Date.now(), before: caret }
+          // Editing or running the line ends the suggestion marker (#104); moving the caret keeps it.
+          if (keyEndsSuggestion(e)) clearSuggestion(info.id)
           follow.current = true; setSelection(null); setRestart(n => n + 1); send(text)
         }
       }}
