@@ -256,6 +256,7 @@ expression: names
 - threads.worktree.inspect
 - threads.worktree.remove
 - files.search
+- files.search_content
 - files.list
 - files.read
 - files.write

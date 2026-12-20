@@ -88,3 +88,20 @@ export function armedHarnessSwitchLabel(thread: Pick<Thread, "provider">, target
   const model = target.model ? ` (${target.model})` : "";
   return `Switch to ${providerName(target.provider.kind)}${model} on send. ${providerName(thread.provider.kind)} writes a handoff first.`;
 }
+
+/**
+ * The switch is executing: a plain send is still in flight, and the daemon
+ * writes the handoff inside that send, so it answers only once the switch
+ * has run. A steer joins the running turn instead and never executes the
+ * switch, and a settled send (accepted, waiting, failed) is no longer
+ * executing it, so neither counts.
+ */
+export function harnessSwitchExecuting(pending: readonly { delivery: "send" | "steer"; state: string }[]): boolean {
+  return pending.some((send) => send.delivery === "send" && send.state === "sending");
+}
+
+/** The composer's line while the switch executes: the delay is the handoff, named plainly. */
+export function harnessSwitchProgressLabel(target: SessionTarget): string {
+  const model = target.model ? ` (${target.model})` : "";
+  return `Switching to ${providerName(target.provider.kind)}${model}. Writing the handoff…`;
+}

@@ -12,8 +12,9 @@
 // its edge over 200 ms `--ease-in-out`, in and out (Base UI keeps it mounted through `data-ending-style`; the
 // desktop exit is as long as the enter), scaled by the panel-duration setting (`motion/panelDuration.ts`).
 // Both are paint-only `paintTransform`s (no layout per frame). Reduce Motion keeps the 200 ms fades and drops
-// the slide, whatever the setting says. Escape and a click on the scrim close it; focus returns to the opener.
-import { createContext, useContext, useState, type ReactNode } from 'react'
+// the slide, whatever the setting says. Escape closes it at once, with no exit; a click on the scrim, the close
+// button and its own buttons play the exit. Focus returns to the opener.
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { muted } from '../composer/Menu.tsx'
 import { useSettingsModal } from '../settings/controls.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -69,8 +70,10 @@ export function Sheet({
   const duration = REDUCED_MOTION ? DURATION : panelDuration(DURATION)
   const [own, setOwn] = useState(defaultOpen)
   const open = openProp ?? own
-  const setOpen = (next: boolean) => { if (openProp === undefined) setOwn(next); onOpenChange?.(next) }
-  const presence = usePresence(open, duration * 1000)
+  const [instantClose, setInstantClose] = useState(false)
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
+  const setOpen = (next: boolean, instant = false) => { if (openProp === undefined) setOwn(next); onOpenChange?.(next); setInstantClose(!next && instant) }
+  const presence = usePresence(open, duration * 1000, instantClose)
   const escape = useEscapeLayer(open)
   useSettingsModal(open)
   useReturnFocus(open)
@@ -114,7 +117,7 @@ export function Sheet({
           backdrop={frostBackdrop(g, 'menus', radius)}
           testId={testId}
           focus
-          onKeyDown={(e) => { if (e.key === 'escape' && escape.claim()) setOpen(false) }}
+          onKeyDown={(e) => { if (e.key === 'escape' && escape.claim()) setOpen(false, true) }}
           // A press in a nested popup (an alert's card, a select hanging past the panel) is not a scrim press.
           onMouseDownOutside={dismissible ? () => { if (escape.isTop()) setOpen(false) } : undefined}
           // `shadow-lg/5`: two 5% layers; the wrapper carries the wider one, the panel the tighter one.

@@ -1,6 +1,6 @@
 import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
@@ -38,6 +38,7 @@ import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
 import { useDiffDisplay } from "../state/diffDisplay";
+import { useForegroundNow } from "./useForegroundNow";
 import { diffPaletteColors, hideWhitespaceOnlyPatch, whitespaceHiddenLabel } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
@@ -485,7 +486,12 @@ const ALERT_COLORS: Record<AlertKind, "secondary" | "positive" | "accent" | "war
 /** A GitHub-style alert as a labeled callout: the kind's text label, never color alone (#55). */
 function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; settled: boolean }) {
   const { colors } = useTheme();
+  const mathOn = useMathEnabled();
   const color = colors[ALERT_COLORS[kind]];
+  // Display formulas in the body typeset inside the callout, as on desktop (#75); the shared
+  // splitter keeps the formula with the alert at the document level, so it is split here, on
+  // the quote-stripped body. Off, the body reads exactly as before.
+  const segments = mathOn && hasMath(body) ? splitMath(body) : [{ kind: "markdown" as const, text: body }];
   return (
     <View
       accessible
@@ -493,9 +499,13 @@ function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; 
       style={{ borderStartWidth: 3, borderColor: color, paddingStart: 12, paddingVertical: 2, gap: 4 }}
     >
       <T variant="label" style={{ color }}>{ALERT_LABELS[kind]}</T>
-      {body.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
-        <MarkdownParagraph key={i} para={para} settled={settled} />
-      ))}
+      {segments.flatMap((segment, s) =>
+        segment.kind === "math"
+          ? [<MathBlock key={`math:${s}`} tex={segment.tex} source={segment.source} />]
+          : segment.text.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
+              <MarkdownParagraph key={`${s}:${i}`} para={para} settled={settled} />
+            )),
+      )}
     </View>
   );
 }
@@ -617,22 +627,17 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
   const [attempt, setAttempt] = useState(0);
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
-  const [waited, setWaited] = useState(0);
   const [aspect, setAspect] = useState(() => (source?.uri ? imageAspects.get(source.uri) : undefined));
   // The reply column's width, measured on layout: a tall image's frame is derived from it.
   const [columnWidth, setColumnWidth] = useState(0);
   const [open, setOpen] = useState(false);
   const label = imagePlaceholderText(image);
   const loading = !!source && !failure && !loaded;
-  useEffect(() => {
-    if (!loading) return;
-    const timer = setInterval(() => setWaited(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [loading, startedAt]);
+  const now = useForegroundNow(loading ? 1000 : null);
+  const waited = loading ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
   const retry = () => {
     setFailure(null);
     setLoaded(false);
-    setWaited(0);
     setStartedAt(Date.now());
     setAttempt((n) => n + 1);
   };

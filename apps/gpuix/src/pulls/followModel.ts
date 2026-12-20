@@ -106,5 +106,18 @@ export function readFollows(value: unknown, cap = 50): FollowRecord[] {
   return out
 }
 
+/** Auto-follow for pull requests opened from a thread is on unless turned off. */
+export const readAutoFollow = (value: unknown) => value !== false
+
+/**
+ * Add a just-opened pull request to the follows, with no signature yet: the
+ * first read is its baseline and announces nothing. One already followed
+ * keeps its record and baseline, so the same list comes back.
+ */
+export function withAutoFollow(records: FollowRecord[], record: FollowRecord, cap = 50): FollowRecord[] {
+  if (records.some(known => followKey(known) === followKey(record))) return records
+  return [...records, record].slice(-cap)
+}
+
 /** Poll delay after `failures` consecutive failures: 60s, doubling to a 15 minute cap. */
 export const followDelayMs = (failures: number) => Math.min(60_000 * 2 ** Math.max(0, failures), 15 * 60_000)

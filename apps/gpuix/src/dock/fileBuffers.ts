@@ -4,6 +4,7 @@
 import { asError, errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { useSyncExternalStore } from 'react'
 import type { FilesReadResult } from '../../../../packages/koko-client/src/types.ts'
+import { flush as flushPersist, load, save } from '../shell/persist.ts'
 import { getState, ownProjectId, requireProjectClient, requireThreadClient } from '../state.ts'
 
 /** Where a file is read and saved: a project (`files.*`) or a thread's workspace (`threads.files.*`). */
@@ -36,6 +37,8 @@ export interface FileBuffer {
   gone: boolean
   /** The save that failed, as caught, so its words come from `describeProblem` (`ErrorLine`). */
   error: Error | null
+  /** The edits came back from the kept local copy after a crash or kill, not from typing in this session. */
+  restored?: boolean
 }
 
 const buffers = new Map<string, FileBuffer>()
@@ -67,6 +70,87 @@ const textListeners = new Set<(key: string) => void>()
 export function onBufferText(listener: (key: string) => void) {
   textListeners.add(listener)
   return () => { textListeners.delete(listener) }
+}
+
+// Kept copies of unsaved edits, so a crash or kill does not lose them. One record in the
+// per-environment UI store (`shell/persist.ts`, local to this device, never sent anywhere):
+// buffer key to the unsaved text, the disk version it was based on, and when it was written.
+// Bounded: at most DRAFT_KEEP copies and DRAFT_TOTAL_BYTES of text, oldest dropped first, and
+// copies older than DRAFT_MAX_AGE_MS are pruned when the record is first read. A copy clears
+// when its buffer is saved or discarded; identical text on reopen clears it too.
+const DRAFT_STORE_KEY = 'koko.fileDrafts'
+const DRAFT_KEEP = 20
+const DRAFT_TOTAL_BYTES = 8 * 1024 * 1024
+const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+const DRAFT_WRITE_MS = 300
+interface KeptDraft { text: string; baseVersion: string | null; at: number }
+let draftsPruned = false
+function readDrafts(): Record<string, KeptDraft> {
+  const raw = load<Record<string, KeptDraft>>(DRAFT_STORE_KEY, {})
+  const drafts: Record<string, KeptDraft> = {}
+  for (const [key, draft] of Object.entries(raw ?? {})) {
+    if (draft && typeof draft.text === 'string' && typeof draft.at === 'number') drafts[key] = draft
+  }
+  if (!draftsPruned) {
+    draftsPruned = true
+    const cutoff = Date.now() - DRAFT_MAX_AGE_MS
+    const fresh = Object.fromEntries(Object.entries(drafts).filter(([, draft]) => draft.at >= cutoff))
+    if (Object.keys(fresh).length !== Object.keys(drafts).length) save(DRAFT_STORE_KEY, fresh)
+    return fresh
+  }
+  return drafts
+}
+function writeDrafts(drafts: Record<string, KeptDraft>) {
+  const entries = Object.entries(drafts).sort((a, b) => b[1].at - a[1].at)
+  const kept: Record<string, KeptDraft> = {}
+  let bytes = 0
+  for (const [key, draft] of entries) {
+    if (Object.keys(kept).length >= DRAFT_KEEP) break
+    bytes += draft.text.length
+    if (bytes > DRAFT_TOTAL_BYTES && Object.keys(kept).length) break
+    kept[key] = draft
+  }
+  save(DRAFT_STORE_KEY, kept)
+}
+/** Keep the buffer's unsaved text locally, or drop its copy when it is clean. */
+function keepDraft(key: string) {
+  const buffer = buffers.get(key)
+  if (!buffer) return
+  const drafts = readDrafts()
+  if (!buffer.dirty || buffer.text.length > EDITABLE_BYTES) {
+    if (key in drafts) { delete drafts[key]; writeDrafts(drafts) }
+    return
+  }
+  // A conflicted buffer keeps the version its edits were based on, so reopening after a crash
+  // raises the same conflict instead of quietly treating the newer disk text as the base. A
+  // restored conflict already carries the disk version, so its stored base is the one to keep.
+  const baseVersion = buffer.conflict && buffer.conflict.version === buffer.version
+    ? drafts[key]?.baseVersion ?? buffer.version
+    : buffer.version
+  drafts[key] = { text: buffer.text, baseVersion, at: Date.now() }
+  writeDrafts(drafts)
+}
+function clearDraft(key: string, flushNow = false) {
+  const drafts = readDrafts()
+  if (key in drafts) { delete drafts[key]; writeDrafts(drafts) }
+  // Discarding is final: write it through now, so a crash right after cannot bring the edits back.
+  if (flushNow) flushPersist()
+}
+// Typing pauses briefly before the copy is written, so a large file is not serialized per keystroke.
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+const draftPending = new Set<string>()
+function scheduleDraft(key: string) {
+  draftPending.add(key)
+  clearTimeout(draftTimer)
+  draftTimer = setTimeout(flushDrafts, DRAFT_WRITE_MS)
+}
+/** Write every pending kept copy now, through to disk. */
+export function flushDrafts() {
+  clearTimeout(draftTimer)
+  draftTimer = undefined
+  for (const key of draftPending) keepDraft(key)
+  draftPending.clear()
+  flushPersist()
 }
 
 export const getBuffer = (key: string) => buffers.get(key)
@@ -122,12 +206,23 @@ export function parseFileTabActivities(snapshot: string): Map<string, FileTabAct
   return parsed
 }
 
-/** The buffer for a read, created from it the first time. */
+/**
+ * The buffer for a read, created from it the first time. A kept copy of unsaved edits from an
+ * earlier session comes back here: identical text restores nothing, a disk version the edits
+ * were based on restores them as unsaved, and a disk version that moved on since raises the
+ * usual conflict, so neither version is overwritten before the reader picks Overwrite or Reload.
+ */
 export function openBuffer(root: FileRoot, path: string, file: FilesReadResult): FileBuffer {
   const key = bufferKey(root, path)
   const existing = buffers.get(key)
   if (existing) return existing
   const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, gone: false, error: null, encoding: file.encoding ?? null, convertPrompt: null }
+  const draft = readDrafts()[key]
+  if (draft) {
+    if (draft.text === file.content) clearDraft(key)
+    else if (draft.baseVersion === created.version) Object.assign(created, { text: draft.text, dirty: true, restored: true })
+    else Object.assign(created, { text: draft.text, dirty: true, restored: true, conflict: { content: file.content, version: created.version, encoding: file.encoding ?? null } })
+  }
   discarded.delete(key)
   buffers.set(key, created)
   emit()
@@ -155,6 +250,7 @@ export function setBufferText(key: string, text: string) {
   if (activity.get(key) === 'saved' && text !== buffer.base) setActivity(key, null)
   const dirty = text !== buffer.base
   if (dirty !== buffer.dirty) { buffer.dirty = dirty; emit() }
+  scheduleDraft(key)
   for (const listener of textListeners) listener(key)
 }
 
@@ -174,7 +270,8 @@ export function adoptRead(key: string, file: FilesReadResult): string | null {
     return null
   }
   if (!buffer.dirty || file.content === buffer.text) {
-    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null, gone: false, encoding: file.encoding ?? null, convertPrompt: null })
+    patch(key, { base: file.content, version, text: file.content, dirty: false, conflict: null, gone: false, encoding: file.encoding ?? null, convertPrompt: null, restored: false })
+    clearDraft(key)
     return file.content
   }
   if (buffer.conflict?.version !== version || buffer.gone) patch(key, { conflict: { content: file.content, version, encoding: file.encoding ?? null }, gone: false })
@@ -193,7 +290,8 @@ export function noteGone(key: string) {
 export function reloadBuffer(key: string): string | null {
   const conflict = buffers.get(key)?.conflict
   if (!conflict) return null
-  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, gone: false, error: null, encoding: conflict.encoding, convertPrompt: null })
+  patch(key, { base: conflict.content, version: conflict.version, text: conflict.content, dirty: false, conflict: null, gone: false, error: null, encoding: conflict.encoding, convertPrompt: null, restored: false })
+  clearDraft(key, true)
   return conflict.content
 }
 
@@ -202,6 +300,7 @@ export function keepMine(key: string) {
   const buffer = buffers.get(key)
   if (!buffer?.conflict) return
   patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, gone: false, error: null, encoding: buffer.conflict.encoding })
+  keepDraft(key)
 }
 
 /** "Overwrite": the explicit conflict action — keep the edits and save them over the newer file now. */
@@ -273,7 +372,9 @@ async function writeBuffer(key: string, convertToUtf8 = false): Promise<boolean>
       : await requireThreadClient(buffer.root.threadId).call('threads.files.write', { thread_id: buffer.root.threadId, ...params })
     const now = buffers.get(key)
     const stillDirty = !!now && now.text !== text
-    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: stillDirty, encoding: convertToUtf8 ? null : buffer.encoding, convertPrompt: null })
+    patch(key, { saving: false, base: text, version: saved.version, gone: false, dirty: stillDirty, encoding: convertToUtf8 ? null : buffer.encoding, convertPrompt: null, restored: stillDirty ? buffer.restored : false })
+    // Saved (autosave included): the kept copy goes, or follows the edits typed during the save.
+    if (now) keepDraft(key)
     // Typed during the save: the dot is the truth again, no check. A discarded buffer gets neither.
     if (now && !stillDirty) noteSaved(key); else setActivity(key, null)
     return true
@@ -303,6 +404,8 @@ async function writeBuffer(key: string, convertToUtf8 = false): Promise<boolean>
 export function discardBuffer(key: string) {
   setActivity(key, null)
   discarded.add(key)
+  draftPending.delete(key)
+  clearDraft(key, true)
   if (buffers.delete(key)) emit()
 }
 

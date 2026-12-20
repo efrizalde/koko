@@ -210,15 +210,46 @@ export function wholePreviewCopy(selection: string | null, source: string): stri
   return [before, source.trimEnd(), after].filter(Boolean).join('\n\n')
 }
 
-// The preview Select All was pressed in, if any. The source is read at copy
-// time, so unsaved buffer edits ride along. Arming survives the copy itself
-// (copying twice copies the same whole file) and ends when the selection
-// collapses, a new selection starts in the preview, or Escape is pressed.
-// The owner keeps one preview's unmount from disarming another's Select All.
-let armed: { source: () => string; owner?: object } | null = null
+// The preview a selection was last pressed in, and the preview Select All
+// was pressed in, if any. Several previews can be mounted at once (the dock,
+// a file tab, a skill page), so the press claim decides which one a Select
+// All arms: without it, every preview that was ever pressed would arm and
+// the last handler to run would win, copying the wrong file whole. The
+// source is read at copy time, so unsaved buffer edits ride along. Arming
+// survives the copy itself (copying twice copies the same whole file) and
+// ends when the selection collapses, a new selection starts in a preview, or
+// Escape is pressed. The owner keeps one preview's unmount from releasing
+// or disarming another preview's claim or Select All.
+interface PreviewClaim {
+  source: () => string
+  owner: object
+}
 
-export function armPreviewSelectAll(source: () => string, owner?: object) {
-  armed = { source, owner }
+let claimed: PreviewClaim | null = null
+let armed: PreviewClaim | null = null
+
+/** A press in a preview: it becomes the selection surface, and any armed copy ends. */
+export function claimPreviewSelection(owner: object, source: () => string) {
+  claimed = { owner, source }
+  armed = null
+}
+
+/** Whether this preview is the one a selection was last pressed in. */
+export function previewSelectionClaimed(owner: object): boolean {
+  return claimed?.owner === owner
+}
+
+/** A preview unmounted: drop its claim and arm, never another preview's. */
+export function releasePreviewSelection(owner: object) {
+  if (claimed?.owner === owner) claimed = null
+  if (armed?.owner === owner) armed = null
+}
+
+/** Select All: arm the whole-file copy, only in the preview last pressed in. */
+export function armPreviewSelectAll(owner: object): boolean {
+  if (claimed?.owner !== owner) return false
+  armed = claimed
+  return true
 }
 
 export function disarmPreviewSelectAll(owner?: object) {

@@ -1317,6 +1317,18 @@ fn hook_no_verdict_notice(frame: &Value, failure: Option<HookFailure>) -> Option
     Some((text.to_string(), json!({ "hook_no_verdict": warning })))
 }
 
+/// The notice for a `permission_denied` frame: the tool, then why it was denied. The decision
+/// reason is the reviewer's own words, so it wins over the frame message. With neither, say so
+/// plainly instead of leaving a trailing colon.
+fn permission_denied_text(frame: &Value) -> String {
+    let tool = frame.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+    let reason = ["decision_reason", "message"]
+        .into_iter()
+        .find_map(|key| frame.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()))
+        .unwrap_or("the automatic permission reviewer denied the action.");
+    format!("{tool} denied: {reason}")
+}
+
 /// The notice for an `informational` frame, or `None` for one only Claude Code's transcript view shows:
 /// `info` lines, and the summary a Stop hook leaves after every turn without stopping it.
 fn informational_notice(frame: &Value) -> Option<(NoticeLevel, String)> {
@@ -2348,16 +2360,7 @@ impl ClaudeSession {
                 .await;
             }
             "permission_denied" => {
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!(
-                        "{} denied: {}",
-                        v.get("tool_name").and_then(|s| s.as_str()).unwrap_or("tool"),
-                        v.get("message").and_then(|s| s.as_str()).unwrap_or("")
-                    ),
-                    data: None,
-                })
-                .await;
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: permission_denied_text(v), data: None }).await;
             }
             "hook_response" => {
                 if let Some(failure) = hook_failure(v) {
@@ -4046,6 +4049,31 @@ mod tests {
         assert!(data["hook_no_verdict"].get("error").is_none());
         let other = json!({"type":"system","subtype":"informational","level":"warning","content":"x"});
         assert!(hook_no_verdict_notice(&other, None).is_none(), "an ordinary warning stays an ordinary notice");
+    }
+
+    #[test]
+    fn a_denied_tool_call_always_says_why_it_was_denied() {
+        use super::*;
+        let frame = |extra: Value| {
+            let mut frame = json!({"type":"system","subtype":"permission_denied","tool_name":"Bash"});
+            frame.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            frame
+        };
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"Deletes files outside the project."}))),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(
+                json!({"decision_reason":"  Deletes files outside the project.  ","message":"Bash was denied."})
+            )),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"  ","message":"  "}))),
+            "Bash denied: the automatic permission reviewer denied the action."
+        );
+        assert_eq!(permission_denied_text(&frame(json!({"message":"Bash was denied."}))), "Bash denied: Bash was denied.");
     }
 
     /// Frames recorded from Claude Code 2.1.290 (haiku, `--include-partial-messages`) while a

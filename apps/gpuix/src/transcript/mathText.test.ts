@@ -122,6 +122,22 @@ describe('splitMath nested in blockquotes and lists', () => {
     const alert = '> [!NOTE]\n> $$\n> x\n> $$'
     expect(splitMath(alert)).toEqual([{ kind: 'markdown', text: alert }])
     expect(kinds(`${alert}\n\n> $$\n> y\n> $$`)).toEqual([`md:${alert}\n`, 'math:\ny\n'])
+    // Same-line too: the callout renderer splits the quote-stripped body, so it typesets there.
+    const sameLine = '> [!NOTE]\n> $$x$$'
+    expect(splitMath(sameLine)).toEqual([{ kind: 'markdown', text: sameLine }])
+    expect(kinds('$$x$$')).toEqual(['math:x'])
+  })
+  test('a same-line nested formula leaves no empty quote or bullet row; its tail re-enters the container', () => {
+    expect(kinds('> $$x$$')).toEqual(['math:x'])
+    expect(kinds('- $$x$$')).toEqual(['math:x'])
+    expect(kinds('- [ ] $$x$$')).toEqual(['math:x'])
+    expect(kinds('>> $$x$$')).toEqual(['math:x'])
+    expect(kinds('> - $$x$$ tail')).toEqual(['math:x', 'md:>   tail'])
+    expect(kinds('1. $$x$$ tail')).toEqual(['math:x', 'md:   tail'])
+    expect(kinds('- $$x$$\n- next')).toEqual(['math:x', 'md:- next'])
+    // Real prose before the formula stays, and the tail still re-enters its container.
+    expect(kinds('> see $$x$$ done')).toEqual(['md:> see ', 'math:x', 'md:> done'])
+    expect(kinds('- see $$x$$ done')).toEqual(['md:- see ', 'math:x', 'md:  done'])
   })
   test('an unclosed nested formula stays prose while it streams; nested prices stay plain', () => {
     for (const source of ['> $$\n> x', '- $$\n  x', '> $$5 and $$10']) {

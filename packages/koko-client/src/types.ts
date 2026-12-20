@@ -4891,6 +4891,8 @@ export const ACCOUNT_WAIT_CONTINUE_FEATURE = "account_wait.continue.v1";
 export const ACP_AGENTS_FEATURE = "acp.agents.v1";
 /** `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree). Older daemons list the project. */
 export const FILES_THREAD_ROOT_FEATURE = "files.thread_root.v1";
+/** `files.search_content`: literal content search, streamed in capped batches. Hide the Text mode without it. */
+export const FILES_SEARCH_CONTENT_FEATURE = "files.search_content.v1";
 /** `projects.roots.preview` and `projects.roots.apply`: additional folders anywhere on the machine (#997). Hide the Folders editor without it. */
 export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 /** `files.*` and `terminals.create` take `root_id`; thread links open files in a thread's folders. */
@@ -5733,6 +5735,42 @@ export interface FilesSearchResult {
   /** Folders relative to the project root, best match first; absent from older daemons. */
   folders?: string[];
   total: number;
+}
+
+export interface FilesSearchContentParams {
+  project_id: ProjectId;
+  /** Literal text to find in file contents. Case-insensitive unless `case_sensitive`. */
+  query: string;
+  case_sensitive?: boolean;
+  whole_word?: boolean;
+  /** Matches per batch, capped by the daemon. */
+  limit?: number;
+  /** Opaque resume point from the previous batch's `next_cursor`. */
+  cursor?: string;
+  thread_id?: ThreadId;
+  root_id?: ProjectRootId;
+  /** Opaque panel id: a newer search from the same connection and panel cancels the previous batch. */
+  panel?: string;
+}
+
+export interface FileContentMatch {
+  path: string;
+  /** 1-based line number. */
+  line: number;
+  /** The matching line, trimmed and clipped around the match when long. */
+  text: string;
+  /** Match start and end in `text`, in UTF-16 code units. */
+  match_start: number;
+  match_end: number;
+}
+
+export interface FilesSearchContentResult {
+  matches: FileContentMatch[];
+  /** Pass back as `cursor` for the next batch. Absent when the search is done. */
+  next_cursor?: string;
+  total_files: number;
+  skipped_binary?: number;
+  skipped_large?: number;
 }
 
 export type FileEntryKind = "file" | "directory";
@@ -7450,6 +7488,7 @@ export interface Methods {
   "app_updater.attach": [AppUpdaterAttachParams, Empty];
   "app_updater.report": [AppUpdaterReportParams, Empty];
   "files.search": [FilesSearchParams, FilesSearchResult];
+  "files.search_content": [FilesSearchContentParams, FilesSearchContentResult];
   "files.list": [FilesListParams, FilesListResult];
   "files.read": [FilesReadParams, FilesReadResult];
   "files.write": [FilesWriteParams, FilesWriteResult];

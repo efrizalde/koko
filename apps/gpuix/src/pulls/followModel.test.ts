@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { followDelayMs, followEnded, followEvents, readFollows, signatureOf, type FollowSignature } from './followModel.ts'
+import { followDelayMs, followEnded, followEvents, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -53,6 +53,25 @@ test('persisted follows drop malformed entries and duplicates', () => {
   expect(readFollows('nope')).toEqual([])
   expect(readFollows([{ projectId: 'p', repo: 'core', number: 8, signature: { bad: true } }]))
     .toEqual([{ projectId: 'p', repo: 'core', number: 8, title: '', url: '', signature: null }])
+})
+
+test('auto-follow is on unless turned off, and adds a baseline-free record once', () => {
+  expect([undefined, true, 'yes', null].map(readAutoFollow)).toEqual([true, true, true, true])
+  expect(readAutoFollow(false)).toBe(false)
+  const opened: FollowRecord = { projectId: 'p', number: 9, title: 'New', url: 'u', signature: null }
+  const followed = withAutoFollow([], opened)
+  expect(followed).toEqual([opened])
+  // Already followed: the same list, so the existing baseline is kept.
+  const withBaseline = [{ ...opened, signature: sig() }]
+  expect(withAutoFollow(withBaseline, opened)).toBe(withBaseline)
+  // A group member is its own follow, apart from the same number elsewhere.
+  expect(withAutoFollow(followed, { ...opened, repo: 'core' })).toHaveLength(2)
+  // The cap drops the oldest follows first.
+  const many = Array.from({ length: 50 }, (_, index) => ({ ...opened, number: index + 1 }))
+  const capped = withAutoFollow(many, { ...opened, number: 99 })
+  expect(capped).toHaveLength(50)
+  expect(capped[0]?.number).toBe(2)
+  expect(capped.at(-1)?.number).toBe(99)
 })
 
 test('polling backs off from a minute to fifteen', () => {

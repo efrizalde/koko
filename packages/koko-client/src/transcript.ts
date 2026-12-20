@@ -210,6 +210,8 @@ export interface ThreadState {
   checkpoints: Checkpoint[]
   providerCommands?: import("./types.ts").ProviderCommand[]
   providerUsage?: ProviderUsage
+  /** The meter has no fresh figure: "unknown" after a compaction, "cleared" for a fresh session. Absent once the agent reports context again. */
+  contextMeter?: "unknown" | "cleared"
   subagentMessages?: import("./types.ts").SubagentMessage[]
   lastSeq: number
   loaded: boolean
@@ -294,7 +296,7 @@ export function applyBackgroundEvent(state: ThreadState, event: ThreadEvent): Th
     case "thread_notes_updated": case "message_pin_updated": case "thread_goal_updated":
     case "approval_requested": case "user_input_requested": case "approval_resolved":
     case "async_questions_requested": case "async_questions_answered":
-    case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared":
+    case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared": case "provider_notice": case "background_compaction_switched": case "turn_completed": case "turn_failed":
     case "interaction_mode_changed":
     case "subagent_message_updated":
       return compactThreadState(applyEvent(compact, event))
@@ -715,7 +717,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       if (b && b.kind === "approval") blocks = replaceAt(blocks, idx, { ...b, decision: ev.decision, ...(ev.answered_by ? { answeredBy: ev.answered_by } : {}) })
       break
     }
-    case "turn_completed":
+    case "turn_completed": {
       // Each response segment settles once: a repeated settlement replaces
       // its ending, while a late report's segment earns its own.
       blocks = settleSegment(finishTurn(blocks, turnId), {
@@ -731,8 +733,13 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         terminalMessageId: ev.terminal_message_id ?? null,
         error: null,
       })
+      const idleAt = findIdleCompaction(blocks, turnId)
+      const idleBlock = idleAt >= 0 ? blocks[idleAt] as IdleCompactionBlock : null
       blocks = finishIdleCompaction(blocks, turnId, at, ev.stop_reason !== "completed")
+      if (idleBlock && !idleBlock.finishedAt && ev.stop_reason === "completed")
+        return { ...state, blocks, ...afterCompaction(state, idleBlock.contextAfter), lastSeq: ev.seq }
       break
+    }
     case "turn_failed":
       // The latest error is the one that shows for its segment.
       blocks = settleSegment(finishTurn(blocks, turnId), {
@@ -761,16 +768,16 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       return { ...state, providerCommands: ev.commands, lastSeq: ev.seq }
     case "session_transitioned":
       // No text: an account switch whose accounts share the conversation; its "Switched to" line stands alone.
-      if (!ev.text) return { ...state, providerUsage: undefined, providerCommands: [], lastSeq: ev.seq }
+      if (!ev.text) return { ...state, providerUsage: undefined, contextMeter: undefined, providerCommands: [], lastSeq: ev.seq }
       // A harness switch's record carries its handoff summary and the facts
       // Koko carried, expandable on the row: visible, not hidden prompt text.
       const data = ev.handoff_summary ? { kind: "harness_switch", from: ev.from, to: ev.to, summary: ev.handoff_summary, source: ev.handoff_source ?? null, facts: ev.carried_facts ?? null } : undefined
-      return { ...state, providerUsage: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text, ...(data ? { data } : {}) }], lastSeq: ev.seq }
+      return { ...state, providerUsage: undefined, contextMeter: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text, ...(data ? { data } : {}) }], lastSeq: ev.seq }
     case "provider_usage_updated": {
       const after = ev.usage.context?.used_tokens
       const idle = after === undefined ? -1 : findIdleCompaction(blocks, turnId)
       const next = idle < 0 ? blocks : replaceAt(blocks, idle, { ...(blocks[idle] as IdleCompactionBlock), contextAfter: after ?? null })
-      return { ...state, blocks: next, providerUsage: mergeProviderUsage(state.providerUsage, ev.usage), lastSeq: ev.seq }
+      return { ...state, blocks: next, providerUsage: mergeProviderUsage(state.providerUsage, ev.usage), contextMeter: ev.usage.context ? undefined : state.contextMeter, lastSeq: ev.seq }
     }
     case "idle_compaction_started":
       // The notice stands for the turn: its `/compact` message is Koko's, not the user's.
@@ -790,7 +797,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
           cost_usd: ev.cost_usd ?? null,
         }, null),
       )
-      break
+      return { ...state, blocks, ...afterCompaction(state, ev.context_tokens_after ?? null), lastSeq: ev.seq }
     case "background_compaction_discarded": {
       // Recorded between turns: it belongs to the latest one.
       const owner = turnId || latestTurnId(blocks)
@@ -824,6 +831,8 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         break
       }
       blocks = appendNotice(blocks, noticeBlock(turnId, at, ev.seq, ev.level, ev.text, ev.data, ev.problem))
+      const compacted = ev.level === "info" ? harnessCompaction(ev.text, ev.data) : null
+      if (compacted?.state === "done") return { ...state, blocks, ...afterCompaction(state, compacted.after), lastSeq: ev.seq }
       break
     }
     case "checkpoint_updated": {
@@ -859,7 +868,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       // commands until it reports its own; plan limits are the account's and stay.
       const owner = turnId || latestConversationTurnId(blocks)
       if (owner && !blocks.some((block) => block.id === `cleared:${ev.seq}`)) blocks = [...blocks, { kind: "session_cleared", id: `cleared:${ev.seq}`, turnId: owner, at, seq: ev.seq }]
-      return { ...state, providerUsage: withoutContext(state.providerUsage), blocks, lastSeq: ev.seq }
+      return { ...state, providerUsage: withoutContext(state.providerUsage), contextMeter: "cleared", blocks, lastSeq: ev.seq }
     }
     case "turn_settings_changed": {
       const owner = turnId || latestConversationTurnId(blocks)
@@ -938,7 +947,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         blocks = [...blocks, { kind: "rotation", id, turnId: turnId || latestConversationTurnId(blocks), at, seq: ev.seq, rotationId: ev.rotation_id, usedTokens: 0, windowTokens: null, edited: false, ...settled }]
       }
       const providerUsage = ev.session_kept ? state.providerUsage : withoutContext(state.providerUsage)
-      return { ...state, providerUsage, blocks, lastSeq: ev.seq }
+      return { ...state, providerUsage, contextMeter: ev.session_kept ? state.contextMeter : "cleared", blocks, lastSeq: ev.seq }
     }
     case "handoff_edited": {
       const index = blocks.findIndex((block) => block.id === `rotation:${ev.rotation_id}`)
@@ -965,7 +974,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     default:
       break
   }
-  return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
+  return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, contextMeter: state.contextMeter, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
 }
 
 /** A model or effort change between turns: what it was and what it is now (absent: the harness default). */
@@ -2282,4 +2291,12 @@ function mergeProviderUsage(previous: ProviderUsage | undefined, next: ProviderU
 function withoutContext(usage: ProviderUsage | undefined): ProviderUsage | undefined {
   if (!usage?.limits?.length) return undefined
   return { limits: usage.limits }
+}
+
+/** After a compaction: a reported size is the fresh figure; without one the meter
+ * reads unknown instead of keeping the pre-compaction count. */
+function afterCompaction(state: ThreadState, after: number | null): Pick<ThreadState, "providerUsage" | "contextMeter"> {
+  const window = state.providerUsage?.context?.window_tokens
+  if (after !== null && after >= 0 && window) return { providerUsage: { ...state.providerUsage, context: { used_tokens: after, window_tokens: window } }, contextMeter: undefined }
+  return { providerUsage: withoutContext(state.providerUsage), contextMeter: "unknown" }
 }

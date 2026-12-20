@@ -117,6 +117,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
@@ -2109,6 +2110,45 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 None => work.await?,
             };
             ok(FilesSearchResult { files, folders, total })
+        }
+        FilesSearchContent::NAME => {
+            let p: FilesSearchContentParams = parse(params)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
+            let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
+            let search = panel.map(|panel| state.panel_searches.begin(ctx.id, panel));
+            let work = async {
+                crate::files::search_content(
+                    &state.file_indexes,
+                    &root,
+                    &p.query,
+                    p.case_sensitive,
+                    p.whole_word,
+                    p.limit as usize,
+                    p.cursor.as_deref(),
+                )
+                .await
+                .map_err(bad)
+            };
+            let result = match &search {
+                Some(search) => {
+                    tokio::select! {
+                        biased;
+                        _ = search.token().cancelled() => FilesSearchContentResult {
+                            matches: Vec::new(),
+                            next_cursor: None,
+                            total_files: 0,
+                            skipped_binary: 0,
+                            skipped_large: 0,
+                        },
+                        result = work => result?,
+                    }
+                }
+                None => work.await?,
+            };
+            ok(result)
         }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;

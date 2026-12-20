@@ -10,7 +10,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { buildLists, singleMachineLists } = await import("../src/state/machineLists.ts");
 const { filterThreads, groupByProject, DEFAULT_FILTER } = await import("../src/state/threadList.ts");
-const { displayConnectionStatus, lastSeenText, machineStatusLine, machinesSummary } = await import("../src/machines/labels.ts");
+const { displayConnectionStatus, lastSeenText, machineMenuLine, machineStatusLine, machinesSummary, statusTone } = await import("../src/machines/labels.ts");
 const { MachineSet } = await import("../../../packages/koko-client/src/machines.ts");
 const { MachineCache } = await import("../../../packages/koko-client/src/machineCache.ts");
 const { FakeClient, fakeWorld, manualClock, memoryCredentials, memoryStore, verifyProof } = await import("../../../packages/koko-client/tests/machine-fakes.mjs");
@@ -152,13 +152,39 @@ test("machine sentences", () => {
   assert.equal(machineStatusLine({ status: "paused", phase: "reconnecting", connecting: true }), "Disconnected on this phone");
   assert.equal(machineStatusLine({ status: "unpaired", phase: "settling", connecting: true, error: "Pair this device with VPS" }), "Pair this device with VPS");
   assert.equal(machineStatusLine({ status: "reconnecting", phase: "final", lastSeenAt: now - 60_000 }, now), "Offline · last seen 1 min ago");
-  assert.equal(machinesSummary(["online", "reconnecting", "offline"]), "3 machines · 1 offline");
+  assert.equal(machineStatusLine({ status: "offline", phase: "settling" }), "Connecting…", "a resumed grace settles before it reads offline");
+  assert.equal(machineStatusLine({ status: "reconnecting", phase: "offline", lastSeenAt: now - 60_000 }, now), "Offline · last seen 1 min ago", "the window running out ends the reconnecting line");
+  // The filter menu reads the phase too, so a resumed grace does not flash the old state.
+  assert.equal(machineMenuLine({ status: "online", phase: "settling", isLocal: true }), "Online · Paired with this phone");
+  assert.equal(machineMenuLine({ status: "reconnecting", phase: "settling" }), "Connecting…");
+  assert.equal(machineMenuLine({ status: "offline", phase: "settling" }), "Connecting…");
+  assert.equal(machineMenuLine({ status: "offline", phase: "reconnecting" }), "Reconnecting…");
+  assert.equal(machineMenuLine({ status: "reconnecting", phase: "offline" }), "Offline");
+  assert.equal(machineMenuLine({ status: "paused", phase: "settling" }), "Paused", "final states show at once");
+  assert.equal(machineMenuLine({ status: "unpaired", phase: "settling" }), "Offline", "final states show at once");
+  assert.equal(machineMenuLine({ status: "relaying", phase: "live" }), "Relaying");
+  // The dot follows the same phase: amber through the grace, grey only once it is over.
+  assert.equal(statusTone("online", false, "settling"), "positive");
+  assert.equal(statusTone("offline", false, "settling"), "warning");
+  assert.equal(statusTone("offline", false, "reconnecting"), "warning");
+  assert.equal(statusTone("reconnecting", false, "offline"), "muted");
+  assert.equal(statusTone("paused", false, "settling"), "muted");
+  assert.equal(machinesSummary([{ status: "online" }, { status: "reconnecting" }, { status: "offline" }]), "3 machines · 1 offline");
+  assert.equal(
+    machinesSummary([{ status: "online", phase: "live" }, { status: "offline", phase: "settling" }, { status: "offline", phase: "reconnecting" }]),
+    "3 machines",
+    "machines inside their grace are not counted offline",
+  );
+  assert.equal(
+    machinesSummary([{ status: "offline", phase: "offline" }, { status: "paused", phase: "final" }, { status: "unpaired", phase: "final" }]),
+    "3 machines · 2 offline · 1 paused",
+  );
   assert.equal(displayConnectionStatus("reconnecting", "settling"), "open", "settling shows nothing new");
   assert.equal(displayConnectionStatus("closed", "reconnecting"), "reconnecting");
   assert.equal(displayConnectionStatus("closed", "final"), "closed", "final shows at once");
   assert.equal(displayConnectionStatus("open", "live"), "open");
-  assert.equal(machinesSummary(["online", "online", "offline", "online"]), "4 machines · 1 offline");
-  assert.equal(machinesSummary(["online"]), "1 machine");
+  assert.equal(machinesSummary([{ status: "online" }, { status: "online" }, { status: "offline" }, { status: "online" }]), "4 machines · 1 offline");
+  assert.equal(machinesSummary([{ status: "online" }]), "1 machine");
 });
 
 

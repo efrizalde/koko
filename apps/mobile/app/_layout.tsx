@@ -18,6 +18,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { boot } from "../src/state/runtime";
+import { startTurnAnnouncer } from "../src/state/turnAnnounce";
 import {
   CONVERSATION_MIN_WIDTH,
   hydrateLayout,
@@ -36,7 +37,7 @@ import {
 import { SendTransitionProvider } from "../src/components/liquid/SendTransition";
 import { DialogHost } from "../src/ui/Alert";
 import { sheetOptions } from "../src/ui/Sheet";
-import { PUSH_DURATION_MS, pushAnimation } from "../src/ui/pushModel";
+import { pushAnimation, pushDurationMs } from "../src/ui/pushModel";
 import { ToastHost } from "../src/ui/Toast";
 import { ShareImageHost } from "../src/features/shareImage";
 import { PreviewRequests } from "../src/features/Preview";
@@ -226,6 +227,7 @@ function Navigation() {
   });
   useEffect(() => {
     void boot();
+    startTurnAnnouncer();
     hydrateLayout();
   }, []);
   useEffect(() => {
@@ -255,7 +257,7 @@ function Navigation() {
           // under a veil. Sheets and instant routes override this below.
           animation: pushAnimation(Platform.OS, reduced),
           ...(Platform.OS === "android"
-            ? { animationDuration: PUSH_DURATION_MS }
+            ? { animationDuration: pushDurationMs(reduced) }
             : {}),
         }}
       >

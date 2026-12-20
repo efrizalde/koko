@@ -11,7 +11,7 @@
 //   openAgents          opens the sheet from anywhere.
 import { LegendList } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { agentItems, agentsModel, anyAgentActive, type AgentItem as Item, type AgentRow, type AgentsModel } from "../state/agents";
 import type { RuntimeTask, Thread } from "../state/protocol";
@@ -24,6 +24,7 @@ import { ProviderMark } from "../ui/ProviderMark";
 import { Segmented } from "../ui/Segmented";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 export type AgentsSegment = "agents" | "processes";
 
@@ -37,14 +38,7 @@ export function openAgents(threadId: string, segment?: AgentsSegment) {
  * time moves), every 30 s while only finished rows show ("2 min ago"), still otherwise.
  */
 function useNow(period: number | null) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!period) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), period);
-    return () => clearInterval(timer);
-  }, [period]);
-  return now;
+  return useForegroundNow(period);
 }
 
 /**

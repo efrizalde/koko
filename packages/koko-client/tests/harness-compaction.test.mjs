@@ -95,3 +95,37 @@ test("sizes and savings", () => {
   assert.equal(compactionSizes(312_000, null), "from 312K")
   assert.equal(compactionSizes(null, null), null)
 })
+
+import { autoCompactMark } from "../src/compaction.ts"
+
+test("the auto-compact mark needs a known threshold below the window", () => {
+  assert.deepEqual(autoCompactMark(200_000, 1_000_000), { tokens: 200_000, fraction: 0.2, label: "Auto-compacts at 200K tokens" })
+  assert.equal(autoCompactMark(null, 1_000_000), null)
+  assert.equal(autoCompactMark(1_000_000, 1_000_000), null)
+  assert.equal(autoCompactMark(2_000_000, 1_000_000), null)
+})
+
+test("after a compaction the meter reads unknown until the next report, and clearing resets it", () => {
+  const usage = { kind: "provider_usage_updated", usage: { context: { used_tokens: 312_000, window_tokens: 1_000_000 }, limits: [{ name: "5 hours", used_percent: 38, window_minutes: 300, resets_at: null }] } }
+  let state = fold([[START, { kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "go" }] } }], [START, usage], [START, notice("Context compacted")]])
+  assert.equal(state.contextMeter, "unknown")
+  assert.equal(state.providerUsage.context, undefined)
+  assert.equal(state.providerUsage.limits.length, 1, "plan limits stay")
+  state = fold([[START, { kind: "provider_usage_updated", usage: { context: { used_tokens: 38_000, window_tokens: 1_000_000 } } }]], state)
+  assert.equal(state.contextMeter, undefined)
+  assert.equal(state.providerUsage.context.used_tokens, 38_000)
+  // A reported post-compaction size is the fresh figure, not unknown.
+  state = fold([[START, notice("Context compacted to 41000 tokens")]], state)
+  assert.equal(state.contextMeter, undefined)
+  assert.equal(state.providerUsage.context.used_tokens, 41_000)
+  state = fold([[START, { kind: "session_cleared" }]], state)
+  assert.equal(state.contextMeter, "cleared")
+  assert.equal(state.providerUsage.context, undefined)
+})
+
+test("a background compaction switch also drops the stale figure", () => {
+  const usage = { kind: "provider_usage_updated", usage: { context: { used_tokens: 180_000, window_tokens: 200_000 } } }
+  const state = fold([[START, usage], [START, { kind: "background_compaction_switched", context_tokens_before: 180_000, context_tokens_after: null, tail_turns: 2 }]])
+  assert.equal(state.contextMeter, "unknown")
+  assert.equal(state.providerUsage?.context, undefined)
+})

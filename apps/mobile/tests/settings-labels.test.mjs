@@ -15,6 +15,9 @@ import {
   resetsLabel,
   shortAddress,
   staleLabel,
+  processedTokens,
+  usageCostFooter,
+  usageTokenLabel,
 } from "../src/features/settings/labels.ts";
 
 test("permission modes read like the composer", () => {
@@ -93,4 +96,37 @@ test("the computer switcher and Settings name a connection the same way", () => 
   assert.equal(connectionLabel("failed"), "Can't connect");
   assert.equal(connectionLabel("idle"), "Disconnected");
   assert.equal(connectionLabel("something-new"), "Disconnected");
+});
+
+test("processed tokens include cache larger than fresh input, cache read apart", () => {
+  const row = { usage: { input_tokens: 100, output_tokens: 50, cache_read_tokens: 900, cache_write_tokens: 25 } };
+  assert.equal(processedTokens(row.usage), 1075);
+  assert.equal(usageTokenLabel(row), "1,075 processed tokens · 900 cache read");
+});
+
+test("subagent and other tokens count once, inside the totals", () => {
+  const row = {
+    usage: {
+      input_tokens: 100, output_tokens: 50, cache_read_tokens: 200, cache_write_tokens: 10,
+      other_input_tokens: 40, other_output_tokens: 20, other_cache_read_tokens: 80, other_cache_write_tokens: 5,
+    },
+  };
+  assert.equal(processedTokens(row.usage), 360);
+  assert.equal(usageTokenLabel(row), "360 processed tokens · 200 cache read");
+  assert.equal(usageTokenLabel({ usage: { input_tokens: 1, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 } }), "1 processed token");
+});
+
+test("cost footer names an API estimate, not the bill, and keeps no-price plain", () => {
+  for (const total of [
+    { unpriced: true, cost_usd: 0, cost_estimated: false },
+    { unpriced: true, cost_usd: 3, cost_estimated: true },
+    { unpriced: false, cost_usd: 3, cost_estimated: true },
+    { unpriced: false, cost_usd: 3, cost_estimated: false },
+  ]) {
+    const footer = usageCostFooter(total);
+    assert.match(footer, /API estimate/);
+    assert.match(footer, /not your bill/);
+    assert.doesNotMatch(footer, /—|--/);
+  }
+  assert.match(usageCostFooter({ unpriced: true, cost_usd: 3 }), /no price yet/);
 });

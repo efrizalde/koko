@@ -400,6 +400,7 @@ function GoalMenuItem({ thread }: { thread: Thread }) {
       id="goal"
       testId="header-goal-menu"
       icon={N.goal}
+      motion="threadGoal"
       label={goal ? 'Edit goal…' : 'Set goal…'}
       onSelect={() => openGoal(thread)}
     />

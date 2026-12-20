@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
@@ -50,6 +50,7 @@ import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
 import { failedToast } from "../ui/failedToast";
 import { showToast } from "../ui/Toast";
 import { useStreamedText } from "../ui/useStreamedText";
+import { useForegroundNow } from "../ui/useForegroundNow";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { HoistedQuestionsContext } from "./QuestionSheet";
@@ -230,15 +231,16 @@ const threadLive = (threadId: string) =>
 
 /** A retry notice counting down once a second while its turn runs; settled words after. */
 function RetryNoticeLine({ block, threadId }: { block: Extract<Block, { kind: "notice" }>; threadId: string }) {
-  const [now, setNow] = useState(Date.now);
   const live = threadLive(threadId);
+  // The period follows the last render's remaining time: ticking starts while
+  // time is left and stops on the render after it runs out.
+  const [ticking, setTicking] = useState(
+    () => (retryRemainingMs(block, Date.now(), live) ?? 0) > 0,
+  );
+  const now = useForegroundNow(ticking ? 1000 : null);
   const remaining = retryRemainingMs(block, now, live);
-  const ticking = remaining !== null && remaining > 0;
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking, block.id, block.at]);
+  const shouldTick = remaining !== null && remaining > 0;
+  if (shouldTick !== ticking) setTicking(shouldTick);
   return (
     <T variant="footnote" tone={block.level === "error" ? "negative" : "secondary"} numberOfLines={1} style={{ flexShrink: 1 }}>
       {retryNoticeText(block, now, live)}

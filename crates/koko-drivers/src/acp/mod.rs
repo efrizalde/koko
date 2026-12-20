@@ -1125,13 +1125,24 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.progressed();
                     }
                     match &n.update {
-                        SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                        SessionUpdate::ToolCall(call) if matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                            activity.tools.remove(&call.tool_call_id.to_string());
+                        }
+                        SessionUpdate::ToolCall(call) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
                         }
                         SessionUpdate::ToolCallUpdate(update)
                             if matches!(update.fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) =>
                         {
                             activity.tools.remove(&update.tool_call_id.to_string());
+                        }
+                        // Some agents announce a running tool only through updates, with no
+                        // tool_call first. It is still work, however quiet, so the watchdog
+                        // pauses for it. An update with no status says nothing either way.
+                        SessionUpdate::ToolCallUpdate(update)
+                            if matches!(update.fields.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)) =>
+                        {
+                            activity.tools.entry(update.tool_call_id.to_string()).or_insert(false);
                         }
                         SessionUpdate::UsageUpdate(_) => activity.reply_open = false,
                         _ => {}

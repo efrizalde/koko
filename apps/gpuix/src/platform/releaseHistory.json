@@ -1,5 +1,41 @@
 [
   {
+    "version": "0.3.9",
+    "channel": "Stable",
+    "date": "2026-12-20",
+    "summary": "Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 47 frozen updates.\n\n- [[daemon] fix(network): honor HTTP-date Retry-After hints](https://github.com/efrizalde/koko/pull/1346)\n\n- [[store] fix(schema): apply each migration atomically with its version](https://github.com/efrizalde/koko/pull/1349)\n\n- [[desktop] feat(diff): rich Markdown preview in the review display](https://github.com/efrizalde/koko/pull/1353)\n\n- [[drivers] fix(acp): pause the idle watchdog for update-only tools](https://github.com/efrizalde/koko/pull/1362)\n\n- [[desktop] feat(preview): preview HTML reports as inert text blocks](https://github.com/efrizalde/koko/pull/1363)\n\n- [[mobile] feat(clock): pause clock timers in the background](https://github.com/efrizalde/koko/pull/1366)\n\n- [[desktop] feat(editor): restore unsaved file edits after a crash](https://github.com/efrizalde/koko/pull/1367)\n\n- [[cli] feat(usage): show cached tokens and partial turns](https://github.com/efrizalde/koko/pull/1368)\n\n- [[context] feat(meter): mark auto-compaction and read unknown after it](https://github.com/efrizalde/koko/pull/1370)\n\n- [[access] fix(devices): finish revoked-device writes and restore surfaces](https://github.com/efrizalde/koko/pull/1371)\n\n- [[desktop] feat(diff): keep queued diff comments across restarts](https://github.com/efrizalde/koko/pull/1374)\n\n- [[desktop] Menus and dialogs dismissed from the keyboard close at once](https://github.com/efrizalde/koko/pull/1375)\n\n- [[desktop] fix(composer): show the large paste notice in the compact tray](https://github.com/efrizalde/koko/pull/1376)\n\n- [[desktop+mobile] feat(math): drop empty container rows around same-line nested formulas](https://github.com/efrizalde/koko/pull/1377)\n\n- [[desktop] feat(chat): discard a side chat from its pane](https://github.com/efrizalde/koko/pull/1378)\n\n- [[desktop] fix(accessibility): name copy confirmations Copied for screen readers](https://github.com/efrizalde/koko/pull/1380)\n\n- [[mobile] fix(composer): admit seeded and re-attached files against the attachment budget](https://github.com/efrizalde/koko/pull/1381)\n\n- [[desktop] fix(composer): keep comparison routes in step with the chip](https://github.com/efrizalde/koko/pull/1382)\n\n- [[desktop] feat(pulls): follow pull requests opened from a thread](https://github.com/efrizalde/koko/pull/1384)\n\n- [[desktop] feat(git): commit the staged set by default and hold git writes per repository](https://github.com/efrizalde/koko/pull/1385)\n\n- [[desktop] Shortcut recorder skips AltGr text it can never match](https://github.com/efrizalde/koko/pull/1386)\n\n- [[composer] feat(switch): show the handoff being written while a switch executes](https://github.com/efrizalde/koko/pull/1388)\n\n- [[mobile] fix(machines): read the reconnect phase on every status surface](https://github.com/efrizalde/koko/pull/1392)\n\n- [[desktop] fix(preview): arm Select All copy only in the preview last pressed](https://github.com/efrizalde/koko/pull/1393)\n\n- [[mobile] Settle pushed pages on the real transition end](https://github.com/efrizalde/koko/pull/1394)\n\n- [[mobile] refactor(schedules): share timing rules with the computer editor](https://github.com/efrizalde/koko/pull/1395)\n\n- [[daemon] fix(accounts): fresh Pi process after terminal sign-in](https://github.com/efrizalde/koko/pull/1396)\n\n- [[desktop] perf(composer): skip draft writes that change nothing](https://github.com/efrizalde/koko/pull/1397)\n\n- [[desktop] fix(archive): move the Archived count by the whole batch](https://github.com/efrizalde/koko/pull/1398)\n\n- [[daemon] fix(terminal): mark shell exit when a background job holds the pty](https://github.com/efrizalde/koko/pull/1333)\n\n- [[desktop] feat(notes): preview Markdown tables, math and Mermaid](https://github.com/efrizalde/koko/pull/1334)\n\n- [[agents] Fix missing Antigravity lineage and dismiss completed sidebar rows](https://github.com/efrizalde/koko/pull/1373)\n\n- [[desktop] Keep subagent transcript dividers readable in narrow panes](https://github.com/efrizalde/koko/pull/1383)\n\n- [[desktop] fix(visuals): occlude floating overlays and fix accent contrast](https://github.com/efrizalde/koko/pull/1387)\n\n- [[desktop] Simplify queued message controls and expand Steer on hover](https://github.com/efrizalde/koko/pull/1389)\n\n- [[desktop] feat(terminal): mark an inserted suggestion until it is edited or run](https://github.com/efrizalde/koko/pull/1400)\n\n- [[perf] feat(baselines): surface PSS and idle wakeups as workloads](https://github.com/efrizalde/koko/pull/1401)\n\n- [[daemon] refactor(broker): extract borrower lease into broker/lease](https://github.com/efrizalde/koko/pull/1404)\n\n- [[mobile] feat(accessibility): speak agent turn status to screen readers](https://github.com/efrizalde/koko/pull/1411)\n\n- [[daemon] feat(plan): refuse mutating Koko tools in Plan turns](https://github.com/efrizalde/koko/pull/1409)",
+    "links": [
+      {
+        "label": "Show server page errors in the preview console panel",
+        "url": "https://github.com/efrizalde/koko/pull/1351"
+      },
+      {
+        "label": "fix(codex): turn off image, goals and user-input tools in helper one-shots",
+        "url": "https://github.com/efrizalde/koko/pull/1352"
+      },
+      {
+        "label": "fix(composer): treat a repeated side question command as one",
+        "url": "https://github.com/efrizalde/koko/pull/1364"
+      },
+      {
+        "label": "Say why a denied Claude tool call was denied",
+        "url": "https://github.com/efrizalde/koko/pull/1365"
+      },
+      {
+        "label": "Mobile Usage counts processed tokens with cache",
+        "url": "https://github.com/efrizalde/koko/pull/1369"
+      },
+      {
+        "label": "Usage page: plan value per agent, with legacy migration",
+        "url": "https://github.com/efrizalde/koko/pull/1372"
+      },
+      {
+        "label": "Search file contents across a project, with streaming results",
+        "url": "https://github.com/efrizalde/koko/pull/1379"
+      }
+    ]
+  },
+  {
     "version": "0.3.8",
     "channel": "Stable",
     "date": "2026-12-20",

@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import type { MachineGlyph as Glyph } from "../../../../packages/koko-client/src/machineMerge";
-import type { MachineConnectionStatus } from "../../../../packages/koko-client/src/machines";
+import type { MachineConnectionStatus, ReconnectPhase } from "../../../../packages/koko-client/src/machines";
 import { statusTone } from "../machines/labels";
 import { T } from "../ui/primitives";
 import { radius, useTheme } from "../ui/theme";
@@ -31,9 +31,9 @@ export function MachineGlyph({ glyph, size = 16 }: { glyph: Glyph; size?: number
   );
 }
 
-/** A machine's connection as a 7 pt dot. */
-export function StatusDot({ status, connecting }: { status: MachineConnectionStatus; connecting?: boolean }) {
+/** A machine's connection as a 7 pt dot, reading the reconnect phase so a brief drop does not flash grey. */
+export function StatusDot({ status, connecting, phase }: { status: MachineConnectionStatus; connecting?: boolean; phase?: ReconnectPhase }) {
   const { colors } = useTheme();
-  const tone = statusTone(status, connecting);
+  const tone = statusTone(status, connecting, phase);
   return <View accessible={false} style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: colors[tone] }} />;
 }

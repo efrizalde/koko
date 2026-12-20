@@ -3,6 +3,8 @@ import {
   MAX_COMPARE_RUNS,
   normalizeCompare,
   resolveCompareRun,
+  retargetCompare,
+  soleCompareRoute,
   toggleCompare,
   unavailableCompareKind,
   type CompareSelection,
@@ -27,6 +29,33 @@ test('toggling a selected route removes it; the set is capped', () => {
   expect(toggleCompare([current, other], current, other)).toEqual([current])
   const full = Array.from({ length: MAX_COMPARE_RUNS }, (_, i) => route('codex', 'default', `m${i}`))
   expect(toggleCompare(full, current, route('omp', 'default', 'x'))).toHaveLength(MAX_COMPARE_RUNS)
+})
+
+test('changing the primary route after picking retargets its entry, effort included', () => {
+  const current = route('claude-code', 'default', 'opus', { effort: 'high' })
+  const other = route('codex', 'default', 'gpt')
+  // Effort stepped on the chip: the captured entry follows instead of sending the old effort.
+  expect(retargetCompare([current, other], current, { ...current, effort: 'low' }))
+    .toEqual([{ ...current, effort: 'low' }, other])
+  // Another model chosen as primary replaces its entry in place, order kept.
+  const picked = route('claude-code', 'default', 'sonnet', { effort: 'low' })
+  expect(retargetCompare([current, other], current, picked)).toEqual([picked, other])
+  // Landing on a route already in the set merges into the new entry, no duplicate run.
+  expect(retargetCompare([current, other], current, { ...other, effort: 'high' }))
+    .toEqual([{ ...other, effort: 'high' }])
+  // A primary that was unchecked out of the set does not rejoin it by changing.
+  expect(retargetCompare([other], current, picked)).toEqual([other])
+  expect(retargetCompare([], current, picked)).toEqual([])
+})
+
+test('unchecking the current model leaves the other route standing as the draft route', () => {
+  const current = route('claude-code', 'default', 'opus')
+  const other = route('codex', 'default', 'gpt')
+  expect(soleCompareRoute(toggleCompare([current, other], current, current), current)).toEqual(other)
+  // A set of just the current route, or a real comparison, adopts nothing.
+  expect(soleCompareRoute([current], current)).toBeUndefined()
+  expect(soleCompareRoute([current, other], current)).toBeUndefined()
+  expect(soleCompareRoute([], current)).toBeUndefined()
 })
 
 test('a stored set survives a draft move: duplicates and malformed entries drop, routes keep their order', () => {

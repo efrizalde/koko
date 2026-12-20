@@ -75,7 +75,7 @@ export type IconMotion =
   'wake' | 'home' | 'notes' | 'tasks' | 'schedules' | 'pulls' |
   'usage' | 'settings' | 'toggleSidebar' | 'toggleDock' | 'back' | 'forward' |
   'threadActions' | 'actualSize' | 'commands' | 'reloadAgents' | 'agentSettings' | 'about' |
-  'refreshContext' | 'closePane' | 'recap' | 'findInThread' | 'forkThread' | 'refreshSessions' |
+  'refreshContext' | 'threadGoal' | 'closePane' | 'recap' | 'findInThread' | 'forkThread' | 'refreshSessions' |
   'appMenu' | 'add' | 'attachFiles' | 'addFolder' | 'stashPrompt' | 'stashList' |
   'closeStash' | 'deleteStash' | 'send' | 'stopGeneration' | 'resetDefaults' | 'copyPreview' |
   'removeTask' | 'branchPicker' | 'checkoutPicker' | 'folderPicker' | 'repoPicker' | 'envFile' |
@@ -344,6 +344,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   agentSettings: ARCHETYPES.pop,
   about: ARCHETYPES.pop,
   refreshContext: ARCHETYPES.spinCW,
+  threadGoal: ARCHETYPES.zoomPop,
   closePane: ARCHETYPES.xTurn,
   recap: ARCHETYPES.spinCCW,
   findInThread: ARCHETYPES.zoomPop,

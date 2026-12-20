@@ -11,13 +11,20 @@ proxies as proxies.
 | Question | Workload in the report |
 | :--- | :--- |
 | Cold startup | `app-cold-startup-ms` (spawn to `--ready-pattern`, or to exit) |
-| Idle CPU / RSS / PSS | `app-idle-cpu-percent-one-core`, `app-idle-rss-bytes` (PSS in the raw runs where the OS exposes it) |
+| Idle CPU / RSS / PSS / wakeups | `app-idle-cpu-percent-one-core`, `app-idle-rss-bytes`, `app-idle-pss-bytes` and `app-idle-context-switches-per-second` where the OS exposes them (Linux; absent, not zero, elsewhere) |
 | Process cleanup | `app-cleanup-ms` plus an orphaned-process count |
 | Cached transcript open (data path) | `transcript-recent-60-ms`, `transcript-earlier-120-ms`, `transcript-full-ms` over a deterministic synthetic transcript |
 | Daemon RPC history pages | `history-*-rpc-ms`, ingested from the daemon history workload output |
 | Transport floor to a daemon | `daemon-connect-ms` (TCP connect, not a full RPC) |
 | Frame times | `frame-ms` with counts over 16.7 ms and 33 ms, ingested from a frame-times file |
 | Concurrent agents | `simulated-agents-{1,5,10,20}-*` aggregate startup, RSS/PSS, and CPU, kept separate from the application process |
+
+Context switches are the idle wakeup proxy: voluntary plus nonvoluntary
+switches over the idle window, per second. A polling loop that never backs
+off shows up there even when its CPU percent looks small. PSS and context
+switch workloads appear only when the platform exposes the counter, so a
+threshold naming one on a platform without it fails as missing instead of
+passing on a fabricated zero.
 
 Simulated agents stand in for provider processes for capacity shape only.
 Their numbers never fold into the application process numbers, and they say

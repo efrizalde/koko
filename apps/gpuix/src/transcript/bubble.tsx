@@ -71,7 +71,7 @@ export function CopyAction({ text, testId, code = false }: { text: string; testI
     <MessageAction
       tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
-      label={code ? 'Copy code' : 'Copy message'}
+      label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       icon={T.copy}
       motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"

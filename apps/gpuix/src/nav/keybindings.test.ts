@@ -112,6 +112,30 @@ test('a recorded event becomes a chord on both platforms, modifiers alone do not
   } finally { restoreWin() }
 })
 
+test('AltGr text off macOS never matches and never records, plain Ctrl+Alt still does', () => {
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // German AltGr+Q types `@`: Windows reports it as Ctrl+Alt with the
+    // composed character, so it is text, not the mod+alt+q chord.
+    const altGr = { key: 'q', keyChar: '@', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('mod+alt+q')!, altGr)).toBe(false)
+    expect(chordFromEvent(altGr)).toBeNull()
+    // The same modifiers with no composed character are a real chord.
+    const plain = { key: 'q', keyChar: 'q', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('mod+alt+q')!, plain)).toBe(true)
+    expect(chordFromEvent(plain)).toEqual({ key: 'q', mod: true, ctrl: false, alt: true, shift: false })
+    // The Windows key is kept by the shell; recording skips it too.
+    expect(chordFromEvent({ key: 'q', modifiers: { cmd: true } })).toBeNull()
+  } finally { restoreWin() }
+  const restore = setKeyPlatform('darwin')
+  try {
+    // On macOS ⌃⌥ is a real chord; nothing composes through it.
+    const mac = { key: 'q', keyChar: '@', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('ctrl+alt+q')!, mac)).toBe(true)
+    expect(chordFromEvent(mac)).toEqual({ key: 'q', mod: false, ctrl: true, alt: true, shift: false })
+  } finally { restore() }
+})
+
 test('when clauses combine with !, &&, || and parentheses; unknown keys are false', () => {
   const context = { terminalFocused: true, paletteOpen: false, turnRunning: true, platformMac: true }
   expect(evaluateWhen(undefined, context)).toBe(true)

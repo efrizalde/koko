@@ -13,10 +13,12 @@ import { Row, Section } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { updateSettings, useSettings } from './store.ts'
+import { setAutoFollow, useAutoFollow } from '../pulls/follow.ts'
 
 export function Notifications() {
   const { settings } = useSettings()
   const badge = useOsBadgeEnabled()
+  const autoFollow = useAutoFollow()
   const spoken = useSpokenStatusLevel()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
   const [busy, setBusy] = useState(false)
@@ -48,6 +50,9 @@ export function Notifications() {
     </Section>
     <Section id="terminal-activity" title="Terminal">
       <Row title="Show terminal notifications" description="When a long command finishes or fails, a program exits, or output stops." shared="terminal_notifications"><Switch aria-label="Show terminal notifications" testId="settings-terminal-notifications" checked={settings?.terminal_notifications ?? true} onCheckedChange={(terminal_notifications) => void updateSettings({ terminal_notifications })} /></Row>
+    </Section>
+    <Section id="pull-requests" title="Pull requests">
+      <Row searchId="auto-follow-pulls" title="Follow new pull requests" description="Pull requests opened from a thread are followed for check, review, conflict, and merge updates."><Switch aria-label="Follow new pull requests" testId="settings-auto-follow-pulls" checked={autoFollow} onCheckedChange={setAutoFollow} /></Row>
     </Section>
     <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>
