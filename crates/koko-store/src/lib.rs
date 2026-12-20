@@ -2884,8 +2884,10 @@ impl Store {
     pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
         self.with(|c| {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
-            // Codex counts cached input inside `input_tokens`; normalize it to
-            // fresh input here so every pooled total uses the same token basis.
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; normalize those rows to fresh input here so every
+            // pooled total uses the same token basis. The other agents either
+            // report fresh input apart from cache or are split at parse time.
             // Keep missing costs, reported zeroes and charges apart: pooling can price an agent's
             // zero-cost tokens separately without replacing or double-counting its reported charges.
             // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
@@ -2895,7 +2897,7 @@ impl Store {
             // the rate table instead of netting against real charges in the same bucket.
             let mut st = c.prepare(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
-                        SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
+                        SUM(CASE WHEN u.provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(u.input_tokens - u.cache_read_tokens - u.cache_write_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
                         COALESCE(SUM(CASE WHEN u.cost_usd >= 0 THEN u.cost_usd END), 0),
                         MAX(u.cost_usd IS NOT NULL AND u.cost_usd >= 0),
@@ -2946,11 +2948,13 @@ impl Store {
                 methods::UsageGroup::DayHour => "substr(at, 1, 13)",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
-            // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
-            // so Codex's is reduced to the uncached part here, for its stored rows old and new alike.
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; the other agents count fresh input apart or are split
+            // at parse time. Reduce the three to fresh input here, for stored rows
+            // old and new alike, so pricing never pays for a cached token twice.
             // A stored negative cost reads as unreported, as in `usage_detail`: excluded from
             // the reported sum, and its tokens join the rate-table estimate below.
-            const INPUT: &str = "CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END";
+            const INPUT: &str = "CASE WHEN provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0) ELSE input_tokens END";
             let sql = format!(
                 "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM({INPUT}), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                     COALESCE(SUM(CASE WHEN cost_usd >= 0 THEN cost_usd END), 0),

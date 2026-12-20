@@ -488,7 +488,7 @@ struct State {
     effort: Option<String>,
     active: bool,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     /// OpenCode id of the current turn's user message: the rewind anchor.
     current_message_id: Option<String>,
@@ -520,7 +520,7 @@ impl State {
             effort: None,
             active: false,
             turn_usage: Usage::default(),
-            turn_cost: 0.0,
+            turn_cost: None,
             turn_started: None,
             current_message_id: None,
             pending: HashMap::new(),
@@ -935,7 +935,11 @@ impl OpencodeSession {
                     state.turn_usage.output_tokens += count("/tokens/output") + count("/tokens/reasoning");
                     state.turn_usage.cache_read_tokens += count("/tokens/cache/read");
                     state.turn_usage.cache_write_tokens += count("/tokens/cache/write");
-                    state.turn_cost += reply["cost"].as_f64().unwrap_or(0.0);
+                    // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
+                    // No cost is no reported cost, not a reported zero.
+                    if let Some(cost) = reply["cost"].as_f64() {
+                        *state.turn_cost.get_or_insert(0.0) += cost;
+                    }
                 }
             }
         }
@@ -988,10 +992,10 @@ impl OpencodeSession {
             let duration = state.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let anchors = crate::TurnAnchors { turn_id: state.current_message_id.take(), previous_end: None };
             state.counted_messages.clear();
-            (std::mem::take(&mut state.turn_usage), state.turn_cost, duration, active, anchors)
+            (std::mem::take(&mut state.turn_usage), state.turn_cost.take(), duration, active, anchors)
         };
         if active {
-            self.emit(DriverEvent::TurnCompleted { stop_reason, usage, cost_usd: Some(cost), duration_ms, anchors }).await;
+            self.emit(DriverEvent::TurnCompleted { stop_reason, usage, cost_usd: cost, duration_ms, anchors }).await;
         }
     }
 
@@ -1078,7 +1082,7 @@ impl OpencodeSession {
                     state.active = true;
                     state.turn_started = Some(std::time::Instant::now());
                     state.turn_usage = Usage::default();
-                    state.turn_cost = 0.0;
+                    state.turn_cost = None;
                 }
             }
             "session.text.delta" | "session.refusal.delta" => {
@@ -1158,7 +1162,10 @@ impl OpencodeSession {
                     state.turn_usage.output_tokens += count("/output") + count("/reasoning");
                     state.turn_usage.cache_read_tokens += count("/cache/read");
                     state.turn_usage.cache_write_tokens += count("/cache/write");
-                    state.turn_cost += data["cost"].as_f64().unwrap_or(0.0);
+                    // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
+                    if let Some(cost) = data["cost"].as_f64() {
+                        *state.turn_cost.get_or_insert(0.0) += cost;
+                    }
                     state.step_model.as_ref().and_then(|model| state.context_windows.get(model).copied())
                 };
                 if let Some(window_tokens) = window {
@@ -1583,7 +1590,7 @@ impl OpencodeSession {
         state.active = true;
         state.turn_started = Some(std::time::Instant::now());
         state.turn_usage = Usage::default();
-        state.turn_cost = 0.0;
+        state.turn_cost = None;
         state.current_message_id = None;
         state.completed_blocks.clear();
         state.counted_messages.clear();
