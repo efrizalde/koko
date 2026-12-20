@@ -150,7 +150,7 @@ function ActionPill({
       }}
     >
       {busy ? <Busy size="small" color={ink} accessibilityLabel={label} /> : null}
-      <T variant="label" tone={textTone} numberOfLines={1}>
+      <T variant="label" tone={textTone} style={{ flexShrink: 1, textAlign: "center" }}>
         {label}
       </T>
     </Tap>
@@ -1155,46 +1155,30 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
           ) : null}
           {!reviewing && !showComposer && (kind === "working" || !showSuggestions || showPr) ? (
             kind === "working" ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                {workingSummary ? (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      flex: 1,
-                      minWidth: 0,
-                    }}
-                  >
-                    <Icon name="list.bullet" size={14} color={colors.secondary} />
-                    <T
-                      variant="footnote"
-                      tone="secondary"
-                      numberOfLines={1}
-                      style={{ flexShrink: 1 }}
-                    >
-                      {workingSummary}
-                    </T>
-                  </View>
-                ) : (
-                  <View style={{ flex: 1 }} />
+              <View style={{ gap: space.sm }}>
+                {!!workingSummary && (
+                  <T variant="footnote" tone="secondary" numberOfLines={2}>
+                    {workingSummary}
+                  </T>
                 )}
-                {eligible && running ? (
-                  <ActionPill
-                    label={stopping ? "Stopping…" : "Stop"}
-                    tone="negative"
-                    disabled={stopDisabled}
-                    onPress={confirmStop}
-                  />
-                ) : null}
-                {eligible ? (
-                  <ActionPill
-                    label={directionLabel}
-                    tone="accent"
-                    disabled={!canAct || queuedAction || stopping}
-                    onPress={openCustom}
-                  />
-                ) : null}
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                  {eligible && running ? (
+                    <ActionPill
+                      label={stopping ? "Stopping…" : "Stop"}
+                      tone="negative"
+                      disabled={stopDisabled}
+                      onPress={confirmStop}
+                    />
+                  ) : null}
+                  {eligible ? (
+                    <ActionPill
+                      label={directionLabel}
+                      tone="accent"
+                      disabled={!canAct || queuedAction || stopping}
+                      onPress={openCustom}
+                    />
+                  ) : null}
+                </View>
               </View>
             ) : (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>

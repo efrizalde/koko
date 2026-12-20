@@ -641,6 +641,7 @@ type ThreadPreviewInputs = {
   reply: string | null;
   prNumbers: readonly number[];
   pendingQuestions?: ThreadState["pendingQuestions"];
+  recentBlocks?: ThreadState["blocks"];
   lastSeq?: number;
 };
 const previewInputsCache = new WeakMap<ThreadState, ThreadPreviewInputs>();
@@ -673,6 +674,7 @@ export function useThreadPreviewInputs(id: string): ThreadPreviewInputs {
         reply: latestReplyText(snapshot.blocks),
         prNumbers: linkedPrNumbers(snapshot.blocks),
         pendingQuestions: snapshot.pendingQuestions,
+        recentBlocks: snapshot.blocks.slice(-32),
         lastSeq: snapshot.lastSeq,
       };
       previewInputsCache.set(snapshot, inputs);

@@ -214,21 +214,15 @@ export function useReplySuggestions(
   }, [set, personalization]);
 }
 
-/**
- * Feed-friendly suggestions for a listed thread without loading or holding
- * its transcript: uses the listed thread record plus the on-device latest
- * reply preview (`useThreadPreviewInputs`), and falls back to the daemon's
- * `latest_reply_preview` when no snapshot is in memory. For fuller context
- * (including the latest user message), call `useReplySuggestions` with the
- * thread's blocks when available.
- */
+/** Use a matching cached transcript tail when available, without loading threads while scrolling. */
 export function useFeedReplySuggestions(
   thread: Thread,
   options?: ReplySuggestionHookOptions,
 ): ReplySuggestionsResult {
   const threadId = thread.id;
   const preview = useThreadPreviewInputs(threadId);
-  const reply = thread.latest_reply_preview ?? preview.reply ?? null;
+  const blocks = preview.lastSeq === thread.last_seq ? preview.recentBlocks : undefined;
+  const reply = thread.latest_reply_preview ?? null;
   const input = useMemo<ReplySuggestionInput | null>(() => {
     if (!threadId) return null;
     return {
@@ -236,8 +230,9 @@ export function useFeedReplySuggestions(
       title: thread.title ?? null,
       status: thread.status ?? null,
       lastSeq: thread.last_seq ?? null,
+      blocks,
       reply,
     };
-  }, [threadId, thread.title, thread.status, thread.last_seq, reply]);
+  }, [threadId, thread.title, thread.status, thread.last_seq, blocks, reply]);
   return useReplySuggestions(input, { ...options, learn: false });
 }
