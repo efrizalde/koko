@@ -37,6 +37,8 @@ export interface MachineCardModel {
   behind: boolean
   canPause: boolean
   canRename: boolean
+  /** A manual attempt is on offer: another machine, not paused, not already connecting, and down or showing an error. */
+  canRetry: boolean
 }
 
 const OS_NAME: Record<string, string> = { macos: 'macOS', darwin: 'macOS', windows: 'Windows', linux: 'Linux' }
@@ -96,6 +98,7 @@ export function buildCards(input: {
       behind: !row.isLocal && isBehind(version, input.latest),
       canPause: row.member && !row.isLocal,
       canRename: row.member,
+      canRetry: !row.isLocal && !row.paused && !row.connecting && !reaching && (row.offline || !!row.error),
     }
   })
 }

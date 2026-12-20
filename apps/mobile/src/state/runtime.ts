@@ -1755,9 +1755,9 @@ function withNewChats(listed: Thread[]): Thread[] {
   if (merged.listed.length) queueMicrotask(() => newChats.listed(merged.listed));
   return merged.threads;
 }
-/** Pull to refresh: the computer's lists and every other machine's. */
+/** Pull to refresh: the computer's lists and every other machine's, as a manual attempt. */
 export async function refreshAll() {
-  await Promise.all([refresh(), hub?.refreshOthers().catch(() => {})]);
+  await Promise.all([refresh(), hub?.refreshOthers(true).catch(() => {})]);
 }
 // ---- threads on other machines ----
 
