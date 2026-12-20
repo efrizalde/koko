@@ -10,8 +10,9 @@
 //! resumes or restarts the download and verifies again before swapping.
 //! A daemon the desktop app started never replaces itself: that binary belongs to the installed app, which `app_update` updates instead.
 //!
-//! Stable reads the latest GitHub Release. Dev also considers any legacy dev-feed and
-//! takes the newer SemVer. Nightly is not an update feed, and switching tracks never downgrades.
+//! Stable reads the latest GitHub Release. Dev also reads the fixed `dev-feed`
+//! prerelease manifest (`latest-nightly.json`, replaced on each nightly) and
+//! takes the newer SemVer. Switching tracks never downgrades.
 use crate::state::AppState;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
@@ -176,12 +177,14 @@ fn http() -> Result<reqwest::Client> {
 pub(crate) struct Feeds {
     /// dist's manifest of the latest (non-prerelease) GitHub release; its `announcement_tag` names it.
     pub stable: String,
-    /// Legacy rolling prerelease manifest; its version names a historical dev tag.
+    /// The fixed `dev-feed` prerelease manifest (`latest-nightly.json`); its version names the newest nightly.
     pub dev: String,
 }
 
 #[cfg(not(test))]
 const STABLE_FEED: &str = "https://github.com/efrizalde/koko/releases/latest/download/dist-manifest.json";
+#[cfg(not(test))]
+const DEV_FEED: &str = "https://github.com/efrizalde/koko/releases/download/dev-feed/latest-nightly.json";
 
 fn feeds(state: &AppState) -> Option<Feeds> {
     #[cfg(test)]
@@ -192,7 +195,7 @@ fn feeds(state: &AppState) -> Option<Feeds> {
     #[cfg(not(test))]
     {
         let _ = state;
-        Some(Feeds { stable: STABLE_FEED.into(), dev: String::new() })
+        Some(Feeds { stable: STABLE_FEED.into(), dev: DEV_FEED.into() })
     }
 }
 
@@ -217,8 +220,14 @@ impl Release {
     fn dev(version: &str) -> Result<Self> {
         let version = version.strip_prefix('v').unwrap_or(version);
         let semver = semver::Version::parse(version).context("Invalid dev release version")?;
+        anyhow::ensure!(semver.build.is_empty(), "Dev feed did not name a nightly release");
+        // A nightly carries a plain version under its `nightly-vX.Y.Z` tag; a legacy dev
+        // build carries `X.Y.Z-dev.N` under `vX.Y.Z-dev.N`. Nothing else is a dev release.
+        if semver.pre.is_empty() {
+            return Ok(Self { tag: format!("nightly-v{version}"), version: version.into() });
+        }
         let valid = semver.pre.as_str().strip_prefix("dev.").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        anyhow::ensure!(valid && semver.build.is_empty(), "Dev feed did not name a legacy dev release");
+        anyhow::ensure!(valid, "Dev feed did not name a nightly release");
         Ok(Self { tag: format!("v{version}"), version: version.into() })
     }
 
@@ -962,13 +971,15 @@ mod tests {
             assert_eq!(release.version, "1.2.3");
             assert_eq!(release.archive_base("owner/koko"), format!("https://github.com/owner/koko/releases/download/{tag}"));
         }
+        let nightly = Release::dev("0.21.0").unwrap();
+        assert_eq!(nightly.archive_base("owner/koko"), "https://github.com/owner/koko/releases/download/nightly-v0.21.0");
         let dev = Release::dev("0.21.0-dev.2").unwrap();
         assert_eq!(dev.archive_base("owner/koko"), "https://github.com/owner/koko/releases/download/v0.21.0-dev.2");
         assert_eq!(Release::dev("v0.21.0-dev.2").unwrap().tag, dev.tag);
         for tag in ["nightly-v1.2.3", "staging-v1.2.3", "release-v01.2.3", "release-v1.2.3/dev", "release-v1.2.3+build", "v1.2.3-dev.1"] {
             assert!(Release::stable(tag).is_err(), "{tag}");
         }
-        for version in ["nightly-v1.2.3", "staging-v1.2.3", "release-v1.2.3", "1.2.3", "v1.2.3-rc.1", "v1.2.3-dev.1/extra"] {
+        for version in ["nightly-v1.2.3", "staging-v1.2.3", "release-v1.2.3", "v1.2.3-rc.1", "v1.2.3-dev.1/extra", "1.2.3+build"] {
             assert!(Release::dev(version).is_err(), "{version}");
         }
     }
@@ -1000,7 +1011,7 @@ mod tests {
         let dev_body = serde_json::json!({ "version": dev, "platforms": {} });
         let app = Router::new()
             .route("/dist-manifest.json", get(move || async move { Json(stable_body) }))
-            .route("/latest-dev.json", get(move || async move { Json(dev_body) }));
+            .route("/latest-nightly.json", get(move || async move { Json(dev_body) }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1009,7 +1020,7 @@ mod tests {
         let state = AppState::initialize(&crate::config::Paths::resolve(Some(root.clone())).unwrap()).unwrap();
         state.daemon_updates.allow_development.store(true, Ordering::SeqCst);
         let feeds = |dev: &str| Feeds { stable: format!("{base}/dist-manifest.json"), dev: format!("{base}/{dev}") };
-        *state.daemon_updates.test_feeds.lock().unwrap() = Some(feeds("latest-dev.json"));
+        *state.daemon_updates.test_feeds.lock().unwrap() = Some(feeds("latest-nightly.json"));
         let set_track = |track| {
             let mut settings = state.settings.get();
             settings.update_track = track;
@@ -1032,7 +1043,7 @@ mod tests {
         assert_eq!((record.status, record.latest_version.as_deref()), (stable_status, Some(stable.as_str())), "{record:?}");
 
         set_track(UpdateTrack::Stable);
-        *state.daemon_updates.test_feeds.lock().unwrap() = Some(feeds("latest-dev.json"));
+        *state.daemon_updates.test_feeds.lock().unwrap() = Some(feeds("latest-nightly.json"));
         assert_eq!(check(&state).await.status, stable_status);
         drop(state);
         let _ = std::fs::remove_dir_all(root);

@@ -16,17 +16,18 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { cliActionPhrase, cliRefusedCopy } from './cliProblem.ts'
 import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
+import { Badge } from '../kit/Badge.tsx'
 import { useResource } from './resource.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 
 type Line = { text: string; tone?: 'muted' | 'warning' | 'error' }
 
 /** `Row` with a description of several lines (desktop rows use spans with roles). */
-function DetailRow({ title, lines, children, testId }: { title: string; lines: Line[]; children?: React.ReactNode; testId?: string }) {
+function DetailRow({ title, badge, lines, children, testId }: { title: string; badge?: string; lines: Line[]; children?: React.ReactNode; testId?: string }) {
   const t = useTheme()
   return <div testId={testId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, paddingLeft: 18, paddingRight: 18, paddingTop: 16, paddingBottom: 16 }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, minWidth: 0 }}>
-      <Label color={t.text} size={14} lineHeight={21} weight={500}>{title}</Label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Label color={t.text} size={14} lineHeight={21} weight={500}>{title}</Label>{badge && <Badge variant="warning" size="sm" testId="about-dev-badge">{badge}</Badge>}</div>
       {lines.map((line, i) => <Label key={i} color={line.tone === 'error' ? t.red : line.tone === 'warning' ? t.text : t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>{line.text}</Label>)}
     </div>
     {children && <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>{children}</div>}
@@ -35,6 +36,8 @@ function DetailRow({ title, lines, children, testId }: { title: string; lines: L
 
 function AppUpdateRow() {
   const update = useAppUpdate(s => s)
+  const { settings } = useSettings()
+  const onDev = settings?.update_track === 'dev'
   const busy = update.phase === 'checking' || update.phase === 'installing'
   const label = update.phase === 'checking' ? 'Checking…'
     : update.waitingForIdle ? 'Waiting for work to finish…'
@@ -47,7 +50,7 @@ function AppUpdateRow() {
     : update.phase === 'current' && update.unpublished ? `Koko ${update.unpublished} is out. This preview updates once its build is published.`
     : update.phase === 'current' && update.checkedAt ? `Up to date · checked ${new Date(update.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : null
-  return <DetailRow title="Koko" testId="about-app" lines={[{ text: update.appVersion ?? '…' }, ...(status ? [{ text: status, tone: update.phase === 'error' ? 'error' as const : 'muted' as const }] : [])]}>
+  return <DetailRow title="Koko" badge={onDev ? 'Dev' : undefined} testId="about-app" lines={[{ text: update.appVersion ?? '…' }, ...(status ? [{ text: status, tone: update.phase === 'error' ? 'error' as const : 'muted' as const }] : [])]}>
     {update.phase === 'available' && update.manual?.command && <CopyUpdateCommand command={update.manual.command} testId="about-update-copy" />}
     {canCheckForUpdates() && <Button testId="about-update" disabled={busy} onClick={() => void (update.phase === 'available' ? installAppUpdate() : checkForAppUpdate({ manual: true }))}>{label}</Button>}
   </DetailRow>
@@ -76,8 +79,8 @@ function UpdateTrackRow() {
     // Look again only once the daemon saved it; a failed save shows its error and leaves the track as it was.
     void updateSettings({ update_track: next }).then(() => { if (latestSettings()?.update_track === next) updateTrackChanged(next) })
   }
-  return <Row searchId="update-track" title="Update track" description="Dev gets new features first and may have rough edges. Stable gets them once they have settled." status={status} shared="update_track">
-    <Segmented testId="about-update-track" aria-label="Update track" options={TRACK_OPTIONS} value={track} onChange={choose} />
+  return <Row searchId="update-track" title="Update channel" description="Dev gets nightly builds first and may have rough edges. Data a Dev build migrates may not open in Stable again." status={status} shared="update_track">
+    <Segmented testId="about-update-track" aria-label="Update channel" options={TRACK_OPTIONS} value={track} onChange={choose} />
   </Row>
 }
 

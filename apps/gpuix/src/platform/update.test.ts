@@ -38,7 +38,7 @@ test('reads only the GPUIX platform entry and ignores older versions', async () 
 
 test('each update track reads its own feeds and never offers a downgrade', async () => {
   const entry = { url: 'https://example/gpuix.tar.gz', signature: 'g' }
-  // `stable` and `dev` stand in for latest.json and latest-dev.json; a missing feed answers 404.
+  // `stable` and `dev` stand in for latest.json and latest-nightly.json; a missing feed answers 404.
   const feeds = (stable: string | null, dev: string | null) => (async (url: string) => {
     const version = url === 'stable' ? stable : dev
     return version ? Response.json({ version, notes: url, platforms: { [PLATFORM_KEY]: entry } }) : new Response('', { status: 404 })
@@ -104,7 +104,7 @@ test('each platform reads its own feed entry', () => {
 test('feed uses efrizalde/koko latest.json by default and restricts pubkey override to loopback feeds', () => {
   const configured = feed({})
   expect(configured.stable).toEqual(['https://github.com/efrizalde/koko/releases/latest/download/latest.json'])
-  expect(configured.dev).toEqual([])
+  expect(configured.dev).toEqual(['https://github.com/efrizalde/koko/releases/download/dev-feed/latest-nightly.json'])
   expect(configured.pubkey.length).toBeGreaterThan(20)
   expect(() => feed({ KOKO_UPDATE_PUBKEY: 'evil' })).toThrow('loopback')
   const local = feed({ KOKO_UPDATE_FEED: 'http://127.0.0.1:9999/latest.json', KOKO_UPDATE_PUBKEY: 'local-key' })

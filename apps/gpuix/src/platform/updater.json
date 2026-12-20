@@ -3,5 +3,7 @@
   "endpoints": [
     "https://github.com/efrizalde/koko/releases/latest/download/latest.json"
   ],
-  "devEndpoints": []
+  "devEndpoints": [
+    "https://github.com/efrizalde/koko/releases/download/dev-feed/latest-nightly.json"
+  ]
 }

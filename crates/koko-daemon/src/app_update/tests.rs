@@ -109,7 +109,10 @@ fn feeds_are_the_apps_and_only_a_loopback_check_may_change_the_key() {
         move |name: &str| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
     };
     let default = install::feeds(&env(&[])).unwrap();
-    assert_eq!((default.stable.as_str(), default.dev, default.pubkey.as_str()), (install::STABLE_FEED, None, install::PUBKEY));
+    assert_eq!(
+        (default.stable.as_str(), default.dev.as_deref(), default.pubkey.as_str()),
+        (install::STABLE_FEED, Some(install::DEV_FEED), install::PUBKEY)
+    );
     assert!(install::feeds(&env(&[("KOKO_UPDATE_PUBKEY", "evil")])).is_err());
     let local = install::feeds(&env(&[("KOKO_UPDATE_FEED", "http://127.0.0.1:9/latest.json"), ("KOKO_UPDATE_PUBKEY", "k")])).unwrap();
     assert_eq!((local.stable.as_str(), local.dev, local.pubkey.as_str()), ("http://127.0.0.1:9/latest.json", None, "k"));
@@ -124,7 +127,7 @@ fn the_key_matches_the_apps_updater_config() {
     let config: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(config["pubkey"], install::PUBKEY);
     assert_eq!(config["endpoints"], serde_json::json!([install::STABLE_FEED]));
-    assert_eq!(config["devEndpoints"], serde_json::json!([]));
+    assert_eq!(config["devEndpoints"], serde_json::json!([install::DEV_FEED]));
 }
 
 #[test]
