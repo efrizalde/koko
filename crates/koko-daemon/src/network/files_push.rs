@@ -946,18 +946,17 @@ fn trim_to_bytes(text: &str, budget: usize) -> &str {
 /// extension alone leaves no room for a stem character, a numbered copy
 /// drops the extension and ends with its number instead.
 fn fitted_name(name: &str, suffix: &str, is_folder: bool) -> String {
-    if name.len() + suffix.len() <= MAX_NAME_BYTES {
-        return format!("{name}{suffix}");
-    }
     let (stem, extension) = match (is_folder, name.rsplit_once('.')) {
-        (false, Some((stem, extension))) if !stem.is_empty() => (stem, extension),
-        _ => (name, ""),
+        (false, Some((stem, extension))) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
     };
-    let extension_bytes = if extension.is_empty() { 0 } else { extension.len() + 1 };
-    if extension_bytes + suffix.len() < MAX_NAME_BYTES {
-        let stem = trim_to_bytes(stem, MAX_NAME_BYTES - suffix.len() - extension_bytes);
+    if stem.len() + suffix.len() + extension.len() <= MAX_NAME_BYTES {
+        return format!("{stem}{suffix}{extension}");
+    }
+    if extension.len() + suffix.len() < MAX_NAME_BYTES {
+        let stem = trim_to_bytes(stem, MAX_NAME_BYTES - suffix.len() - extension.len());
         if !stem.is_empty() {
-            return if extension.is_empty() { format!("{stem}{suffix}") } else { format!("{stem}{suffix}.{extension}") };
+            return format!("{stem}{suffix}{extension}");
         }
     }
     if !suffix.is_empty() {
