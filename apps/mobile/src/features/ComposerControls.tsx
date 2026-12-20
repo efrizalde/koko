@@ -5,7 +5,7 @@ import { Keyboard, Pressable, ScrollView, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import { CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
 import type { IconName } from "../ui/icons";
-import Svg, { Circle } from "react-native-svg";
+import Svg, { Circle, Line } from "react-native-svg";
 import { router } from "expo-router";
 import { useComposerProviders } from "../state/machineProviders";
 import { setDraft, useDraft } from "../state/draft";
@@ -55,6 +55,8 @@ import {
   type ModelChoice,
 } from "../../../../packages/koko-client/src/models";
 import { useFavoriteModels } from "../state/favoriteModels";
+import { useSettings } from "../state/settings";
+import { autoCompactMark } from "../../../../packages/koko-client/src/compaction";
 import { favoriteEntries, favoriteRowsInOrder, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
@@ -117,6 +119,8 @@ export function ComposerControls({
     context && context.window_tokens > 0
       ? Math.max(0, Math.min(1, context.used_tokens / context.window_tokens))
       : 0;
+  const { settings } = useSettings();
+  const autoMark = autoCompactMark(settings?.compaction?.auto_compact_tokens?.[kind], context?.window_tokens);
   const effortLabel = effort
     ? effort.charAt(0).toUpperCase() + effort.slice(1)
     : "";
@@ -170,6 +174,9 @@ export function ComposerControls({
               rotation={-90}
               origin="10, 10"
             />
+            {autoMark ? (
+              <Line x1={10} y1={1.2} x2={10} y2={3.4} stroke={colors.warning} strokeWidth={2} strokeLinecap="round" rotation={autoMark.fraction * 360} origin="10, 10" />
+            ) : null}
           </Svg>
           <T variant="caption" tone={fraction >= 0.85 ? "warning" : "secondary"} style={{ fontVariant: ["tabular-nums"] }}>
             {Math.round(fraction * 100)}%
@@ -248,6 +255,9 @@ export function ComposerOptions({
     context && context.window_tokens > 0
       ? Math.min(1, context.used_tokens / context.window_tokens)
       : 0;
+  const { settings } = useSettings();
+  const autoMark = autoCompactMark(settings?.compaction?.auto_compact_tokens?.[kind], context?.window_tokens);
+  const meter = useThreadValue(thread?.id ?? "", (state: ThreadState) => state.contextMeter);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [modelQuery, setModelQuery] = useState("");
@@ -628,13 +638,23 @@ export function ComposerOptions({
         <SectionHeader title="Context" inset first />
         <InsetGroup>
           <ListRow
-            title={context ? `${Math.round(fraction * 100)}% used` : "Not reported yet"}
+            title={context ? `${Math.round(fraction * 100)}% used` : meter === "unknown" ? "Unknown after compaction" : meter === "cleared" ? "Cleared" : "Not reported yet"}
             subtitle={
               context
-                ? `${context.used_tokens.toLocaleString()} of ${context.window_tokens.toLocaleString()} tokens`
-                : "The agent reports its context window after its first turn."
+                ? `${context.used_tokens.toLocaleString()} of ${context.window_tokens.toLocaleString()} tokens${autoMark ? ` · ${autoMark.label}` : ""}`
+                : meter
+                  ? "It updates on the next reply."
+                  : "The agent reports its context window after its first turn."
             }
           />
+          {context && autoMark ? (
+            <View style={{ paddingHorizontal: space.lg, paddingBottom: space.md }}>
+              <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.line }}>
+                <View style={{ width: `${Math.round(fraction * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colors.secondary }} />
+                <View style={{ position: "absolute", left: `${autoMark.fraction * 100}%`, top: -2, width: 2, height: 8, borderRadius: 1, backgroundColor: colors.warning }} />
+              </View>
+            </View>
+          ) : null}
           {thread ? (
             <ListRow
               title="Compact conversation"

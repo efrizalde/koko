@@ -94,6 +94,14 @@ export function autoCompactLabel(tokens: number | null | undefined): string {
   return tokens ? tokenSize(tokens) : "Default"
 }
 
+/** Where auto-compaction starts on a context meter, from a reported or configured
+ * threshold only. `null` when unknown, or at or past the window (no mark to draw). */
+export function autoCompactMark(threshold: number | null | undefined, windowTokens: number | null | undefined): { tokens: number; fraction: number; label: string } | null {
+  if (!threshold || !windowTokens || !Number.isFinite(threshold) || !Number.isFinite(windowTokens)) return null
+  if (threshold <= 0 || windowTokens <= 0 || threshold >= windowTokens) return null
+  return { tokens: threshold, fraction: threshold / windowTokens, label: `Auto-compacts at ${tokenSize(threshold)} tokens` }
+}
+
 export const IDLE_COMPACTION_COPY = {
   running: "Compacting…",
   title: "Compacted",
