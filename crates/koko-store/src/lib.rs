@@ -399,6 +399,8 @@ pub struct TurnUsageRow {
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
     pub at: DateTime<Utc>,
+    /// The turn ended early or was refused: these figures are partial.
+    pub partial: bool,
 }
 
 /// The first page's side-state reads (`provider_usage_through`, `pending_questions_through`,
@@ -2883,17 +2885,34 @@ impl Store {
 
     // ---- usage ----
 
-    pub fn usage_insert(&self, u: &TurnUsageRow) -> Result<()> {
-        // A negative reported cost is bad data, not a refund: record it as
-        // no reported cost so the turn prices from its rate, or reads as
-        // unpriced, instead of subtracting from usage totals. A reported
-        // zero stays a measurement.
+    /// Add a later report onto a turn's existing row instead of replacing
+    /// it: usage that arrives after a turn settled, and a resent turn's
+    /// failed attempt, belong to that same row and must not be lost when
+    /// the turn's own completion lands, nor charged to the next turn.
+    pub fn usage_add(&self, u: &TurnUsageRow) -> Result<()> {
         let cost_usd = u.cost_usd.filter(|cost| *cost >= 0.0);
         self.with(|c| {
             c.execute(
-                "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
-                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
+                    reasoning_tokens, other_input_tokens, other_output_tokens,
+                    other_cache_read_tokens, other_cache_write_tokens, partial)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                 ON CONFLICT(turn_id) DO UPDATE SET
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                    cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
+                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+                    other_input_tokens = other_input_tokens + excluded.other_input_tokens,
+                    other_output_tokens = other_output_tokens + excluded.other_output_tokens,
+                    other_cache_read_tokens = other_cache_read_tokens + excluded.other_cache_read_tokens,
+                    other_cache_write_tokens = other_cache_write_tokens + excluded.other_cache_write_tokens,
+                    cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
+                                    WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
+                                    ELSE cost_usd + excluded.cost_usd END,
+                    duration_ms = duration_ms + excluded.duration_ms,
+                    partial = MAX(partial, excluded.partial)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -2906,6 +2925,49 @@ impl Store {
                     cost_usd,
                     u.duration_ms as i64,
                     u.at.to_rfc3339(),
+                    u.usage.reasoning_tokens as i64,
+                    u.usage.other_input_tokens as i64,
+                    u.usage.other_output_tokens as i64,
+                    u.usage.other_cache_read_tokens as i64,
+                    u.usage.other_cache_write_tokens as i64,
+                    u.partial as i64,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn usage_insert(&self, u: &TurnUsageRow) -> Result<()> {
+        // A negative reported cost is bad data, not a refund: record it as
+        // no reported cost so the turn prices from its rate, or reads as
+        // unpriced, instead of subtracting from usage totals. A reported
+        // zero stays a measurement.
+        let cost_usd = u.cost_usd.filter(|cost| *cost >= 0.0);
+        self.with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
+                    reasoning_tokens, other_input_tokens, other_output_tokens,
+                    other_cache_read_tokens, other_cache_write_tokens, partial)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                params![
+                    u.turn_id.to_string(),
+                    u.thread_id.to_string(),
+                    u.provider.as_str(),
+                    u.model,
+                    u.usage.input_tokens as i64,
+                    u.usage.output_tokens as i64,
+                    u.usage.cache_read_tokens as i64,
+                    u.usage.cache_write_tokens as i64,
+                    cost_usd,
+                    u.duration_ms as i64,
+                    u.at.to_rfc3339(),
+                    u.usage.reasoning_tokens as i64,
+                    u.usage.other_input_tokens as i64,
+                    u.usage.other_output_tokens as i64,
+                    u.usage.other_cache_read_tokens as i64,
+                    u.usage.other_cache_write_tokens as i64,
+                    u.partial as i64,
                 ],
             )?;
             Ok(())
@@ -2937,7 +2999,9 @@ impl Store {
                         COALESCE(SUM(CASE WHEN u.cost_usd >= 0 THEN u.cost_usd END), 0),
                         MAX(u.cost_usd IS NOT NULL AND u.cost_usd >= 0),
                         SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
-                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
+                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
+                        SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
+                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
                  FROM turn_usage u WHERE u.at >= ?1
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
@@ -2954,11 +3018,17 @@ impl Store {
                     project: r.get::<_, Option<String>>(13)?,
                     turns: r.get::<_, i64>(5)? as u64,
                     unmeasured_turns: r.get::<_, i64>(12)? as u64,
+                    partial_turns: r.get::<_, i64>(19)? as u64,
                     usage: Usage {
                         input_tokens: r.get::<_, i64>(6)? as u64,
                         output_tokens: r.get::<_, i64>(7)? as u64,
                         cache_read_tokens: r.get::<_, i64>(8)? as u64,
                         cache_write_tokens: r.get::<_, i64>(9)? as u64,
+                        reasoning_tokens: r.get::<_, i64>(14)? as u64,
+                        other_input_tokens: r.get::<_, i64>(15)? as u64,
+                        other_output_tokens: r.get::<_, i64>(16)? as u64,
+                        other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
+                        other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -2997,21 +3067,34 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN output_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_read_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
-                    SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
+                    SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
+                    SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
+                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)? };
+                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     provider: None,
                     turns: n(3)?,
                     unmeasured_turns: n(13)?,
-                    usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
+                    partial_turns: n(19)?,
+                    usage: Usage {
+                        input_tokens: n(4)?,
+                        output_tokens: n(5)?,
+                        cache_read_tokens: n(6)?,
+                        cache_write_tokens: n(7)?,
+                        reasoning_tokens: n(14)?,
+                        other_input_tokens: n(15)?,
+                        other_output_tokens: n(16)?,
+                        other_cache_read_tokens: n(17)?,
+                        other_cache_write_tokens: n(18)?,
+                    },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
                     unpriced: estimate.unpriced,
@@ -3024,10 +3107,8 @@ impl Store {
                     Some(row) if row.key == part.key => {
                         row.turns += part.turns;
                         row.unmeasured_turns += part.unmeasured_turns;
-                        row.usage.input_tokens += part.usage.input_tokens;
-                        row.usage.output_tokens += part.usage.output_tokens;
-                        row.usage.cache_read_tokens += part.usage.cache_read_tokens;
-                        row.usage.cache_write_tokens += part.usage.cache_write_tokens;
+                        row.partial_turns += part.partial_turns;
+                        row.usage.add(&part.usage);
                         row.cost_usd += part.cost_usd;
                         row.cost_estimated |= part.cost_estimated;
                         row.unpriced |= part.unpriced;

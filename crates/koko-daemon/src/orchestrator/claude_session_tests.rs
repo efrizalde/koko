@@ -112,7 +112,8 @@ impl AgentSession for ScriptedClaudeSession {
                         cost_usd: None,
                         duration_ms: 1,
                         anchors: TurnAnchors::default(),
-                    },
+                        partial: false,
+},
                 ],
                 ScriptedAnswer::MissingConversationResult => {
                     vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None, accounting: None }, exit(GONE)]
@@ -151,7 +152,8 @@ impl AgentSession for ScriptedClaudeSession {
                     cost_usd: None,
                     duration_ms: 1,
                     anchors: TurnAnchors::default(),
-                })
+                    partial: false,
+})
                 .await;
         }
         self.inner.interrupt().await

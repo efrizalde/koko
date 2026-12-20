@@ -2386,19 +2386,29 @@ impl CodexSession {
                 }
                 self.pending_approvals.lock().await.clear();
                 let ev = match status {
-                    "completed" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: None, duration_ms, anchors }
-                    }
-                    "interrupted" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: None, duration_ms, anchors }
-                    }
+                    "completed" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Completed,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: false,
+                    },
+                    "interrupted" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Interrupted,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: true,
+                    },
                     _ => {
                         let error = turn.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("turn failed").to_string();
                         let problem = crate::failure::classify_codex(turn.pointer("/error/codexErrorInfo"), &error);
                         DriverEvent::TurnFailed {
                             error,
                             problem,
-                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms })),
+                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms, partial: false })),
                         }
                     }
                 };
@@ -2940,6 +2950,7 @@ fn usage_delta(previous: Option<&Usage>, total: &Usage, last: &Usage) -> Usage {
                 output_tokens: total.output_tokens - prev.output_tokens,
                 cache_read_tokens: total.cache_read_tokens - prev.cache_read_tokens,
                 cache_write_tokens: total.cache_write_tokens.saturating_sub(prev.cache_write_tokens),
+                ..Usage::default()
             }
         }
         _ => last.clone(),
@@ -2955,6 +2966,7 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("outputTokens"),
         cache_read_tokens: g("cachedInputTokens"),
         cache_write_tokens: g("cacheWriteInputTokens"),
+        ..Usage::default()
     }
 }
 
@@ -3118,6 +3130,7 @@ impl AgentSession for Handle {
                 cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
+                partial: false,
             })
             .await;
             return Ok(());

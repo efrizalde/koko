@@ -805,6 +805,7 @@ impl Orchestrator {
                 cost_usd: outcome.cost_usd,
                 duration_ms: 0,
                 at: chrono::Utc::now(),
+                partial: false,
             })?;
         }
         let checked = result.and_then(|()| check_copy(&outcome, plan));
