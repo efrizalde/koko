@@ -1,5 +1,65 @@
 [
   {
+    "version": "0.3.8",
+    "channel": "Stable",
+    "date": "2026-12-20",
+    "summary": "Hotfix restoring the Windows setup installer: a rotated WebView2 bootstrapper is now fetched fresh and accepted after its Microsoft signature verifies, and a partial release can no longer publish. Plus preview, mobile reconnect, account, delegation, machine refresh, and diff updates.",
+    "links": [
+      {
+        "label": "Diff whitespace ignore covers mixed hunks",
+        "url": "https://github.com/efrizalde/koko/pull/1332"
+      },
+      {
+        "label": "[desktop] feat(preview): drag a region into the composer",
+        "url": "https://github.com/efrizalde/koko/pull/1335"
+      },
+      {
+        "label": "[desktop] fix(preview): copy the whole file when Select All paints no text",
+        "url": "https://github.com/efrizalde/koko/pull/1336"
+      },
+      {
+        "label": "[daemon] fix(delegation): a cancel while starting must not deliver the brief",
+        "url": "https://github.com/efrizalde/koko/pull/1337"
+      },
+      {
+        "label": "[daemon] test(security): add native platform credential checks to the security set",
+        "url": "https://github.com/efrizalde/koko/pull/1339"
+      },
+      {
+        "label": "[desktop] fix(accounts): a sign-in nobody cancelled is a failure",
+        "url": "https://github.com/efrizalde/koko/pull/1340"
+      },
+      {
+        "label": "[desktop] fix(preview): announce find count and zoom changes",
+        "url": "https://github.com/efrizalde/koko/pull/1341"
+      },
+      {
+        "label": "fix(mobile): skip the dead full detent on short question cards",
+        "url": "https://github.com/efrizalde/koko/pull/1342"
+      },
+      {
+        "label": "[mobile] fix(reconnect): stale approval reads cannot overwrite newer questions",
+        "url": "https://github.com/efrizalde/koko/pull/1343"
+      },
+      {
+        "label": "[client] fix(machines): manual refresh attempts a refusing machine, automatic opens do not",
+        "url": "https://github.com/efrizalde/koko/pull/1344"
+      },
+      {
+        "label": "[desktop] fix(windows): update the WebView2 bootstrapper pin",
+        "url": "https://github.com/efrizalde/koko/pull/1345"
+      },
+      {
+        "label": "[desktop] feat(preview): sync page title and audible state",
+        "url": "https://github.com/efrizalde/koko/pull/1347"
+      },
+      {
+        "label": "[release] fix(windows): accept a rotated WebView2 bootstrapper and gate partial releases",
+        "url": "https://github.com/efrizalde/koko/pull/1348"
+      }
+    ]
+  },
+  {
     "version": "0.3.7",
     "channel": "Stable",
     "date": "2026-12-20",
@@ -682,7 +742,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1028"
       },
       {
-        "label": "Diagram zoom: 50–300% of fit, percentage resets, separate full-screen zoom",
+        "label": "Diagram zoom: 50\u2013300% of fit, percentage resets, separate full-screen zoom",
         "url": "https://github.com/efrizalde/koko/pull/1029"
       },
       {
@@ -694,7 +754,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1031"
       },
       {
-        "label": "feat(projects): reach a project’s folders from files, search, terminals and new chats",
+        "label": "feat(projects): reach a project\u2019s folders from files, search, terminals and new chats",
         "url": "https://github.com/efrizalde/koko/pull/1032"
       },
       {
@@ -2863,7 +2923,7 @@
     "version": "0.1.3",
     "channel": "Stable",
     "date": null,
-    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 \u2192 0.1.3 comparison to inspect the source changes.",
     "links": []
   },
   {

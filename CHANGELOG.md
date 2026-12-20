@@ -1,5 +1,23 @@
 # Versions and what shipped
 
+### Stable 0.3.8 · 2026-12-20
+
+Hotfix restoring the Windows setup installer: a rotated WebView2 bootstrapper is now fetched fresh and accepted after its Microsoft signature verifies, and a partial release can no longer publish. Plus preview, mobile reconnect, account, delegation, machine refresh, and diff updates.
+
+- [Diff whitespace ignore covers mixed hunks](https://github.com/efrizalde/koko/pull/1332)
+- [[desktop] feat(preview): drag a region into the composer](https://github.com/efrizalde/koko/pull/1335)
+- [[desktop] fix(preview): copy the whole file when Select All paints no text](https://github.com/efrizalde/koko/pull/1336)
+- [[daemon] fix(delegation): a cancel while starting must not deliver the brief](https://github.com/efrizalde/koko/pull/1337)
+- [[daemon] test(security): add native platform credential checks to the security set](https://github.com/efrizalde/koko/pull/1339)
+- [[desktop] fix(accounts): a sign-in nobody cancelled is a failure](https://github.com/efrizalde/koko/pull/1340)
+- [[desktop] fix(preview): announce find count and zoom changes](https://github.com/efrizalde/koko/pull/1341)
+- [fix(mobile): skip the dead full detent on short question cards](https://github.com/efrizalde/koko/pull/1342)
+- [[mobile] fix(reconnect): stale approval reads cannot overwrite newer questions](https://github.com/efrizalde/koko/pull/1343)
+- [[client] fix(machines): manual refresh attempts a refusing machine, automatic opens do not](https://github.com/efrizalde/koko/pull/1344)
+- [[desktop] fix(windows): update the WebView2 bootstrapper pin](https://github.com/efrizalde/koko/pull/1345)
+- [[desktop] feat(preview): sync page title and audible state](https://github.com/efrizalde/koko/pull/1347)
+- [[release] fix(windows): accept a rotated WebView2 bootstrapper and gate partial releases](https://github.com/efrizalde/koko/pull/1348)
+
 ### Stable 0.3.7 · 2026-12-20
 
 Big release: transcript and composer speed, schedules, archive and spaces, mobile navigation and find, terminal and accessibility, account and machine reliability, usage accounting, and git safety across 51 frozen updates.
