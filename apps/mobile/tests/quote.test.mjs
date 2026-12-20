@@ -61,6 +61,7 @@ import {
   quoteChipPreview,
   quoteChipsFor,
   removeQuoteChip,
+  selectedQuoteText,
   restoreQuoteChips,
   serializeQuoteChips,
   setQuoteChipComment,
@@ -106,10 +107,33 @@ test("a capped chip says truncated on its face and when sent", () => {
   ));
 });
 
+test("a selection picks its part, clamped and trimmed", () => {
+  const text = "the cache is warm\nso this is fast";
+  assert.equal(selectedQuoteText(text, { start: 4, end: 9 }), "cache");
+  assert.equal(selectedQuoteText(text, { start: 9, end: 4 }), "cache");
+  assert.equal(selectedQuoteText(text, { start: -5, end: 999 }), text);
+  assert.equal(selectedQuoteText(text, { start: 3, end: 4 }), "");
+  assert.equal(selectedQuoteText(text, { start: 5, end: 5 }), "");
+});
+
+test("different parts of one message are separate chips, the same part is one", () => {
+  const key = "thread-parts-test";
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("the cache is warm", source(1))), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("this is fast", source(1))), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("the cache is warm", source(1))), "duplicate");
+  // A chip saved before part quoting named only the message in its id;
+  // quoting its text again still reads as the same quote.
+  const legacy = { ...makeQuoteChip("legacy part", source(2)), id: "thread-1:msg-2" };
+  assert.equal(addQuoteToDraft(key, legacy), "added");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("legacy part", source(2))), "duplicate");
+  assert.equal(quoteChipsFor(key).length, 3);
+  takeQuoteChips(key);
+});
+
 test("the draft store holds chips across takes, restores, and the cap", () => {
   const key = "thread-store-test";
   assert.equal(addQuoteToDraft(key, makeQuoteChip("one", source(1))), "added");
-  assert.equal(addQuoteToDraft(key, makeQuoteChip("one again", source(1))), "duplicate");
+  assert.equal(addQuoteToDraft(key, makeQuoteChip("one", source(1))), "duplicate");
   setQuoteChipComment(key, quoteChipsFor(key)[0].id, "note");
   const taken = takeQuoteChips(key);
   assert.equal(quoteChipsFor(key).length, 0);
