@@ -27,6 +27,8 @@ import { QuestionScrollResetContext } from "../components/beui/ApprovalCard";
 import {
   QUESTION_BAR_HEIGHT,
   bodyPullCollapseDetent,
+  collapseQuestionDetent,
+  expandQuestionDetent,
   overscrollCollapseDetent,
   questionSheetHeights,
   resetQuestionDetent,
@@ -250,13 +252,22 @@ export function QuestionSheet({
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityHint={
-            collapsed ? "Shows the question" : detent === "half" ? "Expands the question; drag down to collapse it" : "Collapses the question to half height"
+            collapsed
+              ? "Shows the question"
+              : heights.full - heights.half < 24
+                ? "Collapses the question"
+                : detent === "half"
+                  ? "Expands the question; drag down to collapse it"
+                  : "Collapses the question to half height"
           }
           accessibilityState={{ expanded: !collapsed }}
           accessibilityActions={[{ name: "expand", label: "Expand" }, { name: "collapse", label: "Collapse" }]}
+          // The screen reader's default activate cycles like a tap; the
+          // named actions step one detent, skipping a dead half/full pair.
+          onAccessibilityTap={applyTap}
           onAccessibilityAction={(e) => {
-            if (e.nativeEvent.actionName === "expand") settle(detent === "collapsed" ? "half" : "full");
-            if (e.nativeEvent.actionName === "collapse") settle(detent === "full" ? "half" : "collapsed");
+            if (e.nativeEvent.actionName === "expand") settle(expandQuestionDetent(detent, heights));
+            if (e.nativeEvent.actionName === "collapse") settle(collapseQuestionDetent(detent, heights));
           }}
           style={{ height: QUESTION_BAR_HEIGHT, paddingHorizontal: space.lg, justifyContent: "center" }}
         >
