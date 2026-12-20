@@ -384,11 +384,11 @@ export function usePacedBlocks(): Block[] {
     let shownPending = pendingFor(pane.get().selectedId)
     let last = 0
     let timer: ReturnType<typeof setTimeout> | undefined
-    const flush = () => {
+    const flush = (next = pane.get().open.blocks) => {
       clearTimeout(timer)
       timer = undefined
       last = Date.now()
-      shown = pane.get().open.blocks
+      shown = next
       const threadId = pane.get().selectedId
       // Optimistic sends (`composer/pending.ts`) join as user blocks until the daemon's own block with their id arrives.
       shownPending = pendingFor(threadId)
@@ -399,9 +399,11 @@ export function usePacedBlocks(): Block[] {
       setFrame(previous => previous.threadId === threadId && previous.blocks === blocks ? previous : { threadId, blocks })
     }
     const stop = pane.frozen ? () => {} : subscribe(() => {
-      if (pane.get().open.blocks === shown || timer) return
+      if (timer) return
+      const next = pane.get().open.blocks
+      if (next === shown) return
       const wait = PACE_MS - (Date.now() - last)
-      if (wait <= 0) flush()
+      if (wait <= 0) flush(next)
       else timer = setTimeout(flush, wait)
     })
     // A send shows on the frame of its Enter: never paced.
@@ -434,16 +436,18 @@ export function usePacedAssistant(block: Extract<Block, {kind: 'assistant'}>) {
       }
       return block
     }
-    const flush = () => {
+    const flush = (next = read()) => {
       timer = undefined
       last = Date.now()
-      current = read()
-      setShown(current)
+      current = next
+      setShown(next)
     }
     const stop = subscribe(() => {
-      if (read() === current || timer) return
+      if (timer) return
+      const next = read()
+      if (next === current) return
       const wait = PACE_MS - (Date.now() - last)
-      if (wait <= 0) flush()
+      if (wait <= 0) flush(next)
       else timer = setTimeout(flush, wait)
     })
     flush()

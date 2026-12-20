@@ -12,6 +12,8 @@ import { join } from 'node:path'
 
 const monitor = process.env.KOKO_PRESENTMON
 const focus = process.argv.includes('--foreground')
+// Keep the original live-tail workload comparable. A completion event bypasses the live reveal buffer.
+const completeAtMarker = process.argv.includes('--complete-at-marker')
 const gpu = process.argv.includes('--gpu')
 const minutes = Number(process.argv.find(arg => arg.startsWith('--minutes='))?.split('=')[1] ?? 0)
 const entry = process.env.KOKO_AUDIT_EXE ?? join(import.meta.dir, '../src/main.tsx')
@@ -119,6 +121,7 @@ try {
   const last = performance.now()
   const tail = telemetry.mark()
   fixture.stream(' LastMarker')
+  if (completeAtMarker) fixture.finishStream(message + ' LastMarker', Math.round(last - begin))
   const marker = await painted('LastMarker')
   const elapsed = performance.now() - begin
   const tailMs = performance.now() - last
@@ -131,6 +134,7 @@ try {
   }
   console.log('release dialog', visible)
   console.log({
+    markerMode: completeAtMarker ? 'completed' : 'still streaming',
     elapsed, tailMs, marker, maxSendDelayMs, tailRenders: telemetry.costs.length - tail.costs,
     submissionsPerSecond: frames.count * 1000 / elapsed, frames, render: work.renderMs, layout: work.layoutMs,
   })
@@ -189,7 +193,7 @@ try {
     console.log('upgrade interaction checks passed', links.length, 'links')
   }
   if (minutes) {
-    fixture.finishStream(message + ' LastMarker', Math.round(elapsed))
+    if (!completeAtMarker) fixture.finishStream(message + ' LastMarker', Math.round(elapsed))
     const started = performance.now()
     let turns = 0
     for (let minute = 1; minute <= minutes; minute++) {
