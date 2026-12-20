@@ -2437,6 +2437,20 @@ pub struct PermissionRequestInput {
     /// Where the app is, when Koko found it (for "show in Finder").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_path: Option<String>,
+    /// The name the System Settings list shows for the app, read from its
+    /// bundle. `None` when Koko could not determine it; clients then show
+    /// `app` as the agent named it and do not guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_name: Option<String>,
+    /// The app's own icon as a small PNG data URI, read from its bundle.
+    /// `None` when it cannot be read; clients show the generic tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon: Option<String>,
+    /// Position in a two-grant flow (`also_pane`): 1 or 2 of `steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
     pub reason: String,
     /// The pane's name as System Settings shows it, e.g. "Privacy & Security › Camera".
     pub pane_label: String,

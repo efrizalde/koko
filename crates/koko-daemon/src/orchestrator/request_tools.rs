@@ -125,7 +125,7 @@ pub(crate) fn tool_definitions() -> Vec<koko_drivers::NativeToolDefinition> {
                 "Ask the user to turn on a macOS privacy permission for an app (for example the app you are building needs the camera) and wait. ",
                 "pane is one of camera, microphone, screen_recording, accessibility, local_network, full_disk_access, notifications, location. ",
                 "app is the app's name (or bundle_id its identifier); reason says why, in a sentence. The user gets a card that opens the exact System ",
-                "Settings pane; Koko watches for the grant where macOS lets it and otherwise asks the user to confirm. Screen Recording, Accessibility ",
+                "Settings pane, with the app icon and name as the Settings list shows them; Koko watches for the grant where macOS lets it and otherwise asks the user to confirm. Screen Recording, Accessibility ",
                 "and Full Disk Access need the app relaunched afterwards (relaunch: true). status is \"granted\", \"user_confirmed\" (the user says it is on), ",
                 "\"stopped\", \"declined\", \"cancelled\" or \"timed_out\". Result: {status, pane, app, relaunch}."
             )
@@ -136,6 +136,7 @@ pub(crate) fn tool_definitions() -> Vec<koko_drivers::NativeToolDefinition> {
                     "pane": {"enum": PANES.iter().map(|pane| pane.name).collect::<Vec<_>>()},
                     "app": {"type":"string","minLength":1,"maxLength":120,"description":"The app that needs the permission, e.g. Anamorphia."},
                     "bundle_id": {"type":["string","null"],"maxLength":160,"description":"The app's bundle identifier, if you know it."},
+                    "also_pane": {"type":["string","null"],"enum": PANES.iter().map(|pane| pane.name).collect::<Vec<_>>(),"description":"A second permission the same flow needs. The card shows step 1 of 2, then opens the second pane on its own once the first grant lands."},
                     "reason": {"type":"string","minLength":1,"maxLength":300}
                 },
                 "required": ["pane", "app", "reason"]
@@ -251,6 +252,79 @@ async fn locate_app(name: &str) -> (Option<String>, Option<String>) {
     (id, path)
 }
 
+/// The app's location from its bundle id, when the name did not find it.
+async fn locate_app_by_id(bundle_id: &str) -> Option<String> {
+    if bundle_id.is_empty() || !bundle_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+        return None;
+    }
+    let script = format!("POSIX path of (path to application id \"{bundle_id}\")");
+    let mut command = tokio::process::Command::new("osascript").no_window();
+    command.args(["-e", &script]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().trim_end_matches('/').to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// The `.app` bundle holding `path` (the bundle itself, or an executable inside it).
+fn bundle_root(path: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(path.trim_end_matches('/'));
+    path.ancestors().find(|ancestor| ancestor.extension().is_some_and(|ext| ext == "app")).map(std::path::Path::to_path_buf)
+}
+
+/// One `<key>name</key><string>value</string>` pair from an XML Info.plist.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let after_key = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let value = after_key.split("<string>").nth(1)?.split("</string>").next()?.trim();
+    let value = value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+    (!value.is_empty() && value.chars().count() <= 160 && !value.chars().any(char::is_control)).then_some(value)
+}
+
+/// How the System Settings list names the app, and where its icon file sits.
+/// Read-only and local: the bundle's own Info.plist, never a guess. The name
+/// is the display name, then the bundle name, then the bundle file name.
+fn app_identity(app_path: &str) -> (Option<String>, Option<std::path::PathBuf>) {
+    let Some(bundle) = bundle_root(app_path) else { return (None, None) };
+    let plist = std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap_or_default();
+    let list_name = plist_string(&plist, "CFBundleDisplayName")
+        .or_else(|| plist_string(&plist, "CFBundleName"))
+        .or_else(|| bundle.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .filter(|name| !name.is_empty());
+    let icon = plist_string(&plist, "CFBundleIconFile").and_then(|file| {
+        // A bare file name inside Resources; never a path out of the bundle.
+        let name = std::path::Path::new(&file).file_name()?.to_string_lossy().into_owned();
+        let named = if name.ends_with(".icns") { name.clone() } else { format!("{name}.icns") };
+        let candidate = bundle.join("Contents/Resources").join(named);
+        candidate.is_file().then_some(candidate)
+    });
+    (list_name, icon)
+}
+
+/// The app icon as a small PNG data URI, converted by `sips`. `None` when the
+/// bundle keeps its icon only in an asset catalog or conversion fails; the
+/// card then shows its generic tile.
+async fn app_icon_data_uri(icon: &std::path::Path) -> Option<String> {
+    use base64::Engine as _;
+    let out = std::env::temp_dir().join(format!("koko-permission-icon-{}.png", Uuid::now_v7()));
+    let mut command = tokio::process::Command::new("sips").no_window();
+    command
+        .args(["-s", "format", "png", "-z", "64", "64"])
+        .arg(icon)
+        .arg("--out")
+        .arg(&out)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let converted = tokio::time::timeout(Duration::from_secs(4), command.status()).await.ok()?.ok()?.success();
+    let bytes = converted.then(|| std::fs::read(&out).ok()).flatten();
+    let _ = std::fs::remove_file(&out);
+    let bytes = bytes.filter(|bytes| bytes.len() <= 64 * 1024 && bytes.starts_with(b"\x89PNG\r\n\x1a\n"))?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 fn tcc_databases() -> Vec<std::path::PathBuf> {
     let mut dbs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
@@ -296,6 +370,8 @@ struct PermissionArguments {
     app: String,
     #[serde(default)]
     bundle_id: Option<String>,
+    #[serde(default)]
+    also_pane: Option<String>,
     reason: String,
 }
 
@@ -607,34 +683,115 @@ impl Orchestrator {
         }
         let raw: PermissionArguments = serde_json::from_value(arguments)
             .map_err(|error| anyhow!("Invalid arguments for koko_request_permission: {error}. Pass pane, app and reason."))?;
-        let pane = pane(&raw.pane)
+        let first = pane(&raw.pane)
             .ok_or_else(|| anyhow!("pane must be one of {}.", PANES.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")))?;
+        let mut panes = vec![first];
+        if let Some(also) = raw.also_pane.as_deref().map(str::trim).filter(|also| !also.is_empty()) {
+            let second = pane(also)
+                .ok_or_else(|| anyhow!("also_pane must be one of {}.", PANES.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")))?;
+            if second.name == first.name {
+                bail!("also_pane must differ from pane.");
+            }
+            panes.push(second);
+        }
         let app = raw.app.trim().to_owned();
         let reason = raw.reason.trim().to_owned();
         if app.is_empty() || app.chars().count() > 120 || reason.is_empty() || reason.chars().count() > 300 {
             bail!("app must be 1 to 120 characters and reason 1 to 300.");
         }
         let given = raw.bundle_id.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
-        // LaunchServices answers through osascript, up to five seconds per question: ask only for what the card
-        // needs (the id when the agent gave none, the location for a pane the app is dragged into).
-        let (found_id, app_path) = if given.is_some() && !pane.needs_app_added { (None, None) } else { locate_app(&app).await };
+        // LaunchServices answers through osascript, up to five seconds per question. The card shows the app as
+        // the System Settings list does, so the bundle is always located when it can be: by name, then by id.
+        let (found_id, found_path) = locate_app(&app).await;
+        let app_path = match (found_path, given.as_deref()) {
+            (Some(path), _) => Some(path.trim_end_matches('/').to_string()),
+            (None, Some(id)) => locate_app_by_id(id).await,
+            (None, None) => None,
+        };
         let bundle_id = given.or(found_id);
-        let detects = match (pane.tcc, bundle_id.as_deref()) {
+        let (list_name, icon_file) = app_path.as_deref().map(app_identity).unwrap_or_default();
+        let app_icon = match &icon_file {
+            Some(icon) => app_icon_data_uri(icon).await,
+            None => None,
+        };
+        let steps = panes.len() as u32;
+        let mut statuses: Vec<Value> = Vec::new();
+        for (index, pane) in panes.iter().enumerate() {
+            // The second pane opens on its own once the first grant lands, so
+            // the user never has to come back to the card between steps.
+            let auto_open = index > 0;
+            let status = self
+                .run_permission_card(
+                    thread,
+                    turn_id,
+                    &live,
+                    pane,
+                    &app,
+                    &reason,
+                    bundle_id.as_deref(),
+                    app_path.as_deref(),
+                    &list_name,
+                    &app_icon,
+                    index as u32 + 1,
+                    steps,
+                    auto_open,
+                )
+                .await?;
+            statuses.push(json!({ "pane": pane.name, "status": status }));
+            if !matches!(status, "granted" | "user_confirmed") {
+                return Ok(json!({ "status": status, "pane": pane.name, "app": app, "relaunch": pane.relaunch, "steps": statuses }));
+            }
+            if index + 1 == panes.len() {
+                let mut result = json!({ "status": status, "pane": pane.name, "app": app, "relaunch": panes.iter().any(|p| p.relaunch) });
+                if steps > 1 {
+                    result["steps"] = json!(statuses);
+                }
+                return Ok(result);
+            }
+        }
+        bail!("at least one pane always runs")
+    }
+
+    /// One permission card. Returns its status word; the caller sequences a
+    /// second grant when the flow asked for two.
+    #[allow(clippy::too_many_arguments, reason = "one card's identity, pane and step travel together")]
+    async fn run_permission_card(
+        &self,
+        thread: &Thread,
+        turn_id: TurnId,
+        live: &Arc<LiveSession>,
+        pane: &'static Pane,
+        app: &str,
+        reason: &str,
+        bundle_id: Option<&str>,
+        app_path: Option<&str>,
+        list_name: &Option<String>,
+        app_icon: &Option<String>,
+        step: u32,
+        steps: u32,
+        auto_open: bool,
+    ) -> Result<&'static str> {
+        let detects = match (pane.tcc, bundle_id) {
             (Some(service), Some(bundle)) => tcc_granted(service, bundle).await.is_some(),
             _ => false,
         };
         let mut url = pane.url.to_string();
         if pane.name == "notifications"
-            && let Some(bundle) = &bundle_id
+            && let Some(bundle) = bundle_id
         {
             url = format!("{url}?id={bundle}");
         }
+        let shown = list_name.as_deref().unwrap_or(app);
         let input = PermissionRequestInput {
             pane: pane.name.into(),
-            app: app.clone(),
-            bundle_id: bundle_id.clone(),
-            app_path: app_path.clone(),
-            reason,
+            app: app.to_owned(),
+            bundle_id: bundle_id.map(str::to_owned),
+            app_path: app_path.map(str::to_owned),
+            list_name: list_name.clone(),
+            app_icon: app_icon.clone(),
+            step: (steps > 1).then_some(step),
+            steps: (steps > 1).then_some(steps),
+            reason: reason.to_owned(),
             pane_label: pane.label.into(),
             url: url.clone(),
             needs_app_added: pane.needs_app_added,
@@ -646,22 +803,22 @@ impl Orchestrator {
             .open_daemon_card(
                 thread.id,
                 turn_id,
-                &live,
+                live,
                 key,
                 PERMISSION_TOOL,
                 serde_json::to_value(&input)?,
-                format!("Turn on {} for {app}", pane.name),
+                format!("Turn on {} for {shown}", pane.name),
                 None,
             )
             .await?;
         let hub = self.requests().clone();
         let mut progress = base_progress(thread.id, card, RequestKind::Permission, RequestPhase::Asking);
-        progress.url = Some(url);
+        progress.url = Some(url.clone());
         let mut acts = hub.register(progress);
         let _guard = HubGuard { hub: hub.clone(), card };
         let result = |status: &str| json!({ "status": status, "pane": pane.name, "app": app, "relaunch": pane.relaunch });
         let granted_now = || async {
-            match (pane.tcc, bundle_id.as_deref()) {
+            match (pane.tcc, bundle_id) {
                 (Some(service), Some(bundle)) if detects => tcc_granted(service, bundle).await,
                 _ => None,
             }
@@ -669,6 +826,23 @@ impl Orchestrator {
         let mut poll = tokio::time::interval(Duration::from_secs(2));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut waiting_since: Option<Instant> = None;
+        if auto_open {
+            // Open the pane (and show the app in Finder when it must be added)
+            // without waiting for a click; a failure leaves the card asking.
+            let opened = tokio::process::Command::new("open").no_window().arg(&url).status().await.is_ok_and(|status| status.success());
+            if opened {
+                waiting_since = Some(Instant::now());
+                hub.update(card, |p| {
+                    p.phase = RequestPhase::Waiting;
+                    p.error = None;
+                });
+                if pane.needs_app_added
+                    && let Some(path) = app_path
+                {
+                    let _ = tokio::process::Command::new("open").no_window().arg("-R").arg(path).status().await;
+                }
+            }
+        }
         let hard_stop = Instant::now() + PERMISSION_WAIT;
         let done = |status: &'static str| {
             let hub = hub.clone();
@@ -681,15 +855,19 @@ impl Orchestrator {
         loop {
             tokio::select! {
                 decided = wait_decision(&mut decision) => {
-                    return Ok(result(deny_status(&decided)));
+                    return Ok(match deny_status(&decided) {
+                        "declined" => "declined",
+                        "timed_out" => "timed_out",
+                        _ => "cancelled",
+                    });
                 }
                 act = acts.recv() => {
-                    let Some(RequestAct { action, .. }) = act else { return Ok(result("cancelled")) };
+                    let Some(RequestAct { action, .. }) = act else { return Ok("cancelled") };
                     match action.as_str() {
                         "open" => {
                             waiting_since = Some(Instant::now());
                             hub.update(card, |p| { p.phase = RequestPhase::Waiting; p.error = None; });
-                            if pane.needs_app_added && let Some(path) = &app_path {
+                            if pane.needs_app_added && let Some(path) = app_path {
                                 // Show the app in Finder so it can be dragged into the list.
                                 let _ = tokio::process::Command::new("open").no_window().arg("-R").arg(path).status().await;
                             }
@@ -699,17 +877,17 @@ impl Orchestrator {
                             match granted_now().await {
                                 Some(true) => {
                                     let status = done("granted").await;
-                                    let ours = self.finish_daemon_card(thread.id, turn_id, &live, card, ApprovalDecision::Submit { response: result(status) }).await?;
-                                    if ours { return Ok(result(status)); }
+                                    let ours = self.finish_daemon_card(thread.id, turn_id, live, card, ApprovalDecision::Submit { response: result(status) }).await?;
+                                    if ours { return Ok(status); }
                                 }
                                 Some(false) => {
                                     waiting_since = Some(Instant::now());
-                                    hub.update(card, |p| { p.phase = RequestPhase::NotGranted; p.error = Some(format!("{app} is still off. Turn it on in System Settings, then check again.")); });
+                                    hub.update(card, |p| { p.phase = RequestPhase::NotGranted; p.error = Some(format!("{shown} is still off. Turn on the switch next to it in System Settings, then check again. Switch already on? Select it in the list, click the minus button to remove it, then add it again.")); });
                                 }
                                 None if confirmed_by_user => {
                                     let status = done("user_confirmed").await;
-                                    let ours = self.finish_daemon_card(thread.id, turn_id, &live, card, ApprovalDecision::Submit { response: result(status) }).await?;
-                                    if ours { return Ok(result(status)); }
+                                    let ours = self.finish_daemon_card(thread.id, turn_id, live, card, ApprovalDecision::Submit { response: result(status) }).await?;
+                                    if ours { return Ok(status); }
                                 }
                                 None => {
                                     hub.update(card, |p| { p.phase = RequestPhase::Waiting; p.error = None; });
@@ -717,8 +895,8 @@ impl Orchestrator {
                             }
                         }
                         "stop" => {
-                            self.finish_daemon_card(thread.id, turn_id, &live, card, ApprovalDecision::Submit { response: result("stopped") }).await?;
-                            return Ok(result("stopped"));
+                            self.finish_daemon_card(thread.id, turn_id, live, card, ApprovalDecision::Submit { response: result("stopped") }).await?;
+                            return Ok("stopped");
                         }
                         _ => {}
                     }
@@ -727,22 +905,22 @@ impl Orchestrator {
                     match granted_now().await {
                         Some(true) => {
                             let status = done("granted").await;
-                            let ours = self.finish_daemon_card(thread.id, turn_id, &live, card, ApprovalDecision::Submit { response: result(status) }).await?;
-                            if ours { return Ok(result(status)); }
+                            let ours = self.finish_daemon_card(thread.id, turn_id, live, card, ApprovalDecision::Submit { response: result(status) }).await?;
+                            if ours { return Ok(status); }
                         }
                         _ => {
                             // Two minutes without the grant: say so, and keep watching.
                             if waiting_since.is_some_and(|since| since.elapsed() > Duration::from_secs(120))
                                 && hub.get(card).is_some_and(|p| p.phase == RequestPhase::Waiting)
                             {
-                                hub.update(card, |p| { p.phase = RequestPhase::NotGranted; p.error = Some(format!("{app} is still off. Turn it on in System Settings.")); });
+                                hub.update(card, |p| { p.phase = RequestPhase::NotGranted; p.error = Some(format!("{shown} is still off. Turn on the switch next to it in System Settings. Switch already on? Select it in the list, click the minus button to remove it, then add it again.")); });
                             }
                         }
                     }
                 }
                 _ = tokio::time::sleep_until(hard_stop) => {
-                    self.finish_daemon_card(thread.id, turn_id, &live, card, ApprovalDecision::Deny { reason: Some("timed out".into()) }).await?;
-                    return Ok(result("timed_out"));
+                    self.finish_daemon_card(thread.id, turn_id, live, card, ApprovalDecision::Deny { reason: Some("timed out".into()) }).await?;
+                    return Ok("timed_out");
                 }
             }
         }
@@ -866,6 +1044,21 @@ mod tests {
         }
         assert!(pane("camera").is_some() && pane("nope").is_none());
         assert!(plain_app_name("Anamorphia") && !plain_app_name("a\"b"));
+    }
+
+    #[test]
+    fn the_list_name_and_icon_come_from_the_bundle() {
+        let plist = "<dict><key>CFBundleName</key><string>Gallery</string><key>CFBundleDisplayName</key><string>Anamorphia &amp; Co</string><key>CFBundleIconFile</key><string>AppIcon</string></dict>";
+        assert_eq!(plist_string(plist, "CFBundleDisplayName").as_deref(), Some("Anamorphia & Co"));
+        assert_eq!(plist_string(plist, "CFBundleIconFile").as_deref(), Some("AppIcon"));
+        assert_eq!(plist_string(plist, "CFBundleIdentifier"), None);
+        assert_eq!(
+            bundle_root("/Applications/Koko.app/Contents/MacOS/koko").as_deref(),
+            Some(std::path::Path::new("/Applications/Koko.app"))
+        );
+        assert_eq!(bundle_root("/usr/local/bin/koko"), None);
+        // No bundle on disk: no name is guessed and no icon is invented.
+        assert_eq!(app_identity("/Applications/NotInstalled.app"), (Some("NotInstalled".into()), None));
     }
 
     #[test]

@@ -404,6 +404,9 @@ impl AgentDriver for ClaudeDriver {
                 ultracode,
                 selected_model: config.model.clone(),
                 model_usage_baseline: config.resume_session_id.is_none().then(Usage::default),
+                // A resumed session's first total already includes earlier
+                // turns, so it has no known baseline. A fresh one starts at zero.
+                last_total_cost: config.resume_session_id.is_none().then_some(0.0),
                 ..TurnState::default()
             }),
             child_inbox: Mutex::new(ChildInbox::default()),
@@ -1150,7 +1153,10 @@ struct TurnState {
     /// PreToolUse hooks that failed without refusing a call, oldest first, until the
     /// `hook_no_verdict` warning that stands for each of them arrives.
     hook_failures: VecDeque<HookFailure>,
-    last_total_cost: f64,
+    /// The running session total last reported. `None` when no baseline is
+    /// known, as on the first result after a resume: that turn's cost is
+    /// unknown unless the result carries its own figure, never the total.
+    last_total_cost: Option<f64>,
     last_bound: Option<(String, Option<String>)>,
     /// `system/init` listed every capability MCP Apps need (`mcp_apps::CLAUDE_MCP_APP_CAPABILITIES`).
     mcp_apps: bool,
@@ -1175,6 +1181,9 @@ struct TurnState {
     /// again, so only a per-result segment can widen the main figures.
     model_usage_baseline: Option<Usage>,
     queued_cost: Option<f64>,
+    /// A queued notification result had no known cost, so the merged turn
+    /// cost stays unknown instead of silently dropping that part.
+    queued_cost_unknown: bool,
     queued_duration_ms: u64,
     /// Claude Code never answered `initialize` and Koko stopped it; its exit is no fault of its own.
     startup_stalled: bool,
@@ -2063,8 +2072,9 @@ impl ClaudeSession {
                     if let Some((_, used)) = st.last_context.as_mut() {
                         *used = 0;
                     }
-                    // The running ledger starts over with the conversation.
+                    // The running ledger and cost total start over with the conversation.
                     st.model_usage_baseline = Some(Usage::default());
+                    st.last_total_cost = Some(0.0);
                     st.context_window
                 };
                 if let Some(window_tokens) = window {
@@ -2748,9 +2758,13 @@ impl ClaudeSession {
         let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
         let main_usage = v.get("usage").map(parse_usage).unwrap_or_default();
         let mut duration_ms = v.get("duration_ms").and_then(|d| d.as_u64()).unwrap_or(0);
-        // No `total_cost_usd` is no reported cost, not a reported zero: the
-        // turn stores no cost so its tokens can price from the model rate.
-        let total_cost = v.get("total_cost_usd").and_then(|c| c.as_f64());
+        // `total_cost_usd` is a running session total, restored on resume.
+        // `cost_usd`, when a version reports it, is this result's own cost.
+        // No figure at all is no reported cost, not a reported zero, so the
+        // turn stores no cost and its tokens can price from the model rate.
+        let reported = |key: &str| v.get(key).and_then(Value::as_f64).filter(|cost| cost.is_finite() && *cost >= 0.0);
+        let total_cost = reported("total_cost_usd");
+        let result_cost = reported("cost_usd");
         let (usage, cost_usd, anchors, partial) = {
             let mut st = self.state.lock().await;
             // `usage` counts only the main loop. The per-model ledger counts
@@ -2761,11 +2775,16 @@ impl ClaudeSession {
                 st.model_usage_baseline = baseline;
             }
             let partial = std::mem::take(&mut st.refused_this_turn) || subtype != "success";
-            let delta = total_cost.map(|total| {
-                let delta = (total - st.last_total_cost).max(0.0);
-                st.last_total_cost = total;
-                delta
-            });
+            let growth = match (total_cost, st.last_total_cost) {
+                (Some(total), Some(baseline)) if total >= baseline => Some(total - baseline),
+                // A reported zero total holds no earlier spend to recount.
+                (Some(0.0), None) => Some(0.0),
+                _ => None,
+            };
+            if let Some(total) = total_cost {
+                st.last_total_cost = Some(total);
+            }
+            let delta = result_cost.or(growth);
             st.announced_limits.clear();
             st.text.clear();
             st.thinking.clear();
@@ -2777,8 +2796,9 @@ impl ClaudeSession {
             {
                 st.queued_usage.add(&usage);
                 st.queued_partial |= partial;
-                if let Some(delta) = delta {
-                    *st.queued_cost.get_or_insert(0.0) += delta;
+                match delta {
+                    Some(delta) => *st.queued_cost.get_or_insert(0.0) += delta,
+                    None => st.queued_cost_unknown = true,
                 }
                 st.queued_duration_ms = st.queued_duration_ms.saturating_add(duration_ms);
                 drop(st);
@@ -2789,9 +2809,12 @@ impl ClaudeSession {
             usage.add(&std::mem::take(&mut st.queued_usage));
             let partial = partial || std::mem::take(&mut st.queued_partial);
             duration_ms = duration_ms.saturating_add(std::mem::take(&mut st.queued_duration_ms));
-            let cost = match (delta, st.queued_cost.take()) {
-                (Some(delta), Some(queued)) => Some(delta + queued),
-                (delta, queued) => delta.or(queued),
+            let queued_cost = st.queued_cost.take();
+            let queued_unknown = std::mem::take(&mut st.queued_cost_unknown);
+            let cost = match (delta, queued_cost) {
+                (Some(delta), Some(queued)) if !queued_unknown => Some(delta + queued),
+                (Some(delta), None) if !queued_unknown => Some(delta),
+                _ => None,
             };
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
             (usage, cost, anchors, partial)
@@ -3870,6 +3893,84 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(DriverEvent::ThinkingDelta { .. })));
         assert!(matches!(rx.recv().await, Some(DriverEvent::ThinkingCompleted { message_id, .. }) if message_id == "root-message"));
         assert!(rx.try_recv().is_err());
+        child.kill().await;
+    }
+
+    /// A resumed session's first total includes earlier turns. With a per
+    /// result figure only that figure is charged; without one the cost is
+    /// unknown, not zero and not the total, and the next turn charges the
+    /// exact growth. A clear starts the total over.
+    #[tokio::test]
+    async fn resumed_result_never_recounts_earlier_turn_cost() {
+        use super::*;
+        fn resumed_session() -> (Arc<ClaudeSession>, Arc<NdjsonChild>, mpsc::Receiver<DriverEvent>) {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, rx) = mpsc::channel(32);
+            let session = Arc::new(ClaudeSession {
+                child: child.clone(),
+                events,
+                pending_control: Mutex::new(HashMap::new()),
+                pending_permissions: Mutex::new(HashMap::new()),
+                // No baseline, as spawn leaves a resumed session.
+                state: Mutex::new(TurnState::default()),
+                child_inbox: Mutex::new(ChildInbox::default()),
+                model_generation: Default::default(),
+                session_id: Mutex::new("test".into()),
+                catalog: None,
+                decline_resume_prompt: false,
+                background_opted_out: false,
+                delete_scope: Default::default(),
+                _native_mcp_config: None,
+            });
+            (session, child, rx)
+        }
+        async fn turn_cost(session: &ClaudeSession, rx: &mut mpsc::Receiver<DriverEvent>, frame: Value) -> (Usage, Option<f64>) {
+            session.handle_frame(frame).await;
+            let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+            (usage, cost_usd)
+        }
+
+        let (session, child, mut rx) = resumed_session();
+        let (_, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02, "cost_usd":0.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert!((cost.unwrap() - 0.02).abs() < 1e-10, "only this turn, not the restored total: {cost:?}");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+        child.kill().await;
+
+        // An older result with only the running total: unknown first, exact next.
+        let (session, child, mut rx) = resumed_session();
+        let (usage, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert_eq!(cost, None, "no baseline is unknown, not zero and not the session total");
+        assert_eq!(usage.input_tokens, 10, "tokens still record so they can price from the model rate");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+
+        // A clear starts a fresh baseline, so the next turn is not charged
+        // for pre clear work.
+        session
+            .handle_frame(json!({"type":"conversation_reset","new_conversation_id":"n","uuid":"n","session_id":"s","trigger":"clear"}))
+            .await;
+        while rx.try_recv().is_ok() {}
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":0.04, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.04).abs() < 1e-10, "only the post clear turn: {cost:?}");
         child.kill().await;
     }
 

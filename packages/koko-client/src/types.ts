@@ -1305,6 +1305,13 @@ export interface PermissionRequestInput {
   app: string;
   bundle_id?: string | null;
   app_path?: string | null;
+  /** The name the System Settings list shows, read from the app bundle; null when it cannot be determined. */
+  list_name?: string | null;
+  /** The app's own icon as a small PNG data URI; null when it cannot be read. */
+  app_icon?: string | null;
+  /** Position in a two-grant flow: `step` of `steps`. */
+  step?: number | null;
+  steps?: number | null;
   reason: string;
   /** e.g. "Privacy & Security › Camera". */
   pane_label: string;
