@@ -217,8 +217,8 @@ export function MachinesSettings() {
               subtitle={updates[id]?.phase === "restarting" ? "Restarting…" : here ? `${line} · Paired with this phone` : line}
               subtitleLines={2}
               leading={summary ? <MachineGlyph glyph={summary.glyph} size={24} /> : "laptopcomputer"}
-              trailing={<StatusDot status={connection.status} connecting={connection.connecting} />}
-              dimmed={updates[id]?.phase !== "restarting" && ((connection.status === "offline" && connection.phase !== "settling") || paused)}
+              trailing={<StatusDot status={connection.status} connecting={connection.connecting} phase={connection.phase} />}
+              dimmed={updates[id]?.phase !== "restarting" && ((connection.status === "offline" && connection.phase !== "settling" && connection.phase !== "reconnecting") || paused)}
               label={`${connection.record.name}, ${line}`}
               chevron
               onPress={() => router.push({ pathname: "/machine/[id]", params: { id } })}

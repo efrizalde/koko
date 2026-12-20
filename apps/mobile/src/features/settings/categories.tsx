@@ -97,7 +97,7 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       id: "computers",
       title: TITLES.computers,
       icon: "laptopcomputer",
-      subtitle: machines.length > 1 ? machinesSummary(machines.map((m) => m.status)) : environment ? `${environment.name} · ${connection}` : "Not connected",
+      subtitle: machines.length > 1 ? machinesSummary(machines) : environment ? `${environment.name} · ${connection}` : "Not connected",
     },
     { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for updates to Koko on this phone" },
   ];

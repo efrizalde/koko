@@ -6,7 +6,7 @@ import { router } from "expo-router";
 import { View } from "react-native";
 import { setMachineFilter, useMachineFilter } from "../state/machineFilter";
 import { connect, machineHub, useApp, useMachineView } from "../state/runtime";
-import { displayConnectionStatus, sameNameAddresses } from "../machines/labels";
+import { displayConnectionStatus, machineMenuLine, sameNameAddresses } from "../machines/labels";
 import { MenuButton } from "../ui/ActionMenu";
 import { Brand } from "../ui/Brand";
 import type { MenuItem } from "../ui/menuModel";
@@ -42,15 +42,7 @@ export function useMachineMenuItems(): MenuItem[] {
         { title: "All machines", checked: chosen === null, onPress: () => setMachineFilter(null) },
         ...view.machines.map<MenuItem>((machine) => ({
           title: machine.name,
-          subtitle: withAddress(
-            machine.machineId,
-            machine.status === "online" || machine.status === "needs-update"
-              ? machine.isLocal ? "Online · Paired with this phone" : "Online"
-              : machine.status === "paused" ? "Paused"
-              : machine.status === "unpaired" || machine.phase === "final" ? "Offline"
-              : machine.phase === "reconnecting" || machine.status === "reconnecting" ? "Reconnecting…"
-              : machine.status === "relaying" ? "Relaying" : "Offline",
-          ),
+          subtitle: withAddress(machine.machineId, machineMenuLine(machine)),
           checked: chosen === machine.machineId,
           onPress: () => setMachineFilter(machine.machineId),
         })),
@@ -125,7 +117,7 @@ export function MachineTitle() {
   const name = picked ? picked.name : "All machines";
   return (
     <MenuButton items={items} label={`${name}. Filter threads by machine`} radius={radius.full} style={{ flexShrink: 1 }}>
-      {row(name, picked ? <StatusDot status={picked.status} /> : <ConnectionDot status={shownStatus} />, true)}
+      {row(name, picked ? <StatusDot status={picked.status} phase={picked.phase} /> : <ConnectionDot status={shownStatus} />, true)}
     </MenuButton>
   );
 }
