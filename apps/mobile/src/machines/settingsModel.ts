@@ -118,6 +118,9 @@ export function reachText(machines: readonly string[]): string {
 export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
   const groups = new Map<string, DeviceGroup>();
   for (const entry of entries) {
+    // The bootstrap token is the host itself, not a paired device: never list
+    // it, so it can never be offered revoke, restore, or delete here.
+    if (entry.token.label.trim().toLowerCase() === "bootstrap") continue;
     const key = entry.token.label.trim().toLowerCase();
     const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [], revoked: true, writes: true };
     if (!group.machines.includes(entry.machineName)) group.machines.push(entry.machineName);

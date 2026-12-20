@@ -689,7 +689,7 @@ enum Cmd {
         #[arg(long)]
         no_approval: bool,
     },
-    /// List or revoke access tokens.
+    /// List paired devices, or revoke, restore, or delete one.
     Tokens {
         #[command(subcommand)]
         cmd: Option<TokensCmd>,
@@ -1330,7 +1330,17 @@ enum ProjectsCmd {
 #[derive(Subcommand)]
 enum TokensCmd {
     List,
-    Revoke { id: String },
+    Revoke {
+        id: String,
+    },
+    /// Restore a revoked device. Only a revoked device can be restored.
+    Restore {
+        id: String,
+    },
+    /// Delete a revoked device from the list. Only a revoked device can be deleted.
+    Delete {
+        id: String,
+    },
 }
 
 /// Run a pull request action that needs the current head: read it, then act on exactly that head.
@@ -2999,6 +3009,14 @@ pub async fn run() -> Result<()> {
             TokensCmd::Revoke { id } => {
                 client.call::<TokensRevoke>(TokensRevokeParams { token_id: id.parse()? }).await?;
                 println!("revoked");
+            }
+            TokensCmd::Restore { id } => {
+                client.call::<TokensRestore>(TokensRevokeParams { token_id: id.parse()? }).await?;
+                println!("restored");
+            }
+            TokensCmd::Delete { id } => {
+                client.call::<TokensDelete>(TokensRevokeParams { token_id: id.parse()? }).await?;
+                println!("deleted");
             }
         },
         Cmd::Ports { cmd } => utilities::run_ports(&client, cmd, json).await?,

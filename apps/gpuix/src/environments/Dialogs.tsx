@@ -446,7 +446,7 @@ function DeviceAccess({ close }: { close: () => void }) {
             />
           </GroupRow>
           {supportsTailscaleModes(exposure) && exposure.tailscale_running && <>
-            <Segmented fill size="sm" testId="environment-tailscale-mode" aria-label="Connection mode" value={activeMode} options={modeOptions} busy={exposureBusy} onChange={next => void applyExposure(true, next as TailscaleAccessMode)} />
+            <Segmented fill size="sm" testId="environment-tailscale-mode" aria-label="Connection mode" value={activeMode} options={modeOptions} busy={exposureBusy || !access.writes} onChange={next => void applyExposure(true, next as TailscaleAccessMode)} />
             <Caption>{tailscaleModeCaption(exposure, activeMode)}</Caption>
           </>}
           {onboarding && <div testId={`tailscale-onboarding-${onboarding.kind}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -467,7 +467,7 @@ function DeviceAccess({ close }: { close: () => void }) {
             <ProblemLine error={exposureError} action="change how this machine is reached" testId="environment-tailscale-error" />
             {(exposureActionUrl || canFallbackMagicDnsWs) && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {exposureActionUrl && <Button size="sm" variant="secondary" iconAfter={ARROW_UP_RIGHT} testId="tailscale-error-link" onClick={() => openUrl(exposureActionUrl)}>Open Tailscale link</Button>}
-              {canFallbackMagicDnsWs && <Button size="sm" variant="ghost" testId="tailscale-fallback-ws" disabled={exposureBusy} onClick={() => void applyExposure(true, 'magic_dns_ws')}>Switch to MagicDNS WS</Button>}
+              {canFallbackMagicDnsWs && <Button size="sm" variant="ghost" testId="tailscale-fallback-ws" disabled={exposureBusy || !access.writes} onClick={() => void applyExposure(true, 'magic_dns_ws')}>Switch to MagicDNS WS</Button>}
             </div>}
           </div>}
         </Group>
@@ -475,7 +475,7 @@ function DeviceAccess({ close }: { close: () => void }) {
 
       {invitation ? <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Invitation" detail={`${roleInfo.label} · token expires ${EXPIRY.find(e => e.value === expiry)?.label.toLowerCase() ?? 'never'}`}>
-          <Button size="sm" variant="ghost" testId="pairing-new" onClick={() => { setInvitation(null); setError(null) }}>Change access</Button>
+          {access.writes && <Button size="sm" variant="ghost" testId="pairing-new" onClick={() => { setInvitation(null); setError(null) }}>Change access</Button>}
         </GroupTitle>
         <Group testId="pairing-invitation">
           {masking ? <Caption>Pairing details are hidden while sensitive details are masked. Turn masking off in Settings to show the code.</Caption> : <>
@@ -496,7 +496,7 @@ function DeviceAccess({ close }: { close: () => void }) {
               <CodeDigits code={invitation.code} expired={expired} />
               <Caption testId="pairing-expiry-note" color={expired ? t.red : undefined}>{expired ? 'This code has expired.' : `Single use, valid until ${expiresAt}`}</Caption>
               {expired
-                ? <Button size="md" variant="primary" icon="plus" testId="pairing-create" busy={busy} onClick={createInvitation} style={{ alignSelf: 'flex-start' }}>New code</Button>
+                ? <Button size="md" variant="primary" icon="plus" testId="pairing-create" disabled={!access.writes} busy={busy} onClick={createInvitation} style={{ alignSelf: 'flex-start' }}>New code</Button>
                 : <Button size="md" variant="primary" icon="copy" testId="pairing-copy" disabled={!link} onClick={() => { if (link) { copyText(link); toast('Copied pairing invitation') } }} style={{ alignSelf: 'flex-start' }}>Copy invitation link</Button>}
             </div>
           </div>
@@ -508,7 +508,7 @@ function DeviceAccess({ close }: { close: () => void }) {
           </div>
           </>}
         </Group>
-      </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      </div> : access.writes ? <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <GroupTitle title="Access" />
         <Group>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -531,7 +531,7 @@ function DeviceAccess({ close }: { close: () => void }) {
         </Group>
         <Button size="lg" block variant="primary" icon="plus" testId="pairing-create" disabled={needsApproval} busy={busy} onClick={createInvitation} style={{ marginTop: 4 }}>Create invitation</Button>
         {needsApproval && <Caption center>Approve elevated access above to create an invitation with this role.</Caption>}
-      </div>}
+      </div> : null}
 
       {!!error && <ProblemLine error={error.error} action={error.action} retry={error.action === 'create the invitation' ? createInvitation : undefined} testId="environment-access-error" />}
 
