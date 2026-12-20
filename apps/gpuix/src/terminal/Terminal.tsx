@@ -36,6 +36,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { noteTerminalFocus, noteTerminalFocused, registerTerminalFocus } from './focus.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
+import { createPasteGuard } from './pasteGuard.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
 import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines, type CaretLine } from './screenReader.ts'
@@ -270,6 +271,12 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const selecting = useRef(false)
   const wheelDelta = useRef(0), arrowDelta = useRef(0)
   const [focused, setFocused] = useState(false)
+  // A pending paste is dropped on blur, window hide, or unmount (see pasteGuard.ts).
+  const pasteGuard = useMemo(() => createPasteGuard(), [])
+  useEffect(() => {
+    const visibility = onWindowVisibility(shown => { if (!shown) pasteGuard.invalidate() })
+    return () => { visibility(); pasteGuard.invalidate() }
+  }, [pasteGuard])
   // A terminal that unmounts while focused would otherwise hold the count up.
   useEffect(() => () => { if (model.focused) { model.focused = false; noteTerminalFocus(false) } }, [model])
   const [blinkOn, setBlinkOn] = useState(true)
@@ -419,7 +426,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const indexedSelection = selectionByIndex(lines, selection)
   useEffect(() => { if (follow.current && list.current) { setRange({ start: Math.max(0, lines.length - model.rows - 8), end: lines.length }); renderer?.scrollToItem?.(list.current.id, Math.max(0, lines.length - model.rows)) } }, [version])
   const start = Math.min(range.start, Math.max(0, lines.length - 1)), end = Math.min(lines.length, Math.max(start + 1, range.end))
-  const paste = () => void readClipboardText().then(
+  const paste = () => void pasteGuard.run(
+    () => readClipboardText(),
     (stdout) => {
       // xterm.js turns pasted newlines into carriage returns.
       follow.current = true; send(terminalPaste(stdout.replace(/\r?\n/g, '\r'), model.bracketedPaste))
@@ -427,7 +435,10 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     (error) => setError(asError(error)),
   )
   const machines = useMachines()
-  const pasteFrom = (source: SendTarget) => void readClipboardFrom(source).then((text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } })
+  const pasteFrom = (source: SendTarget) => void pasteGuard.run(
+    (stale) => readClipboardFrom(source, stale),
+    (text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } },
+  )
   const copy = () => { const text = selectedText(model.lines(), selection, model.cols); if (text) copyText(text) }
   // Explain / fix (#104): stage the selection as a chip in this thread's draft with the ask preset.
   // Nothing is sent and nothing runs; the person reviews the exact chip (it expands) and sends it.
@@ -593,7 +604,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     <div testId="terminal-announcer" role="status" aria-live="polite" aria-label={announcement} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }} />
     <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal" aria-description={`Current line: ${caret.text || 'blank'}, caret offset ${caret.offset}`}
       onFocus={() => { if (!model.focused) noteTerminalFocus(true); noteTerminalFocused(info.id, threadId ?? null); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
-      onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
+      onBlur={() => { pasteGuard.invalidate(); if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
       onAuxClick={e => { if ((!model.mouseTracking || e.modifiers?.shift) && (e.isRightClick || e.button === 2)) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 }) }}
       onMouseUp={() => { selecting.current = false }} onMouseDownOutside={() => { selecting.current = false }}
       onClick={() => { if (host.current) renderer?.focusElement?.(host.current.id); fit() }}
