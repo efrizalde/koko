@@ -94,7 +94,10 @@ export function pastedTextName(existing: Iterable<string>): string {
   }
 }
 
-/** The notice's preview: the first lines, each clipped, so a log reads as itself without flooding the strip. */
+/** The notice's preview: the first lines with content, each clipped, so a log reads as itself without flooding the strip. */
 export function pastePreview(text: string, lines = 2, width = 72): string {
-  return text.split('\n', lines).map((line) => line.length > width ? `${line.slice(0, width - 1)}…` : line).join(' ⏎ ')
+  const all = text.split('\n')
+  const first = all.findIndex((line) => line.trim())
+  if (first < 0) return ''
+  return all.slice(first, first + lines).map((line) => line.length > width ? `${line.slice(0, width - 1)}…` : line).join(' ⏎ ')
 }
