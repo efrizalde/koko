@@ -1,6 +1,6 @@
 // Settings › Bottom bar: reorder the phone bar's customizable sections and
 // hide the ones that go unused. Home and Search are fixed; the first
-// enabled sections sit in the bar and the rest wait in More, so the footer
+// enabled sections sit in the bar and the rest wait in Menu, so the footer
 // names where each row lands right now. Changes apply to the bar below as
 // soon as they are made and are kept on this phone.
 import { View } from "react-native";
@@ -21,7 +21,7 @@ export function BottomBarSettings() {
       ? "Hidden"
       : bar.includes(id)
         ? "In the bar"
-        : "In More";
+        : "In Menu";
   return (
     <>
       <SectionHeader title="Bottom bar" inset first />
@@ -66,7 +66,7 @@ export function BottomBarSettings() {
       </InsetGroup>
       <SectionFooter inset>
         Home and Search stay visible while you scroll. Your first two enabled
-        sections appear next to Home when the bar expands. Find the rest in More.
+        sections appear next to Home when the bar expands. Find the rest in Menu.
       </SectionFooter>
       <SectionHeader title="Reset" inset />
       <InsetGroup>

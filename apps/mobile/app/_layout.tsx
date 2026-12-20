@@ -247,6 +247,7 @@ function Navigation() {
       <Stack
         screenLayout={Platform.OS === "android" ? androidScreenLayout : undefined}
         screenOptions={{
+          freezeOnBlur: true,
           headerShadowVisible: false,
           header:
             Platform.OS === "android"
@@ -264,6 +265,7 @@ function Navigation() {
             : {}),
         }}
       >
+        <Stack.Screen name="menu" options={{ title: "Menu", animation: "fade" }} />
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="new-thread" options={({ route }) => ({
           headerShown: false,
@@ -271,7 +273,7 @@ function Navigation() {
         })} />
         <Stack.Screen
           name="library"
-          options={{ title: "Threads", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Threads", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen
           name="thread/[id]"
@@ -312,8 +314,8 @@ function Navigation() {
         />
         <Stack.Screen name="file" options={{ title: "File" }} />
         <Stack.Screen name="workspace" options={{ title: "Workspace" }} />
-        <Stack.Screen name="pulls" options={{ title: "Pull requests", headerLargeTitleEnabled: true }} />
-        <Stack.Screen name="schedules" options={{ title: "Schedules", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="pulls" options={{ animation: "fade", title: "Pull requests", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="schedules" options={{ animation: "fade", title: "Schedules", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
@@ -347,8 +349,8 @@ function Navigation() {
             ...sheet,
           }}
         />
-        <Stack.Screen name="settings-detail" options={{ title: "Settings" }} />
-        <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="settings-detail" options={{ animation: "fade", title: "Settings" }} />
+        <Stack.Screen name="settings" options={{ animation: "fade", title: "Settings" }} />
         <Stack.Screen name="machines" options={{ title: "Machines" }} />
         <Stack.Screen name="machine/[id]" options={{ title: "Machine" }} />
         <Stack.Screen name="machine-rename" options={{ title: "Rename machine", ...sheet }} />
@@ -361,18 +363,18 @@ function Navigation() {
         <Stack.Screen name="computer-note" options={{ title: "App note" }} />
         <Stack.Screen name="computer-live" options={{ title: "Live view" }} />
         <Stack.Screen name="app-updates" options={{ title: "App updates" }} />
-        <Stack.Screen name="projects" options={{ title: "Projects", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="projects" options={{ animation: "fade", title: "Projects", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="project" options={{ title: "Project" }} />
         <Stack.Screen name="spaces" options={{ title: "Spaces" }} />
         <Stack.Screen name="space-edit" options={{ title: "New space", ...sheet }} />
         <Stack.Screen
           name="notes"
-          options={{ title: "Notes", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Notes", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen name="note" options={{ title: "" }} />
         <Stack.Screen
           name="todo"
-          options={{ title: "Tasks", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Tasks", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen name="todo-item" options={{ title: "" }} />
         <Stack.Screen
@@ -403,8 +405,8 @@ function Navigation() {
             ...sheet,
           }}
         />
-        <Stack.Screen name="activity" options={{ title: "Activity" }} />
-        <Stack.Screen name="sessions" options={{ title: "Resume a session" }} />
+        <Stack.Screen name="activity" options={{ animation: "fade", title: "Activity" }} />
+        <Stack.Screen name="sessions" options={{ animation: "fade", title: "Resume a session" }} />
         <Stack.Screen name="pair" options={{ headerShown: false }} />
         <Stack.Screen name="dev-kit" options={{ title: "Design kit" }} />
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />

@@ -90,8 +90,8 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       title: TITLES.bottombar,
       icon: "rectangle.bottomthird.inset.filled",
       subtitle: bottomBarShown
-        ? `Home, ${bottomBarShown}, More, Search`
-        : "Home, More, Search",
+        ? `Home, ${bottomBarShown}, Menu, Search`
+        : "Home, Menu, Search",
     },
     {
       id: "computers",

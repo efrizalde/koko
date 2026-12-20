@@ -1,5 +1,5 @@
 // The phone bottom bar: a floating glass dock with Home, the reader's first
-// enabled sections and More on the left, plus a separate Search lens that
+// enabled sections and Menu on the left, plus a separate Search lens that
 // opens the Threads screen's search. Order and hidden sections come from
 // Settings › Bottom bar (`state/bottomBar.ts`). The bar only shows on the
 // top-level section screens of the phone layout; detail screens, sheets and
@@ -32,8 +32,6 @@ import {
   type BottomBarSectionId,
 } from "../state/bottomBarModel";
 import { useLayout } from "../state/layout";
-import { MenuButton } from "../ui/ActionMenu";
-import type { MenuItem } from "../ui/menuModel";
 import { Icon, Tap, type IconName } from "../ui/primitives";
 import { radius, useTheme } from "../ui/theme";
 import { useAppValue } from "../state/runtime";
@@ -80,6 +78,7 @@ const SECTION_PATHS: Record<string, BottomBarSectionId> = {
 /** Screens the bar belongs on; everywhere else it would fight the screen's own chrome. */
 const BAR_PATHS = new Set([
   "/",
+  "/menu",
   "/library",
   "/settings",
   "/settings-detail",
@@ -110,7 +109,7 @@ function DockGlyph({
 }) {
   const { colors, dark } = useTheme();
   return (
-    <Icon name={icon} size={size} color={selected ? (dark ? "#84C1FF" : colors.accent) : colors.ink} />
+    <Icon name={icon} size={size} color={selected ? (dark ? colors.prominent : colors.ink) : colors.ink} />
   );
 }
 
@@ -129,7 +128,7 @@ function DockTab({
     <Tap
       label={title}
       selected={selected}
-      feedback="highlight"
+      feedback="none"
       onPress={onPress}
       style={{
         flex: 1,
@@ -203,7 +202,7 @@ export function BottomBar() {
 
 
   const moreSelected =
-    current === "settings" ||
+    pathname === "/menu" || current === "settings" ||
     (current !== null &&
       overflow.includes(current as BottomBarSectionId));
   const searchSelected = current === "threads";
@@ -221,22 +220,6 @@ export function BottomBar() {
   });
 
   if (regular || !BAR_PATHS.has(pathname)) return null;
-  const moreItems: MenuItem[] = [
-    ...overflow.map<MenuItem>((id) => ({
-      title: BOTTOM_BAR_SECTIONS[id].title,
-      icon: BOTTOM_BAR_SECTIONS[id].icon,
-      checked: current === id,
-      onPress: () => open(BOTTOM_BAR_SECTIONS[id].href),
-    })),
-    {
-      title: "Settings",
-      icon: "gearshape",
-      checked: current === "settings",
-      onPress: () => open("/settings"),
-    },
-  ];
-
-
   return (
     <View
       pointerEvents="box-none"
@@ -250,8 +233,8 @@ export function BottomBar() {
     >
       <LinearGradient
         pointerEvents="none"
-        colors={floating ? ["transparent", dark ? "#192938CC" : "#DDEBFF9A"] : [colors.background, dark ? "#192938" : "#D8EBF6"]}
-        style={StyleSheet.absoluteFill}
+        colors={[`${colors.background}00`, colors.background]}
+        style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: insets.bottom + 42 }}
       />
       <View
         accessibilityRole="tablist"
@@ -332,23 +315,12 @@ export function BottomBar() {
                     onPress={() => open(BOTTOM_BAR_SECTIONS[id].href)}
                   />
                 ))}
-                <MenuButton
-                  items={moreItems}
-                  label="More sections"
-                  radius={radius.full}
-                  style={{ flex: 1, height: DOCK_HEIGHT, justifyContent: "center" }}
-                >
-                  <View
-                    style={{
-                      width: "100%",
-                      height: DOCK_HEIGHT,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <DockGlyph icon="square.grid.2x2" selected={moreSelected} />
-                  </View>
-                </MenuButton>
+                <DockTab
+                  title="Menu"
+                  icon="square.grid.2x2"
+                  selected={moreSelected}
+                  onPress={() => open("/menu")}
+                />
               </Animated.View>
             </Animated.View>
           </View>
@@ -365,7 +337,7 @@ export function BottomBar() {
           <Tap
             label="Search threads"
             selected={searchSelected}
-            feedback="highlight"
+            feedback="none"
             onPress={() => open({ pathname: "/library", params: { search: "1" } })}
             style={{
               width: DOCK_HEIGHT,
