@@ -2,14 +2,16 @@
 // invisible when no delegated background threads are running; expands inline to show up to 4
 // active/waiting threads with 1-click navigation via `openThread`.
 import { useEffect, useMemo, useState } from 'react'
-import type { Pal } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { withAlpha } from '../kit/Switch.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
 import { useApp } from '../state.ts'
+import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { palStateColor } from './PalAvatar.tsx'
 
@@ -20,20 +22,28 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
   const g = useGlass()
   const dark = t.variant === 'dark'
   const threads = useApp((s) => s.threads)
+  const parentId = pal.canonical_thread_id ?? ''
+  const fetchedChildren = useChildThreads(parentId, !!parentId)
   const [expanded, setExpanded] = useState(false)
   const [pillHover, setPillHover] = useState(false)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [pulseOn, setPulseOn] = useState(true)
 
   const active = useMemo(() => {
-    const parentId = pal.canonical_thread_id
     if (!parentId) return []
-    return threads.filter(
-      (th) => th.parent_thread_id === parentId && !th.subagent && (th.status === 'running' || th.status === 'awaiting-approval'),
+    const byId = new Map<string, Thread>()
+    for (const th of fetchedChildren) byId.set(th.id, th)
+    for (const th of threads) {
+      if (th.parent_thread_id === parentId && !byId.has(th.id)) byId.set(th.id, th)
+    }
+    return [...byId.values()].filter(
+      (th) => (!!th.delegation || !th.subagent) && (th.status === 'running' || th.status === 'awaiting-approval'),
     )
-  }, [threads, pal.canonical_thread_id])
+  }, [fetchedChildren, threads, parentId])
 
   const hasActive = active.length > 0
+  const pillOccludeRef = useWebOcclusionRef(999, hasActive)
+  const listOccludeRef = useWebOcclusionRef(14, hasActive && expanded)
   useEffect(() => {
     if (!hasActive) setExpanded(false)
   }, [hasActive])
@@ -80,6 +90,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
     >
       {expanded && (
         <div
+          ref={listOccludeRef}
           testId="pal-desk-list"
           backdrop={frostBackdrop(g, 'menus', 14)}
           style={{
@@ -122,9 +133,9 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
                 aria-label={`${title} — ${waiting ? 'Needs approval' : 'Running'}`}
                 onMouseEnter={() => setHoveredId(th.id)}
                 onMouseLeave={() => setHoveredId((id) => (id === th.id ? null : id))}
-                onClick={() => openThread(th.id)}
+                onClick={() => openThread(th.id, (th as { machineId?: string }).machineId)}
                 onKeyDown={(e) => {
-                  if (e.key === 'enter' || e.key === 'space') openThread(th.id)
+                  if (e.key === 'enter' || e.key === 'space') openThread(th.id, (th as { machineId?: string }).machineId)
                 }}
                 style={{
                   display: 'flex',
@@ -178,6 +189,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
       )}
 
       <div
+        ref={pillOccludeRef}
         testId="pal-desk-pill"
         role="button"
         tabIndex={0}

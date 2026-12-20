@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import type { JsonValue, Pal, RuntimeTask } from '../../../../packages/koko-client/src/types.ts'
-import { extractPalTurnActions } from './turnActions.ts'
+import type { JsonValue, Pal, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { extractPalTurnActions, resolvePalThreadActionTarget, type PalThreadAction } from './turnActions.ts'
 
 function makePal(id: string, name: string, canonicalThreadId: string, extraThreads: string[] = []): Pal {
   return {
@@ -188,6 +188,7 @@ describe('extractPalTurnActions', () => {
         callId: 'del-1',
         action: 'started',
         threadId: 't-child-1',
+        taskId: 'task-1',
         title: 'Audit auth flow',
         summary: 'Review token refresh and session expiry handling.',
         status: 'done',
@@ -277,5 +278,89 @@ describe('extractPalTurnActions', () => {
     const actions = extractPalTurnActions(work, pals, selfPal.id)
     expect(actions.length).toBe(1)
     expect(actions[0]).toMatchObject({ callId: 'dup', title: 'First' })
+  })
+
+  test('extracts taskId, operationId, and remote machineId from wrapped delegate output', () => {
+    const work: Block[] = [
+      toolBlock(
+        'del-wrap',
+        'mcp__koko__koko_agent_delegate',
+        { task: 'Summarize MR 3107 thread', title: 'Summarize MR 3107 thread', operation_id: 'op-3107' },
+        {
+          output: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  task_id: 'task-3107',
+                  thread_id: 't-child-3107',
+                  title: 'Summarize MR 3107 thread',
+                  status: 'running',
+                  machine: { id: 'm-remote', name: 'Build box' },
+                }),
+              },
+            ],
+          },
+        },
+      ),
+    ]
+    expect(extractPalTurnActions(work, pals, selfPal.id)).toEqual([
+      {
+        kind: 'thread_action',
+        callId: 'del-wrap',
+        action: 'started',
+        threadId: 't-child-3107',
+        taskId: 'task-3107',
+        operationId: 'op-3107',
+        machineId: 'm-remote',
+        title: 'Summarize MR 3107 thread',
+        summary: 'Summarize MR 3107 thread',
+        status: 'running',
+      },
+    ])
+  })
+})
+
+function makeThread(id: string, overrides: Partial<Thread> = {}): Thread {
+  return {
+    id,
+    title: 'Thread',
+    status: 'running',
+    updated_at: '2026-12-20T10:00:00Z',
+    provider: { kind: 'claude-code' },
+    ...overrides,
+  } as unknown as Thread
+}
+
+describe('resolvePalThreadActionTarget', () => {
+  test('matches delegated child thread by threadId, taskId, operationId, and title fallback', () => {
+    const childByTask = makeThread('t-3107', {
+      title: 'Summarize MR 3107 thread',
+      parent_thread_id: 't-riri',
+      delegation: { task_id: 'task-3107', operation_id: 'op-3107' } as Thread['delegation'],
+    })
+    const childByTitle = makeThread('t-3112', {
+      title: 'Summarize MR 3112 thread',
+      parent_thread_id: 't-riri',
+      updated_at: '2026-12-20T10:05:00Z',
+    })
+    const topThread = makeThread('t-top', { title: 'Top-level thread' })
+    const children = [childByTask, childByTitle]
+    const threads = [topThread]
+
+    const byId: PalThreadAction = { kind: 'thread_action', callId: 'a', action: 'started', threadId: 't-3107', status: 'running' }
+    expect(resolvePalThreadActionTarget(byId, threads, children)?.id).toBe('t-3107')
+
+    const byTask: PalThreadAction = { kind: 'thread_action', callId: 'b', action: 'started', taskId: 'task-3107', status: 'running' }
+    expect(resolvePalThreadActionTarget(byTask, threads, children)?.id).toBe('t-3107')
+
+    const byOp: PalThreadAction = { kind: 'thread_action', callId: 'c', action: 'started', operationId: 'op-3107', status: 'running' }
+    expect(resolvePalThreadActionTarget(byOp, threads, children)?.id).toBe('t-3107')
+
+    const byTitle: PalThreadAction = { kind: 'thread_action', callId: 'd', action: 'started', title: 'Summarize MR 3112 thread', status: 'running' }
+    expect(resolvePalThreadActionTarget(byTitle, threads, children)?.id).toBe('t-3112')
+
+    const byTop: PalThreadAction = { kind: 'thread_action', callId: 'e', action: 'messaged', threadId: 't-top', status: 'done' }
+    expect(resolvePalThreadActionTarget(byTop, threads, children)?.id).toBe('t-top')
   })
 })

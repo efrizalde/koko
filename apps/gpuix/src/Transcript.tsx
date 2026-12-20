@@ -13,6 +13,7 @@ import { PalEmptyHero } from './pals/PalChatHero.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { WorkViewport } from './transcript/WorkWindow.tsx'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
+import { useWebOcclusionRef } from './native/web-occlusion.ts'
 // The thread transcript (`views/Transcript.tsx`): turns grouped by the shared
 // `groupTurns`, rows centred at 736px inside 56px gutters, a date line where a
 // day starts, a virtual list that follows the tail, earlier pages loaded when
@@ -1167,6 +1168,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const g = useGlass()
+  const occludeRef = useWebOcclusionRef(16, visible)
   const hidden = { opacity: 0, translateY: -DISTANCE.micro, scale: 0.95, blur: BLUR.small }
   return (
     <Presence
@@ -1176,6 +1178,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
       style={{ position: 'absolute', left: 0, right: 0, bottom, alignItems: 'center', pointerEvents: 'none' }}
     >
       <div
+        ref={occludeRef}
         testId="scroll-to-bottom"
         role="button"
         tabIndex={visible ? 0 : -1}
@@ -1243,6 +1246,7 @@ function markerRow(block: MarkerBlock): { node: React.ReactNode; label: string; 
 const LeftOffPill = memo(function LeftOffPill({ visible, newer, onClick }: { visible: boolean; newer: number; onClick: () => void }) {
   const t = useTheme()
   const g = useGlass()
+  const occludeRef = useWebOcclusionRef(14, visible)
   const hidden = { opacity: 0, translateY: DISTANCE.micro, scale: 0.95, blur: BLUR.small }
   const label = `${newer} new since you left`
   return (
@@ -1253,6 +1257,7 @@ const LeftOffPill = memo(function LeftOffPill({ visible, newer, onClick }: { vis
       style={{ position: 'absolute', left: 0, right: 0, top: 12, alignItems: 'center', pointerEvents: 'none' }}
     >
       <div
+        ref={occludeRef}
         testId="left-off-jump"
         role="button"
         tabIndex={visible ? 0 : -1}

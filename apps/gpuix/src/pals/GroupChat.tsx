@@ -48,6 +48,7 @@ import { A } from '../motion/actionGlyphs.ts'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { isPrimary, shortcutLabel } from '../platform/keys.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { focusPane, usePaneAccess, usePaneCompact } from '../state.ts'
@@ -138,6 +139,8 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
       : null
   const count = group.members.length
   const chipRadius = status ? 14 : 999
+  const avatarOccludeRef = useWebOcclusionRef(24)
+  const chipOccludeRef = useWebOcclusionRef(chipRadius)
   const chipSolid = dark ? 'rgba(28, 28, 30, 0.88)' : 'rgba(255, 255, 255, 0.9)'
   const chipSolidHover = dark ? 'rgba(38, 38, 41, 0.94)' : 'rgba(248, 248, 250, 0.96)'
   const chipBg = hover
@@ -177,6 +180,7 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
         }}
       >
         <div
+          ref={avatarOccludeRef}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -194,6 +198,7 @@ function GroupFloatingHeader({ group, pals }: { group: PalGroup; pals: Map<PalId
           <GroupAvatars group={group} size={42} />
         </div>
         <div
+          ref={chipOccludeRef}
           testId="group-floating-chip"
           backdrop={frostBackdrop(g, 'menus', chipRadius)}
           style={{

@@ -12,6 +12,7 @@ import { Button } from '../kit/Button.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { withAlpha } from '../kit/Switch.tsx'
 import { N } from '../nav/glyphs.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { frostBackdrop, frostFill, frostHoverFill, raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -83,6 +84,8 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const name = pal.profile.name || 'Untitled Pal'
   const chipRadius = status ? 14 : 999
+  const avatarOccludeRef = useWebOcclusionRef(30)
+  const chipOccludeRef = useWebOcclusionRef(chipRadius)
   const chipSolid = dark ? 'rgba(28, 28, 30, 0.88)' : 'rgba(255, 255, 255, 0.9)'
   const chipSolidHover = dark ? 'rgba(38, 38, 41, 0.94)' : 'rgba(248, 248, 250, 0.96)'
   const chipBg = hover
@@ -125,6 +128,7 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
         }}
       >
         <div
+          ref={avatarOccludeRef}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -143,6 +147,7 @@ export function PalFloatingHeader({ pal }: { pal: Pal }) {
           <PalAvatar pal={pal} size={52} ring={ring} />
         </div>
         <div
+          ref={chipOccludeRef}
           testId="pal-floating-chip"
           backdrop={frostBackdrop(g, 'menus', chipRadius)}
           style={{

@@ -1,9 +1,10 @@
 // Pure extraction of Pal-meaningful actions from a turn's work blocks.
 // Zero React or store imports so it stays fast and deterministic to unit test.
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import type { JsonValue, Pal, RuntimeTask } from '../../../../packages/koko-client/src/types.ts'
+import type { JsonValue, Pal, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { palThreads } from '../../../../packages/koko-client/src/pals.ts'
 import { findToolJson } from '../../../../packages/koko-client/src/nativeToolResult.ts'
+import { parseDelegateInput, parseDelegateResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 
 export type PalRelayStatus = 'sending' | 'sent' | 'failed'
 export type PalThreadActionKind = 'started' | 'messaged' | 'renamed' | 'snoozed' | 'stopped' | 'archived' | 'deleted'
@@ -25,6 +26,9 @@ export interface PalThreadAction {
   callId: string
   action: PalThreadActionKind
   threadId?: string
+  taskId?: string
+  operationId?: string
+  machineId?: string
   title?: string
   summary?: string
   status: PalThreadActionStatus
@@ -245,10 +249,22 @@ export function extractPalTurnActions(
     }
 
     if (tool === 'koko_agent_delegate') {
-      const threadId = extractOutputThreadId(outObj) ?? firstText(input, ['thread_id'])
-      const promptText = firstText(input, ['task', 'prompt', 'goal', 'message', 'body'])
+      const delegateInput = parseDelegateInput(block.call.input)
+      const delegateResult = parseDelegateResult(block.output)
+      const threadId =
+        nonEmptyString(delegateResult?.threadId) ??
+        extractOutputThreadId(outObj) ??
+        firstText(input, ['thread_id'])
+      const taskId = nonEmptyString(delegateResult?.taskId) ?? firstText(outObj ?? {}, ['task_id'])
+      const operationId = !block.isError ? nonEmptyString(delegateInput.operationId) : undefined
+      const machineId = nonEmptyString(delegateResult?.machine?.id)
+      const promptText =
+        nonEmptyString(delegateInput.task) ??
+        firstText(input, ['task', 'prompt', 'goal', 'message', 'body'])
       const title =
+        nonEmptyString(delegateResult?.title) ??
         firstText(outObj ?? {}, ['title']) ??
+        nonEmptyString(delegateInput.title) ??
         firstText(input, ['title', 'role']) ??
         (linkedTask?.title ? clipText(linkedTask.title, MAX_TITLE_CHARS) : undefined) ??
         (promptText ? firstLine(promptText, MAX_TITLE_CHARS) : undefined)
@@ -257,14 +273,18 @@ export function extractPalTurnActions(
         : linkedTask?.detail
           ? clipText(linkedTask.detail, MAX_PREVIEW_CHARS)
           : undefined
+      const outStatusObj = delegateResult?.status ? { ...(outObj ?? {}), status: delegateResult.status } : outObj
       actions.push({
         kind: 'thread_action',
         callId,
         action: 'started',
         ...(threadId ? { threadId } : {}),
+        ...(taskId ? { taskId } : {}),
+        ...(operationId ? { operationId } : {}),
+        ...(machineId ? { machineId } : {}),
         ...(title ? { title: clipText(title, MAX_TITLE_CHARS) } : {}),
         ...(summary ? { summary } : {}),
-        status: threadStatusFromTool(block.complete, block.isError, outObj, linkedTask),
+        status: threadStatusFromTool(block.complete, block.isError, outStatusObj, linkedTask),
       })
       continue
     }
@@ -320,4 +340,49 @@ export function extractPalTurnActions(
   }
 
   return actions
+}
+
+function normalizedTitle(value: string | null | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+/**
+ * Resolve the live thread referenced by a `PalThreadAction`.
+ * Checks delegated/subagent child threads (from `useChildThreads`) first, then top-level threads,
+ * matching by thread id, delegation `task_id`, `operation_id`, and finally title fallback while
+ * a delegated tool output is still hydrating.
+ */
+export function resolvePalThreadActionTarget(
+  action: PalThreadAction,
+  threads: readonly Thread[],
+  children: readonly Thread[],
+): Thread | undefined {
+  if (action.threadId) {
+    const byChild = children.find((th) => th.id === action.threadId)
+    if (byChild) return byChild
+    const byTop = threads.find((th) => th.id === action.threadId)
+    if (byTop) return byTop
+  }
+  if (action.taskId) {
+    const byChildTask = children.find((th) => th.delegation?.task_id === action.taskId)
+    if (byChildTask) return byChildTask
+    const byTopTask = threads.find((th) => th.delegation?.task_id === action.taskId)
+    if (byTopTask) return byTopTask
+  }
+  if (action.operationId) {
+    const byChildOp = children.find((th) => th.delegation?.operation_id === action.operationId)
+    if (byChildOp) return byChildOp
+    const byTopOp = threads.find((th) => th.delegation?.operation_id === action.operationId)
+    if (byTopOp) return byTopOp
+  }
+  if (action.action === 'started' && action.title) {
+    const wanted = normalizedTitle(action.title)
+    if (wanted) {
+      const matches = children.filter((th) => normalizedTitle(th.title) === wanted)
+      if (matches.length > 0) {
+        return matches.sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? ''))[0]
+      }
+    }
+  }
+  return undefined
 }

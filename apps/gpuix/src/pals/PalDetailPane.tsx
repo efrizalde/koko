@@ -12,6 +12,7 @@ import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { useApp } from '../state.ts'
+import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { PROVIDER_NAME, statusChip, type ChannelTone } from './channels/model.ts'
 import { useChannels, usePalChannelsFeed } from './channels/store.ts'
@@ -28,7 +29,7 @@ import {
   usePalsUi,
 } from './store.ts'
 
-const MAX_TASKS = 6
+const MAX_TASKS = 8
 
 function threadRank(status: ThreadStatus): number {
   if (status === 'awaiting-approval') return 0
@@ -82,6 +83,8 @@ export function PalDetailPane({
   const ring = mark === 'none' ? 'idle' : mark
   const showTechnical = usePalsUi((s) => s.showTechnicalSteps)
   const allThreads = useApp((s) => s.threads)
+  const parentId = pal.canonical_thread_id ?? ''
+  const fetchedChildren = useChildThreads(parentId, !!parentId)
   const allChannels = useChannels((s) => s.channels)
   const allPals = usePals((s) => s.pals)
   usePalChannelsFeed()
@@ -123,17 +126,21 @@ export function PalDetailPane({
         : t.textSecondary
 
   const childThreads = useMemo(() => {
-    const parentId = pal.canonical_thread_id
     if (!parentId) return []
-    return allThreads
-      .filter((th) => th.parent_thread_id === parentId && !th.subagent)
+    const byId = new Map<string, Thread>()
+    for (const th of fetchedChildren) byId.set(th.id, th)
+    for (const th of allThreads) {
+      if (th.parent_thread_id === parentId && !byId.has(th.id)) byId.set(th.id, th)
+    }
+    return [...byId.values()]
+      .filter((th) => !!th.delegation || !th.subagent)
       .sort((a, b) => {
         const diff = threadRank(a.status) - threadRank(b.status)
         if (diff !== 0) return diff
         return (b.updated_at ?? '').localeCompare(a.updated_at ?? '')
       })
       .slice(0, MAX_TASKS)
-  }, [allThreads, pal.canonical_thread_id])
+  }, [fetchedChildren, allThreads, parentId])
 
   const channels = useMemo(
     () => allChannels.filter((ch) => ch.pal_id === pal.id),
@@ -424,9 +431,9 @@ export function PalDetailPane({
                       role="button"
                       tabIndex={0}
                       testId={`pal-detail-task-${th.id}`}
-                      onClick={() => openThread(th.id)}
+                      onClick={() => openThread(th.id, (th as { machineId?: string }).machineId)}
                       onKeyDown={(e) => {
-                        if (e.key === 'enter' || e.key === 'space') openThread(th.id)
+                        if (e.key === 'enter' || e.key === 'space') openThread(th.id, (th as { machineId?: string }).machineId)
                       }}
                       style={{
                         display: 'flex',

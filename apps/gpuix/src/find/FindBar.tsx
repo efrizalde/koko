@@ -14,6 +14,7 @@ import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { alpha, destructive } from '../transcript/kit.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { usePaneId } from '../state.ts'
 import { closeFind, findCount, findDay, findKey, hasFindCriteria, loadMoreFind, selectFind, setFindDates, setFindQuery, stepFind, useFind } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -59,6 +60,7 @@ export function FindBar() {
   const session = useFind((s) => s)
   const [renderCap, setRenderCap] = useState(RENDER_PAGE)
   const field = useRef<PublicInstance | null>(null)
+  const occludeRef = useWebOcclusionRef(12)
   // ⌘F focuses the field and selects what it holds, so typing replaces the last query.
   useEffect(() => {
     const id = field.current?.id
@@ -76,6 +78,7 @@ export function FindBar() {
   const total = searchedCurrent ? session.total : null
   return (
     <div
+      ref={occludeRef}
       testId="thread-find-bar"
       // The field shows the query: keep the transcript's wash off the bar itself.
       highlight={[]}

@@ -3,7 +3,7 @@
 // - `PalTurnActionCards`: compact glass-native cards for Pal-to-Pal relays and thread/delegation actions.
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { Block, TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
-import type { Pal, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { palThreads } from '../../../../packages/koko-client/src/pals.ts'
 import { Icon } from '../icons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -14,13 +14,14 @@ import { muted } from '../nav/overlay.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { useApp } from '../state.ts'
 import { Shimmer } from '../transcript/motion.tsx'
-import { hydrateToolOutput } from '../transcript/store.ts'
+import { hydrateToolOutput, useChildThreads } from '../transcript/store.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { pickPalActivityPhrase, resolvePalActivityCategory } from './activityPhrases.ts'
 import { PalAvatar } from './PalAvatar.tsx'
 import { openPal, usePals } from './store.ts'
 import {
   extractPalTurnActions,
+  resolvePalThreadActionTarget,
   type PalRelayAction,
   type PalThreadAction,
   type PalThreadActionKind,
@@ -293,10 +294,20 @@ function statusDotColor(
   return dark ? '#40c977' : '#16a34a'
 }
 
-function PalThreadActionCard({ action }: { action: PalThreadAction }) {
+function PalThreadActionCard({
+  action,
+  childThreads,
+}: {
+  action: PalThreadAction
+  childThreads: readonly Thread[]
+}) {
   const t = useTheme()
   const g = useGlass()
-  const liveThread = useApp((s) => (action.threadId ? s.threads.find((th) => th.id === action.threadId) : undefined))
+  const allThreads = useApp((s) => s.threads)
+  const liveThread = useMemo(
+    () => resolvePalThreadActionTarget(action, allThreads, childThreads),
+    [action, allThreads, childThreads],
+  )
 
   const effectiveStatus: 'running' | 'awaiting-approval' | 'failed' | 'done' | 'archived' = (() => {
     if (action.status === 'failed') return 'failed'
@@ -314,11 +325,30 @@ function PalThreadActionCard({ action }: { action: PalThreadAction }) {
 
   const label = ACTION_LABELS[action.action]
   const title = (action.action === 'renamed' ? action.title : liveThread?.title || action.title) || undefined
-  const canOpen = !!action.threadId && action.action !== 'deleted'
+  const targetThreadId = liveThread?.id ?? action.threadId
+  const targetMachineId = (liveThread as { machineId?: string } | undefined)?.machineId ?? action.machineId
+  const canOpen = !!targetThreadId && action.action !== 'deleted'
+  const handleOpen = () => {
+    if (targetThreadId && canOpen) openThread(targetThreadId, targetMachineId)
+  }
 
   return (
     <div
       testId={`pal-thread-action-card:${action.callId}`}
+      role={canOpen ? 'button' : undefined}
+      tabIndex={canOpen ? 0 : undefined}
+      aria-label={canOpen ? (title ? `Open ${title}` : `Open ${label}`) : undefined}
+      onClick={canOpen ? handleOpen : undefined}
+      onKeyDown={
+        canOpen
+          ? (e) => {
+              if (e.key === 'enter' || e.key === 'space' || e.key === ' ') {
+                e.preventDefault?.()
+                handleOpen()
+              }
+            }
+          : undefined
+      }
       style={{
         ...settingsCardStyle(t, g),
         maxWidth: 520,
@@ -329,6 +359,12 @@ function PalThreadActionCard({ action }: { action: PalThreadAction }) {
         display: 'flex',
         flexDirection: 'column',
         gap: 4,
+        ...(canOpen
+          ? {
+              cursor: 'pointer',
+              hover: { backgroundColor: t.hover },
+            }
+          : {}),
       }}
     >
       <GlassEdge radius={12} color={g.highlight} />
@@ -358,7 +394,7 @@ function PalThreadActionCard({ action }: { action: PalThreadAction }) {
             label="Open"
             showArrow
             ariaLabel={title ? `Open ${title}` : 'Open thread'}
-            onClick={() => { if (action.threadId) openThread(action.threadId) }}
+            onClick={handleOpen}
           />
         )}
       </div>
@@ -384,6 +420,8 @@ export const PalTurnActionCards = memo(function PalTurnActionCards({
 }) {
   const pals = usePals((s) => s.pals)
   const actions = useMemo(() => extractPalTurnActions(group.work, pals, pal.id), [group.work, pals, pal.id])
+  const hasThreadActions = actions.some((action) => action.kind === 'thread_action')
+  const childThreads = useChildThreads(threadId, hasThreadActions)
 
   // Hydrate omitted tool outputs so delegated thread ids and relay replies appear cleanly.
   useEffect(() => {
@@ -405,7 +443,7 @@ export const PalTurnActionCards = memo(function PalTurnActionCards({
         action.kind === 'pal_relay' ? (
           <PalRelayCard key={action.callId} selfPal={pal} action={action} />
         ) : (
-          <PalThreadActionCard key={action.callId} action={action} />
+          <PalThreadActionCard key={action.callId} action={action} childThreads={childThreads} />
         ),
       )}
     </div>
