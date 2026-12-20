@@ -126,8 +126,14 @@ function countArchived(projectId: string, by: number) {
   set({ archivedCounts: counts })
 }
 
-/** Archive a saved thread with Undo, or dismiss a failed chat the daemon never saved. */
-export async function archiveThread(threadId: ThreadId) {
+/**
+ * Archive a saved thread with Undo, or dismiss a failed chat the daemon never saved.
+ * False when the archive was refused and the thread stays as it was, so a caller
+ * that closes a surface on archive can keep it open instead. `title` names the
+ * Undo toast for callers whose verb is not Archive, and `onUndo` runs after the
+ * thread is back, for reopening the surface the archive closed.
+ */
+export async function archiveThread(threadId: ThreadId, options?: { title?: string; onUndo?: () => void }): Promise<boolean> {
   const attempt = newChats.get(threadId)
   const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
@@ -149,7 +155,7 @@ export async function archiveThread(threadId: ThreadId) {
         setNav({ automaticUnread: { ...getNav().automaticUnread, [threadId]: true } })
       void refreshLists()
       toast('Not archived: this thread has new activity')
-      return
+      return false
     }
     // A failed create may have saved its row before failing. Dismiss only when its owner confirms it is missing.
     if (!(error instanceof RpcCallError) || error.code !== codes.NOT_FOUND ||
@@ -159,7 +165,7 @@ export async function archiveThread(threadId: ThreadId) {
     }
     for (const send of pendingFor(threadId)) removePending(threadId, send.id)
     newChats.forget(threadId)
-    return
+    return true
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
@@ -169,8 +175,10 @@ export async function archiveThread(threadId: ThreadId) {
   if (!listed?.parent_thread_id) {
     // Undo restores the pre-archive updated_at, so the thread keeps its exact
     // place in the lists instead of jumping to the top.
-    undoToast(archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived', () =>
-      void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
+    undoToast(options?.title ?? (archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived'), () =>
+      void unarchiveThread(threadId, owner, listed?.updated_at)
+        .then(() => options?.onUndo?.())
+        .catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
     )
   }
   // Hold the project in place (#722): if this was its last visible thread,
@@ -188,6 +196,7 @@ export async function archiveThread(threadId: ThreadId) {
     setNav({ children })
   }
   // Archiving the open thread leaves it on screen, as the desktop does; it reopens from history.
+  return true
 }
 
 /** Bring an archived thread back (`threads.unarchive`): idle, at the top of its list, ready to continue. `owner` is the
