@@ -12,6 +12,7 @@ import {
   noteEditedFilesScroll,
   prepareEditedFiles,
   resetEditedFilesHoverForTest,
+  splitEditedFilePath,
 } from './EditedFiles.tsx'
 import { resetRowState, setLoadedTurnDiffForTest, useTurnDiff } from './store.ts'
 
@@ -84,6 +85,35 @@ test('prepareEditedFiles computes totals, orders generated files last, and maps 
   expect(ungroupedFirst.files.map((f) => f.path)).toEqual(['api/src/routes.ts', 'web/src/App.tsx', 'api/Cargo.lock'])
 })
 
+test('splitEditedFilePath keeps the file name whole and puts the ellipsis burden on the directory', () => {
+  expect(splitEditedFilePath('src/very/deep/nested/Component.tsx')).toEqual({ directory: 'src/very/deep/nested/', name: 'Component.tsx' })
+  expect(splitEditedFilePath('api/src/routes.ts')).toEqual({ directory: 'api/src/', name: 'routes.ts' })
+  expect(splitEditedFilePath('README.md')).toEqual({ directory: '', name: 'README.md' })
+  expect(splitEditedFilePath('.gitignore')).toEqual({ directory: '', name: '.gitignore' })
+  expect(splitEditedFilePath('src/.env.local')).toEqual({ directory: 'src/', name: '.env.local' })
+  expect(splitEditedFilePath('src/')).toEqual({ directory: '', name: 'src/' })
+  expect(splitEditedFilePath('')).toEqual({ directory: '', name: '' })
+})
+
+test('EditedFileRow renders directory and file name as separate labels with the full path accessible', () => {
+  resetEditedFilesHoverForTest()
+  const harness = createTreeHarness()
+  const root = createRoot(harness.renderer)
+  const file = { path: 'src/very/deep/nested/Component.tsx', status: 'modified' as const, additions: 3, deletions: 1, binary: false }
+  try {
+    flushSync(() => root.render(<EditedFileRow file={file} threadId={'t1' as ThreadId} turnId="turn1" first border="#333" />))
+    const texts = [...harness.nodes.values()].map((n) => n.text).filter(Boolean)
+    expect(texts).toContain('src/very/deep/nested/')
+    expect(texts).toContain('Component.tsx')
+    const labels = [...harness.nodes.values()].map((n) => n.customProps['aria-label']).filter(Boolean)
+    expect(labels).toContain('Toggle changes for src/very/deep/nested/Component.tsx')
+  } finally {
+    root.unmount()
+    resetEditedFilesHoverForTest()
+    resetRowState()
+  }
+})
+
 test('inlineDiffViewport counts all patch rows (including context/hunk headers) and wide columns', () => {
   const multiHunk = Array.from({ length: 30 }, (_, h) => {
     const base = h * 40 + 1
@@ -148,7 +178,8 @@ test('EditedFileRow defers Menu and inline diff nodes at rest while preserving t
     expect(testIds).not.toContain('edited-review-src/index.ts')
     expect(testIds).not.toContain('edited-actions-src/index.ts-menu')
     expect([...harness.nodes.values()].some((n) => n.type === 'diff')).toBe(false)
-    expect(harness.nodes.size).toBeLessThanOrEqual(18)
+    // Includes the split directory/name labels and the full-path tooltip wrapper.
+    expect(harness.nodes.size).toBeLessThanOrEqual(22)
   } finally {
     root.unmount()
     resetRowState()

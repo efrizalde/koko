@@ -626,7 +626,10 @@ structure (a list, table, quote, heading, link or code example), the
 native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
-rows. While a reply streams, completed blocks keep their rich layout and
+rows. In the edited-files card a long path keeps its file name whole: the
+muted directory takes the ellipsis, widening restores the full relative
+path, and hover plus the row's accessible label carry the complete path;
+the generated, discarded, and diff-stat marks keep their space. While a reply streams, completed blocks keep their rich layout and
 only the unfinished trailing line waits as plain prose in the same type,
 with no badge or extra chrome naming it; it swaps in once when the line
 completes, code inside an unclosed fence stays live, and a reply that stops
