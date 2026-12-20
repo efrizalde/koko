@@ -33,7 +33,7 @@ import {
 import { pendingSends, sendWithPending } from "../../state/pendingSends";
 import { restoredSortTime } from "../../state/restoredPlace";
 import { rowPreview } from "../../state/rowPreview";
-import { useLists } from "../../state/useLists";
+import type { ListsView } from "../../state/machineLists";
 import { Alert } from "../../ui/Alert";
 import { Busy } from "../../ui/Busy";
 import { haptics } from "../../ui/haptics";
@@ -80,6 +80,10 @@ const NO_SUGGESTIONS: readonly string[] = [];
 export type ActivityCardProps = {
   thread: Thread;
   sectionLabel?: string;
+  project: string;
+  machineName?: string;
+  offline?: boolean;
+  summary?: ListsView["activity"][number];
   /** Opens the thread; used by the card header and full-form requests. */
   onOpen: (thread: Thread) => void;
   /** Suggested replies/answers for this card. Never used for approvals. */
@@ -466,20 +470,15 @@ function tileFor(
   return { background: colors.accentSoft, icon: "checkmark.circle", color: colors.accent };
 }
 
-export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
+export function ActivityCard({ thread, sectionLabel, project, machineName, offline, summary, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
   const { colors } = useTheme();
-  const approvals = useAppValue((state) => state.approvals);
-  const lists = useLists(null);
+  const pending = useAppValue((state) =>
+    state.approvals.find((approval) => approval.thread_id === thread.id),
+  );
   const connection = useThreadConnection(thread.id);
   const previewInputs = useThreadPreviewInputs(thread.id);
 
-  const pending = useMemo(
-    () => approvals.find((approval) => approval.thread_id === thread.id),
-    [approvals, thread.id],
-  );
   const pendingView = useMemo(() => (pending ? pendingViewFor(pending) : null), [pending]);
-  const summary = lists.activity.find((entry) => entry.thread_id === thread.id);
-  const home = lists.machineOfThread(thread.id);
   const preview = useMemo(
     () =>
       rowPreview({
@@ -490,7 +489,7 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
     [thread.latest_reply_preview, previewInputs],
   );
 
-  const online = connection.open && !home?.offline;
+  const online = connection.open && !offline;
   const eligible = canActOnThread(thread, true);
   const canAct = eligible && online;
   const running = isRunningThread(thread);
@@ -845,10 +844,9 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
     else openPullPage({ projectId: thread.project_id, number, threadId: thread.id });
   }
 
-  const project = lists.projectLabelOf(thread);
   const agent = shortAgentName(thread.provider.kind);
   const machine =
-    home?.name ?? (connection.name && connection.name !== "your computer" ? connection.name : "");
+    machineName ?? (connection.name && connection.name !== "your computer" ? connection.name : "");
   const pendingFromUser = !!pending && asksUser(pending);
   const time = relativeTimeOrEmpty(pending ? pending.created_at : restoredSortTime(thread));
   let eyebrow: string;

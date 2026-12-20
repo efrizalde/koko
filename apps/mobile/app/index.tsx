@@ -1,5 +1,5 @@
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -8,7 +8,7 @@ import Animated from "react-native-reanimated";
 import { beginFreeChat } from "../src/state/draft";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { useSpaceMenuItems } from "../src/features/Spaces";
-import { ActivityCard } from "../src/features/activity/ActivityCard";
+import { ActivityCard, type ActivityCardProps } from "../src/features/activity/ActivityCard";
 import { ActivityPills } from "../src/ui/ActivityPills";
 import {
   subscribeActivityHome,
@@ -37,9 +37,8 @@ import {
 import { currentSpaceId, loadSpacesThroughNetwork, useSpaces } from "../src/state/spaces";
 import { useLists } from "../src/state/useLists";
 import { MenuButton } from "../src/ui/ActionMenu";
-import { glassDidScroll, useGlassTouch } from "../src/ui/LiquidLens";
-import { BlurTargetView } from "expo-blur";
-import { ActivitySurface, GlassTarget } from "../src/ui/ActivitySurface";
+import { useGlassTouch } from "../src/ui/LiquidLens";
+import { ActivitySurface } from "../src/ui/ActivitySurface";
 import { Brand } from "../src/ui/Brand";
 import { Icon, IconButton, T, Tap } from "../src/ui/primitives";
 import { radius, space, useTheme } from "../src/ui/theme";
@@ -55,8 +54,8 @@ const labels = {
 };
 type Filter = ActivitySection | "all";
 
-function FeedCard({ entry }: { entry: ActivityEntry }) {
-  const { thread } = entry;
+const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" | "suggestions">) {
+  const { thread } = props;
   const { suggestions } = useFeedReplySuggestions(thread);
   function open() {
     warmPressedThread(thread.id);
@@ -64,34 +63,90 @@ function FeedCard({ entry }: { entry: ActivityEntry }) {
   }
   return (
     <ActivityCard
-      thread={thread}
-      sectionLabel={labels[entry.section]}
+      {...props}
       suggestions={suggestions.map((s) => s.text)}
       onOpen={open}
     />
   );
+});
+
+// Keyboard and dock changes should update only the floating controls.
+function FeedComposer() {
+  const { colors, dark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
+  const collapsed = useActivityDockCollapsed();
+  const create = useGlassTouch();
+  return (
+    <>
+      <LinearGradient
+        pointerEvents="none"
+        colors={dark ? ["#10141900", "#101419FF", "#101419FF", "#10141980"] : ["#F9FAFC00", "#F9FAFCFF", "#F9FAFCFF", "#F9FAFC90"]}
+        locations={[0, 0.47, 0.65, 1]}
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: (collapsed || typing ? 92 : 172) + insets.bottom }}
+      />
+      {!typing && !collapsed && (
+        <Animated.View
+          {...create.events}
+          style={[create.style, {
+            position: "absolute",
+            bottom: 82 + insets.bottom,
+            left: 0,
+            right: 0,
+            paddingHorizontal: 18,
+            paddingVertical: 8,
+          }]}
+        >
+          <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+            <Tap
+              label="New thread in Free chat"
+              onPress={() => {
+                beginFreeChat();
+                router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
+              }}
+              style={{
+                minHeight: 52,
+                paddingHorizontal: 16,
+                flexDirection: "row",
+                gap: 10,
+                alignItems: "center",
+              }}
+            >
+              <Icon name="square.and.pencil" size={19} color={colors.secondary} />
+              <T numberOfLines={1} tone="secondary" style={{ flex: 1 }}>
+                Ask Koko to build something…
+              </T>
+              <Icon name="chevron.right" size={14} color={colors.secondary} />
+            </Tap>
+          </ActivitySurface>
+        </Animated.View>
+      )}
+    </>
+  );
 }
 
 function Feed() {
-  const create = useGlassTouch();
-  const feedBackdrop = useRef<View>(null);
   const app = useApp();
   const machines = useMachineView();
   const { answering, connected, reconnecting, reachable } = homeReach(app.status, machines.machines);
   const lists = useLists();
+  // Resolve the unfiltered machine and project once for all visible cards.
+  const all = useLists(null);
+  const summaries = useMemo(
+    () => new Map(all.activity.map(item => [item.thread_id, item])),
+    [all.activity],
+  );
   const list = useListState();
   const machine = useMachineFilter();
   const spaceId = currentSpaceId(useSpaces());
   const spaceItems = useSpaceMenuItems();
   const prefs = useReplySuggestionSettings();
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>("all");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [scrolled, setScrolled] = useState(false);
-  const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
-  const collapsed = useActivityDockCollapsed();
+  const scrolled = useRef(false);
   const feed = useRef<FlatList<ActivityEntry>>(null);
   const anchor = useRef(0);
   const loading = useRef(false);
@@ -136,7 +191,7 @@ function Feed() {
     return retained.concat([...byId.values()]);
   }, [ordered, held, scope]);
   const reset = useCallback(() => {
-    setScrolled(false);
+    scrolled.current = false;
     setHeld(null);
     setActivityDockCollapsed(false);
     anchor.current = 0;
@@ -145,7 +200,6 @@ function Feed() {
   useEffect(reset, [scope, reset]);
   useFocusEffect(useCallback(() => subscribeActivityHome(reset), [reset]));
   function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
-    glassDidScroll();
     const y = Math.max(
       0,
       Math.min(
@@ -153,7 +207,7 @@ function Feed() {
         nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height,
       ),
     );
-    if (y > 20 && !scrolled) setScrolled(true);
+    if (y > 20) scrolled.current = true;
     if (y <= 2 && held) setHeld(null);
     if (y > 8 && !held) setHeld({ scope, ids: ordered.map((e) => e.thread.id) });
     if (y <= 4 || Math.abs(y - anchor.current) > 24) {
@@ -251,107 +305,72 @@ function Feed() {
           </T>
         </Tap>
       )}
-      <BlurTargetView ref={feedBackdrop} style={{ flex: 1 }}>
-        <FlatList
-          automaticallyAdjustKeyboardInsets
-          ref={feed}
-          data={data}
-          keyExtractor={(e) => e.thread.id}
-          initialNumToRender={4}
-          windowSize={5}
-          contentContainerStyle={{ padding: 14, paddingTop: 10, gap: 12, paddingBottom: 190 + insets.bottom }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          onScroll={onScroll}
-          scrollEventThrottle={32}
-          refreshing={refreshing}
-          onRefresh={() => void load(true)}
-          onEndReached={() => {
-            if (scrolled && !error) void load(false);
-          }}
-          onEndReachedThreshold={0.6}
-          renderItem={({ item, index }) => (
+      <FlatList
+        automaticallyAdjustKeyboardInsets
+        ref={feed}
+        data={data}
+        keyExtractor={(e) => e.thread.id}
+        initialNumToRender={4}
+        windowSize={5}
+        contentContainerStyle={{ padding: 14, paddingTop: 10, gap: 12, paddingBottom: 190 + insets.bottom }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScroll={onScroll}
+        scrollEventThrottle={32}
+        refreshing={refreshing}
+        onRefresh={() => void load(true)}
+        onEndReached={() => {
+          if (scrolled.current && !error) void load(false);
+        }}
+        onEndReachedThreshold={0.6}
+        renderItem={({ item, index }) => {
+          const home = all.machineOfThread(item.thread.id);
+          return (
             <>
-              <FeedCard entry={item} />
+              <FeedCard
+                thread={item.thread}
+                sectionLabel={labels[item.section]}
+                project={all.projectLabelOf(item.thread)}
+                summary={summaries.get(item.thread.id)}
+                machineName={home?.name}
+                offline={home?.offline}
+              />
               {index === 1 && data.length > 2 && (
                 <T variant="footnote" tone="secondary" style={{ textAlign: "center", marginVertical: 14 }}>
                   ↓ Scroll to see all your threads
                 </T>
               )}
             </>
-          )}
-          ListEmptyComponent={
-            <ActivitySurface style={{ padding: space.lg }}>
-              <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
-              <T tone="secondary">
-                {filter === "all"
-                  ? "Start a thread to see its progress here."
-                  : "Choose All to see your other threads."}
-              </T>
-            </ActivitySurface>
-          }
-          ListFooterComponent={
-            <>
-              {!!error && <T>{error}</T>}
-              {more && (
-                <Tap
-                  label="Load older threads"
-                  onPress={() => void load(false)}
-                  style={{ minHeight: 48, justifyContent: "center" }}
-                >
-                  <T tone="accent" style={{ textAlign: "center" }}>
-                    Load older threads
-                  </T>
-                </Tap>
-              )}
-            </>
-          }
-        />
-      </BlurTargetView>
-      <LinearGradient
-        pointerEvents="none"
-        colors={dark ? ["#10141900", "#101419FF", "#101419FF", "#10141980"] : ["#F9FAFC00", "#F9FAFCFF", "#F9FAFCFF", "#F9FAFC90"]}
-        locations={[0, 0.47, 0.65, 1]}
-        style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: (collapsed || typing ? 92 : 172) + insets.bottom }}
-      />
-      {!typing && !collapsed && (
-        <Animated.View
-          {...create.events}
-          style={[create.style, {
-            position: "absolute",
-            bottom: 82 + insets.bottom,
-            left: 0,
-            right: 0,
-            paddingHorizontal: 18,
-            paddingVertical: 8,
-          }]}
-        >
-          <GlassTarget.Provider value={feedBackdrop}>
-            <ActivitySurface variant="glass" sampleBackdrop style={{ borderRadius: 26 }}>
+          );
+        }}
+        ListEmptyComponent={
+          <ActivitySurface style={{ padding: space.lg }}>
+            <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
+            <T tone="secondary">
+              {filter === "all"
+                ? "Start a thread to see its progress here."
+                : "Choose All to see your other threads."}
+            </T>
+          </ActivitySurface>
+        }
+        ListFooterComponent={
+          <>
+            {!!error && <T>{error}</T>}
+            {more && (
               <Tap
-                label="New thread in Free chat"
-                onPress={() => {
-                  beginFreeChat();
-                  router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
-                }}
-                style={{
-                  minHeight: 52,
-                  paddingHorizontal: 16,
-                  flexDirection: "row",
-                  gap: 10,
-                  alignItems: "center",
-                }}
+                label="Load older threads"
+                onPress={() => void load(false)}
+                style={{ minHeight: 48, justifyContent: "center" }}
               >
-                <Icon name="square.and.pencil" size={19} color={colors.secondary} />
-                <T numberOfLines={1} tone="secondary" style={{ flex: 1 }}>
-                  Ask Koko to build something…
+                <T tone="accent" style={{ textAlign: "center" }}>
+                  Load older threads
                 </T>
-                <Icon name="chevron.right" size={14} color={colors.secondary} />
               </Tap>
-            </ActivitySurface>
-          </GlassTarget.Provider>
-        </Animated.View>
-      )}
+            )}
+          </>
+        }
+      />
+      <FeedComposer />
     </View>
   );
 }

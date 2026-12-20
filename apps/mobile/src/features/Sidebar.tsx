@@ -81,7 +81,7 @@ const ROW_INSET = space.sm;
 function SidebarMaterial() {
   const { colors, dark } = useTheme();
   const material = useMaterial();
-  if (Platform.OS === "ios" && !material.solid)
+  if (Platform.OS === "ios" && material.blur)
     return <BlurView tint="systemChromeMaterial" intensity={100} style={StyleSheet.absoluteFill} />;
   return (
     <>

@@ -62,18 +62,22 @@ function GlassActivitySurface({
   children, style, sampleBackdrop,
 }: ActivitySurfaceProps) {
   const { colors, dark } = useTheme();
-  const { solid } = useMaterial();
+  const { solid, edge, blur: allowBlur } = useMaterial();
   const target = useContext(GlassTarget);
-  // Android needs the content behind the dock as an explicit native sampling target.
-  const blur = !solid && (Platform.OS === "ios" ||
+  // Never re-sample a scrolling Android feed. Its floating controls use
+  // a persistent rim and tint. Only isolated overlays request native blur.
+  const blur = allowBlur && (Platform.OS === "ios" ||
     (sampleBackdrop && Platform.OS === "android" && Number(Platform.Version) >= 31 && !!target));
   return (
-    <View style={[styles.surface, {
+    <View pointerEvents="box-none" style={[styles.surface, {
       borderRadius: radius.full,
       borderWidth: 1,
-      borderColor: solid ? colors.muted : dark ? "#C9E5FF52" : "#FFFFFFEE",
-      borderTopColor: solid ? colors.muted : dark ? "#C9E5FF88" : "#FFFFFF",
-      backgroundColor: solid || (sampleBackdrop && !blur) ? colors.surface : "transparent",
+      borderColor: edge ? colors.muted : solid ? colors.line : dark ? "#C9E5FF68" : "#A2BDDE80",
+      borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#FFFFFF",
+      backgroundColor: solid ? colors.surface : blur ? "transparent"
+        : sampleBackdrop ? (dark ? "#192129F5" : "#F9FAFCF5")
+        : allowBlur ? (dark ? "#24303DD6" : "#F5FAFFDC")
+        : (dark ? "#24303DEB" : "#F5FAFFED"),
     }, style]}>
       {!!blur && (
         <BlurView
@@ -85,10 +89,12 @@ function GlassActivitySurface({
           style={StyleSheet.absoluteFill}
         />
       )}
-      {!solid && (
+      {allowBlur && (
         <LinearGradient
           pointerEvents="none"
-          colors={dark ? ["#C9E5FF45", "#2937468A", "#192129A6", "#91B7DA40"] : ["#FFFFFFE6", "#F5FAFFAA", "#D7ECFEB0", "#FFFFFFDE"]}
+          colors={blur
+            ? dark ? ["#C9E5FF45", "#2937468A", "#192129A6", "#91B7DA40"] : ["#FFFFFFE6", "#F5FAFFAA", "#D7ECFEB0", "#FFFFFFDE"]
+            : dark ? ["#DFEFFF59", "#BEDFFF0C", "#12223821", "#BCDAFF26"] : ["#FFFFFF", "#FFFFFF55", "#B1D4F51F", "#FFFFFFBF"]}
           locations={[0, 0.024, 0.98, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}

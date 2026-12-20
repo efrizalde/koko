@@ -20,7 +20,7 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { glide, LiquidLens, useGlassScene, useGlassTouch } from "../ui/LiquidLens";
+import { glide, useGlassTouch } from "../ui/LiquidLens";
 import {
   requestActivityHome,
   setActivityDockCollapsed,
@@ -96,15 +96,6 @@ const DOCK_GLYPH = 24;
 function open(href: BottomBarSection["href"] | string) {
   setActivityDockCollapsed(false);
   router.navigate(href as never);
-}
-
-function GlassSurface({ scene }: { scene: ReturnType<typeof useGlassScene> }) {
-  return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <ActivitySurface variant="glass" sampleBackdrop={!!scene} style={StyleSheet.absoluteFill} />
-      <LiquidLens scene={scene} />
-    </View>
-  );
 }
 
 /** One dock glyph; the selected slot sits in a lighter inset pill. */
@@ -187,7 +178,6 @@ export function BottomBar() {
   const collapseShift =
     (DOCK_HEIGHT / 2 - homeCenter) * (I18nManager.isRTL ? -1 : 1);
 
-  const scene = useGlassScene(floating && !regular, true);
   const pill = useGlassTouch();
   const search = useGlassTouch();
   const progress = useSharedValue(collapsed ? 0 : 1);
@@ -226,7 +216,8 @@ export function BottomBar() {
   const selection = useAnimatedStyle(() => {
     const p = Math.min(1, Math.max(0, progress.value));
     const width = (DOCK_HEIGHT - 2 * DOCK_TRACK_PAD) * (1 - p) + slotWidth * p;
-    return { width, start: homeCenter + slot.value * slotWidth - width / 2 };
+    const x = homeCenter + slot.value * slotWidth - width / 2;
+    return { width, transform: [{ translateX: I18nManager.isRTL ? -x : x }] };
   });
 
   if (regular || !BAR_PATHS.has(pathname)) return null;
@@ -278,15 +269,12 @@ export function BottomBar() {
             {
               height: DOCK_HEIGHT,
               borderRadius: radius.full,
-              boxShadow: dark
-                ? "0 8px 24px #00000055"
-                : "0 8px 24px #0000001A",
             },
             pillWidth, pill.style,
           ]}
         >
           <View style={{ flex: 1, borderRadius: radius.full, overflow: "hidden" }}>
-            <GlassSurface scene={scene} />
+            <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
             <Animated.View
               style={[
                 {
@@ -303,11 +291,10 @@ export function BottomBar() {
                 <Animated.View
                   pointerEvents="none"
                   style={[{
-                    position: "absolute", top: 5, bottom: 5, borderRadius: radius.full,
+                    position: "absolute", start: 0, top: 5, bottom: 5, borderRadius: radius.full,
                     backgroundColor: dark ? "#192129BA" : "#FFFFFFAF",
                     borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
                     borderTopColor: dark ? "#FFFFFFBA" : "#FFFFFF",
-                    boxShadow: "0 2px 5px #00000014",
                   }, selection]}
                 />
               )}
@@ -373,9 +360,6 @@ export function BottomBar() {
             width: DOCK_HEIGHT,
             height: DOCK_HEIGHT,
             borderRadius: radius.full,
-            boxShadow: dark
-              ? "0 8px 24px #00000055"
-              : "0 8px 24px #0000001A",
           }]}
         >
           <Tap
@@ -392,7 +376,7 @@ export function BottomBar() {
               justifyContent: "center",
             }}
           >
-            <GlassSurface scene={scene} />
+            <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
             <Icon
               name="magnifyingglass"
               size={26}

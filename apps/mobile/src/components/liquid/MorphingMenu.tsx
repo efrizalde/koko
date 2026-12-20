@@ -4,7 +4,6 @@
 import MaskedView from "@react-native-masked-view/masked-view";
 import { BlurView } from "expo-blur";
 import { GlassTarget } from "../../ui/ActivitySurface";
-import { LiquidLens, useGlassScene } from "../../ui/LiquidLens";
 import { useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Modal,
@@ -126,9 +125,8 @@ export function MorphingMenu({
   const { colors, dark } = useTheme();
   const material = useMaterial();
   const backdrop = useContext(GlassTarget);
-  const canBlur = !material.solid && (Platform.OS === "ios" ||
+  const canBlur = material.blur && (Platform.OS === "ios" ||
     (Platform.OS === "android" && Number(Platform.Version) >= 31 && !!backdrop));
-  const scene = useGlassScene(canBlur && open);
   const reduced = useReducedMotion();
   const [contentHeight, setContentHeight] = useState(0);
   const [shown, setShown] = useState(false);
@@ -424,7 +422,7 @@ export function MorphingMenu({
       ? dark
         ? "#202B368A"
         : "#F3FAFFAC"
-      : (colors.surface);
+      : material.solid || material.blur ? colors.surface : dark ? "#202B36F5" : "#F3FAFFF5";
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
@@ -452,11 +450,6 @@ export function MorphingMenu({
           />
         )}
         <View style={[StyleSheet.absoluteFill, { backgroundColor: menuFill }]} />
-        {scene && (
-          <View style={{ position: "absolute", left: menuX, top: menuY, width: menuWidth, height: menuHeight }}>
-            <LiquidLens scene={scene} corner={MENU_RADIUS} />
-          </View>
-        )}
       </Animated.View>
       {sourceIcon && <Animated.View
         pointerEvents="none"

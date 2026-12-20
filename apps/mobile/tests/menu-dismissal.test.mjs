@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(source, {
   },
 }).outputText;
 
-function mountMenu(platform, reduced, closingMotion, material = { solid: false, edge: false }) {
+function mountMenu(platform, reduced, closingMotion, material = { solid: false, edge: false, blur: true }) {
   const slots = [], effects = [], animations = [], rn = [];
   let cursor = 0, open = true, launches = 0;
   const slot = (create) => {
@@ -75,7 +75,6 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     "@react-native-masked-view/masked-view": { default: "MaskedView" },
     "expo-blur": { BlurView: "BlurView" },
     "../../ui/ActivitySurface": { GlassTarget: {} },
-    "../../ui/LiquidLens": { useGlassScene: () => null },
     "../../ui/primitives": { Icon: "Icon" },
     "../../ui/EdgeFadeScroll": { EdgeFadeScroll: "ScrollView" },
     "../../ui/measure": { useOverlayOffset: () => 0 },
@@ -156,4 +155,10 @@ test("a solid material menu drops the blur so it stays opaque", () => {
   const solid = mountMenu("ios", false, "spring", { solid: true, edge: true });
   assert.equal(solid.find("BlurView"), undefined);
   assert.equal(solid.find("ScrollView").props.fadeColor, "#202020", "solid material fades into the opaque surface");
+});
+
+test("Frosted menu stays tinted and never mounts native blur", () => {
+  const menu = mountMenu("ios", false, "spring", { solid: false, blur: false });
+  assert.equal(menu.find("BlurView"), undefined);
+  assert.equal(menu.find("ScrollView").props.fadeColor, "#202B36F5");
 });

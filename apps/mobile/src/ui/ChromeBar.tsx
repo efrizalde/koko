@@ -128,7 +128,7 @@ export function ChromeBar({
   });
   const ios = Platform.OS === "ios";
   const fill =
-    ios && !materialPref.solid ? (
+    ios && materialPref.blur ? (
       <>
         <BlurView
           intensity={80}

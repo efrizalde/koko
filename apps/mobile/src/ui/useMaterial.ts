@@ -1,6 +1,18 @@
-import { useEffect, useState } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as SecureStore from "expo-secure-store";
 import { AccessibilityInfo, Platform } from "react-native";
-import { resolveMaterial, type Material, type MaterialSettings } from "./materialModel";
+import { parseMaterialMode, surfaceMaterial, type MaterialMode, type MaterialSettings } from "./materialModel";
+
+const key = "koko.material";
+const defaults = { reduceTransparency: false, increaseContrast: false };
+const MaterialContext = createContext({
+  ...surfaceMaterial(defaults, "adaptive"),
+  setMode: (_mode: MaterialMode) => {},
+});
+
+export function useMaterial() {
+  return useContext(MaterialContext);
+}
 
 /**
  * The shared surface material, read live from the system accessibility
@@ -8,13 +20,25 @@ import { resolveMaterial, type Material, type MaterialSettings } from "./materia
  * text on Android. Toggling either setting re-renders the surfaces that use
  * this hook, with no restart.
  */
-export function useMaterial(): Material {
-  const [settings, setSettings] = useState<MaterialSettings>({
-    reduceTransparency: false,
-    increaseContrast: false,
-  });
+export function MaterialProvider({ children }: { children: ReactNode }) {
+  const [settings, setSettings] = useState<MaterialSettings>(defaults);
+  const [mode, update] = useState<MaterialMode>("adaptive");
+  const changed = useRef(false);
+  const writes = useRef(Promise.resolve());
+  const setMode = useCallback((next: MaterialMode) => {
+    changed.current = true;
+    update(next);
+    if (Platform.OS !== "web") {
+      writes.current = writes.current.then(() => SecureStore.setItemAsync(key, next)).catch(() => {});
+    }
+  }, []);
   useEffect(() => {
     let live = true;
+    if (Platform.OS !== "web") {
+      void SecureStore.getItemAsync(key).then(raw => {
+        if (live && !changed.current) update(parseMaterialMode(raw));
+      }).catch(() => {});
+    }
     const set = (patch: Partial<MaterialSettings>) => {
       if (live) setSettings((old) => ({ ...old, ...patch }));
     };
@@ -51,5 +75,6 @@ export function useMaterial(): Material {
       for (const sub of subs) sub.remove();
     };
   }, []);
-  return resolveMaterial(settings);
+  const value = useMemo(() => ({ ...surfaceMaterial(settings, mode), setMode }), [settings, mode, setMode]);
+  return createElement(MaterialContext.Provider, { value }, children);
 }

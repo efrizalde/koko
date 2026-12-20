@@ -4,7 +4,7 @@
 // Reset / Apply. The same body renders in the composer's sheet and in the
 // `/composer-options` route (ThreadPanels' "Switch model").
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
-import { glide, LiquidLens, useGlassScene } from "../ui/LiquidLens";
+import { glide } from "../ui/LiquidLens";
 import { ActivitySurface } from "../ui/ActivitySurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -122,7 +122,6 @@ export function ModelPickerSheet({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const { wide } = useLayout();
-  const scene = useGlassScene(visible);
   const maxHeight = Math.max(320, height - insets.top - 24);
   return (
     <Modal
@@ -165,7 +164,6 @@ export function ModelPickerSheet({
           >
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               <ActivitySurface variant="glass" sampleBackdrop style={[StyleSheet.absoluteFill, { borderRadius: radius.xl }]} />
-              <LiquidLens scene={scene} corner={radius.xl} />
             </View>
             <ModelPickerPanel
               thread={thread}
