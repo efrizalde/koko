@@ -18,9 +18,10 @@ const listeners = new Set<() => void>()
 const emit = () => { for (const listener of listeners) listener() }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
-/** `/btw <question>` as typed: the question (empty for a bare `/btw`), or `null` for any other text. */
+/** `/btw <question>` as typed: the question (empty for a bare `/btw`), or `null` for any other text. A `/btw`
+ *  repeated right after the first on the same line counts as one command; later or next-line mentions stay. */
 export function parseAside(text: string): string | null {
-  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim())
+  const match = /^\/btw(?:[^\S\n]+\/btw)*(?:\s+([\s\S]*))?$/.exec(text.trim())
   return match ? (match[1] ?? '').trim() : null
 }
 
