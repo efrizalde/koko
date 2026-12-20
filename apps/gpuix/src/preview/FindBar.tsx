@@ -28,7 +28,7 @@ export function PreviewFindBar({ threadId }: { threadId: string }) {
       onChange={value => setPreviewFindQuery(threadId, value)}
       onSubmit={event => stepPreviewFind(threadId, event.modifiers?.shift ? -1 : 1)}
       onKeyDown={event => { if (event.key === 'escape') { event.preventDefault(); closePreviewFind(threadId) } }} />
-    <div testId="preview-find-count" style={{ display: 'flex', minWidth: 64, paddingLeft: 4, paddingRight: 2 }}>
+    <div testId="preview-find-count" role="status" aria-live="polite" style={{ display: 'flex', minWidth: 64, paddingLeft: 4, paddingRight: 2 }}>
       <Label color={query && !total ? t.red : t.textSecondary} size={12} truncate>{findCountLabel(query, s.findActive ?? 0, total)}</Label>
     </div>
     <div style={{ flexGrow: 1 }} />
