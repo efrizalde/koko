@@ -2992,7 +2992,6 @@ impl Store {
                         other_output_tokens: r.get::<_, i64>(16)? as u64,
                         other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
                         other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
-                        ..Usage::default()
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -3056,7 +3055,6 @@ impl Store {
                         other_output_tokens: n(16)?,
                         other_cache_read_tokens: n(17)?,
                         other_cache_write_tokens: n(18)?,
-                        ..Usage::default()
                     },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
