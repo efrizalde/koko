@@ -28,6 +28,7 @@ import {
   type QuoteSelection,
 } from './quoteSelection.ts'
 import { newChatFromSelection, quoteSelection, saveSelectionToNote, sideChatFromSelection } from './selectionActions.ts'
+import { armedPreviewCopy } from '../dock/previewCopy.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** Below this pane width the chord hints leave; below the next, the labels do. */
@@ -101,7 +102,10 @@ export function MessageMenu({ paneId, threadId }: { paneId: string; threadId: Th
   if (!menu) return null
   const selection = menuSelection(menu)
   const copy = () => {
-    void writeClipboardText(menu.selectionCopy ?? menu.selection ?? menu.sourceText)
+    // A Select All pressed in a Markdown preview copies the whole file, not
+    // only the painted chunk inside the captured selection (#773).
+    const whole = menu.selection ? armedPreviewCopy(menu.selection) : null
+    void writeClipboardText(whole ?? menu.selectionCopy ?? menu.selection ?? menu.sourceText)
     closeMessageMenu()
     // Copying collapses the floating bar and the selection, so the next drag
     // selects adjacent text instead of hitting the bar.
