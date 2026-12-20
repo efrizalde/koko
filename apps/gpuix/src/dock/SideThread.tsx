@@ -7,6 +7,8 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { machineHub } from '../machines/index.ts'
 import { N } from '../nav/glyphs.ts'
 import { registerSideConversation } from './sideNavigation.ts'
+import { discardSideChat } from './sideDiscard.ts'
+import { archiveThread } from '../nav/actions.ts'
 import { openThreadInMain } from '../nav/history.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getGroup, groupsOfThread, useFocusedPane, useGroup } from '../split/store.ts'
@@ -19,7 +21,7 @@ import { useTheme } from '../ui.tsx'
 import { LoadingLines } from './loading.tsx'
 import { ErrorLine } from './parts.tsx'
 import { addSideContext, canShareSideContext } from './shareContext.ts'
-import { chooseTab, closeTab, finishSideChat } from './store.ts'
+import { chooseTab, closeTab, finishSideChat, openSideThread } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 export function StartSideChat({ thread }: { thread: Thread }) {
@@ -147,6 +149,9 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   const available = useMemo(() => canShareSideContext(ownerId, snapshot), [ownerId, snapshot])
   const [sharing, setSharing] = useState(false)
   const [promoting, setPromoting] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
+  const ownSideChat = side?.forked_from?.thread_id === ownerId
+  const working = side?.status === 'running' || side?.status === 'awaiting-approval'
   const parentMode = useApp(s => s.threads.find(thread => thread.id === ownerId && (thread.machineId ?? undefined) === machine)?.permission_mode)
   // Promotion (#51): the side conversation becomes a normal thread in the
   // main pane, carrying the parent's permission mode instead of the
@@ -165,6 +170,23 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
       setPromoting(false)
     }
   }
+  // Discard (#51): the disposable lane ends. Archiving takes it out of the
+  // side chats list without touching the main thread, and Undo brings it
+  // back into this pane. A running turn keeps Discard off, like Add to main.
+  async function discard() {
+    if (discarding || promoting || working) return
+    setDiscarding(true)
+    try {
+      const done = await discardSideChat(
+        () => archiveThread(targetId, { title: 'Side chat discarded', onUndo: () => openSideThread(ownerId, targetId, machine) }),
+        () => closeTab(ownerId, `side:${targetId}`, machine),
+      )
+      if (!done) setDiscarding(false)
+    } catch {
+      toast.error('Could not discard this side chat.')
+      setDiscarding(false)
+    }
+  }
   const pending = useSideSelection()
   const request = pending?.host === host && pending.ownerId === ownerId && pending.targetId === targetId && pending.machineId === machine ? pending : null
   const [missed, setMissed] = useState('')
@@ -180,7 +202,7 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
     <div testId="dock-side-actions" style={{ display: 'flex', alignItems: 'center', height: 38, flexShrink: 0, gap: 4, paddingLeft: 8, paddingRight: 8, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
       <Button size="sm" variant="ghost" icon={A.lineage} motion="lineage" onClick={() => chooseTab(ownerId, 'agents')} testId="dock-side-lineage">Lineage</Button>
       <div style={{ flexGrow: 1 }} />
-      {side?.forked_from?.thread_id === ownerId && <Button size="sm" testId="dock-side-share" disabled={!available} onClick={() => {
+      {ownSideChat && <Button size="sm" testId="dock-side-share" disabled={!available} onClick={() => {
         const main = mainChatPane(ownerId, host, machine)
         if (!main) return toast.error('Open the main chat before adding this excerpt.')
         if (main !== host) {
@@ -191,15 +213,17 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
         selectTab(host, CHAT)
         setSharing(true)
       }}>Add to main</Button>}
-      <Button size="sm" variant="ghost" testId="dock-side-main" onClick={() => openThreadInMain(targetId, machine)}>Open in main</Button>
-      {side?.forked_from?.thread_id === ownerId && <Button size="sm" variant="ghost" testId="dock-side-promote" busy={promoting} onClick={() => void promote()}>Promote</Button>}
+      {ownSideChat
+        ? <Button size="sm" variant="ghost" danger label="Discard side chat" testId="dock-side-discard" busy={discarding} disabled={working || promoting} onClick={() => void discard()}>Discard</Button>
+        : <Button size="sm" variant="ghost" testId="dock-side-main" onClick={() => openThreadInMain(targetId, machine)}>Open in main</Button>}
+      {ownSideChat && <Button size="sm" variant="ghost" testId="dock-side-promote" busy={promoting} disabled={discarding} onClick={() => void promote()}>Promote</Button>}
     </div>
     {request && missed === request.quote.id && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: 6 }}>
       <Button size="sm" testId="dock-retry-side-quote" onClick={() => attachSideSelection(request, pane)}>Retry adding quote</Button>
       <Button size="sm" variant="ghost" onClick={() => cancelSideSelection(request)}>Discard quote</Button>
     </div>}
     <div testId="dock-side-conversation" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
-      {side ? <ThreadPage selectedId={targetId} onOpenMain={side.forked_from?.thread_id === ownerId ? () => {
+      {side ? <ThreadPage selectedId={targetId} onOpenMain={ownSideChat ? () => {
         const main = mainChatPane(ownerId, host, machine)
         if (main) selectTab(main, CHAT)
         else openThreadInMain(ownerId, machine)
