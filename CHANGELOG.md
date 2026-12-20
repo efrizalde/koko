@@ -2,7 +2,7 @@
 
 ### Stable 0.3.9 · 2026-12-20
 
-Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 45 frozen updates.
+Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 46 frozen updates.
 
 - [[daemon] fix(network): honor HTTP-date Retry-After hints](https://github.com/efrizalde/koko/pull/1346)
 - [[store] fix(schema): apply each migration atomically with its version](https://github.com/efrizalde/koko/pull/1349)
@@ -51,6 +51,8 @@ Usage and context accounting, content search, diff and preview polish, mobile re
 - [[perf] feat(baselines): surface PSS and idle wakeups as workloads](https://github.com/efrizalde/koko/pull/1401)
 
 - [[daemon] refactor(broker): extract borrower lease into broker/lease](https://github.com/efrizalde/koko/pull/1404)
+
+- [[mobile] feat(accessibility): speak agent turn status to screen readers](https://github.com/efrizalde/koko/pull/1411)
 
 ### Stable 0.3.8 · 2026-12-20
 
