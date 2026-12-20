@@ -26,6 +26,20 @@ test('publish reveal, reasoning, tool, completion and replacement transitions', 
   expect(select([])).toEqual([])
 })
 
+test('live shape matches reveal and trim presence at length and script boundaries', () => {
+  const texts = [
+    '', ' ', '\n\t', 'a', 'short fragment', 'a b', '  a', 'a  ',
+    '🌿'.repeat(11), '🌿'.repeat(12), '🌿'.repeat(11) + 'a', 'a'.repeat(11), 'a'.repeat(12), 'a'.repeat(23), 'a'.repeat(24),
+  ]
+  const shouldRevealLiveText = (text: string) => !!text.trim() && (/\s/u.test(text) || Array.from(text.trim()).length >= 12)
+  for (const a of texts) for (const b of texts) {
+    const select = createStreamTopology(), before = assistant(a), shape = select([before])
+    const after = { ...before, text: b }, next = select([after])
+    expect(next === shape).toBe(!!a.trim() === !!b.trim() && shouldRevealLiveText(a) === shouldRevealLiveText(b))
+    if (next !== shape) expect(next[0]!.kind === 'assistant' && next[0].text).toBe(b)
+  }
+})
+
 test('production segmented deltas preserve topology until the terminal event', () => {
   let state=emptyThreadState(), seq=0
   const select=createStreamTopology()

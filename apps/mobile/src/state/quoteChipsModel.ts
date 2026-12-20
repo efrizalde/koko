@@ -342,6 +342,21 @@ export function takeQuoteChips(key: string): QuoteChip[] {
   return held;
 }
 
+/**
+ * The thread finished moving to another machine: its chips move to the thread
+ * it continues as, merged beside any chips already held there so neither
+ * draft loses its quotes. A replay finds no chips under the old id.
+ */
+export function carryQuoteChips(fromKey: string, toKey: string): boolean {
+  if (fromKey === toKey) return false;
+  const carried = quoteChipsFor(fromKey);
+  if (!carried.length) return false;
+  const held = quoteChipsFor(toKey);
+  publish(toKey, [...held, ...carried.filter((chip) => !held.some((other) => other.id === chip.id))]);
+  publish(fromKey, []);
+  return true;
+}
+
 export function restoreQuoteChips(key: string, chips: readonly QuoteChip[]) {
   if (!chips.length) return;
   const held = quoteChipsFor(key);

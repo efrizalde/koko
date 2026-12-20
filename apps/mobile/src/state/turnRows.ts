@@ -163,6 +163,7 @@ export function createTurnRows(threadId: string) {
     string,
     { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
   >();
+  let lastExpanded = new Set<string>();
   // Expansion keys of one turn: its own id and its running groups' keys.
   const turnKeys = (turnId: string, all: ReadonlySet<string>) =>
     new Set([...all].filter((key) => key === turnId || key.startsWith(`${turnId}:`)));
@@ -180,17 +181,20 @@ export function createTurnRows(threadId: string) {
     >();
     const result: TurnRow[] = [];
     const groups = groupTurns(blocks);
+    // A text delta rarely changes disclosure. Compare one snapshot per update
+    // instead of filtering the same keys for every settled turn.
+    const unchanged = sameKeys(lastExpanded, expandedTurns);
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
       const grouped = groups[groupIndex]!;
-      const expanded = turnKeys(grouped.key, expandedTurns);
       const previous = cache.get(grouped.key);
+      const expanded = unchanged && previous ? previous.expanded : turnKeys(grouped.key, expandedTurns);
       const gapKey = openingGap && openingGap.turn_id === grouped.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}` : "";
       if (
         grouped.end &&
         previous?.group === grouped &&
         previous.density === density &&
         previous.gap === gapKey &&
-        sameKeys(previous.expanded, expanded)
+        (unchanged || sameKeys(previous.expanded, expanded))
       ) {
         next.set(grouped.key, previous);
         result.push(...previous.rows);
@@ -358,6 +362,7 @@ export function createTurnRows(threadId: string) {
       next.set(group.key, { group: grouped, expanded, density, gap: gapKey, rows });
       result.push(...rows);
     }
+    if (!unchanged) lastExpanded = new Set(expandedTurns);
     cache = next;
     return result;
   };

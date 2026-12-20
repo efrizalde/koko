@@ -140,7 +140,7 @@ pub mod features {
     /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
     /// and `threads.files.read` opens files in a thread's additional folders (#997).
     pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
-    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.stage`, `git.unstage` and
+    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.push_cancel`, `git.stage`, `git.unstage` and
     /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
     /// Git folder (#997).
     pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
@@ -148,6 +148,9 @@ pub mod features {
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const TERMINALS_ACTIVITY_V1: &str = "terminals.activity.v1";
+    /// `git.push_cancel` stops a running `git.push`, which then answers with
+    /// `cancelled` set. Clients only offer Cancel to daemons listing it.
+    pub const GIT_PUSH_CANCEL_V1: &str = "git.push_cancel.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.

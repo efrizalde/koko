@@ -121,6 +121,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
+                    features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features
                 },
@@ -552,7 +553,13 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ProjectsMembersRetry::NAME => {
             let p: ProjectsMembersRetryParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            crate::network::group_sync::retry(state, p.project_id, p.copy_large).await?;
+            crate::network::group_sync::retry(state, p.project_id, p.copy_large, p.shallow).await?;
+            ok(Empty {})
+        }
+        ProjectsMembersCancel::NAME => {
+            let p: ProjectsMembersCancelParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::cancel(state, p.project_id, &p.path);
             ok(Empty {})
         }
         ProjectsMap::NAME => {
@@ -1839,7 +1846,8 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: SettingsUpdateParams = parse(params)?;
             // Antigravity's MCP list is machine-wide: change it only when the switch flips, and refuse
             // the switch when someone else's `koko` entry holds the name. A missing `agy` is not an error.
-            let was_on = state.settings.get().antigravity.koko_tools;
+            let before = state.settings.get();
+            let was_on = before.antigravity.koko_tools;
             let wants = p.settings.antigravity.koko_tools;
             if wants && !was_on {
                 match crate::antigravity_mcp::turn_on(&p.settings).await {
@@ -1865,6 +1873,22 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 tracing::warn!(%error, "could not remove Koko's Antigravity MCP entry");
             }
             state.orchestrator.usage().settings_changed();
+            // A provider disabled or an account removed by this edit is
+            // withdrawn (#720): running turns stop like a user stop, and
+            // work queued before the edit stays refused after a re-enable.
+            for kind in updated.disabled_providers.difference(&before.disabled_providers) {
+                state.orchestrator.revoke_provider(*kind, "the provider was disabled").await;
+            }
+            for (kind, provider) in &before.providers {
+                for instance in provider.accounts.keys() {
+                    if !updated.providers.get(kind).is_some_and(|next| next.accounts.contains_key(instance)) {
+                        state
+                            .orchestrator
+                            .revoke_account(&ProviderInstance { kind: *kind, instance: instance.clone() }, "the account was removed")
+                            .await;
+                    }
+                }
+            }
             ok(updated)
         }
         SettingsNetworkViewMethod::NAME => ok(crate::settings_share::network_view(state).await),
@@ -2600,15 +2624,28 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
             }
+            // Registered before the push starts so `git.push_cancel` for
+            // this thread and folder can stop it; the guard unregisters
+            // when this call answers, however it answers.
+            let push = state.pushes.begin(p.thread_id, p.root_id);
             if !t.members.is_empty() {
                 return ok(state
                     .orchestrator
-                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref())
+                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), push.token())
                     .await
                     .map_err(bad)?);
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
+            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), Some(push.token()))
+                .await
+                .map_err(bad)?)
+        }
+        GitPushCancel::NAME => {
+            let p: GitPushCancelParams = parse(params)?;
+            // Same access check as the push itself; cancelling names only
+            // the thread and folder the push was started for.
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(GitPushCancelResult { cancelled: state.pushes.cancel(p.thread_id, p.root_id) })
         }
 
         GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
@@ -3521,8 +3558,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     let mut activity: Vec<ThreadActivitySummary> = threads
         .iter()
         .map(|thread| {
-            let tasks = state.store.runtime_tasks_for_thread(thread.id).map_err(internal)?;
-            let mut summary = koko_store::project_thread_activity(thread.id, &tasks);
+            let mut summary = state.store.thread_activity(thread.id).map_err(internal)?;
             summary.active_children = running_children.get(&thread.id).copied().unwrap_or(0);
             summary.pending_request = own_pending.get(&thread.id).copied();
             summary.pending_child_request = child_pending.get(&thread.id).copied();

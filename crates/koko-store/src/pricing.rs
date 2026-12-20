@@ -327,6 +327,50 @@ mod summary_tests {
     }
 
     #[test]
+    fn cached_input_is_counted_once_for_every_basis() {
+        let store = Store::open_in_memory().unwrap();
+        // Cache larger than fresh input on every basis. Agents whose input
+        // includes cache reads and writes are stored raw (1000 = 50 fresh +
+        // 800 read + 150 write); the rest store fresh input apart, or are
+        // split at parse time, so their stored input is already 50.
+        let raw = Usage { input_tokens: 1_000, output_tokens: 10, cache_read_tokens: 800, cache_write_tokens: 150 };
+        let fresh = Usage { input_tokens: 50, ..raw.clone() };
+        for provider in [ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::GrokBuild] {
+            turn(&store, provider, "gpt-6.2-sol", raw.clone(), None);
+        }
+        for provider in [
+            ProviderKind::ClaudeCode,
+            ProviderKind::Opencode,
+            ProviderKind::Pi,
+            ProviderKind::Omp,
+            ProviderKind::Antigravity,
+            ProviderKind::Acp,
+        ] {
+            turn(&store, provider, "gpt-6.2-sol", fresh.clone(), None);
+        }
+        // A reported zero on the same model is not re-priced.
+        turn(&store, ProviderKind::Cursor, "gpt-6.2-sol", raw.clone(), Some(0.0));
+
+        let rows = store.usage_summary(None, UsageGroup::Provider).unwrap();
+        for row in &rows {
+            let turns = if row.key == "cursor" { 2 } else { 1 };
+            assert_eq!(row.usage.input_tokens, 50 * turns, "{} fresh input", row.key);
+            assert_eq!(row.usage.cache_read_tokens, 800 * turns, "{} cache reads", row.key);
+            assert_eq!(row.usage.cache_write_tokens, 150 * turns, "{} cache writes", row.key);
+            // Only the no-cost turn prices from the list rate, once per agent:
+            // 50 fresh, 10 output, 800 read, 150 write at the sol rates.
+            assert!(row.cost_usd > 0.0 && row.cost_estimated, "{} no-cost estimate", row.key);
+        }
+        let cursor = rows.iter().find(|r| r.key == "cursor").unwrap();
+        let codex = rows.iter().find(|r| r.key == "codex").unwrap();
+        assert!((cursor.cost_usd - codex.cost_usd).abs() < 1e-12, "reported zero adds no estimate");
+
+        let detail = store.usage_detail(None).unwrap();
+        assert!(detail.iter().all(|r| r.usage.input_tokens == 50), "detail uses the same basis");
+        assert_eq!(detail.iter().filter(|r| r.has_reported_cost).count(), 1, "only the zero was reported");
+    }
+
+    #[test]
     fn stored_negative_costs_read_as_unreported_without_a_migration() {
         let store = Store::open_in_memory().unwrap();
         let million = Usage { input_tokens: 1_000_000, ..Usage::default() };

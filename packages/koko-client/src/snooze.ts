@@ -32,6 +32,19 @@ export const SNOOZE_PRESETS: readonly SnoozePreset[] = [
   { id: "indefinitely", label: "Indefinitely", choice: () => ({ indefinitely: true }) },
 ];
 
+/** Preset label for menus and dialogs. A choice a week or more out names
+ * its date ("Next week \u00b7 Dec 22") so picking it needs no date math;
+ * near presets keep their short label. */
+export function snoozePresetLabel(preset: SnoozePreset, now = new Date()): string {
+  const choice = preset.choice(now);
+  if (!("until" in choice)) return preset.label;
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(choice.until) - day(now)) / 86_400_000);
+  if (days < 7) return preset.label;
+  const date = choice.until.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${preset.label} \u00b7 ${date}`;
+}
+
 /** The `threads.update` patch a choice sends. */
 export function snoozePatch(choice: SnoozeChoice): { snoozed_until: string } | { snooze_indefinitely: true } {
   return "indefinitely" in choice ? { snooze_indefinitely: true } : { snoozed_until: choice.until.toISOString() };

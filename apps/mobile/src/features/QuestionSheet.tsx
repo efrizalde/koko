@@ -10,7 +10,7 @@
 // cancelled, or timed out by the sheet itself. Detent geometry and snap rules
 // live in `state/questionSheetModel.ts`.
 import { createContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Keyboard, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ScrollView } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
@@ -35,6 +35,7 @@ import {
   tapQuestionDetent,
   type QuestionSheetDetent,
 } from "../state/questionSheetModel";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import { Icon, T } from "../ui/primitives";
 import { AttentionDot } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
@@ -203,8 +204,8 @@ export function QuestionSheet({
   const label = count === 1 ? "Question waiting" : `${count} questions waiting`;
   const collapsed = detent === "collapsed";
   const body = (
-    <ScrollView
-      ref={scrollRef}
+    <EdgeFadeScroll
+      scrollRef={scrollRef}
       nestedScrollEnabled
       alwaysBounceVertical
       scrollEventThrottle={16}
@@ -223,7 +224,7 @@ export function QuestionSheet({
       style={{ flex: 1 }}
     >
       <QuestionScrollResetContext.Provider value={resetScroll}>{children}</QuestionScrollResetContext.Provider>
-    </ScrollView>
+    </EdgeFadeScroll>
   );
 
   return (
@@ -270,6 +271,7 @@ export function QuestionSheet({
         </View>
       </GestureDetector>
       {Platform.OS === "android" ? <GestureDetector gesture={bodyGesture}>{body}</GestureDetector> : body}
+
     </Animated.View>
   );
 }

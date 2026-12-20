@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { workspaceProgressLabel } from "./groups.ts";
+import { cloneProgressLabel, workspaceProgressLabel } from "./groups.ts";
 
 test("worktree progress label names the repository, phase, and checkout progress", () => {
   expect(workspaceProgressLabel({ done: 0, total: 1 })).toBe("Preparing worktree…");
@@ -33,4 +33,13 @@ test("group worktree progress label counts repositories and names the current on
     "Seeding dependencies for web…",
   );
   expect(workspaceProgressLabel({ done: 0, total: 1, step: "seeding" })).toBe("Seeding dependencies…");
+});
+
+test("clone progress label shows phase, percent, size, and rate", () => {
+  expect(cloneProgressLabel(null)).toBe("Adding…");
+  expect(cloneProgressLabel({ phase: "fetching", percent: 42, bytes_done: 1572864, bytes_per_sec: 4194304 })).toBe(
+    "Cloning 42% · 1.5 MB · 4 MB/s",
+  );
+  expect(cloneProgressLabel({ phase: "checking-out", percent: 90 })).toBe("Checking out 90%");
+  expect(cloneProgressLabel({ phase: "fetching", percent: 42, bytes_done: 1572864, bytes_per_sec: 4194304 }, true)).toBe("Cloning 42%");
 });

@@ -53,4 +53,6 @@ export const T = {
   textWrap: glyph('text-wrap'), // TextWrapIcon
   file: glyph('file-01'),
   attachment: glyph('attachment-01'),
+  /** Compaction: the context drawn smaller (`Compaction.tsx`). */
+  compact: glyph('arrow-shrink-02'),
 } as const

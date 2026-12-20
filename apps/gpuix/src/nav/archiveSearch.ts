@@ -85,3 +85,13 @@ export function foldArchivedHits(hits: readonly ThreadSearchHit[]): ArchivedRow[
   }
   return order
 }
+
+/**
+ * The hits left after restoring `threadId`: the thread itself and the
+ * children archived with it come back together (#457), so both leave the
+ * archived list. A child archived on its own has no `archived_with` marker
+ * for this thread and stays.
+ */
+export function withoutRestoredHits(hits: readonly ThreadSearchHit[], threadId: string): ThreadSearchHit[] {
+  return hits.filter((hit) => hit.thread.id !== threadId && hit.thread.archived_with !== threadId)
+}

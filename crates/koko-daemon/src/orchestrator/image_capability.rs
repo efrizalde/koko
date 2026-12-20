@@ -194,15 +194,22 @@ impl Orchestrator {
                 .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok());
             let current_target = self.thread_target(queued.thread_id).map(|state| state.target).ok();
             // A dead queued target holds the message with guidance, unless
-            // the person already picked a live target dispatch can use.
-            if let Some(target) = queued_target.clone().or_else(|| current_target.clone())
-                && let Err(unavailable) = self.send_target_usable(&thread, &target).await
-            {
+            // the person already picked a live target dispatch can use. A
+            // message queued before its target was withdrawn stays held
+            // after a re-enable too (#720), with the same release.
+            let held = match queued_target.clone().or_else(|| current_target.clone()) {
+                Some(target) => match self.send_target_usable(&thread, &target).await {
+                    Err(unavailable) => Some((target, unavailable)),
+                    Ok(()) => self.queued_revoked(queued.id, &target).map(|unavailable| (target, unavailable)),
+                },
+                None => None,
+            };
+            if let Some((target, unavailable)) = held {
                 let mut released = false;
                 if let Some(current) = &current_target
                     && *current != target
                 {
-                    released = self.send_target_usable(&thread, current).await.is_ok();
+                    released = self.queued_revoked(queued.id, current).is_none() && self.send_target_usable(&thread, current).await.is_ok();
                 }
                 if !released {
                     blocked.push(methods::QueueBlocked { message_id: queued.id, reason: unavailable.guidance() });

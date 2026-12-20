@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote, pushCancelledNotice, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -47,5 +47,15 @@ describe('gitWriteBlocker', () => {
   test('ahead label only when unpushed', () => {
     expect(aheadLabel(3)).toBe('↑3 unpushed')
     expect(aheadLabel(0)).toBe('')
+  })
+})
+
+describe('pushCancelledNotice', () => {
+  test('never claims the remote stayed clean', () => {
+    expect(pushCancelledNotice(false).title).toBe('Push cancelled')
+    expect(pushCancelledNotice(false).description).toContain('may already have accepted')
+    expect(pushCancelledNotice(true).title).toContain('Committed')
+    expect(pushCancelledNotice(true).description).toContain('may already have accepted')
+    expect(pushCancelledNotice(true).description).toContain('saved here')
   })
 })
