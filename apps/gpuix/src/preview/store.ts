@@ -25,6 +25,8 @@ export interface Entry { target?: PreviewTargetInfo; proxy?: boolean; query?: st
   /** The certificate the web view accepts for a Fast page (`https://localhost`): only this one, only for its origin. */ trust?: { sha256: string; pem: string } }
 export interface PreviewState { entries: Entry[]; load: PreviewLoad; loading: boolean; wsFailed?: boolean; wsNoticeDismissed?: boolean; attemptedAddress?: string; attemptedMachine?: RemoteServer; navigatedAway?: boolean; index: number; floating: boolean; busy: boolean; error: string | null; permission?: { address: string; folder: string; grantable: boolean }; opened?: boolean; /** The machine whose servers the empty Browser lists (all machines when unset). */ serversOn?: string; /** The "Forward a port" strip is open. */ forwardOpen?: boolean; forwardMachine?: string; device: boolean; width: number; height: number; preset: string | null; bridge?: { back: number; forward: number }; pageTitle?: string; pagePath?: string; focusAddress?: number
   muted?: boolean
+  /** The page is playing sound now (`polish.ts` page state); the chrome says so and one click mutes. */
+  audible?: boolean
   /** Page zoom for this preview only, percent (`controls.ts`); unset is 100. */
   zoom?: number
   /** Appearance override for the previewed page only; unset follows the system. Never the app theme. */
@@ -70,7 +72,7 @@ function commitEntry(id: string, entry: Entry, replace: boolean, load: PreviewLo
     entries = [...current.entries.slice(0, current.index + 1), entry]
     if (entries.length > 16) entries.splice(0, entries.length - 16).forEach(release)
   }
-  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
+  setPreview(id, { entries, index: replacing ? current.index : entries.length - 1, floating: entry.kind === 'external' ? false : current.floating, busy: false, loading: load.phase === 'ready' && webHost.available, load, wsFailed: false, wsNoticeDismissed: false, navigatedAway: false, opened: false, bridge: undefined, pageTitle: undefined, pagePath: undefined, audible: undefined, console: emptyConsole })
 }
 const REMOTE_FILE_MESSAGE = "Files on another machine can't be previewed here yet. Ask the agent to serve the page, then open its address."
 export interface OpenOptions { proxy?: boolean; retry?: boolean; suffix?: string; /** A server on another machine; its port is forwarded to this machine first. */ machine?: RemoteServer; /** The forward exists: `raw` is its local address. */ forwarded?: boolean
@@ -241,13 +243,13 @@ export function navigatePreview(id: string, direction: number) {
   if (!entry) return
   generations.set(id, ++nextGeneration)
   release(current.entries[current.index]!)
-  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined, console: emptyConsole })
+  setPreview(id, { index, busy: false, opened: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pageTitle: undefined, pagePath: undefined, audible: undefined, console: emptyConsole })
   void openPreview(id, entry.address, false, false, true)
 }
 export function closePreview(id: string) {
   generations.set(id, ++nextGeneration)
   previewState(id).entries.forEach(release)
-  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, findOpen: false, findActive: 0, findTotal: 0, consoleOpen: false, console: emptyConsole, consoleFilter: 'all' })
+  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, audible: undefined, findOpen: false, findActive: 0, findTotal: 0, consoleOpen: false, console: emptyConsole, consoleFilter: 'all' })
 }
 
 /** The thread's last browser tab closed (ADE-128): its page, history, relays, tickets and choices (Fast, device, servers
