@@ -219,7 +219,7 @@ function HtmlBlockView({ block }: { block: HtmlBlock }) {
       </div>
     case 'pre':
       return <div style={{ backgroundColor: t.codeSurface, borderRadius: 8, padding: 12, overflowX: 'scroll' }}>
-        <Label color={t.text} size={12} lineHeight={19} font={FONT_MONO} style={{ whiteSpace: 'pre' }}>{block.text}</Label>
+        <text style={{ color: t.text, fontSize: 12, lineHeight: 19, fontFamily: FONT_MONO, userSelect: 'text', whiteSpace: 'pre' } as never}>{block.text}</text>
       </div>
     case 'table':
       return <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 0.6, borderColor: t.borderLight, borderRadius: 8, overflowX: 'scroll' }}>

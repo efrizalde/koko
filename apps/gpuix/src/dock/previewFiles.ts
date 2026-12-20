@@ -276,6 +276,7 @@ export function parseHtmlPreview(source: string): HtmlParse {
     flush()
     current = { kind, level, marker, depth, text: '' }
   }
+  const inPre = () => current?.kind === 'pre'
   const addText = (raw: string) => {
     const text = decodeEntities(raw)
     if (inTitle) { title += text; return }
@@ -348,7 +349,7 @@ export function parseHtmlPreview(source: string): HtmlParse {
       addText(label ? ` [Image: ${label}] ` : ' [Image] ')
       continue
     }
-    if (tag === 'br') { addText(current?.kind === 'pre' ? '\n' : ' '); continue }
+    if (tag === 'br') { addText(inPre() ? '\n' : ' '); continue }
     if (tag === 'hr') { flush(); flushTable(); push({ kind: 'rule' }); continue }
     if (tag === 'blockquote') {
       flush()
