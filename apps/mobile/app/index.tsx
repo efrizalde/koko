@@ -8,6 +8,7 @@ import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated
 import { MachineTitle } from "../src/features/MachineFilter";
 import { useSpaceMenuItems } from "../src/features/Spaces";
 import { ActivityCard } from "../src/features/activity/ActivityCard";
+import { ActivityPills } from "../src/ui/ActivityPills";
 import {
   subscribeActivityHome,
   setActivityDockCollapsed,
@@ -231,43 +232,7 @@ function Feed() {
         </MenuButton>
         <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />
       </View>
-      <View>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ flexGrow: 1, justifyContent: "space-between", paddingHorizontal: 14 }}
-        >
-          {filters.map((key) => {
-            const selected = filter === key;
-            const text = labels[key] + (key === "all" ? "" : "  " + sections[key].count);
-            return (
-              <Tap
-                key={key}
-                label={text}
-                selected={selected}
-                onPress={() => (selected ? reset() : setFilter(key))}
-                style={{ minHeight: 46, justifyContent: "center" }}
-              >
-                <View
-                  style={{
-                    backgroundColor: selected ? colors.ink : undefined,
-                    borderRadius: radius.full,
-                    paddingHorizontal: 13,
-                    paddingVertical: 8,
-                  }}
-                >
-                  <T
-                    variant="footnote"
-                    style={{ color: selected ? colors.background : colors.secondary, fontWeight: "600" }}
-                  >
-                    {text}
-                  </T>
-                </View>
-              </Tap>
-            );
-          })}
-        </ScrollView>
-      </View>
+      <ActivityPills options={filters.map(key => ({ value: key, label: labels[key], count: key === "all" ? undefined : sections[key].count }))} value={filter} onChange={key => key === filter ? reset() : setFilter(key)} />
       {reconnecting && (
         <T tone="secondary" style={{ textAlign: "center" }}>
           Reconnecting…
