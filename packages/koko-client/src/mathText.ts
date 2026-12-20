@@ -161,6 +161,26 @@ function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBl
 }
 
 /**
+ * The container a line sits in, as the prefix prose after a same-line formula re-enters with:
+ * `> ` per quote depth, then list continuation indent. Null when the line is in no container.
+ * `markerOnly` says the text before the formula is nothing but that container (`> `, `- [ ] `),
+ * so no empty quote or bullet row is left behind when the formula lifts out.
+ */
+function containerOf(before: string): { prefix: string; markerOnly: boolean } | null {
+  const quoted = /^ {0,3}((?:>[ \t]?)*)(.*)$/.exec(before)!
+  const depth = (quoted[1]!.match(/>/g) ?? []).length
+  const rest = quoted[2]!
+  const item = /^([-*+]|\d{1,9}[.)])([ \t]+)(?:\[[ xX]\][ \t]+)?(.*)$/.exec(rest)
+  const listIndent = item && item[2]!.length <= 4 ? item[1]!.length + item[2]!.length : 0
+  if (!depth && !listIndent) return null
+  const inner = listIndent ? item![3]! : rest
+  return {
+    prefix: `${'> '.repeat(depth)}${' '.repeat(listIndent)}`,
+    markerOnly: !inner.trim(),
+  }
+}
+
+/**
  * `source` cut at its display formulas: `$$...$$` and `\[...\]` blocks (opened at the start of a
  * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, math fences
  * (`math`, `latex`, `tex`, `katex`), and any of those nested in a blockquote or list item across
@@ -277,11 +297,18 @@ export function splitMath(source: string): MathSegment[] {
     if (FOOTNOTE_DEFINITION.test(line)) { prose.push(line); continue }
     // Indented code inside a quote or list item is code, not a same-line formula.
     if (/^ {0,3}(?:(?:>[ \t]?)*>(?: {5,}|\t)|(?:[-*+]|\d{1,9}[.)])[ \t]{5,})(?:\$\$|\\\[)/.test(line)) { prose.push(line); continue }
+    // A same-line formula inside a GitHub alert stays with the alert, like the multiline form:
+    // splitting it out would orphan the `[!NOTE]` header. The alert body, quote stripped, is
+    // split again by the callout renderer, so the formula still typesets inside the callout.
+    if (inAlert && /^ {0,3}>/.test(line)) { prose.push(line); continue }
     const inline = sameLineDisplay(line)
     if (inline) {
-      if (inline.before.trim()) prose.push(inline.before)
+      const container = containerOf(inline.before)
+      if (inline.before.trim() && !container?.markerOnly) prose.push(inline.before)
       pushMath(inline.tex, inline.source, false)
-      if (inline.after.trim()) lines.splice(i + 1, 0, inline.after)
+      if (inline.after.trim()) {
+        lines.splice(i + 1, 0, container ? `${container.prefix}${inline.after.trimStart()}` : inline.after)
+      }
       continue
     }
     prose.push(line)
