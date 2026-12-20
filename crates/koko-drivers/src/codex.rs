@@ -238,14 +238,37 @@ fn config_overrides(compaction: &crate::CompactionLaunch) -> Vec<String> {
 }
 
 /// Features a title or summary must not start: they would act on its prompt.
-const ONE_SHOT_FEATURES_OFF: [&str; 5] =
-    ["features.apps=false", "features.connectors=false", "features.plugins=false", "features.hooks=false", "features.codex_hooks=false"];
+/// The tool surface is named explicitly (#297): image reading, goals and
+/// user-input are off by name, not by whatever the CLI defaults to today, so
+/// config drift cannot silently re-offer them to a helper call. Verified on
+/// codex-cli 0.164.0-alpha.9, where `goals` and `view_image` default on and
+/// these overrides flip them off in `codex features list`.
+const ONE_SHOT_FEATURES_OFF: [&str; 8] = [
+    "features.apps=false",
+    "features.connectors=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.codex_hooks=false",
+    "features.goals=false",
+    "features.view_image=false",
+    "features.default_mode_request_user_input=false",
+];
 
 /// Config keys a one-shot passes with `-c`. A CLI that starts validating keys
 /// may refuse one it no longer knows; the refused key is dropped, the request
-/// retried, and the refusal remembered for that binary (#297).
-const ONE_SHOT_CONFIG_KEYS: [&str; 6] =
-    ["features.apps", "features.connectors", "features.plugins", "features.hooks", "features.codex_hooks", "model_reasoning_effort"];
+/// retried, and the refusal remembered for that CLI version (#297), so a key
+/// only older or only newer CLIs read never breaks the helper call.
+const ONE_SHOT_CONFIG_KEYS: [&str; 9] = [
+    "features.apps",
+    "features.connectors",
+    "features.plugins",
+    "features.hooks",
+    "features.codex_hooks",
+    "features.goals",
+    "features.view_image",
+    "features.default_mode_request_user_input",
+    "model_reasoning_effort",
+];
 
 /// Keys each CLI version has refused, remembered for the daemon's lifetime
 /// so later one-shots do not pay the failed attempt again. Keyed by binary
@@ -4863,6 +4886,8 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
 
     /// Item 9: a title is generated without saving a session, without the
     /// user's MCP servers, apps, plugins or hooks, and with the prompt on stdin.
+    /// The tool surface is explicit (#297): image reading, goals and
+    /// user-input are off by name, not by CLI default.
     #[tokio::test]
     async fn one_shots_run_ephemeral_without_mcp_plugins_or_hooks() {
         let root = tempfile::tempdir().unwrap();
@@ -4896,7 +4921,15 @@ printf 'A short title\n' > "$last"
         let args = args.lines().collect::<Vec<_>>();
         assert!(args.contains(&"--ephemeral"), "{args:?}");
         assert!(args.contains(&r#"mcp_servers={"github"={enabled=false},"dotted.name"={enabled=false}}"#), "{args:?}");
-        for feature in ["features.plugins=false", "features.apps=false", "features.hooks=false", "features.codex_hooks=false"] {
+        for feature in [
+            "features.plugins=false",
+            "features.apps=false",
+            "features.hooks=false",
+            "features.codex_hooks=false",
+            "features.goals=false",
+            "features.view_image=false",
+            "features.default_mode_request_user_input=false",
+        ] {
             assert!(args.contains(&feature), "{feature} in {args:?}");
         }
         assert!(args.contains(&"model_reasoning_effort=\"low\""), "lightest effort, not the user's full effort: {args:?}");
@@ -4939,6 +4972,11 @@ printf 'Recovered title\n' > "$last"
         let args = std::fs::read_to_string(root.path().join("args")).unwrap();
         assert!(!args.contains("features.codex_hooks"), "{args}");
         assert!(args.contains("features.hooks=false"), "only the refused key is dropped: {args}");
+        // The explicit tool-surface keys ride the same drop-and-retry path, so
+        // a CLI too old to know one still generates instead of failing (#297).
+        for key in ["features.goals", "features.view_image", "features.default_mode_request_user_input"] {
+            assert_eq!(super::refused_config_key(&format!("unknown key {key}")), Some(key));
+        }
     }
 
     /// Refused-key memory is keyed by CLI version (#297): an upgrade is
