@@ -157,6 +157,8 @@ pub struct TurnAccounting {
     pub usage: Usage,
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
+    /// The attempt ended early or was refused, so these figures are partial.
+    pub partial: bool,
 }
 
 impl DriverEvent {
@@ -731,6 +733,8 @@ pub enum DriverEvent {
         cost_usd: Option<f64>,
         duration_ms: u64,
         anchors: TurnAnchors,
+        /// The turn ended early or a model refused it: `usage` is partial.
+        partial: bool,
     },
     TurnFailed {
         error: String,

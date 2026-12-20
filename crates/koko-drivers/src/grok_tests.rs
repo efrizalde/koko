@@ -242,6 +242,7 @@ fn turn_end(duration_ms: u64) -> DriverEvent {
         cost_usd: None,
         duration_ms,
         anchors: Default::default(),
+        partial: false,
     }
 }
 

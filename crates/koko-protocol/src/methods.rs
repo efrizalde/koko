@@ -4297,6 +4297,10 @@ pub struct UsageRow {
     /// cover only the other turns and must not be read as these turns' zero.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unmeasured_turns: u64,
+    /// Turns that ended early or were refused: their recorded tokens are
+    /// what they spent, marked partial rather than read as full turns.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub partial_turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
     /// Some cost was estimated from custom or built-in rates rather than reported by an agent.
@@ -4731,6 +4735,9 @@ pub struct UsageDetailRow {
     /// Of `turns`, those that reported no tokens and no cost (no telemetry).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unmeasured_turns: u64,
+    /// Of `turns`, those marked partial (ended early or refused).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub partial_turns: u64,
     pub usage: Usage,
     /// Sum of agent-reported costs; meaningful only with `has_reported_cost`.
     pub reported_cost_usd: f64,

@@ -129,6 +129,7 @@ impl AgentSession for LentSession {
                         cost_usd: Some(0.0),
                         duration_ms: 1,
                         anchors: TurnAnchors::default(),
+                        partial: false,
                     })
                     .await;
             } else {

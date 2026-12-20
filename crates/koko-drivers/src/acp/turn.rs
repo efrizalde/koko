@@ -411,6 +411,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     cost_usd: None,
                     duration_ms,
                     anchors: Default::default(),
+                    partial: true,
                 };
                 return Settled { event, close, next: None };
             }
@@ -523,6 +524,7 @@ mod tests {
             cost_usd: None,
             duration_ms,
             anchors: Default::default(),
+            partial: false,
         }
     }
 
@@ -603,6 +605,7 @@ mod tests {
             cost_usd: None,
             duration_ms: 0,
             anchors: Default::default(),
+            partial: false,
         }
     }
 

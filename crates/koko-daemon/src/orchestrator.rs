@@ -1783,11 +1783,27 @@ struct PendingTurnCompletion {
     cost_usd: Option<f64>,
     duration_ms: u64,
     anchors: TurnAnchors,
+    partial: bool,
+    /// What of the cumulative figures above already landed on the turn's
+    /// usage row, so a later segment writes only its own delta onto that
+    /// row instead of replacing a failed attempt's recorded tokens.
+    recorded_usage: Usage,
+    recorded_cost_usd: Option<f64>,
+    recorded_duration_ms: u64,
 }
 
 impl PendingTurnCompletion {
-    fn merge(&mut self, stop_reason: StopReason, usage: Usage, cost_usd: Option<f64>, duration_ms: u64, anchors: TurnAnchors) {
+    fn merge(
+        &mut self,
+        stop_reason: StopReason,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        duration_ms: u64,
+        anchors: TurnAnchors,
+        partial: bool,
+    ) {
         self.stop_reason = stop_reason;
+        self.partial |= partial || stop_reason != StopReason::Completed;
         self.usage.add(&usage);
         // A segment's negative reported cost is bad data, not a refund:
         // drop it here so it cannot net against another segment's charge.
@@ -1803,6 +1819,36 @@ impl PendingTurnCompletion {
         if anchors.previous_end.is_some() {
             self.anchors.previous_end = anchors.previous_end;
         }
+    }
+}
+
+impl PendingTurnCompletion {
+    /// The part of the cumulative figures not yet on the usage row.
+    fn unrecorded(&self) -> (Usage, Option<f64>, u64) {
+        let sub = |now: u64, before: u64| now.saturating_sub(before);
+        let usage = Usage {
+            input_tokens: sub(self.usage.input_tokens, self.recorded_usage.input_tokens),
+            output_tokens: sub(self.usage.output_tokens, self.recorded_usage.output_tokens),
+            cache_read_tokens: sub(self.usage.cache_read_tokens, self.recorded_usage.cache_read_tokens),
+            cache_write_tokens: sub(self.usage.cache_write_tokens, self.recorded_usage.cache_write_tokens),
+            reasoning_tokens: sub(self.usage.reasoning_tokens, self.recorded_usage.reasoning_tokens),
+            other_input_tokens: sub(self.usage.other_input_tokens, self.recorded_usage.other_input_tokens),
+            other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
+            other_cache_read_tokens: sub(self.usage.other_cache_read_tokens, self.recorded_usage.other_cache_read_tokens),
+            other_cache_write_tokens: sub(self.usage.other_cache_write_tokens, self.recorded_usage.other_cache_write_tokens),
+        };
+        let cost = match (self.cost_usd, self.recorded_cost_usd) {
+            (Some(now), Some(before)) => Some((now - before).max(0.0)),
+            (now, None) => now,
+            (None, Some(_)) => None,
+        };
+        (usage, cost, sub(self.duration_ms, self.recorded_duration_ms))
+    }
+
+    fn mark_recorded(&mut self) {
+        self.recorded_usage = self.usage.clone();
+        self.recorded_cost_usd = self.cost_usd;
+        self.recorded_duration_ms = self.duration_ms;
     }
 }
 
@@ -5638,6 +5684,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
                 true,
             )
@@ -9273,7 +9320,40 @@ impl Orchestrator {
             }
             // Captured outside the pump (`handle_driver_event`); a retained session's app is not kept.
             DriverEvent::McpAppFound { .. } => {}
-            DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors } => {
+            DriverEvent::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, anchors, partial } => {
+                if turn_guard.is_none() {
+                    // A late report for a settled turn (a background subagent
+                    // or compaction finishing after the foreground result):
+                    // its tokens update that turn's row, never the next turn.
+                    let mut continuation = live.continuation.lock().await;
+                    if let Some(settled) = continuation.as_mut()
+                        && let Some(mut completion) = settled.pending_completion.take()
+                    {
+                        completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors, partial);
+                        let (delta_usage, delta_cost, delta_duration) = completion.unrecorded();
+                        completion.mark_recorded();
+                        let turn_id = settled.id;
+                        settled.pending_completion = Some(completion.clone());
+                        drop(continuation);
+                        drop(turn_guard);
+                        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+                            if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
+                                turn_id,
+                                thread_id,
+                                provider: thread.provider.kind,
+                                model: thread.model.clone(),
+                                usage: delta_usage,
+                                cost_usd: delta_cost,
+                                duration_ms: delta_duration,
+                                at: Utc::now(),
+                                partial: completion.partial,
+                            }) {
+                                tracing::warn!(%thread_id, %turn_id, %error, "could not record a late usage report");
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
                 // A foreground result settles this response even while a
                 // background subagent it launched is still running, the same
@@ -9288,8 +9368,12 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
+                    recorded_usage: Usage::default(),
+                    recorded_cost_usd: None,
+                    recorded_duration_ms: 0,
                 });
-                completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors);
+                completion.merge(stop_reason, usage, cost_usd, duration_ms, anchors, partial);
                 if !had_pending_completion {
                     // `completion` began empty above; merge supplied this event.
                     completion.duration_ms =
@@ -9300,10 +9384,14 @@ impl Orchestrator {
                     // excluding the idle wait before the report.
                     completion.duration_ms = completion.duration_ms.max(turn.started.elapsed().as_millis() as u64);
                 }
+                // Only the unrecorded delta lands on the row: a resent
+                // turn's failed attempt already recorded its tokens there.
+                let (delta_usage, delta_cost, delta_duration) = completion.unrecorded();
+                completion.mark_recorded();
                 // Retain cumulative accounting when this settled turn is
                 // reopened by a background task's report later.
                 turn.pending_completion = Some(completion.clone());
-                let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
+                let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors, partial, .. } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
                     && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(thread_id, turn.id)
                 {
@@ -9338,15 +9426,16 @@ impl Orchestrator {
                 };
                 self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
-                self.inner.store.usage_insert(&TurnUsageRow {
+                self.inner.store.usage_add(&TurnUsageRow {
                     turn_id,
                     thread_id,
                     provider: t.provider.kind,
                     model: t.model.clone(),
-                    usage: usage.clone(),
-                    cost_usd,
-                    duration_ms,
+                    usage: delta_usage,
+                    cost_usd: delta_cost,
+                    duration_ms: delta_duration,
                     at: Utc::now(),
+                    partial,
                 })?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -9402,6 +9491,17 @@ impl Orchestrator {
                 self.after_settled_turn(thread_id);
             }
             DriverEvent::TurnFailed { error, problem, accounting } => {
+                if turn_guard.is_none() {
+                    // A late failure report for a settled turn updates that
+                    // turn's row instead of landing on the next turn.
+                    let settled = live.continuation.lock().await.take();
+                    if let Some(mut settled) = settled {
+                        let carried = settled.pending_completion.take();
+                        drop(turn_guard);
+                        self.record_failed_accounting(thread_id, settled.id, carried, accounting);
+                    }
+                    return Ok(());
+                }
                 let Some(turn) = turn_guard.as_mut() else { return Ok(()) };
                 // A temporary network-edge block wearing an auth label: retry the turn in place, never
                 // refresh or re-borrow a login that is fine (`network_edge.rs`).
@@ -11579,7 +11679,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let first_usage = Usage { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 };
+        let first_usage = Usage { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() };
         orchestrator
             .handle_driver_event(
                 thread.id,
@@ -11590,6 +11690,7 @@ mod tests {
                     cost_usd: Some(0.1),
                     duration_ms: 5,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await
@@ -11669,6 +11770,7 @@ mod tests {
                             cost_usd: None,
                             duration_ms: 1,
                             anchors: TurnAnchors::default(),
+                            partial: false,
                         },
                     )
                     .await
@@ -11742,10 +11844,11 @@ mod tests {
                 &live,
                 DriverEvent::TurnCompleted {
                     stop_reason: StopReason::Completed,
-                    usage: Usage { input_tokens: 3, output_tokens: 4, cache_read_tokens: 0, cache_write_tokens: 0 },
+                    usage: Usage { input_tokens: 3, output_tokens: 4, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() },
                     cost_usd: Some(0.2),
                     duration_ms: 7,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await
@@ -12086,6 +12189,7 @@ mod tests {
             cost_usd: Some(0.0),
             duration_ms: 1,
             anchors: TurnAnchors::default(),
+            partial: false,
         }
     }
 
@@ -13504,6 +13608,7 @@ mod tests {
                     cost_usd: Some(0.2),
                     duration_ms: 20,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
             )
             .await

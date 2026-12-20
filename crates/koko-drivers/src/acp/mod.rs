@@ -802,7 +802,13 @@ pub(crate) fn per_turn_usage(usage: Option<&Value>) -> Usage {
     let input = number("inputTokens");
     let read = number("cachedReadTokens").min(input);
     let write = number("cachedWriteTokens").min(input - read);
-    Usage { input_tokens: input - read - write, output_tokens: number("outputTokens"), cache_read_tokens: read, cache_write_tokens: write }
+    Usage {
+        input_tokens: input - read - write,
+        output_tokens: number("outputTokens"),
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        ..Usage::default()
+    }
 }
 
 /// A chunk's agent message id, and whether it is the whole message ([`wire::WHOLE_MESSAGE`], V2 only).
@@ -850,6 +856,7 @@ fn send_prompt<'a, F: AcpFlavor>(
                     cost_usd,
                     duration_ms,
                     anchors: Default::default(),
+                    partial: false,
                 }
             }
             Err(e) => flavor.prompt_failure(&e),
@@ -1524,7 +1531,8 @@ impl<F: AcpFlavor> Connection<F> {
                                     cost_usd: None,
                                     duration_ms: 0,
                                     anchors: Default::default(),
-                                };
+                                    partial: false,
+};
                                 let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, started };
                                 let settled = turn::settle_watched(
                                     std::future::pending(),

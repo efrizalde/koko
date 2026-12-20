@@ -933,6 +933,7 @@ impl OpencodeSession {
                     let count = |path: &str| reply.pointer(path).and_then(Value::as_u64).unwrap_or(0);
                     state.turn_usage.input_tokens += count("/tokens/input");
                     state.turn_usage.output_tokens += count("/tokens/output") + count("/tokens/reasoning");
+                    state.turn_usage.reasoning_tokens += count("/tokens/reasoning");
                     state.turn_usage.cache_read_tokens += count("/tokens/cache/read");
                     state.turn_usage.cache_write_tokens += count("/tokens/cache/write");
                     state.turn_cost += reply["cost"].as_f64().unwrap_or(0.0);
@@ -991,7 +992,15 @@ impl OpencodeSession {
             (std::mem::take(&mut state.turn_usage), state.turn_cost, duration, active, anchors)
         };
         if active {
-            self.emit(DriverEvent::TurnCompleted { stop_reason, usage, cost_usd: Some(cost), duration_ms, anchors }).await;
+            self.emit(DriverEvent::TurnCompleted {
+                stop_reason,
+                usage,
+                cost_usd: Some(cost),
+                duration_ms,
+                anchors,
+                partial: stop_reason != StopReason::Completed,
+            })
+            .await;
         }
     }
 
@@ -1156,6 +1165,7 @@ impl OpencodeSession {
                     }
                     state.turn_usage.input_tokens += count("/input");
                     state.turn_usage.output_tokens += count("/output") + count("/reasoning");
+                    state.turn_usage.reasoning_tokens += count("/reasoning");
                     state.turn_usage.cache_read_tokens += count("/cache/read");
                     state.turn_usage.cache_write_tokens += count("/cache/write");
                     state.turn_cost += data["cost"].as_f64().unwrap_or(0.0);
