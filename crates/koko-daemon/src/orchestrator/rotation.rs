@@ -552,6 +552,7 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
             });
         }
         live.touch();

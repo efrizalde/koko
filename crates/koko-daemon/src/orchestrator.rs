@@ -104,6 +104,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
 mod tool_loop;
+mod turn_watchdog;
 mod visual_answer;
 mod worktree_create;
 mod worktrees;
@@ -1774,6 +1775,10 @@ struct ActiveTurn {
     /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
     /// A new user turn builds a new `ActiveTurn`, so counting resets there.
     tool_loop: tool_loop::ToolLoopGuard,
+    /// Fails this turn if the provider makes no real progress for too
+    /// long (`turn_watchdog.rs`); no budget for harnesses whose driver
+    /// already carries the guard.
+    progress_watch: turn_watchdog::ProgressWatch,
 }
 
 #[derive(Clone)]
@@ -5206,6 +5211,7 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(thread.provider.kind)),
             });
         }
         live.turn_ready.notify_one();
@@ -5932,8 +5938,13 @@ impl Orchestrator {
         self.emit(
             params.thread_id,
             turn_id,
-            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id, answers: params.answers, message_id, message },
+            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id.clone(), answers: params.answers, message_id, message },
         )?;
+        if let Some(live) = self.inner.sessions.lock().await.get(&params.thread_id).cloned()
+            && let Some(turn) = live.turn.lock().await.as_mut()
+        {
+            turn.progress_watch.question_answered(&params.request_id);
+        }
         Ok(())
     }
 
@@ -8306,6 +8317,7 @@ impl Orchestrator {
         // the public driver handle retains a sender, because waiting for
         // channel EOF would keep that handle (and its background tasks)
         // alive forever, notably with Pi/OMP.
+        let watchdog = tokio::spawn(self.clone().watch_turn_progress(thread_id, live.clone(), turn_watchdog::TICK));
         let exit = event_pump::run_event_pump(
             events,
             &live.pump_health,
@@ -8317,6 +8329,7 @@ impl Orchestrator {
             |transition| self.note_pump_transition(thread_id, transition),
         )
         .await;
+        watchdog.abort();
         let exit_error = exit.exit_error;
         let exit_code = exit.exit_code;
         // Whether the daemon closed this session on purpose, captured before
@@ -8675,6 +8688,9 @@ impl Orchestrator {
         }
         match ev {
             DriverEvent::AppToolRequest { request_id, name, arguments } => {
+                if let Some(turn) = live.turn.lock().await.as_mut() {
+                    turn.progress_watch.progressed();
+                }
                 self.queue_app_tool_request(thread_id, live.clone(), request_id, name, arguments).await;
                 Ok(())
             }
@@ -8762,6 +8778,7 @@ impl Orchestrator {
                     {
                         turn.completed = false;
                         turn.response_id = Uuid::now_v7();
+                        turn.progress_watch.reopen();
                         // This response's elapsed time counts from the report
                         // that reopened it, never across the idle wait before
                         // it. Usage and cost stay cumulative for accounting.
@@ -8840,6 +8857,9 @@ impl Orchestrator {
                 phase = "first_provider_event",
                 elapsed_ms = turn.startup_started.elapsed().as_millis() as u64,
             );
+        }
+        if let Some(turn) = turn_guard.as_mut() {
+            turn.progress_watch.note_event(&ev);
         }
         match ev {
             DriverEvent::SubagentMessageDelivered { .. } | DriverEvent::SteerSettled { .. } => {
@@ -11538,6 +11558,7 @@ mod tests {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
             })),
             continuation: Mutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -13103,6 +13124,36 @@ mod tests {
         }
         tokio::task::yield_now().await;
         assert_eq!(interrupts.load(Ordering::SeqCst), 1, "the new turn does not inherit the old count");
+    }
+
+    #[tokio::test]
+    async fn a_silent_turn_fails_at_the_progress_budget_with_a_notice() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        // A test-sized budget instead of the generous default; the provider
+        // then says nothing but housekeeping.
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        fixture.orchestrator.process_driver_event(thread.id, &live, DriverEvent::CommandsUpdated(Vec::new()), false).await.unwrap();
+        // Wait for the observable end: the failed turn in the thread log.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })) {
+                let notice = events.iter().find_map(|event| match &event.payload {
+                    EventPayload::ProviderNotice { text, .. } if text.contains("stopped responding") => Some(text.clone()),
+                    _ => None,
+                });
+                assert!(notice.is_some_and(|text| text.contains("No progress for")), "the notice names the silence");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent turn never failed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
     }
 
     #[tokio::test]
@@ -15732,6 +15783,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
         fixture
             .orchestrator
@@ -16295,6 +16347,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
 
         let with_task = fixture.thread(ThreadStatus::Idle);
