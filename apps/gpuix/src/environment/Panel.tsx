@@ -35,6 +35,7 @@ import { ProblemRow } from '../kit/Problem.tsx'
 import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
 import { toastProblem } from '../problems/toast.ts'
+import { autoFollowPull } from '../pulls/follow.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { copyText } from '../transcript/store.ts'
 import { environmentMotion, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose, restoreEnvironmentPanel } from './store.ts'
@@ -244,6 +245,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         else toast(kind === 'forcePush' ? 'Force pushed' : 'Pushed', { description: `${result.branch} → ${result.remote}` })
       } else if (kind === 'pr') {
         const result = await client.call('github.pr.create', { thread_id: threadId, draft })
+        if (thread) autoFollowPull(thread.project_id, result)
         if (!current()) return
         toast('Pull request opened', { description: result.title, action: { label: 'Open', onClick: () => openWeb(result.url) } })
       } else {
