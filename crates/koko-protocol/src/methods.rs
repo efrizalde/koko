@@ -1692,10 +1692,14 @@ method!(
 /// One folder of the list `projects.roots.apply` saves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RootDraft {
-    /// A saved folder's id to keep it (its path must not change); absent for a new folder.
+    /// A saved folder's id to keep it; absent for a new folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<ProjectRootId>,
-    /// Absolute folder on the daemon host. Ignored for a kept folder.
+    /// Absolute folder on the daemon host. For a kept folder, the saved path keeps it as it is
+    /// (a missing folder stays missing); a different path is Locate, pointing the same folder
+    /// record at its new home. Locate needs [`crate::network::features::PROJECT_ROOTS_LOCATE_V1`]
+    /// and passes the same checks as a new folder. Chats that started with the old path keep it
+    /// in their record and lose the folder; only new chats get the new home.
     pub path: String,
     /// Absent picks one from the folder name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

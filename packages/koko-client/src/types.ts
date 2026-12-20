@@ -469,6 +469,7 @@ export interface ProjectsRootsPreviewResult {
 export interface RootDraft {
   /** A saved folder's id to keep it; absent for a new folder. */
   id?: ProjectRootId | null;
+  /** The saved path keeps a kept folder; a different path is Locate, its new home. Needs `PROJECT_ROOTS_LOCATE_FEATURE`. */
   path: string;
   alias?: string | null;
   access?: RootAccess;
@@ -4881,6 +4882,8 @@ export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
+/** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
+export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
 
 // ---- ACP agents ----
 

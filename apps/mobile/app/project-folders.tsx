@@ -13,9 +13,11 @@ import {
   draftFromProject,
   draftPaths,
   moveRoot,
+  relocateRoot,
   removeRoot,
   saveBlocker,
   setRootAccess,
+  supportsProjectRootsLocate,
   withIssues,
   type RootsDraft,
 } from "../../../packages/koko-client/src/projectRoots";
@@ -58,6 +60,8 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [browse, setBrowse] = useState<ProjectsBrowseResult | null>(null);
+  const [locateKey, setLocateKey] = useState<string | null>(null);
+  const canLocate = supportsProjectRootsLocate(currentClient()?.info?.features);
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -82,9 +86,12 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
     setBusy("adding");
     setError("");
     try {
-      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: draftPaths(draft) });
+      const others = locateKey ? draft.rows.filter((row) => row.key !== locateKey && !row.problem).map((row) => row.path) : draftPaths(draft);
+      const result = await rpc("projects.roots.preview", { project_id: project.id, paths: [path], draft: others });
       if (ticket !== generation.current) return;
-      setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      if (locateKey && result.candidates[0]) setDraft((current) => relocateRoot(current, locateKey, result.candidates[0]));
+      else setDraft((current) => addCandidates(current, { hostId, projectId: project.id }, result.candidates, foldCase));
+      setLocateKey(null);
       setBrowse(null);
     } catch (e) {
       if (ticket === generation.current) setError(errorText(e, "check that folder"));
@@ -149,6 +156,9 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
             const menu: MenuItem[] = [
               { title: accessLabel("read_write"), subtitle: ACCESS_HINT.read_write, checked: row.access === "read_write", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_write")) },
               { title: accessLabel("read_only"), subtitle: ACCESS_HINT.read_only, checked: row.access === "read_only", onPress: () => setDraft((d) => setRootAccess(d, row.key, "read_only")) },
+              ...(row.missing && canLocate
+                ? [{ title: "Locate folder…", onPress: () => { setLocateKey(row.key); void open(project.path); } } as MenuItem]
+                : []),
               { title: "Move up", icon: "arrow.up.circle.fill", disabled: index === 0, onPress: () => setDraft((d) => moveRoot(d, row.key, -1)), inline: true },
               { title: "Move down", icon: "arrow.down.circle.fill", disabled: index === draft.rows.length - 1, onPress: () => setDraft((d) => moveRoot(d, row.key, 1)) },
               { title: "Remove from project", icon: "minus.circle", destructive: true, onPress: () => setDraft((d) => removeRoot(d, row.key)), inline: true },
@@ -177,9 +187,9 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
 
       {browse ? (
         <>
-          <SectionHeader title={`Choose a folder in ${shortPath(browse.path, home)}`} inset />
+          <SectionHeader title={locateKey ? `Locate ${draft.rows.find((row) => row.key === locateKey)?.alias ?? "folder"} in ${shortPath(browse.path, home)}` : `Choose a folder in ${shortPath(browse.path, home)}`} inset />
           <InsetGroup>
-            <ListRow title="Add this folder" leading="folder.badge.plus" disabled={busy !== null || full} onPress={() => void add(browse.path)} />
+            <ListRow title={locateKey ? "Use this folder" : "Add this folder"} leading="folder.badge.plus" disabled={busy !== null || (!locateKey && full)} onPress={() => void add(browse.path)} />
             {browse.parent ? <ListRow title="Parent folder" leading="arrow.uturn.up" onPress={() => void open(browse.parent!)} /> : null}
             {browse.directories.map((d) => (
               <ListRow key={d.path} title={d.name} leading="folder" chevron onPress={() => void open(d.path)} />
@@ -196,7 +206,7 @@ function FoldersEditor({ project }: { project: NonNullable<ReturnType<typeof use
             {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
           </Button>
         ) : (
-          <Button role="plain" onPress={() => setBrowse(null)}>
+          <Button role="plain" onPress={() => { setLocateKey(null); setBrowse(null); }}>
             Done browsing
           </Button>
         )}
