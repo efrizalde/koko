@@ -1,0 +1,162 @@
+// Compaction in the transcript, drawn as what it did to the context rather than as a sentence about it.
+//
+// One vocabulary for every kind: the shrink glyph, the title, the sizes ("312K → 38K", the old size quieter than the new,
+// DESIGN.md "Event lines") and a saving pill in the brand accent ("−88%"). A card that has room adds the meter, two bars
+// to scale, so the drop reads at a glance.
+//
+// The harness's own compaction (an agent compacting mid-turn, or `/compact`) is one row while its turn runs: a shimmer
+// "Compacting context…" that settles in place into "Context compacted · 312K → 38K −88%". The projection folds its start
+// and finish into that one row (`transcript.ts` `foldCompaction`). Once the turn settles it leaves the work tree and is
+// an event line between turns (`EventNotices.tsx`), like a background compaction.
+import { memo, type ReactNode } from 'react'
+import { compactionSaving, compactionSizes, HARNESS_COMPACTION_COPY, harnessCompaction, harnessCompactionDetail, tokenSize, type HarnessCompaction } from '../../../../packages/koko-client/src/compaction.ts'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import type { JsonValue } from '../../../../packages/koko-client/src/types.ts'
+import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
+import { Tip } from '../nav/overlay.tsx'
+import type { Theme } from '../theme.ts'
+import { useTreeSlot } from '../tree/Tree.tsx'
+import { Label, useTheme } from '../ui.tsx'
+import { clockTime } from './clock.ts'
+import { eventHint } from './eventLines.ts'
+import { T } from './glyphs.ts'
+import { alpha, fg, muted, RowIcon, ROW_LINE } from './kit.tsx'
+import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
+import { WavyRow } from './WavyLine.tsx'
+
+type NoticeBlock = Extract<Block, { kind: 'notice' }>
+
+/** Light mode's brand accent (`brand-accent`, DESIGN.md): olive, since lime vanishes on bone. */
+const OLIVE = '#526d28'
+
+/** The brand accent (lime in dark, olive in light) at an opacity. */
+export function brandAccent(t: Theme, a = 1): string {
+  return alpha(t.variant === 'dark' ? KOKO_COLORS.lime : OLIVE, a)
+}
+
+/** The harness compaction a notice stands for, or `null`. */
+export function noticeCompaction(block: { text: string; data?: JsonValue | null }): HarnessCompaction | null {
+  return harnessCompaction(block.text, block.data ?? null)
+}
+
+/** "−88%": how much smaller the context got, in the brand accent. */
+export function SavingPill({ before, after }: { before: number | null | undefined; after: number | null | undefined }) {
+  const t = useTheme()
+  const saving = compactionSaving(before, after)
+  if (saving === null) return null
+  const dark = t.variant === 'dark'
+  return (
+    <div testId="compaction-saving" style={{ display: 'flex', alignItems: 'center', height: 16, paddingLeft: 6, paddingRight: 6, borderRadius: 8, flexShrink: 0, backgroundColor: brandAccent(t, dark ? 0.14 : 0.11) }}>
+      <Label color={brandAccent(t, dark ? 0.95 : 1)} size={10.5} lineHeight={14} weight={600}>{`−${saving}%`}</Label>
+    </div>
+  )
+}
+
+/** "312K → 38K": the old size quieter than the new. "now 38K" or "from 312K" when only one end is known. */
+export function CompactionSizes({ before, after, size = 12, lineHeight = 16 }: { before: number | null | undefined; after: number | null | undefined; size?: number; lineHeight?: number }) {
+  const t = useTheme()
+  if (before && after != null) {
+    return (
+      <div testId="compaction-sizes" style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+        <Label color={muted(t, 0.75)} size={size} lineHeight={lineHeight}>{tokenSize(before)}</Label>
+        <Label color={muted(t, 0.55)} size={size} lineHeight={lineHeight}>→</Label>
+        <Label color={fg(t, 0.82)} size={size} lineHeight={lineHeight} weight={500}>{tokenSize(after)}</Label>
+      </div>
+    )
+  }
+  const only = compactionSizes(before, after)
+  return only ? <Label color={muted(t, 0.8)} size={size} lineHeight={lineHeight} style={{ flexShrink: 0 }}>{only}</Label> : null
+}
+
+/** Two bars to scale, before over after, for a card with room: the drop reads at a glance. */
+export function CompactionMeter({ before, after, testId = 'compaction-meter' }: { before: number; after: number | null; testId?: string }) {
+  const t = useTheme()
+  const dark = t.variant === 'dark'
+  const share = after == null ? null : Math.max(0.015, Math.min(1, after / before))
+  const row = (label: string, value: string, fill: number | null, color: string, strong: boolean) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+      <Label color={muted(t, 0.8)} size={11} lineHeight={16} style={{ width: 38, flexShrink: 0 }}>{label}</Label>
+      <div style={{ position: 'relative', flexGrow: 1, flexBasis: 0, height: 6, borderRadius: 3, backgroundColor: fg(t, dark ? 0.07 : 0.06), overflow: 'hidden' }}>
+        {fill !== null && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${fill * 100}%`, borderRadius: 3, backgroundColor: color }} />}
+      </div>
+      <Label color={strong ? fg(t, 0.85) : muted(t, 0.8)} size={11.5} lineHeight={16} weight={strong ? 500 : undefined} style={{ width: 40, flexShrink: 0, textAlign: 'right' }}>{value}</Label>
+    </div>
+  )
+  return (
+    <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {row('Before', tokenSize(before), 1, muted(t, 0.42), false)}
+      {row('After', after == null ? '—' : tokenSize(after), share, brandAccent(t, dark ? 0.85 : 0.9), true)}
+    </div>
+  )
+}
+
+/** The label of a compaction event line: glyph, title, sizes, saving. */
+export function CompactionLabel({ title, before, after, failed, trailing }: { title: string; before?: number | null; after?: number | null; failed?: boolean; trailing?: ReactNode }) {
+  const t = useTheme()
+  const sized = !failed && (!!before || after != null)
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 }}>
+      <RowIcon box={14} size={12} source={T.compact} color={failed ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.8 : 0.9)} />
+      <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
+      {sized && <Label color={muted(t, 0.5)} size={12} lineHeight={16}>·</Label>}
+      {sized && <CompactionSizes before={before} after={after} />}
+      {sized && <SavingPill before={before} after={after} />}
+      {trailing}
+    </div>
+  )
+}
+
+/** A harness compaction inside a running turn's work: "Compacting context…", then "Context compacted · 312K → 38K −88%". */
+export const HarnessCompactionRow = memo(function HarnessCompactionRow({ block, compaction, running }: { block: NoticeBlock; compaction: HarnessCompaction; running?: boolean }) {
+  const t = useTheme()
+  const tree = useTreeSlot()
+  const pending = compaction.state === 'running' && !!running
+  const stopped = compaction.state === 'running' && !running
+  const title = pending ? HARNESS_COMPACTION_COPY.running : stopped ? HARNESS_COMPACTION_COPY.stopped : HARNESS_COMPACTION_COPY.done
+  const detail = pending || stopped ? null : harnessCompactionDetail(compaction, block.at)
+  const line = (
+    <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, height: ROW_LINE }}>
+      <SwapOnChange kind="state" active={pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
+        {pending
+          ? <Shimmer text={title} color={muted(t)} />
+          : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <Label color={muted(t)} lineHeight={ROW_LINE} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
+              {!stopped && <CompactionSizes before={compaction.before} after={compaction.after} size={13} lineHeight={ROW_LINE} />}
+              {!stopped && <SavingPill before={compaction.before} after={compaction.after} />}
+            </div>
+          )}
+      </SwapOnChange>
+    </div>
+  )
+  return (
+    <div testId={`harness-compaction-${pending ? 'running' : stopped ? 'stopped' : 'done'}`} role="status" aria-label={detail ?? title} paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
+      <RowIcon box={20} size={16} source={T.compact} color={pending ? muted(t) : stopped ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.75 : 0.85)} />
+      {detail ? <Tip label={`${detail} · ${clockTime(block.at)}`} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>{line}</Tip> : line}
+      {tree.lines}
+    </div>
+  )
+})
+
+/** A settled turn's harness compaction, as an event line between turns: "∿∿ ⇲ Context compacted · 312K → 38K −88% ∿∿". */
+export const HarnessCompactionWave = memo(function HarnessCompactionWave({ block, compaction }: { block: NoticeBlock; compaction: HarnessCompaction }) {
+  const fresh = useFresh(block.at)
+  const stopped = compaction.state === 'running'
+  const title = stopped ? HARNESS_COMPACTION_COPY.stopped : HARNESS_COMPACTION_COPY.done
+  const detail = stopped ? null : harnessCompactionDetail(compaction, block.at)
+  const when = eventHint(block.at)
+  return (
+    <WavyRow testId="harness-compaction" ariaLabel={detail ?? title} fresh={fresh} hint={detail ? [detail, when].filter(Boolean).join(' · ') : when}>
+      <CompactionLabel title={title} before={compaction.before} after={compaction.after} failed={stopped} />
+    </WavyRow>
+  )
+})
+
+/** The words a compaction event line goes by in the thread menu's Events list and in exports: "Context compacted · 312K → 38K". */
+export function compactionEventLabel(block: { text: string; data?: JsonValue | null }): string | null {
+  const compaction = noticeCompaction(block)
+  if (!compaction) return null
+  if (compaction.state === 'running') return HARNESS_COMPACTION_COPY.stopped
+  const sizes = compactionSizes(compaction.before, compaction.after)
+  return sizes ? `${HARNESS_COMPACTION_COPY.done} · ${sizes}` : HARNESS_COMPACTION_COPY.done
+}

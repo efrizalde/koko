@@ -112,11 +112,17 @@ export function idleCompactionRowLabel(block: Pick<IdleCompactionBlock, "finishe
 /** "312K → 38K tokens · 2 minutes before the 1-hour cache expired". */
 export function idleCompactionMeta(block: Pick<IdleCompactionBlock, "contextTokens" | "contextAfter" | "cacheExpiresAt" | "cacheTtlSeconds" | "at">): string {
   const size = block.contextAfter !== null ? `${tokenSize(block.contextTokens)} → ${tokenSize(block.contextAfter)} tokens` : `${tokenSize(block.contextTokens)} tokens`
+  const timing = idleCompactionTiming(block)
+  return timing ? `${size} · ${timing}` : size
+}
+
+/** "2 minutes before the 1-hour cache expired": how early an idle compaction ran, for a card that draws the sizes itself. */
+export function idleCompactionTiming(block: Pick<IdleCompactionBlock, "cacheExpiresAt" | "cacheTtlSeconds" | "at">): string | null {
   const lead = Math.max(1, Math.round((Date.parse(block.cacheExpiresAt) - Date.parse(block.at)) / 60_000))
   const ttl = block.cacheTtlSeconds
   const cache = ttl ? (ttl % 3600 === 0 ? `${ttl / 3600}-hour cache` : `${Math.round(ttl / 60)}-minute cache`) : "cache"
-  if (!Number.isFinite(lead)) return size
-  return `${size} · ${lead} minute${lead === 1 ? "" : "s"} before the ${cache} expired`
+  if (!Number.isFinite(lead)) return null
+  return `${lead} minute${lead === 1 ? "" : "s"} before the ${cache} expired`
 }
 
 /** Turns Koko started to compact an idle thread. Their end is not news: no unread
@@ -134,4 +140,87 @@ export class IdleCompactionTurns {
     if ((event.kind === "turn_completed" || event.kind === "turn_failed") && event.turn_id) return this.turns.delete(event.turn_id)
     return false
   }
+}
+
+// ---- the harness's own compaction (an agent compacting mid-turn, or `/compact`) ----
+// Every harness words it differently: Claude and Pi say "compacting context" then "Context compacted to 38000 tokens",
+// Codex "Compacting context…" then "Context compacted", OpenCode "context compacted", Cursor "Cursor compacted the
+// conversation". The projection folds the pair into one row (`transcript.ts` `foldCompactionNotices`) and GPUIX draws it
+// with sizes instead of words (`Compaction.tsx`).
+
+export interface HarnessCompaction {
+  state: "running" | "done"
+  /** Context size before, when the harness reported it (Claude's `pre_tokens`). */
+  before: number | null
+  /** Context size after, when the harness reported it (Claude's `post_tokens`, or "to N tokens" in the text). */
+  after: number | null
+  trigger: "auto" | "manual" | null
+  /** When the compaction started, once its finish was folded into its start. */
+  startedAt: string | null
+}
+
+export const HARNESS_COMPACTION_COPY = {
+  running: "Compacting context…",
+  done: "Context compacted",
+  stopped: "Compaction stopped",
+} as const
+
+const RUNNING_TEXT = /^(automatically )?compacting context( ?(…|\.\.\.))?$/i
+const DONE_TEXT = /^(context compacted|cursor compacted the conversation)/i
+const AFTER_TEXT = /\bto (\d+) tokens\b/i
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+const count = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null)
+
+/** A notice from the harness's own compaction, read from its words and data; `null` for any other notice. */
+export function harnessCompaction(text: string, data: unknown): HarnessCompaction | null {
+  const meta = record(data)
+  if (meta && typeof meta.kind === "string") return null // Koko's own notices (idle, background, accounts) carry a kind.
+  const running = RUNNING_TEXT.exec(text.trim())
+  const done = !running && DONE_TEXT.test(text.trim())
+  if (!running && !done) return null
+  const trigger = meta?.trigger === "auto" || meta?.trigger === "manual" ? meta.trigger : running?.[1] ? "auto" : null
+  const fromText = AFTER_TEXT.exec(text)
+  return {
+    state: running ? "running" : "done",
+    before: count(meta?.pre_tokens),
+    after: done ? count(meta?.post_tokens) ?? (fromText ? Number(fromText[1]) : null) : null,
+    trigger,
+    startedAt: typeof meta?.compaction_started_at === "string" ? meta.compaction_started_at : null,
+  }
+}
+
+/** How much smaller the context got, as a whole percentage: 312K → 38K is 88. `null` without both sizes. */
+export function compactionSaving(before: number | null | undefined, after: number | null | undefined): number | null {
+  if (!before || after == null || after >= before) return null
+  return Math.round((1 - after / before) * 100)
+}
+
+/** "312K → 38K", "now 38K", or `null` when the harness reported no size. */
+export function compactionSizes(before: number | null | undefined, after: number | null | undefined): string | null {
+  if (before && after != null) return `${tokenSize(before)} → ${tokenSize(after)}`
+  if (after != null) return `now ${tokenSize(after)}`
+  if (before) return `from ${tokenSize(before)}`
+  return null
+}
+
+/** "12s", "1m 04s": how long a compaction took. `null` when either end is unknown. */
+export function compactionDuration(startedAt: string | null | undefined, finishedAt: string | null | undefined): string | null {
+  if (!startedAt || !finishedAt) return null
+  const ms = Date.parse(finishedAt) - Date.parse(startedAt)
+  if (!Number.isFinite(ms) || ms < 0) return null
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
+}
+
+/** The hover line under a finished compaction: "Auto-compacted · 312K → 38K tokens · took 24s". */
+export function harnessCompactionDetail(compaction: HarnessCompaction, finishedAt: string | null): string {
+  const head = compaction.trigger === "auto" ? "Auto-compacted" : compaction.trigger === "manual" ? "Compacted on request" : "Compacted"
+  const sizes = compactionSizes(compaction.before, compaction.after)
+  const took = compactionDuration(compaction.startedAt, finishedAt)
+  return [head, sizes && `${sizes} tokens`, took && `took ${took}`].filter(Boolean).join(" · ")
 }
