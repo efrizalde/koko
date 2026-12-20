@@ -2320,6 +2320,7 @@ pub async fn run() -> Result<()> {
                     folders::FoldersCmd::List { project }
                     | folders::FoldersCmd::Add { project, .. }
                     | folders::FoldersCmd::Access { project, .. }
+                    | folders::FoldersCmd::Locate { project, .. }
                     | folders::FoldersCmd::Remove { project, .. } => project.clone(),
                 };
                 let project_id = resolve_project(&client, &key, false).await?;
