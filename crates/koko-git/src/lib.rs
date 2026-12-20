@@ -2356,15 +2356,28 @@ impl Repo {
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<()> {
         let p = path.to_string_lossy().to_string();
-        // A remote-tracking start must not become the new branch's tracked branch.
-        let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
-        if let Some(start) = start {
-            args.push(start);
-        }
         // The source commit the new branch will point at, so a stall retry
         // can tell its own branch from one somebody else moved. Unresolvable
-        // here means the add fails plainly and no branch is touched.
+        // here means the add fails plainly and no branch is touched, unless
+        // git confirms HEAD is unborn: a fresh repository with no commit
+        // yet has no paths to check out, so the worktree starts orphaned
+        // on the new branch instead of bouncing the first message. The
+        // ordinary form cannot say that: `--no-track` conflicts with the
+        // orphan git would infer. A HEAD ref that exists but does not
+        // resolve to a commit is corruption, not an empty repository, and
+        // keeps the ordinary form and its real git error.
         let source = self.rev_parse(start.unwrap_or("HEAD")).await.ok();
+        let orphan = start.is_none() && source.is_none() && self.head_is_unborn().await;
+        let args = if orphan {
+            vec!["worktree", "add", "--orphan", "-b", branch, &p]
+        } else {
+            // A remote-tracking start must not become the new branch's tracked branch.
+            let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
+            if let Some(start) = start {
+                args.push(start);
+            }
+            args
+        };
         let created = source.as_deref().map(|expected| (branch, expected, path));
         let target = self.workdir.join(path);
         let new_path = matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
@@ -2393,6 +2406,19 @@ impl Repo {
                 break;
             }
         }
+    }
+
+    /// Whether HEAD names a branch that does not exist yet, as in a fresh
+    /// `git init`: git confirms the symbolic target, and the target ref
+    /// itself does not resolve. A ref that resolves to a missing or
+    /// non-commit object answers `false`, so corruption is never treated
+    /// as an empty repository.
+    async fn head_is_unborn(&self) -> bool {
+        let Ok(head_ref) = self.git_checked(&["symbolic-ref", "-q", "HEAD"], PLUMBING_TIMEOUT).await else {
+            return false;
+        };
+        let head_ref = head_ref.stdout.trim();
+        !head_ref.is_empty() && self.git_checked(&["rev-parse", "--verify", "-q", head_ref], PLUMBING_TIMEOUT).await.is_err()
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
@@ -3695,6 +3721,32 @@ mod group_tests {
         assert_eq!(tree.git(&["ls-files", "-t"]).await.unwrap(), "S a.txt");
         tree.restore(&head).await.unwrap();
         assert!(!wt.join("a.txt").exists());
+    }
+
+    /// A fresh repository with no commit yet is the emptiest starting
+    /// point: its worktree is created orphaned on the new branch, the
+    /// first checkpoint snapshot succeeds, and restoring that snapshot
+    /// through pathspecs completes. Cancelling creation leaves no branch
+    /// behind, because an orphan branch has no ref until its first commit.
+    #[tokio::test]
+    async fn unborn_head_worktree_snapshots_and_restores() {
+        let (dir, repo) = init_repo().await;
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/unborn", None).await.unwrap();
+        let tree = Repo::new(&wt);
+        assert_eq!(tree.current_branch().await.as_deref(), Some("koko/unborn"));
+        let snapshot = tree.snapshot("first").await.unwrap();
+        std::fs::create_dir(wt.join("api")).unwrap();
+        std::fs::write(wt.join("api/x.rs"), "fn x() {}\n").unwrap();
+        std::fs::write(wt.join("notes.txt"), "new\n").unwrap();
+        tree.restore_excluding(&snapshot, &["api".to_string()]).await.unwrap();
+        assert!(!wt.join("notes.txt").exists(), "untracked files outside the member are cleaned");
+        assert_eq!(std::fs::read_to_string(wt.join("api/x.rs")).unwrap(), "fn x() {}\n", "the member is left alone");
+
+        let cancelled = dir.path().join("cancelled");
+        repo.worktree_add(&cancelled, "koko/cancelled", None).await.unwrap();
+        repo.worktree_remove(&cancelled, true).await.unwrap();
+        assert!(repo.rev_parse("refs/heads/koko/cancelled").await.is_err(), "no branch ref survives a cancelled creation");
     }
 
     /// Partial sparse checkout: an untracked file outside the sparse scope
