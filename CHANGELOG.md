@@ -2,7 +2,7 @@
 
 ### Stable 0.3.9 · 2026-12-20
 
-Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 36 frozen updates.
+Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 44 frozen updates.
 
 - [[daemon] fix(network): honor HTTP-date Retry-After hints](https://github.com/efrizalde/koko/pull/1346)
 - [[store] fix(schema): apply each migration atomically with its version](https://github.com/efrizalde/koko/pull/1349)
@@ -40,6 +40,15 @@ Usage and context accounting, content search, diff and preview polish, mobile re
 - [[daemon] fix(accounts): fresh Pi process after terminal sign-in](https://github.com/efrizalde/koko/pull/1396)
 - [[desktop] perf(composer): skip draft writes that change nothing](https://github.com/efrizalde/koko/pull/1397)
 - [[desktop] fix(archive): move the Archived count by the whole batch](https://github.com/efrizalde/koko/pull/1398)
+
+- [[daemon] fix(terminal): mark shell exit when a background job holds the pty](https://github.com/efrizalde/koko/pull/1333)
+- [[desktop] feat(notes): preview Markdown tables, math and Mermaid](https://github.com/efrizalde/koko/pull/1334)
+- [[agents] Fix missing Antigravity lineage and dismiss completed sidebar rows](https://github.com/efrizalde/koko/pull/1373)
+- [[desktop] Keep subagent transcript dividers readable in narrow panes](https://github.com/efrizalde/koko/pull/1383)
+- [[desktop] fix(visuals): occlude floating overlays and fix accent contrast](https://github.com/efrizalde/koko/pull/1387)
+- [[desktop] Simplify queued message controls and expand Steer on hover](https://github.com/efrizalde/koko/pull/1389)
+- [[desktop] feat(terminal): mark an inserted suggestion until it is edited or run](https://github.com/efrizalde/koko/pull/1400)
+- [[perf] feat(baselines): surface PSS and idle wakeups as workloads](https://github.com/efrizalde/koko/pull/1401)
 
 ### Stable 0.3.8 · 2026-12-20
 
