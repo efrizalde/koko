@@ -163,13 +163,13 @@ async fn reading_stops_when_the_stream_ends_breaks_or_goes_silent() {
         async {}
     })
     .await;
-    assert_eq!((end, seen.lock().unwrap().len()), (StreamEnd::Closed, 1));
+    assert_eq!((end, seen.lock().unwrap().len()), ((StreamEnd::Closed(None), 1), 1));
     let broken = stream::iter([Err::<Vec<u8>, _>(std::io::Error::other("reset"))]);
-    assert_eq!(read_frames(broken, Duration::from_secs(5), |_| async {}).await, StreamEnd::Closed);
+    assert_eq!(read_frames(broken, Duration::from_secs(5), |_| async {}).await, (StreamEnd::Closed(Some("reset".into())), 0));
     // One event, then nothing: not even a heartbeat.
     let stuck = stream::iter([chunk(json!({"n": 1}))]).chain(stream::pending());
     let started = std::time::Instant::now();
-    assert_eq!(read_frames(stuck, Duration::from_millis(120), |_| async {}).await, StreamEnd::Silent);
+    assert_eq!(read_frames(stuck, Duration::from_millis(120), |_| async {}).await, (StreamEnd::Silent, 1));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
@@ -1105,6 +1105,49 @@ async fn a_silent_stream_is_resubscribed_and_a_missed_end_of_turn_is_settled_fro
     // The steps' tokens and cost come with the text: a settled turn is not a free one.
     let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = events.last() else { unreachable!() };
     assert_eq!((usage.input_tokens, usage.output_tokens, *cost_usd), (5, 7, Some(0.25)));
+}
+
+#[tokio::test]
+async fn repeated_disconnects_post_one_warning_and_delivered_events_reset_the_count() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        // Fail once, deliver a heartbeat, then keep failing. The heartbeat
+        // resets the count, so the warning waits for the second failure
+        // after it and carries that failure, not the silent stream.
+        ("GET", "/event", 1) => Reply::Stream(vec![frame(json!({"type": "server.heartbeat", "properties": {}}))]),
+        ("GET", "/event", _) => Reply::Json(500, json!({})),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = v1_session(&mock.base, PermissionMode::Supervised);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_millis(150)));
+    let notice = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a warning is posted").expect("the loop is running");
+    // More failures in the same outage do not stack more warnings.
+    while mock.requests("GET", "/event").len() < 6 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "one warning per outage");
+    let DriverEvent::Notice { level, text, .. } = notice else { panic!("{notice:?}") };
+    assert_eq!(level, NoticeLevel::Warning);
+    assert!(text.contains("disconnected") && text.contains("Reconnecting") && text.contains("500"), "{text}");
+}
+
+#[tokio::test]
+async fn a_single_disconnect_that_recovers_posts_no_warning() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        ("GET", "/event", 0) => Reply::Json(500, json!({})),
+        ("GET", "/event", _) => Reply::Stream(vec![frame(json!({"type": "server.heartbeat", "properties": {}}))]),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = v1_session(&mock.base, PermissionMode::Supervised);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_secs(5)));
+    while mock.requests("GET", "/event").len() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "a recovered blip stays silent");
 }
 
 #[tokio::test]
