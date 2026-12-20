@@ -848,10 +848,11 @@ impl AccountLogins {
                                 });
                                 continue 'attempts;
                             }
-                            Err(error) => break 'attempts End::Failed(error.to_string()),
+                            // The spawn error can carry a local path; the sheet gets Koko's words.
+                            Err(_) => break 'attempts End::Failed(failure_sentence(&spec)),
                         }
                     }
-                    break 'attempts End::Failed(failure_sentence(&spec, code, &buffer));
+                    break 'attempts End::Failed(failure_sentence(&spec));
                 }
             }
         };
@@ -1162,19 +1163,11 @@ fn writer_for(attempt: &Attempt) -> Option<Writer> {
     attempt.terminal.clone().map(Writer::Pty).or_else(|| attempt.writer_pipe.clone().map(Writer::Pipe))
 }
 
-fn failure_sentence(spec: &Spec, code: Option<i32>, buffer: &str) -> String {
-    let _ = code;
-    let line = buffer
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('{'))
-        .map(auth::redact)
-        .map(|line| line.chars().take(200).collect::<String>());
-    match line {
-        Some(line) => format!("{line} Try again, or show the terminal."),
-        None => format!("{} stopped before signing in. Try again, or show the terminal.", spec.kind.display_name()),
-    }
+/// Koko's own words for a failed sign-in. Harness output is never quoted here: a raw
+/// provider line can carry a callback URL, a code or a local path, and redaction only
+/// catches the shapes it knows. The output stays one disclosure away, in the terminal.
+fn failure_sentence(spec: &Spec) -> String {
+    format!("{} stopped before signing in. Try again, or show the terminal.", spec.kind.display_name())
 }
 
 fn cursor_lines(buffer: &str) -> impl Iterator<Item = serde_json::Value> + '_ {
@@ -1588,7 +1581,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_sentences_are_redacted() {
+    fn failure_sentence_never_quotes_the_harness() {
         let spec = Spec {
             kind: ProviderKind::ClaudeCode,
             mode: AccountLoginMode::Browser,
@@ -1601,10 +1594,8 @@ mod tests {
             hidden_pty: false,
             shared_mark: None,
         };
-        let sentence = failure_sentence(&spec, Some(1), "ok\nlogin failed at https://x.test/cb?code=SECRETCODE&state=SECRETSTATE");
-        assert!(!sentence.contains("SECRET"), "{sentence}");
-        assert!(sentence.ends_with("Try again, or show the terminal."));
-        assert!(failure_sentence(&spec, None, "").contains("stopped before signing in"));
+        // Whatever the harness printed, the sheet reads only this sentence.
+        assert_eq!(failure_sentence(&spec), "Claude Code stopped before signing in. Try again, or show the terminal.");
     }
 
     #[test]
@@ -2070,7 +2061,7 @@ exit 2
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_failing_harness_reports_a_redacted_sentence_and_cleans_up() {
+    async fn a_failing_harness_reports_kokos_sentence_and_cleans_up() {
         let fixture = fixture();
         let state = &fixture.state;
         let folder = fixture.root.join("existing");
@@ -2081,8 +2072,8 @@ exit 2
         let login = state.account_logins.start(state, start).await.unwrap();
         let failed = wait_for(state, &login.id, |login| login.phase == AccountLoginPhase::Failed).await;
         let error = failed.error.unwrap();
-        assert!(!error.contains("SECRET"), "{error}");
-        assert!(error.ends_with("Try again, or show the terminal."), "{error}");
+        // Failed, not canceled, and none of the harness line (or its secrets) is quoted.
+        assert_eq!(error, "Claude Code stopped before signing in. Try again, or show the terminal.");
     }
 
     #[tokio::test(flavor = "multi_thread")]
