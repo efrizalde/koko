@@ -175,6 +175,23 @@ test("finished background processes fold with work while delegated agents stay v
   ]);
 });
 
+test("turn expansion follows key changes even when the caller reuses a set", () => {
+  const project = createTurnRows("thread");
+  const keys = new Set(["other"]);
+  const work = () => project(blocks, keys).find((row) => row.kind === "work");
+  const folded = work();
+  assert.equal(folded.expanded, false);
+  assert.equal(work(), folded);
+  keys.delete("other");
+  keys.add("turn-1");
+  const open = work();
+  assert.equal(open.expanded, true);
+  keys.add("unrelated");
+  assert.equal(work(), open);
+  keys.clear();
+  assert.equal(work().expanded, false);
+});
+
 test("settled row identities and expanded work survive updates in another turn", () => {
   const project = createTurnRows();
   const open = new Set(["turn-1"]);

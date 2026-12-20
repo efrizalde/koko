@@ -39,12 +39,8 @@ import { PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { Segmented } from "../src/ui/Segmented";
 import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
-import {
-  firstScreenRowCount,
-  nextPageSettled,
-  PUSH_DURATION_MS,
-  visibleRowCount,
-} from "../src/ui/pushModel";
+import { firstScreenRowCount, visibleRowCount } from "../src/ui/pushModel";
+import { usePageSettled } from "../src/ui/usePageSettled";
 
 type Item =
   | { kind: "header"; key: string; title: string; count?: number; projectId?: string; open?: boolean }
@@ -111,15 +107,7 @@ export default function Library() {
   // Settling is one-way, so a back swipe never folds the list back down.
   const { height: windowHeight } = useWindowDimensions();
   const firstScreen = firstScreenRowCount(windowHeight, 64, 180);
-  const [settled, setSettled] = useState(() => Platform.OS !== "android");
-  useEffect(() => {
-    if (settled) return;
-    const timer = setTimeout(
-      () => setSettled((value) => nextPageSettled(value, "landed")),
-      PUSH_DURATION_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [settled]);
+  const settled = usePageSettled();
   // On a wide layout the persistent sidebar is the thread list; this route is
   // redundant, so bounce back to the detail instead of showing a duplicate.
   useEffect(() => {

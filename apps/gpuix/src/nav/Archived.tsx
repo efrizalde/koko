@@ -20,7 +20,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { requireProjectClient, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { unarchiveThread } from './actions.ts'
-import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
+import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, withoutRestoredHits, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
@@ -100,7 +100,8 @@ function ArchivedList({ projectId }: { projectId: string }) {
     setBusy(thread.id)
     try {
       await unarchiveThread(thread.id)
-      setLoad((current) => (current.state === 'ready' ? { ...current, hits: current.hits.filter((hit) => hit.thread.id !== thread.id) } : current))
+      // Children archived with it came back too, so their hits leave with it.
+      setLoad((current) => (current.state === 'ready' ? { ...current, hits: withoutRestoredHits(current.hits, thread.id) } : current))
     } catch (error) {
       toastProblem(error, { action: 'bring the thread back', projectId })
     } finally {

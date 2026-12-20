@@ -68,6 +68,7 @@ expression: names
 - projects.add
 - projects.update
 - projects.members.retry
+- projects.members.cancel
 - projects.remove
 - projects.scan_repos
 - projects.members.status
@@ -222,6 +223,7 @@ expression: names
 - git.commit
 - git.commit_draft
 - git.push
+- git.push_cancel
 - git.stage
 - git.unstage
 - git.discard

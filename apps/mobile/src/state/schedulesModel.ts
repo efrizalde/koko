@@ -60,11 +60,44 @@ function weeklyShort(daySet: readonly number[], time: string): string {
   return `${joinWords(sorted.map((d) => DAY_NAMES[d]!.slice(0, 3)))} at ${at}`;
 }
 
+/**
+ * A time zone as a place and its offset now: "Berlin (GMT+2)", "Jakarta (GMT+7)", "UTC".
+ * Never the raw zone id, which reads like a setting instead of a place (#732). An unknown
+ * id is shown as written, so a bad stored value stays visible instead of being hidden.
+ */
+export function zoneLabel(zone: string, now = new Date()): string {
+  if (!zone) return "";
+  if (zone === "UTC") return "UTC";
+  const place = zone.split("/").pop()!.replace(/_/g, " ");
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(now);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+    const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+    const minutes = Math.round((asUtc - Math.floor(now.getTime() / 1000) * 1000) / 60_000);
+    if (minutes === 0) return `${place} (GMT)`;
+    const sign = minutes > 0 ? "+" : "-";
+    const abs = Math.abs(minutes);
+    const rest = abs % 60;
+    return `${place} (GMT${sign}${Math.floor(abs / 60)}${rest ? `:${String(rest).padStart(2, "0")}` : ""})`;
+  } catch {
+    return zone;
+  }
+}
+
 /** A clock time in the timing is read in the schedule's time zone; one that isn't the phone's is named after it. */
 export function timingLine(schedule: Pick<Schedule, "timing" | "time_zone">, phoneZone: string): string {
   const short = timingShort(schedule.timing);
   const clocked = schedule.timing.kind === "daily" || schedule.timing.kind === "weekly" || (schedule.timing.kind === "cron" && !!cronDayAndTime(schedule.timing.expr));
-  return clocked && schedule.time_zone && phoneZone && schedule.time_zone !== phoneZone ? `${short} (${schedule.time_zone})` : short;
+  return clocked && schedule.time_zone && phoneZone && schedule.time_zone !== phoneZone ? `${short} (${zoneLabel(schedule.time_zone)})` : short;
 }
 
 function sameDay(a: Date, b: Date) {
@@ -160,12 +193,18 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
     if (retired) return { text: "Removed from the repository", tone: "muted" };
     if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };
+    // A daemon pause (#460) outranks the failed run that caused it, as on the desktop.
+    if (!schedule.enabled && schedule.paused_reason) {
+      return schedule.paused_reason.startsWith("Paused after")
+        ? { text: "Paused · needs permission", tone: "danger" }
+        : { text: "Paused · its thread moved", tone: "muted" };
+    }
     if (schedule.last_run?.outcome === "failed") {
       const reason = failedReason(schedule);
       const what = schedule.last_run.thread_id ? "Last run failed" : "Last run didn’t start";
       return { text: reason ? `${what}: ${reason}` : `${what} · ${timing}`, tone: "danger" };
     }
-    if (!schedule.enabled) return { text: schedule.paused_reason ? `Paused · its thread moved` : `Paused · ${timing}`, tone: "muted" };
+    if (!schedule.enabled) return { text: `Paused · ${timing}`, tone: "muted" };
     if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
   })();

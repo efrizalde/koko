@@ -23,16 +23,16 @@ export async function sendClipboardTo(target: SendTarget): Promise<void> {
   }
 }
 
-/** The text on `source`'s clipboard, or null after a toast says why not. */
-export async function readClipboardFrom(source: SendTarget): Promise<string | null> {
+/** The text on `source`'s clipboard, or null after a toast says why not. `suppressNotices` holds the toast back when the paste was dropped while the read was pending. */
+export async function readClipboardFrom(source: SendTarget, suppressNotices?: () => boolean): Promise<string | null> {
   const client = getClient()
-  if (!client) { toast.error('Unable to paste', { description: 'Not connected to kokod. Reconnect, then try again.' }); return null }
+  if (!client) { if (!suppressNotices?.()) toast.error('Unable to paste', { description: 'Not connected to kokod. Reconnect, then try again.' }); return null }
   try {
     const { text } = await client.call('clipboard.get', { machine: source.machineId })
-    if (!text) { toast.info(`${source.name} has nothing to paste`, { description: 'Its clipboard has no text.' }); return null }
+    if (!text) { if (!suppressNotices?.()) toast.info(`${source.name} has nothing to paste`, { description: 'Its clipboard has no text.' }); return null }
     return text
   } catch (error) {
-    toastProblem(error, { action: `paste from ${source.name}`, machine: source.name })
+    if (!suppressNotices?.()) toastProblem(error, { action: `paste from ${source.name}`, machine: source.name })
     return null
   }
 }

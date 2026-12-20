@@ -232,12 +232,21 @@ fn signal_group(group: u32, signal: &str) -> bool {
 
 #[cfg(windows)]
 fn root_alive(pid: u32) -> bool {
-    std::process::Command::new("tasklist")
-        .no_window()
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")))
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    // A detached reaper must not launch a tasklist process on every poll.
+    // A process handle becomes signaled at exit, even while its PID is retained.
+    // SAFETY: the handle is private to this probe and closed once after the wait.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
+    }
 }
 
 /// One job object per provider tree.
@@ -543,6 +552,14 @@ mod windows_tests {
     use super::*;
     use std::time::{Duration, Instant};
     use tokio::process::Command;
+
+    #[test]
+    fn root_probe_distinguishes_a_running_process_from_a_retained_exit() {
+        assert!(root_alive(std::process::id()));
+        let mut child = std::process::Command::new("cmd").no_window().args(["/d", "/c", "exit 0"]).spawn().unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(!root_alive(child.id()));
+    }
 
     /// A launcher (`cmd`) that starts a long-lived `ping` grandchild, the
     /// shape of an npm `.cmd` shim or a `node` wrapper. With `then_exit`, the

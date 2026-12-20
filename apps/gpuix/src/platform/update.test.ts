@@ -278,6 +278,8 @@ test('installing drains the local daemon first and names what still blocks it', 
   const cancelled = client({ epoch: 3, settled: false, deferred: false, cancelled: true, blockers: [blocker('interactions', 1)] })
   await expect(drainBeforeUpdate(cancelled as never)).rejects.toThrow('Someone is using Koko on this machine (1 request waiting for you)')
   expect(drainBlockersText([])).toBe('work that could not be read')
+  // Remote blockers name the machines the deliveries are headed to.
+  expect(drainBlockersText([{ category: 'remote', count: 2, detail: '', devices: ['laptop', 'studio'] } as never])).toBe('2 deliveries to other machines in flight (laptop, studio)')
   // Nothing to drain: no local connection yet, or a daemon too old to know the method.
   expect(await drainBeforeUpdate(null)).toBe(false)
   const old = { call: async () => { throw Error('Method not found: daemon.drain') } }

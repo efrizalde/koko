@@ -13,6 +13,13 @@ export const APPEARANCES: { id: PreviewAppearance; label: string }[] = [
   { id: 'dark', label: 'Dark' },
 ]
 
+/** Why Light and Dark say less on Linux: WPE settings are per display, and every document shares
+ *  Koko's one display, so there is no per preview override for `prefers-color-scheme` there.
+ *  `color-scheme` still applies. The menu row says so instead of promising a full flip. */
+export function appearanceDescription(platform: string, appearance: PreviewAppearance): string | undefined {
+  return platform === 'linux' && appearance !== 'system' ? 'Form controls and scrollbars only' : undefined
+}
+
 /** Browser zoom steps, percent. 100 is actual size; stepping past either end stays put. */
 export const ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500] as const
 export const DEFAULT_ZOOM = 100

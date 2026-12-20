@@ -199,6 +199,8 @@ impl TurnMapper {
     }
 
     /// Per-step usage summed for this turn; `result.usage` is cumulative over the conversation.
+    /// Basis: `input_tokens` is fresh input and cache reads are apart; no cache
+    /// writes are reported on this path.
     fn count_usage(&mut self, update: &Value, index: u64) {
         let Some(usage) = update.get("usage").filter(|_| self.counted_usage.insert(index)) else { return };
         let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);

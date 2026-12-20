@@ -588,7 +588,7 @@ struct State {
     current_block: Option<usize>,
     block_content: HashMap<usize, (String, String)>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     turn_error: Option<String>,
     aborted: bool,
@@ -906,7 +906,7 @@ impl PiSession {
                     st.active = true;
                     st.turn_started = Some(std::time::Instant::now());
                     st.turn_usage = Usage::default();
-                    st.turn_cost = 0.0;
+                    st.turn_cost = None;
                     st.turn_error = None;
                     st.aborted = false;
                 }
@@ -1047,11 +1047,15 @@ impl PiSession {
                         }
                     }
                     if let Some(u) = msg.get("usage") {
+                        // Basis: `input` is fresh input; cache reads and writes are apart.
                         st.turn_usage.input_tokens += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.output_tokens += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_read_tokens += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_write_tokens += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_cost += u.pointer("/cost/total").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        // No cost total is no reported cost, not a reported zero.
+                        if let Some(cost) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
+                            *st.turn_cost.get_or_insert(0.0) += cost;
+                        }
                     }
                     match msg.get("stopReason").and_then(|s| s.as_str()) {
                         Some("error") => {
@@ -1336,7 +1340,7 @@ impl PiSession {
             self.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
                 usage: Usage::default(),
-                cost_usd: Some(0.0),
+                cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
                 partial: false,
@@ -1362,7 +1366,7 @@ impl PiSession {
         st.native_command = None;
         st.turn_started = Some(std::time::Instant::now());
         st.turn_usage = Usage::default();
-        st.turn_cost = 0.0;
+        st.turn_cost = None;
         st.turn_error = None;
         st.aborted = false;
         st.tool_previews.clear();
@@ -1451,7 +1455,15 @@ impl PiSession {
             st.bash_commands.clear();
             let duration = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let handoff_notice = self.flavor == Flavor::Omp && st.native_command.as_deref() == Some("handoff") && !st.compaction_noticed;
-            break (anchor, std::mem::take(&mut st.turn_usage), st.turn_cost, duration, st.turn_error.take(), st.aborted, handoff_notice);
+            break (
+                anchor,
+                std::mem::take(&mut st.turn_usage),
+                st.turn_cost.take(),
+                duration,
+                st.turn_error.take(),
+                st.aborted,
+                handoff_notice,
+            );
         };
         self.withdraw_requests().await;
         // OMP handoff can compact without emitting the compaction lifecycle frames.
@@ -1463,7 +1475,7 @@ impl PiSession {
             DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
                 usage,
-                cost_usd: Some(cost),
+                cost_usd: cost,
                 duration_ms,
                 anchors,
                 partial: true,
@@ -1474,7 +1486,7 @@ impl PiSession {
             DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Completed,
                 usage,
-                cost_usd: Some(cost),
+                cost_usd: cost,
                 duration_ms,
                 anchors,
                 partial: false,

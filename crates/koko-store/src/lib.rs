@@ -358,6 +358,12 @@ pub struct ProjectRemoval {
     pub tasks: Vec<methods::TaskItemId>,
 }
 
+const ACTIVITY_SEQ_SQL: &str = "SELECT seq FROM events WHERE thread_id = ?1
+    AND kind IN ('runtime_task_started', 'runtime_task_updated', 'runtime_task_completed', 'provider_session_bound')
+    ORDER BY seq DESC LIMIT 1";
+
+type ActivityCache = std::collections::HashMap<ThreadId, (EventSeq, ThreadActivitySummary)>;
+
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
@@ -365,6 +371,7 @@ pub struct Store {
     media: Option<MediaDir>,
     /// The database file, for storage stats and compaction.
     path: Option<std::path::PathBuf>,
+    activity: Arc<Mutex<ActivityCache>>,
     storage: Arc<storage::StorageState>,
 }
 
@@ -489,7 +496,7 @@ impl Store {
         prepare_connection(&conn)?;
         schema::migrate(&conn)?;
         tasks::ensure_project_prefixes(&conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() })
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() })
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -2625,6 +2632,34 @@ impl Store {
         Ok(())
     }
 
+    /// Reuse counts while only unrelated events arrive. The partial index also
+    /// includes session bindings, which can hide a previously reported root agent.
+    /// Read the actual event sequence since a stale thread upsert can reset last_seq.
+    pub fn thread_activity(&self, thread_id: ThreadId) -> Result<ThreadActivitySummary> {
+        let seq: Option<EventSeq> = self.with(|c| {
+            let mut st = c.prepare_cached(ACTIVITY_SEQ_SQL)?;
+            Ok(st.query_row([thread_id.to_string()], |row| row.get(0)).optional()?)
+        })?;
+        let Some(seq) = seq else {
+            return Ok(project_thread_activity(thread_id, &[]));
+        };
+        let cache = || self.activity.lock().map_err(|_| anyhow::anyhow!("activity mutex poisoned"));
+        if let Some((cached, summary)) = cache()?.get(&thread_id)
+            && *cached == seq
+        {
+            return Ok(summary.clone());
+        }
+        let tasks = self.runtime_tasks_for_thread_through(thread_id, seq)?;
+        let summary = project_thread_activity(thread_id, &tasks);
+        // Keep only counts, never task payloads. Cap retained entries even as
+        // projects are deleted or archived. A miss only costs a fresh fold.
+        let mut entries = cache()?;
+        if entries.len() < 4096 || entries.contains_key(&thread_id) {
+            entries.insert(thread_id, (seq, summary.clone()));
+        }
+        Ok(summary)
+    }
+
     pub fn runtime_tasks_for_thread_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<RuntimeTask>> {
         self.with(|c| {
             let mut st = c.prepare_cached(
@@ -2946,8 +2981,10 @@ impl Store {
     pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
         self.with(|c| {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
-            // Codex counts cached input inside `input_tokens`; normalize it to
-            // fresh input here so every pooled total uses the same token basis.
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; normalize those rows to fresh input here so every
+            // pooled total uses the same token basis. The other agents either
+            // report fresh input apart from cache or are split at parse time.
             // Keep missing costs, reported zeroes and charges apart: pooling can price an agent's
             // zero-cost tokens separately without replacing or double-counting its reported charges.
             // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
@@ -2957,7 +2994,7 @@ impl Store {
             // the rate table instead of netting against real charges in the same bucket.
             let mut st = c.prepare(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
-                        SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
+                        SUM(CASE WHEN u.provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(u.input_tokens - u.cache_read_tokens - u.cache_write_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
                         COALESCE(SUM(CASE WHEN u.cost_usd >= 0 THEN u.cost_usd END), 0),
                         MAX(u.cost_usd IS NOT NULL AND u.cost_usd >= 0),
@@ -3016,11 +3053,13 @@ impl Store {
                 methods::UsageGroup::DayHour => "substr(at, 1, 13)",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
-            // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
-            // so Codex's is reduced to the uncached part here, for its stored rows old and new alike.
+            // Codex, Cursor, and Grok Build count cache reads and writes inside
+            // `input_tokens`; the other agents count fresh input apart or are split
+            // at parse time. Reduce the three to fresh input here, for stored rows
+            // old and new alike, so pricing never pays for a cached token twice.
             // A stored negative cost reads as unreported, as in `usage_detail`: excluded from
             // the reported sum, and its tokens join the rate-table estimate below.
-            const INPUT: &str = "CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END";
+            const INPUT: &str = "CASE WHEN provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(input_tokens - cache_read_tokens - cache_write_tokens, 0) ELSE input_tokens END";
             let sql = format!(
                 "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM({INPUT}), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                     COALESCE(SUM(CASE WHEN cost_usd >= 0 THEN cost_usd END), 0),
@@ -4375,6 +4414,9 @@ mod tests {
                 |row| row.get(3),
             )?;
             assert!(plan.contains("events_runtime_tasks"), "activity must not scan a thread's message/tool history: {plan}");
+            let plan: String =
+                connection.query_row(&format!("EXPLAIN QUERY PLAN {ACTIVITY_SEQ_SQL}"), [t.id.to_string()], |row| row.get(3))?;
+            assert!(plan.contains("events_runtime_tasks"), "activity cache lookup must use the task index: {plan}");
             Ok(())
         })
         .unwrap();
@@ -4772,7 +4814,7 @@ mod tool_output_allocation_tests {
                WHERE kind = 'tool_call_completed';",
         )
         .unwrap();
-        Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() }
+        Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() }
     }
 
     fn complete(store: &Store, thread: ThreadId, id: &str, output: serde_json::Value, is_error: bool) {
@@ -4813,7 +4855,8 @@ mod tool_output_allocation_tests {
             );",
         )
         .unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::nil();
         let turn = TurnId::nil();
         let at = "2026-09-17T00:00:00Z";
@@ -4993,6 +5036,7 @@ mod tool_output_allocation_tests {
             conn: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
             media: None,
             path: None,
+            activity: Default::default(),
             storage: Default::default(),
         };
         assert!(store.hydrate_tool_outputs_through(ThreadId::nil(), &mut [], i64::MAX).is_ok());
@@ -5043,7 +5087,8 @@ mod transcript_scan_allocation_tests {
             )
             .unwrap();
         }
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         assert_eq!(store.latest_turn_quota_events(thread).unwrap().iter().map(|event| event.seq).collect::<Vec<_>>(), vec![3, 5, 6]);
         assert!(store.latest_turn_quota_events(ThreadId::new_v4()).unwrap().is_empty());
     }
@@ -5053,7 +5098,8 @@ mod transcript_scan_allocation_tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE event_output_stubs (seq INTEGER PRIMARY KEY, tool_call_id TEXT NOT NULL, is_error INTEGER NOT NULL, output_bytes INTEGER NOT NULL); CREATE TABLE events (seq INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
           CREATE INDEX events_thread ON events(thread_id, seq);").unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::new_v4();
         let at = Utc::now();
         let mut events = Vec::new();
@@ -5181,7 +5227,8 @@ mod transcript_scan_allocation_tests {
     fn filtered_sql_projection_matches_event_fold_at_every_snapshot() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE event_output_stubs (seq INTEGER PRIMARY KEY, tool_call_id TEXT NOT NULL, is_error INTEGER NOT NULL, output_bytes INTEGER NOT NULL); CREATE TABLE events (seq INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);").unwrap();
-        let store = Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, storage: Default::default() };
+        let store =
+            Store { conn: Arc::new(Mutex::new(conn)), media: None, path: None, activity: Default::default(), storage: Default::default() };
         let thread = ThreadId::nil();
         let turn = TurnId::nil();
         let payloads = vec![
@@ -5269,6 +5316,46 @@ mod orchestration_tests {
         };
         store.project_insert(&project).unwrap();
         project
+    }
+
+    #[test]
+    fn thread_activity_tracks_task_events_and_late_root_binding() {
+        let store = Store::open_in_memory().unwrap();
+        let thread = thread(&project(&store), None, None);
+        store.thread_upsert(&thread).unwrap();
+        let id = thread.id;
+        let turn = Uuid::now_v7();
+        let check = |agents| {
+            let expected = project_thread_activity(id, &store.runtime_tasks_for_thread(id).unwrap());
+            assert_eq!(expected.active_agents, agents);
+            assert_eq!(store.thread_activity(id).unwrap(), expected);
+            assert_eq!(store.clone().thread_activity(id).unwrap(), expected);
+        };
+        check(0);
+        let mut task: RuntimeTask = serde_json::from_value(serde_json::json!({
+            "id": "child", "thread_id": id, "origin_turn_id": turn, "provider_thread_id": "session",
+            "kind": "agent", "status": "running", "title": "agent", "started_at": Utc::now(), "updated_at": Utc::now()
+        }))
+        .unwrap();
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskStarted { task: task.clone() }).unwrap();
+        check(1);
+        store
+            .event_append(
+                id,
+                Some(turn),
+                EventPayload::AssistantTextDelta { message_id: Uuid::now_v7(), delta: "hello".into(), origin: Default::default() },
+            )
+            .unwrap();
+        check(1);
+        task.status = RuntimeTaskStatus::Completed;
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskCompleted { task: task.clone() }).unwrap();
+        store.thread_upsert(&thread).unwrap(); // stale last_seq
+        check(0);
+        task.status = RuntimeTaskStatus::Running;
+        store.event_append(id, Some(turn), EventPayload::RuntimeTaskStarted { task }).unwrap();
+        check(1);
+        store.event_append(id, None, EventPayload::ProviderSessionBound { session_id: "session".into(), model: None }).unwrap();
+        check(0);
     }
 
     fn thread(project: &Project, parent: Option<ThreadId>, delegation: Option<DelegationInfo>) -> Thread {

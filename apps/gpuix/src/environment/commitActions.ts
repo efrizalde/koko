@@ -75,3 +75,18 @@ export function stashAgeLabel(createdAt: number, nowMs: number): string {
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
   return `${Math.floor(seconds / 86400)}d ago`
 }
+
+/** What a cancelled push tells the person. Cancel stops the attempt, but
+ * the remote may already have accepted it, so the words never claim the
+ * branch is still only local. */
+export function pushCancelledNotice(committed: boolean): { title: string; description: string } {
+  return committed
+    ? {
+        title: 'Committed. Push cancelled',
+        description: 'The commit is saved here. The remote may already have accepted the push, so check the counts before pushing again.',
+      }
+    : {
+        title: 'Push cancelled',
+        description: 'The remote may already have accepted it, so check the counts before pushing again.',
+      }
+}

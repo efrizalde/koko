@@ -304,7 +304,9 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
     if instance.kind == ProviderKind::Pi {
         terminal.write(b"/login\r")?;
     }
-    if instance.kind == ProviderKind::Acp {
+    // Pi signs in inside its interactive session, which stays open: its exit
+    // says nothing about the sign-in, so there is nothing to watch.
+    if instance.kind != ProviderKind::Pi {
         watch_terminal_sign_in(state, instance, terminal.clone());
     }
     Ok(terminal.info())
@@ -588,13 +590,9 @@ async fn sign_out_terminal(state: &AppState, kind: ProviderKind) -> Result<Accou
         "{} can't sign out from Koko. Sign out in your terminal instead.",
         kind.display_name()
     );
-    let running = state.orchestrator.running_turns_on(&instance).await;
-    ensure!(
-        running == 0,
-        "The terminal login is running in {running} {}. Stop {}, then sign it out.",
-        if running == 1 { "thread" } else { "threads" },
-        if running == 1 { "it" } else { "them" }
-    );
+    // Signing out withdraws the account (#720): running turns stop like
+    // a user stop, and work queued before now stays refused.
+    state.orchestrator.revoke_account(&instance, "the terminal login was signed out").await;
     harness_sign_out(state, &instance).await.map_err(|error| anyhow!("Couldn't sign the terminal login out. {error}"))?;
     forget_account_caches(state, &instance);
     state.provider_catalogs.invalidate().await;
@@ -621,6 +619,9 @@ pub async fn sign_out(state: &AppState, params: AccountsSignOutParams) -> Result
         .and_then(|provider| provider.accounts.get(&instance.instance))
         .map(|account| account.name.clone())
         .ok_or_else(|| anyhow!("That account no longer exists. Refresh Settings › Accounts."))?;
+    // Signing out withdraws the account (#720): running turns stop like
+    // a user stop, and work queued before now stays refused.
+    state.orchestrator.revoke_account(&instance, "the account was signed out").await;
     harness_sign_out(state, &instance).await.map_err(|error| anyhow!("Couldn't sign {name} out. {error}"))?;
     forget_account_caches(&state.clone(), &instance);
     state.provider_catalogs.invalidate().await;
@@ -641,14 +642,11 @@ pub async fn remove(state: &AppState, instance: ProviderInstance) -> Result<()> 
         .and_then(|provider| provider.accounts.get(&instance.instance))
         .cloned()
         .ok_or_else(|| anyhow!("That account no longer exists. Refresh Settings › Accounts."))?;
-    let running = state.orchestrator.running_turns_on(&instance).await;
-    ensure!(
-        running == 0,
-        "{} is running in {running} {}. Stop {}, then remove it.",
-        account.name,
-        if running == 1 { "thread" } else { "threads" },
-        if running == 1 { "it" } else { "them" }
-    );
+    // Removing withdraws the account (#720): running turns stop like a
+    // user stop before the folder goes, and work queued before now
+    // stays refused. The thread keeps its history and can pick another
+    // account.
+    state.orchestrator.revoke_account(&instance, "the account was removed").await;
     let managed = is_managed(state.settings.dir(), &account.directory);
     if managed {
         // The harness may keep credentials outside the folder (macOS Keychain).
@@ -756,7 +754,9 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
         // Read as the usage monitor does, so both share one set of pauses and never start `agy`
         // twice for the same account. A named account's environment names its own home.
         ProviderKind::Antigravity => {
-            koko_drivers::antigravity::read_account_usage(&crate::usage::user_home(), context.binary.as_ref(), &context.env).await.ok()
+            koko_drivers::antigravity::read_account_usage(&crate::usage::user_home(), context.binary.as_ref(), &context.env, false)
+                .await
+                .ok()
         }
         _ => None,
     };

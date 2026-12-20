@@ -818,6 +818,7 @@ export const ThreadRow = memo(function ThreadRow({
   selected,
   unread,
   hasDraft,
+  revealed = false,
   onToggleChildren,
   kb,
   cursorFocused,
@@ -835,6 +836,8 @@ export const ThreadRow = memo(function ThreadRow({
   selected: boolean
   unread: boolean
   hasDraft: boolean
+  /** The brief outline after Show current thread lands on this row. */
+  revealed?: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
   cursorFocused?: boolean
@@ -940,7 +943,7 @@ export const ThreadRow = memo(function ThreadRow({
             cursor: 'pointer',
             userSelect: 'none',
             backgroundColor: fill,
-            ...(fileOver || rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(fileOver || rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
             ...(remote.offline ? { opacity: 0.5 } : {}),
             ...pressRow(t, fill ?? accent(t)),
           }}
@@ -1184,6 +1187,7 @@ export const ChildRow = memo(function ChildRow({
   rails = 0,
   selected,
   settled,
+  revealed = false,
   onToggleChildren,
   kb,
   cursorFocused,
@@ -1196,6 +1200,7 @@ export const ChildRow = memo(function ChildRow({
   rails?: number
   selected: boolean
   settled?: boolean
+  revealed?: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
   cursorFocused?: boolean
@@ -1265,7 +1270,7 @@ export const ChildRow = memo(function ChildRow({
             overflow: 'hidden',
             cursor: 'pointer',
             ...(selected ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, selected ? accentActive(t) : accent(t)),
           }}
         >

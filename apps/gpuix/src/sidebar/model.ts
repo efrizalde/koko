@@ -231,7 +231,9 @@ export function buildRows(input: SidebarInput): Row[] {
   // the pointer. Project order itself is the reader's, never activity based.
   const held = new Set(nav.heldProjects ?? [])
   const visibleProjects = shown
-    ? ordered.filter((p) => held.has(p.id) || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
+    ? // The draft's project stays too: new-thread releases the hold (#722),
+      // and its header must not vanish under a filter in the same click.
+      ordered.filter((p) => held.has(p.id) || p.id === input.draft?.projectId || byProject.get(p.id)?.some((t) => shown!.has(t.id)))
     : nav.hideEmptyProjects
       ? ordered.filter((p) => held.has(p.id) || hasVisibleContent(p))
       : ordered

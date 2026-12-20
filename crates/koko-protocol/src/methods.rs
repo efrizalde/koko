@@ -159,6 +159,10 @@ pub struct DaemonDrainBlocker {
     pub count: Option<u32>,
     /// What the count is made of, for the person reading the report.
     pub detail: String,
+    /// The machines this work involves, by name where known. Empty for
+    /// work that stays on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -1561,8 +1565,20 @@ pub struct ProjectsMembersRetryParams {
     /// Also copy repositories over the automatic size from another machine (the "Copy it" button).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy_large: bool,
+    /// Clone only the newest commit (`--depth 1`) on the next try, for a fast first look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
 }
 method!(ProjectsMembersRetry, "projects.members.retry", Some(Scope::OrchestrationOperate), ProjectsMembersRetryParams, Empty);
+/// Stop the background clone adding one pending repository to this group. The partial folder is
+/// removed and the repository is not tried again until `projects.members.retry`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsMembersCancelParams {
+    pub project_id: ProjectId,
+    /// The pending member's path inside the group folder.
+    pub path: String,
+}
+method!(ProjectsMembersCancel, "projects.members.cancel", Some(Scope::OrchestrationOperate), ProjectsMembersCancelParams, Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsRemoveParams {
@@ -1833,6 +1849,20 @@ pub struct PendingMember {
     /// Set when the last try failed; absent while it is being added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<crate::rpc::Problem>,
+    /// Live clone progress while it is being added, as git last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloneProgress>,
+}
+/// One git progress report from a background clone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloneProgress {
+    /// `fetching` while objects transfer, `checking-out` while files are written.
+    pub phase: String,
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_sec: Option<u64>,
 }
 method!(
     ProjectsMembersStatus,
@@ -5326,6 +5356,11 @@ pub struct GitPushResult {
     pub ahead: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
+    /// The push was cancelled while it ran. The remote may already have
+    /// accepted it before the cancel landed, so this never claims the
+    /// branch is still only local.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     /// Group threads: every member pushed, in project order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoPush>,
@@ -5337,6 +5372,24 @@ pub struct RepoPush {
     pub remote: String,
 }
 method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
+
+/// Stop the push running for this thread (and folder, when named). The
+/// `git.push` call itself answers with `cancelled` set; this call only
+/// reports whether a push was there to stop. Daemons listing
+/// [`crate::network::features::GIT_PUSH_CANCEL_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelResult {
+    /// A push was running and was told to stop. False when it had already
+    /// finished, so its own result stands.
+    pub cancelled: bool,
+}
+method!(GitPushCancel, "git.push_cancel", Some(Scope::OrchestrationOperate), GitPushCancelParams, GitPushCancelResult);
 
 /// Stage or unstage whole files. Paths are repository-relative; the daemon
 /// refuses anything that would escape the checkout. The reply is the fresh
@@ -6911,6 +6964,11 @@ pub struct EventsSubscribeParams {
     /// through `head_seq` (its `thread_id` and `through_seq` are replaced). Older daemons ignore it and replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_snapshot: Option<ThreadsGetParams>,
+    /// Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on this
+    /// socket that also opt in receive one `event` notification with `additional_subscription_ids`.
+    /// Omit or set false for one notification per subscription. Replays stay one per subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_live_tool_output_deltas: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventsSubscribeResult {
@@ -8634,6 +8692,7 @@ registry!(
     ProjectsAdd,
     ProjectsUpdate,
     ProjectsMembersRetry,
+    ProjectsMembersCancel,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,
@@ -8788,6 +8847,7 @@ registry!(
     GitCommit,
     GitCommitDraft,
     GitPush,
+    GitPushCancel,
     GitStage,
     GitUnstage,
     GitDiscard,

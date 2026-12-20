@@ -2206,6 +2206,11 @@ export type ThreadEvent = {
 export interface EventNotification {
   subscription_id: SubscriptionId;
   event: ThreadEvent;
+  /**
+   * Other subscriptions on this socket that receive this same event. Sent only by a daemon that grouped
+   * opted-in live `tool_call_output_delta` notifications; older daemons omit it.
+   */
+  additional_subscription_ids?: SubscriptionId[];
 }
 
 /** Params of the `events.lagged` notification. */
@@ -2338,6 +2343,7 @@ export interface DaemonDrainBlocker {
   category: DaemonDrainCategory;
   count?: number | null;
   detail: string;
+  devices?: string[];
 }
 
 export interface DaemonDrainParams {
@@ -2502,6 +2508,17 @@ export interface PendingMember {
   remote_url?: string | null;
   /** Set when the last try failed; absent while it is being added. Its `retry` is `projects.members.retry`. */
   problem?: Problem | null;
+  /** Live clone progress while it is being added, as git last reported it. */
+  progress?: CloneProgress | null;
+}
+
+/** One git progress report from a background clone. */
+export interface CloneProgress {
+  /** `fetching` while objects transfer, `checking-out` while files are written. */
+  phase: string;
+  percent: number;
+  bytes_done?: number | null;
+  bytes_per_sec?: number | null;
 }
 
 /** One repository of the project as the map saw it. */
@@ -4008,6 +4025,12 @@ export interface EventsSubscribeParams {
    * skip the replay and return `snapshot`, this `threads.get` page as of `head_seq`. Older daemons ignore it and replay.
    */
   gap_snapshot?: ThreadsGetParams;
+  /**
+   * Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on the same
+   * socket that also opt in receive one `event` notification with `additional_subscription_ids`. Omit for the
+   * client default (opted in); pass false for one notification per subscription. Older daemons ignore it.
+   */
+  shared_live_tool_output_deltas?: boolean;
 }
 
 export interface EventsSubscribeResult {
@@ -5231,9 +5254,24 @@ export interface GitPushResult {
   remote: string;
   ahead?: number;
   forced?: boolean;
+  /** Cancelled while it ran. The remote may already have accepted it. */
+  cancelled?: boolean;
   /** Group threads: every member pushed, in project order. */
   repos?: RepoPush[];
 }
+
+/** Stop the push running for this thread. Needs `GIT_PUSH_CANCEL_FEATURE`. */
+export interface GitPushCancelParams {
+  thread_id: ThreadId;
+  root_id?: ProjectRootId;
+}
+
+export interface GitPushCancelResult {
+  /** A push was running and was told to stop; false when it had finished. */
+  cancelled: boolean;
+}
+
+export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 
 export interface GitCommitResult {
   /** The primary's commit, or the first member committed in a group thread. */
@@ -7431,7 +7469,8 @@ export interface Methods {
   "projects.remove": [ProjectsRemoveParams, Empty];
   "projects.scan_repos": [ProjectsScanReposParams, ProjectsScanReposResult];
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
-  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean }, Empty];
+  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
+  "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];
@@ -7542,6 +7581,7 @@ export interface Methods {
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.push_cancel": [GitPushCancelParams, GitPushCancelResult];
   "git.stage": [GitPathsParams, GitStatus];
   "git.unstage": [GitPathsParams, GitStatus];
   "git.discard": [GitPathsParams, GitStatus];

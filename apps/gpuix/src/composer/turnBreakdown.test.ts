@@ -6,6 +6,7 @@ test('cache hits use the provider’s input accounting', () => {
   const totals = { input: 40, output: 3, read: 32, write: 2, fresh: 6, hit: 80 }
   expect(turnBreakdown('codex', usage)).toEqual(totals)
   expect(turnBreakdown('grok-build', usage)).toEqual(totals)
+  expect(turnBreakdown('cursor', usage)).toEqual(totals)
   expect(turnBreakdown('claude-code', { ...usage, input_tokens: 6 })).toEqual(totals)
 })
 

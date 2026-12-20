@@ -79,15 +79,17 @@ export function createDraftStore<A>(
     keys: () => [...drafts.keys()],
     /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
+      const existed = drafts.has(key)
       if (text || attachments.length || quotes.length) {
         if (!same(drafts.get(key), text, attachments, quotes, queuedEdit)) bump(key)
         drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}), ...(queuedEdit ? { queuedEdit } : {}) })
       } else {
-        if (drafts.has(key)) bump(key)
+        if (existed) bump(key)
         drafts.delete(key)
       }
       schedule()
-      changed()
+      // The sidebar marks only which keys exist, so typing into an existing draft does not re-announce them.
+      if (existed !== drafts.has(key)) changed()
     },
     /** The draft instance now stored under `key`: capture before an async send, pass to `drop`. */
     token(key: string) { return versions.get(key) ?? 0 },
@@ -96,13 +98,69 @@ export function createDraftStore<A>(
      *  a late success must not clear the current draft. Returns whether it dropped. */
     drop(key: string, flushNow = false, token?: number) {
       if (token !== undefined && token !== (versions.get(key) ?? 0)) return false
-      if (drafts.delete(key)) bump(key)
+      const deleted = drafts.delete(key)
+      if (deleted) bump(key)
       if (flushNow) {
         dirty = true
         persistNow()
       }
-      changed()
+      if (deleted) changed()
       return true
+    },
+    /**
+     * The thread finished moving to another machine (`continueOn.ts` `draftCarryTarget`): every draft
+     * held under its id, in whichever pane, moves to the thread it continues as, so opening that
+     * thread finds the half-written message. A draft the continued thread already has is merged,
+     * never replaced: its text stays first, the carried text follows, attachments and quotes union.
+     * The queued follow-up a carried draft was editing stays behind (its queue row is on the old
+     * machine), so the text arrives as an ordinary draft. Quotes pinned to the old thread are
+     * re-pinned to the continued one. Returns whether anything moved; a replay finds no draft under
+     * the old id and moves nothing, so reconnects cannot duplicate it.
+     */
+    carryThread(fromId: string, toId: string, peerMachineId?: string, remapAttachment?: (attachment: A) => A): boolean {
+      if (fromId === toId) return false
+      let carried = false
+      for (const key of [...drafts.keys()]) {
+        const suffix = `:thread:${fromId}`
+        if (key !== `thread:${fromId}` && !key.endsWith(suffix)) continue
+        const source = drafts.get(key)!
+        const targetKey = `${key.slice(0, key.length - fromId.length)}${toId}`
+        const target = drafts.get(targetKey)
+        const attachments = [...(target?.attachments ?? [])]
+        for (const attachment of source.attachments) {
+          const moved = remapAttachment ? remapAttachment(attachment) : attachment
+          const id = typeof moved === 'object' && moved !== null && 'id' in moved ? (moved as { id: unknown }).id : undefined
+          if (id !== undefined && attachments.some((held) => typeof held === 'object' && held !== null && 'id' in held && (held as { id: unknown }).id === id)) continue
+          attachments.push(moved)
+        }
+        const quotes = [...(target?.quotes ?? [])]
+        for (const quote of source.quotes ?? []) {
+          if (quotes.some((held) => held.id === quote.id)) continue
+          quotes.push({
+            ...quote,
+            ...(quote.destination?.threadId === fromId ? { destination: { threadId: toId, machineId: peerMachineId } } : {}),
+            ...(quote.side?.hostId === fromId ? { side: { hostId: toId, machineId: peerMachineId } } : {}),
+          })
+        }
+        const text = !target?.text ? source.text
+          : !source.text || target.text.includes(source.text) ? target.text
+          : `${target.text}\n\n${source.text}`
+        drafts.delete(key)
+        bump(key)
+        drafts.set(targetKey, {
+          text,
+          attachments,
+          ...(quotes.length ? { quotes } : {}),
+          ...(target?.queuedEdit ? { queuedEdit: target.queuedEdit } : {}),
+        })
+        bump(targetKey)
+        carried = true
+      }
+      if (carried) {
+        schedule()
+        changed()
+      }
+      return carried
     },
     /** Replaces everything with what storage holds (another environment became active). */
     reload() {

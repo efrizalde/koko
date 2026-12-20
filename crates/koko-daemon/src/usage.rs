@@ -48,8 +48,9 @@ const LIVE: [ProviderKind; 4] = [ProviderKind::ClaudeCode, ProviderKind::Codex, 
 const MIN_SPACING: Duration = Duration::from_secs(10);
 /// A turn ending refreshes its provider only if a client asked this recently.
 const INTEREST: Duration = Duration::from_secs(10 * 60);
-/// Upper bound for callers that wait for reads (older clients, the CLI).
-const WAIT: Duration = Duration::from_secs(16);
+/// Upper bound for callers that wait for reads (older clients, the CLI); above the
+/// Antigravity read's 30 s outer timeout.
+const WAIT: Duration = Duration::from_secs(35);
 /// Changes within this window share one write of the cache file.
 const PERSIST_DELAY: Duration = Duration::from_secs(2);
 /// The longest a failing account waits between background reads (each failure doubles the wait up to this).
@@ -532,18 +533,19 @@ impl UsageMonitor {
             due
         };
         let account_due = self.due_accounts(&params);
+        let force = params.refresh;
         if params.cached {
             for kind in due {
                 let monitor = self.clone();
-                tokio::spawn(async move { monitor.refresh(kind, MIN_SPACING).await });
+                tokio::spawn(async move { monitor.refresh(kind, MIN_SPACING, force).await });
             }
             for key in account_due {
                 let monitor = self.clone();
-                tokio::spawn(async move { monitor.refresh_account(key, MIN_SPACING).await });
+                tokio::spawn(async move { monitor.refresh_account(key, MIN_SPACING, force).await });
             }
         } else {
-            let reads = due.into_iter().map(|kind| self.refresh(kind, MIN_SPACING));
-            let account_reads = account_due.into_iter().map(|key| self.refresh_account(key, MIN_SPACING));
+            let reads = due.into_iter().map(|kind| self.refresh(kind, MIN_SPACING, force));
+            let account_reads = account_due.into_iter().map(|key| self.refresh_account(key, MIN_SPACING, force));
             let _ = tokio::time::timeout(WAIT, async {
                 futures::future::join(futures::future::join_all(reads), futures::future::join_all(account_reads)).await
             })
@@ -551,11 +553,10 @@ impl UsageMonitor {
         }
         if params.cached {
             let monitor = self.clone();
-            let force = params.refresh;
             let excluded = params.untracked_providers.clone();
             tokio::spawn(async move { monitor.refresh_tracked_quota_sources(force, &excluded).await });
         } else {
-            self.refresh_tracked_quota_sources(params.refresh, &params.untracked_providers).await;
+            self.refresh_tracked_quota_sources(force, &params.untracked_providers).await;
         }
         let mut result = self.snapshot();
         result.exclude_providers(&params.untracked_providers);
@@ -644,10 +645,10 @@ impl UsageMonitor {
         let _ = tokio::time::timeout(WAIT, async {
             let global = async {
                 if global_due {
-                    self.refresh(kind, fresh_for(kind)).await;
+                    self.refresh(kind, fresh_for(kind), false).await;
                 }
             };
-            let accounts = futures::future::join_all(accounts_due.into_iter().map(|key| self.refresh_account(key, fresh_for(kind))));
+            let accounts = futures::future::join_all(accounts_due.into_iter().map(|key| self.refresh_account(key, fresh_for(kind), false)));
             futures::future::join(global, accounts).await
         })
         .await;
@@ -682,13 +683,13 @@ impl UsageMonitor {
         self.publish();
     }
 
-    async fn refresh_account(&self, key: AccountKey, spacing: Duration) {
+    async fn refresh_account(&self, key: AccountKey, spacing: Duration, force: bool) {
         let gate = self.inner.account_gates.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(key.clone()).or_default().clone();
         let _gate = gate.lock().await;
         let recent = self.lock().accounts.get(&key).and_then(|entry| entry.attempted).is_some_and(|at| at.elapsed() < spacing);
         if !recent && !self.inner.settings.get().usage.untracked_providers.contains(&key.0) {
             self.lock().accounts_refreshing.insert(key.clone());
-            let read = self.read_account(&key.0, &key.1).await;
+            let read = self.read_account(&key.0, &key.1, force).await;
             if let Err(unread) = &read {
                 tracing::debug!(provider = %key.0, reason = ?unread.reason, "could not read a named account's limits");
             }
@@ -702,7 +703,7 @@ impl UsageMonitor {
         self.publish();
     }
 
-    async fn read_account(&self, kind: &ProviderKind, instance: &str) -> Result<Got, UsageUnread> {
+    async fn read_account(&self, kind: &ProviderKind, instance: &str, force: bool) -> Result<Got, UsageUnread> {
         if let Some(read) = self.read_elsewhere(*kind, instance).await {
             return read;
         }
@@ -710,8 +711,13 @@ impl UsageMonitor {
         let settings = self.inner.settings.get();
         let provider = settings.providers.get(kind).cloned().unwrap_or_default();
         let env = crate::provider_accounts::environment(&provider, *kind, instance).map_err(|error| unavailable(&error.to_string()))?;
-        let cwd = self.inner.settings.dir().to_path_buf();
-        self.read_with(*kind, provider.binary.map(Into::into), &cwd, &env).await.map(Got::Here)
+        let home = self.read_home_for(instance);
+        self.read_with(*kind, provider.binary.map(Into::into), &home, &env, force).await.map(Got::Here)
+    }
+
+    /// The CLI account's login lives under the person's home; named accounts carry their own home in `env`.
+    fn read_home_for(&self, instance: &str) -> PathBuf {
+        if instance == "default" { user_home() } else { self.inner.settings.dir().to_path_buf() }
     }
 
     /// An account that isn't read on this machine: a borrowed one is read from its lender, and one the user signed
@@ -790,7 +796,7 @@ impl UsageMonitor {
             tokio::time::sleep(settle_after_turn(kind)).await;
             monitor.lock().after_turn.remove(&kind);
             monitor.lock().refreshing.insert(kind);
-            monitor.refresh(kind, MIN_SPACING).await;
+            monitor.refresh(kind, MIN_SPACING, false).await;
         });
     }
 
@@ -860,7 +866,7 @@ impl UsageMonitor {
 
     /// Read one provider's limits now unless another read finished within
     /// `spacing`. Always publishes, so clients clear their refreshing state.
-    async fn refresh(&self, kind: ProviderKind, spacing: Duration) {
+    async fn refresh(&self, kind: ProviderKind, spacing: Duration, force: bool) {
         let Some(gate) = self.inner.gates.get(&kind) else { return };
         let _gate = gate.lock().await;
         self.sync_accounts();
@@ -868,7 +874,7 @@ impl UsageMonitor {
         let recent = self.lock().providers.get(&kind).and_then(|entry| entry.attempted).is_some_and(|at| at.elapsed() < spacing);
         if !recent && !self.inner.settings.get().usage.untracked_providers.contains(&kind) {
             self.lock().refreshing.insert(kind);
-            let read = self.read_default(kind).await;
+            let read = self.read_default(kind, force).await;
             self.sync_accounts();
             if self.identity(kind) != identity {
                 self.lock().refreshing.remove(&kind);
@@ -884,7 +890,7 @@ impl UsageMonitor {
     }
 
     /// The default account's limits: a borrowed default from its lender (counted once, as the global entry).
-    async fn read_default(&self, kind: ProviderKind) -> Result<Got, UsageUnread> {
+    async fn read_default(&self, kind: ProviderKind, force: bool) -> Result<Got, UsageUnread> {
         let default = {
             let settings = self.inner.settings.get();
             crate::provider_accounts::resolve(&settings.providers.get(&kind).cloned().unwrap_or_default(), None, None)
@@ -892,15 +898,15 @@ impl UsageMonitor {
         if let Some(read) = self.read_elsewhere(kind, &default).await {
             return read;
         }
-        self.read(kind).await.map(Got::Here)
+        self.read(kind, force).await.map(Got::Here)
     }
 
-    async fn read(&self, kind: ProviderKind) -> Result<AccountRead, UsageUnread> {
+    async fn read(&self, kind: ProviderKind, force: bool) -> Result<AccountRead, UsageUnread> {
         let settings = self.inner.settings.get();
         let provider = crate::settings::provider_settings(&settings, kind, None);
         let binary: Option<PathBuf> = provider.binary.clone().map(Into::into);
         // cwd only needs to be a real directory; account auth lives under $HOME.
-        self.read_with(kind, binary, &user_home(), &provider.env).await
+        self.read_with(kind, binary, &user_home(), &provider.env, force).await
     }
 
     async fn read_with(
@@ -909,6 +915,7 @@ impl UsageMonitor {
         binary: Option<PathBuf>,
         home: &std::path::Path,
         env: &BTreeMap<String, String>,
+        force: bool,
     ) -> Result<AccountRead, UsageUnread> {
         let started = Instant::now();
         let unavailable = |detail: &str| UsageUnread { reason: LimitsStale::Unavailable, retry_at: None, detail: detail.into() };
@@ -939,14 +946,14 @@ impl UsageMonitor {
                 .flatten()
                 .map(|usage| plain((usage.limits, usage.plan)))
                 .ok_or_else(|| unavailable("Cursor reported no usage")),
-            // `agy usage --json`, `agy`'s own answer (about 3 s, so 20 s is ample): no plan name, which `agy`
-            // does not give.
-            ProviderKind::Antigravity => {
-                tokio::time::timeout(Duration::from_secs(20), koko_drivers::antigravity::read_account_usage(home, binary.as_ref(), env))
-                    .await
-                    .unwrap_or_else(|_| Err(unavailable("the read timed out")))
-                    .map(|limits| plain((limits, None)))
-            }
+            // Older CLIs reject `usage` and need both `models` (8 s) and `/usage` (15 s).
+            ProviderKind::Antigravity => tokio::time::timeout(
+                Duration::from_secs(30),
+                koko_drivers::antigravity::read_account_usage(home, binary.as_ref(), env, force),
+            )
+            .await
+            .unwrap_or_else(|_| Err(unavailable("the read timed out")))
+            .map(|limits| plain((limits, None))),
             _ => Err(unavailable("no account limits to read")),
         };
         tracing::debug!(provider = %kind, ok = read.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "read account limits");
@@ -1467,6 +1474,22 @@ mod named_account_tests {
     fn a_plain_poll_reads_no_named_accounts() {
         let monitor = with_accounts();
         assert!(monitor.due_accounts(&UsageLimitsParams { cached: true, ..Default::default() }).is_empty());
+    }
+
+    #[test]
+    fn a_forced_refresh_includes_the_cli_account_when_work_is_default_and_respects_spacing() {
+        let monitor = with_accounts();
+        let mut settings = monitor.inner.settings.get();
+        let mut provider = settings.providers.remove(&ProviderKind::ClaudeCode).unwrap();
+        provider.default_account = Some("work".into());
+        settings.providers.insert(ProviderKind::Antigravity, provider);
+        monitor.inner.settings.set(settings).unwrap();
+        let params = UsageLimitsParams { refresh: true, all_accounts: true, ..Default::default() };
+        let cli = (ProviderKind::Antigravity, "default".to_string());
+        assert_eq!(monitor.due_accounts(&params), std::slice::from_ref(&cli));
+        assert_eq!(monitor.read_home_for(&cli.1), super::user_home());
+        monitor.lock().accounts.entry(cli).or_default().attempted = Some(std::time::Instant::now());
+        assert!(monitor.due_accounts(&params).is_empty());
     }
 
     #[test]

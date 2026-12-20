@@ -577,6 +577,356 @@ async fn subscription_ack_precedes_all_replayed_events() {
     }
 }
 
+/// Event notification params in arrival order, skipping `events.ready` and other traffic.
+async fn next_event_notifications(client: &Client, count: usize) -> Vec<(Value, EventNotification)> {
+    let mut notifications = client.notifications.lock().await;
+    let mut frames = Vec::with_capacity(count);
+    while frames.len() < count {
+        let notification = tokio::time::timeout(Duration::from_secs(10), notifications.next())
+            .await
+            .expect("event notification in time")
+            .expect("notification stream open");
+        if notification.method != EVENT_NOTIFICATION {
+            continue;
+        }
+        let raw = notification.params.clone();
+        let parsed: EventNotification = serde_json::from_value(notification.params).expect("event notification shape");
+        frames.push((raw, parsed));
+    }
+    frames
+}
+
+#[tokio::test]
+async fn live_tool_output_deltas_group_only_opted_in_tool_subscriptions() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let client = host.client().await;
+    let shared_global = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let shared_thread = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let legacy = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let event = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "chunk".into() })
+        .unwrap();
+    host.state.events.send(event.clone()).unwrap();
+    // One shared frame for the two opted-in subscriptions plus the legacy subscription's own frame.
+    let frames = next_event_notifications(&client, 2).await;
+    let (grouped_raw, grouped) =
+        frames.iter().find(|(raw, _)| raw.get("additional_subscription_ids").is_some()).expect("one grouped frame for the opted-in pair");
+    let (_, legacy_frame) =
+        frames.iter().find(|(raw, _)| raw.get("additional_subscription_ids").is_none()).expect("legacy frame without the extension");
+    assert_eq!(legacy_frame.subscription_id, legacy.subscription_id);
+    assert!(legacy_frame.additional_subscription_ids.is_empty());
+    let mut grouped_ids = vec![grouped.subscription_id];
+    grouped_ids.extend(grouped.additional_subscription_ids.iter().copied());
+    grouped_ids.sort();
+    let mut wanted = vec![shared_global.subscription_id, shared_thread.subscription_id];
+    wanted.sort();
+    assert_eq!(grouped_ids, wanted);
+    assert_eq!(grouped_raw["additional_subscription_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(grouped.event.seq, event.seq);
+    assert!(matches!(
+        &grouped.event.payload,
+        EventPayload::ToolCallOutputDelta { tool_call_id, delta } if tool_call_id == "call" && delta == "chunk"
+    ));
+
+    // Every non-delta event still travels one frame per subscription, without the extension.
+    let other = host
+        .state
+        .store
+        .event_append(
+            thread.id,
+            None,
+            EventPayload::AssistantTextDelta { message_id: Uuid::now_v7(), origin: Default::default(), delta: "text".into() },
+        )
+        .unwrap();
+    host.state.events.send(other.clone()).unwrap();
+    let frames = next_event_notifications(&client, 3).await;
+    let mut ids: Vec<_> = frames.iter().map(|(_, frame)| frame.subscription_id).collect();
+    ids.sort();
+    let mut wanted = vec![shared_global.subscription_id, shared_thread.subscription_id, legacy.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted, "one frame for each of the three subscriptions");
+    for (raw, frame) in frames {
+        assert!(frame.additional_subscription_ids.is_empty());
+        assert!(raw.get("additional_subscription_ids").is_none());
+        assert_eq!(frame.event.seq, other.seq);
+    }
+}
+
+#[tokio::test]
+async fn shared_live_deltas_respect_floor_mixed_opt_in_and_single_target_wire() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let client = host.client().await;
+    let a = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let one = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "one".into() })
+        .unwrap();
+    host.state.events.send(one.clone()).unwrap();
+    let frames = next_event_notifications(&client, 1).await;
+    assert_eq!(frames[0].1.subscription_id, a.subscription_id);
+    assert!(frames[0].1.additional_subscription_ids.is_empty(), "one target keeps the legacy single frame");
+    assert!(frames[0].0.get("additional_subscription_ids").is_none());
+
+    // B subscribes after `two` is persisted, so its floor covers `two`: broadcasting
+    // that earlier seq must reach only A, while the next seq groups A and B.
+    let two = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "two".into() })
+        .unwrap();
+    let b = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let three = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "three".into() })
+        .unwrap();
+    host.state.events.send(two.clone()).unwrap();
+    host.state.events.send(three.clone()).unwrap();
+    let frames = next_event_notifications(&client, 2).await;
+    assert_eq!(frames[0].1.event.seq, two.seq);
+    assert_eq!(frames[0].1.subscription_id, a.subscription_id);
+    assert!(frames[0].1.additional_subscription_ids.is_empty(), "B's floor excludes the earlier event");
+    assert_eq!(frames[1].1.event.seq, three.seq);
+    let mut ids = vec![frames[1].1.subscription_id];
+    ids.extend(frames[1].1.additional_subscription_ids.iter().copied());
+    ids.sort();
+    let mut wanted = vec![a.subscription_id, b.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted);
+
+    // A subscription that did not opt in keeps its own frame beside the shared pair.
+    let c = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let four = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "four".into() })
+        .unwrap();
+    host.state.events.send(four.clone()).unwrap();
+    let frames = next_event_notifications(&client, 2).await;
+    let (single_raw, single) = frames.iter().find(|(_, frame)| frame.additional_subscription_ids.is_empty()).expect("legacy single frame");
+    assert_eq!(single.subscription_id, c.subscription_id);
+    assert!(single_raw.get("additional_subscription_ids").is_none());
+    let (_, grouped) = frames.iter().find(|(_, frame)| !frame.additional_subscription_ids.is_empty()).expect("shared frame for A and B");
+    let mut ids = vec![grouped.subscription_id];
+    ids.extend(grouped.additional_subscription_ids.iter().copied());
+    ids.sort();
+    let mut wanted = vec![a.subscription_id, b.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted);
+    assert!(frames.iter().all(|(_, frame)| frame.event.seq == four.seq));
+}
+
+#[tokio::test]
+async fn shared_live_deltas_never_group_replayed_events() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let first = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "one".into() })
+        .unwrap();
+    let second = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "two".into() })
+        .unwrap();
+    let client = host.client().await;
+    let global = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            after_seq: Some(0),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let thread_sub = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            after_seq: Some(0),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    let mut ready = 0;
+    let mut notifications = client.notifications.lock().await;
+    while ready < 2 {
+        let notification = tokio::time::timeout(Duration::from_secs(10), notifications.next())
+            .await
+            .expect("replay in time")
+            .expect("notification stream open");
+        if notification.method == EVENT_NOTIFICATION {
+            let raw = notification.params.clone();
+            let parsed: EventNotification = serde_json::from_value(notification.params).expect("event notification shape");
+            events.push((raw, parsed));
+        } else if notification.method == EVENTS_READY_NOTIFICATION {
+            ready += 1;
+        }
+    }
+    assert_eq!(events.len(), 4, "each subscription replays both events separately");
+    for (raw, frame) in &events {
+        assert!(frame.additional_subscription_ids.is_empty());
+        assert!(raw.get("additional_subscription_ids").is_none());
+        assert!(frame.subscription_id == global.subscription_id || frame.subscription_id == thread_sub.subscription_id);
+    }
+    for (id, seqs) in [(global.subscription_id, vec![first.seq, second.seq]), (thread_sub.subscription_id, vec![first.seq, second.seq])] {
+        let seen: Vec<_> = events.iter().filter(|(_, frame)| frame.subscription_id == id).map(|(_, frame)| frame.event.seq).collect();
+        assert_eq!(seen, seqs);
+    }
+}
+
+type RawTestSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn raw_rpc(socket: &mut RawTestSocket, id: i64, method: &str, params: Value) -> Value {
+    socket.send(Message::Text(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string().into())).await.unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("RPC answer in time")
+            .expect("socket open")
+            .expect("frame");
+        let Message::Text(text) = message else { continue };
+        let value: Value = serde_json::from_str(text.as_str()).unwrap();
+        if value.get("id").and_then(Value::as_i64) == Some(id) {
+            return value;
+        }
+    }
+}
+
+async fn measure_3500_live_deltas(shared: bool) -> (usize, usize, Duration) {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let principal = crate::auth::authenticate(&host.state.store, &host.state.bootstrap_token).unwrap().unwrap();
+    let ticket = host.state.tickets.create(principal).unwrap();
+    let (mut socket, _) = connect_async(format!("{}/ws?ticket={ticket}", host.url.replace("http:", "ws:"))).await.unwrap();
+    raw_rpc(&mut socket, 0, "daemon.info", json!({})).await;
+    let global =
+        raw_rpc(&mut socket, 1, "events.subscribe", json!({"include_tool_output": false, "shared_live_tool_output_deltas": shared})).await;
+    assert!(global["error"].is_null(), "{global}");
+    let thread_sub = raw_rpc(
+        &mut socket,
+        2,
+        "events.subscribe",
+        json!({"thread_id": thread.id, "include_tool_output": false, "shared_live_tool_output_deltas": shared}),
+    )
+    .await;
+    assert!(thread_sub["error"].is_null(), "{thread_sub}");
+    let at: chrono::DateTime<chrono::Utc> = "2026-12-20T00:00:00Z".parse().unwrap();
+    // Start above the store head so every live seq is above the subscriptions' floor,
+    // and keep the batch inside the broadcast queue's 8192-event / 8 MiB retention bounds.
+    let base = host.state.store.events_head_seq().unwrap();
+    let started = std::time::Instant::now();
+    for offset in 1..=3500i64 {
+        let event = ThreadEvent {
+            seq: base + offset,
+            thread_id: thread.id,
+            turn_id: None,
+            at,
+            payload: EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "0123456789abcdef0123456789abcdef".into() },
+        };
+        host.state.events.send(event).unwrap();
+    }
+    let expected_per_seq = if shared { 1u8 } else { 2u8 };
+    let mut counts = vec![0u8; 3501];
+    let mut frames = 0usize;
+    let mut bytes = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if counts[3500] >= expected_per_seq {
+            break;
+        }
+        let message =
+            tokio::time::timeout_at(deadline, socket.next()).await.expect("all live deltas in time").expect("socket open").expect("frame");
+        let Message::Text(text) = message else { continue };
+        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+        if frame.get("method").and_then(Value::as_str) != Some(EVENT_NOTIFICATION) {
+            continue;
+        }
+        frames += 1;
+        bytes += text.len();
+        let params = &frame["params"];
+        let offset = (params["event"]["seq"].as_i64().unwrap() - base) as usize;
+        counts[offset] += 1;
+        if shared {
+            let additional = params["additional_subscription_ids"].as_array().expect("grouped frame extension");
+            assert_eq!(additional.len(), 1);
+        } else {
+            assert!(params.get("additional_subscription_ids").is_none(), "legacy frames stay unchanged");
+        }
+        assert_eq!(params["event"]["kind"], "tool_call_output_delta");
+    }
+    let elapsed = started.elapsed();
+    assert!(counts[1..].iter().all(|&count| count == expected_per_seq), "every delta reached every subscription");
+    assert_eq!(frames, 3500 * expected_per_seq as usize);
+    (frames, bytes, elapsed)
+}
+
+#[tokio::test]
+async fn shared_live_deltas_halve_3500_frame_count_and_wire_bytes() {
+    let (legacy_frames, legacy_bytes, legacy_time) = measure_3500_live_deltas(false).await;
+    let (shared_frames, shared_bytes, shared_time) = measure_3500_live_deltas(true).await;
+    assert_eq!(legacy_frames, 7000);
+    assert_eq!(shared_frames, 3500);
+    assert!(shared_bytes < legacy_bytes, "grouped frames save wire bytes: {shared_bytes} vs {legacy_bytes}");
+    eprintln!(
+        "3500 live deltas: legacy {legacy_frames} frames / {legacy_bytes} bytes / {legacy_time:?}; shared {shared_frames} frames / {shared_bytes} bytes / {shared_time:?}"
+    );
+}
+
 #[tokio::test]
 async fn compact_event_subscription_defers_large_tool_output_to_exact_rpc() {
     let host = Host::start().await;
@@ -3456,6 +3806,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             after_seq: Some(0),
             include_tool_output: None,
             gap_snapshot: None,
+            shared_live_tool_output_deltas: None,
         })
         .await
         .unwrap();

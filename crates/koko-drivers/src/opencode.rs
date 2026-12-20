@@ -470,7 +470,7 @@ impl AgentDriver for OpencodeDriver {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: false,
                 pending: HashMap::new(),
@@ -691,32 +691,71 @@ impl SseFrames {
 /// Why [`read_frames`] stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StreamEnd {
-    /// The server closed the stream or the connection broke.
-    Closed,
+    /// The server closed the stream or the connection broke, with the
+    /// failure detail when the connection broke.
+    Closed(Option<String>),
     /// No bytes (not even a heartbeat) arrived for the silence limit.
     Silent,
 }
 
 /// Feed every event of `stream` to `on_event` until it ends, breaks or stays
-/// silent for `silence`.
-pub(super) async fn read_frames<S, B, E, F, Fut>(mut stream: S, silence: std::time::Duration, mut on_event: F) -> StreamEnd
+/// silent for `silence`. Returns why it stopped and how many events it
+/// delivered.
+pub(super) async fn read_frames<S, B, E, F, Fut>(mut stream: S, silence: std::time::Duration, mut on_event: F) -> (StreamEnd, usize)
 where
     S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
+    E: std::fmt::Display,
     F: FnMut(Value) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let mut frames = SseFrames::default();
+    let mut delivered = 0;
     loop {
         match tokio::time::timeout(silence, stream.next()).await {
-            Err(_) => return StreamEnd::Silent,
-            Ok(None) | Ok(Some(Err(_))) => return StreamEnd::Closed,
+            Err(_) => return (StreamEnd::Silent, delivered),
+            Ok(None) => return (StreamEnd::Closed(None), delivered),
+            Ok(Some(Err(error))) => return (StreamEnd::Closed(Some(error.to_string())), delivered),
             Ok(Some(Ok(chunk))) => {
                 for event in frames.push(chunk.as_ref()) {
+                    delivered += 1;
                     on_event(event).await;
                 }
             }
         }
+    }
+}
+
+/// Consecutive event-stream disconnects with no events delivered in between.
+/// The first stays silent, since a single blip that recovers is not news.
+/// From the second, one warning shows for the outage, and delivered events
+/// reset the count so a later outage can warn again.
+#[derive(Default)]
+pub(super) struct DisconnectNotice {
+    consecutive: u32,
+    warned: bool,
+}
+
+impl DisconnectNotice {
+    /// The stream delivered events: the outage, if any, is over.
+    pub(super) fn delivered(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The stream disconnected or could not be subscribed, with the failure
+    /// detail when there is one. Returns the warning to post, if this
+    /// disconnect is the one that earns it.
+    pub(super) fn disconnected(&mut self, detail: Option<String>) -> Option<DriverEvent> {
+        self.consecutive += 1;
+        if self.consecutive < 2 || self.warned {
+            return None;
+        }
+        self.warned = true;
+        let text = match detail {
+            Some(detail) => format!("OpenCode event stream disconnected. Reconnecting. ({detail})"),
+            None => "OpenCode event stream disconnected. Reconnecting.".into(),
+        };
+        Some(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None })
     }
 }
 
@@ -1308,7 +1347,7 @@ struct State {
     message_roles: HashMap<String, String>,
     pending_images: HashMap<String, Value>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     active: bool,
     /// permission id -> session id
@@ -1612,26 +1651,49 @@ impl OpencodeSession {
     async fn event_loop_with(self: Arc<Self>, mut first: Option<reqwest::Response>, silence: std::time::Duration) {
         let mut backoff = 200u64;
         let mut reconnect = false;
+        let mut notice = DisconnectNotice::default();
         loop {
+            let mut detail = None;
             let response = match first.take() {
                 Some(response) => Some(response),
-                None => tokio::time::timeout(
+                None => match tokio::time::timeout(
                     SUBSCRIBE_TIMEOUT,
                     self.http.get(format!("{}/event", self.base)).query(&[("directory", &self.dir)]).send(),
                 )
                 .await
-                .ok()
-                .and_then(|response| response.ok()),
+                {
+                    Ok(Ok(response)) => Some(response),
+                    Ok(Err(error)) => {
+                        detail = Some(error.to_string());
+                        None
+                    }
+                    Err(_) => {
+                        detail = Some("event endpoint did not answer".into());
+                        None
+                    }
+                },
             };
-            if let Some(response) = response.filter(|response| response.status().is_success()) {
-                backoff = 200;
-                if reconnect {
-                    self.resync_requests().await;
-                    self.settle_after_reconnect().await;
+            match response {
+                Some(response) if response.status().is_success() => {
+                    backoff = 200;
+                    if reconnect {
+                        self.resync_requests().await;
+                        self.settle_after_reconnect().await;
+                    }
+                    reconnect = true;
+                    let this = &*self;
+                    let (end, delivered) =
+                        read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                    if delivered > 0 {
+                        notice.delivered();
+                    }
+                    detail = match end {
+                        StreamEnd::Closed(detail) => detail,
+                        StreamEnd::Silent => Some(format!("no events for {silence:?}")),
+                    };
                 }
-                reconnect = true;
-                let this = &*self;
-                read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                Some(response) => detail = Some(format!("event endpoint answered {}", response.status())),
+                None => {}
             }
             // Stream dropped: is the server still alive?
             if let Ok(Some(status)) = self.child.lock().await.try_wait() {
@@ -1642,6 +1704,9 @@ impl OpencodeSession {
                 })
                 .await;
                 return;
+            }
+            if let Some(event) = notice.disconnected(detail) {
+                self.emit(event).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
             backoff = (backoff * 2).min(5000);
@@ -1793,7 +1858,7 @@ impl OpencodeSession {
             st.active = false;
             let d = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let anchors = crate::TurnAnchors { turn_id: st.current_message_id.take(), previous_end: None };
-            (std::mem::take(&mut st.turn_usage), st.turn_cost, d, active, anchors, st.context_overflow.take())
+            (std::mem::take(&mut st.turn_usage), st.turn_cost.take(), d, active, anchors, st.context_overflow.take())
         };
         if !active {
             return;
@@ -1804,7 +1869,7 @@ impl OpencodeSession {
                 self.emit(DriverEvent::TurnCompleted {
                     stop_reason: StopReason::Completed,
                     usage,
-                    cost_usd: Some(cost),
+                    cost_usd: cost,
                     duration_ms,
                     anchors,
                     partial: false,
@@ -2033,7 +2098,7 @@ impl OpencodeSession {
                         st.active = true;
                         st.turn_started = Some(std::time::Instant::now());
                         st.turn_usage = Usage::default();
-                        st.turn_cost = 0.0;
+                        st.turn_cost = None;
                     }
                     "retry" => {
                         let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying").to_string();
@@ -2343,6 +2408,7 @@ impl OpencodeSession {
             // `started` marks the step as counted: one read back after a
             // reconnect must not be counted again.
             "step-finish" if !std::mem::replace(&mut info.started, true) => {
+                // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
                 if let Some(t) = part.get("tokens") {
                     st.turn_usage.input_tokens += t.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.output_tokens +=
@@ -2352,7 +2418,10 @@ impl OpencodeSession {
                     st.turn_usage.cache_read_tokens += t.pointer("/cache/read").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_write_tokens += t.pointer("/cache/write").and_then(|v| v.as_u64()).unwrap_or(0);
                 }
-                st.turn_cost += part.get("cost").and_then(|c| c.as_f64()).unwrap_or(0.0);
+                // No cost on any step is no reported cost, not a reported zero.
+                if let Some(cost) = part.get("cost").and_then(|c| c.as_f64()) {
+                    *st.turn_cost.get_or_insert(0.0) += cost;
+                }
             }
             _ => {}
         }
@@ -2502,7 +2571,7 @@ impl AgentSession for Handle {
             state.active = true;
             state.turn_started = Some(std::time::Instant::now());
             state.turn_usage = Usage::default();
-            state.turn_cost = 0.0;
+            state.turn_cost = None;
             state.current_message_id = None;
             state.context_overflow = None;
             state.compact_operation = Some(operation.clone());
@@ -2591,7 +2660,7 @@ impl AgentSession for Handle {
             st.active = true;
             st.turn_started = Some(std::time::Instant::now());
             st.turn_usage = Usage::default();
-            st.turn_cost = 0.0;
+            st.turn_cost = None;
             st.current_message_id = Some(oc_message_id.clone());
             st.context_overflow = None;
         }
@@ -2731,7 +2800,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2860,7 +2929,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2962,7 +3031,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -3529,7 +3598,7 @@ pub(crate) mod compaction_tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),

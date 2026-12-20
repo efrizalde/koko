@@ -81,6 +81,7 @@ async fn expired_login_fixture_failing_sends(refresh: bool, delay_secs: &str, se
         login_recovery_attempted: false,
         network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
     });
     *live.last_turn_id.lock().await = Some(turn_id);
     fixture

@@ -156,6 +156,17 @@ expression: schema_for!(ProjectsMembersStatusResult)
               "type": "null"
             }
           ]
+        },
+        "progress": {
+          "description": "Live clone progress while it is being added, as git last reported it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloneProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -276,6 +287,42 @@ expression: schema_for!(ProjectsMembersStatusResult)
       "required": [
         "id",
         "label"
+      ]
+    },
+    "CloneProgress": {
+      "description": "One git progress report from a background clone.",
+      "type": "object",
+      "properties": {
+        "phase": {
+          "description": "`fetching` while objects transfer, `checking-out` while files are written.",
+          "type": "string"
+        },
+        "percent": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "bytes_done": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bytes_per_sec": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "phase",
+        "percent"
       ]
     }
   }

@@ -104,6 +104,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod thread_rename;
 mod tool_loop;
+mod turn_watchdog;
 mod visual_answer;
 mod worktree_create;
 mod worktrees;
@@ -1774,6 +1775,10 @@ struct ActiveTurn {
     /// Watches this turn's tool calls for a stable loop (`tool_loop.rs`).
     /// A new user turn builds a new `ActiveTurn`, so counting resets there.
     tool_loop: tool_loop::ToolLoopGuard,
+    /// Fails this turn if the provider makes no real progress for too
+    /// long (`turn_watchdog.rs`); no budget for harnesses whose driver
+    /// already carries the guard.
+    progress_watch: turn_watchdog::ProgressWatch,
 }
 
 #[derive(Clone)]
@@ -3656,6 +3661,11 @@ impl Orchestrator {
         // work after it starts. Queued dispatch is the daemon's own work: it
         // checks admission is open instead, and holds while draining.
         let drain_epoch = self.inner.drain.epoch();
+        // Revocation generations as the send arrives (#720): a provider or
+        // account withdrawn and restored while this send is admitted still
+        // counts as withdrawn for it, the way a queued message stamped
+        // before the withdrawal stays refused.
+        let revocations_at_entry = self.revocation_snapshot();
         // The daemon-wide workspace lock serializes worktree and checkout operations across threads. A send needs it only
         // when it may restore or work inside a managed worktree, or apply a permission change; otherwise another thread's
         // worktree removal or PR checkout would hold this message back for its whole git run. The thread's own admission
@@ -3769,16 +3779,24 @@ impl Orchestrator {
         // Revalidate the target at send time (#496): a pick that died since
         // it was chosen (provider disabled, account deleted, signed out or
         // disconnected, effort no longer offered) sends nothing and leaves
-        // the thread on its current model. A queued message held by a dead
-        // queued target retries against the thread's current target, so
-        // picking another model or account releases it in place; a direct
-        // send with a pending pick queues with guidance instead of failing.
-        if let Err(unavailable) = self.send_target_usable(&current, &selected_target).await {
+        // the thread on its current model. A queued message created before
+        // its target was withdrawn stays refused even after a re-enable
+        // (#720). A queued message held either way retries against the
+        // thread's current target, so picking another model or account
+        // releases it in place; a direct send with a pending pick queues
+        // with guidance instead of failing.
+        let held = match self.send_target_usable(&current, &selected_target).await {
+            Err(unavailable) => Some(unavailable),
+            Ok(()) if queued => self.queued_revoked(message_id, &selected_target),
+            Ok(()) => None,
+        };
+        if let Some(unavailable) = held {
             let mut released = false;
             if queued
                 && let Ok(state) = self.thread_target(thread_id)
                 && state.target != selected_target
                 && !self.harness_updating(state.target.provider.kind)
+                && self.queued_revoked(message_id, &state.target).is_none()
                 && self.send_target_usable(&current, &state.target).await.is_ok()
             {
                 selected_mode = self.pending_permission_for(&current, &state.target.provider)?;
@@ -4008,6 +4026,16 @@ impl Orchestrator {
         self.admit_target(&mut thread, selected_target.clone())?;
         let turn_id = Uuid::now_v7();
         self.inner.store.meta_set(&format!("turn_target:{turn_id}"), &serde_json::to_string(&thread.provider)?)?;
+        // The revocation generations this turn was created under (#720):
+        // a queued message keeps its queueing stamp, a direct send the
+        // generations as it arrived. The write check before the request
+        // is sent refuses if either moved since.
+        let stamp = if queued {
+            self.queued_stamp(message_id).unwrap_or_else(|| Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider))
+        } else {
+            Self::stamp_from_snapshot(&revocations_at_entry, &thread.provider)
+        };
+        self.inner.store.meta_set(&format!("turn_revoked:{turn_id}"), &Self::encode_stamp(stamp))?;
         self.record_turn_settings(&thread, turn_id)?;
         if thread.title == DEFAULT_TITLE {
             thread.title = title_from_message(&message);
@@ -4111,6 +4139,10 @@ impl Orchestrator {
         self.inner.store.meta_set_many(&[
             (&format!("queue_target:{}", message.id), &serde_json::to_string(&target)?),
             (&format!("queue_permission:{}", message.id), &serde_json::to_string(&mode)?),
+            // Created under these revocation generations (#720): if the
+            // target is withdrawn before dispatch, this row stays refused
+            // even after a re-enable, until another target releases it.
+            (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
@@ -4147,7 +4179,10 @@ impl Orchestrator {
         // An edit never pauses or unpauses: the row keeps the flag it had,
         // whatever the editing client sent (an older client sends none).
         message.paused = existing.paused;
+        let (thread_id, id) = (message.thread_id, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueueUpdated { message })?;
+        // Editing a row is a fresh decision to send it (#720).
+        self.restamp_queued(thread_id, Some(id));
         Ok(())
     }
 
@@ -4171,6 +4206,10 @@ impl Orchestrator {
         }
         item.paused = paused;
         self.emit(thread_id, None, EventPayload::MessageQueueUpdated { message: item })?;
+        if !paused {
+            // Unpausing a row is a fresh decision to send it (#720).
+            self.restamp_queued(thread_id, Some(id));
+        }
         self.inner.queue_wakeup.notify_one();
         Ok(())
     }
@@ -4526,6 +4565,11 @@ impl Orchestrator {
                 target
             }
         };
+        // A steer writes to the account at once, so a withdrawn target
+        // refuses it here (#720); the turn itself is being interrupted.
+        if let Some(reason) = self.revoked_reason(&target.provider) {
+            return Err(anyhow!(reason));
+        }
         // Images for a text-only model stop before the turn is interrupted
         // or anything is delivered; the message stays where it was.
         if let Some(refusal) = self.image_refusal(thread.project_id, &target, &params.message).await {
@@ -5252,6 +5296,7 @@ impl Orchestrator {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: turn_watchdog::ProgressWatch::new(turn_watchdog::limit_now(thread.provider.kind)),
             });
         }
         live.turn_ready.notify_one();
@@ -5287,12 +5332,18 @@ impl Orchestrator {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
-            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-            let compacted = live.session.compact().await;
-            if compacted.is_ok() {
-                self.identity_forget(thread.id);
+            // Permission is re-checked immediately before the request is
+            // written (#720): a revocation during startup stops it here.
+            if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+            } else {
+                live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                let compacted = live.session.compact().await;
+                if compacted.is_ok() {
+                    self.identity_forget(thread.id);
+                }
+                compacted
             }
-            compacted
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
@@ -5377,15 +5428,23 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
-                    // The idle bound in force as this turn is sent; a later change is the next turn's.
-                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-                    // A harness with a native plan mode runs a Plan turn in
-                    // it; other turns restore the mode Koko selected, and a
-                    // native plan selected independently is preserved.
-                    if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
-                        tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
-                    }
-                    let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
+                    // Permission is re-checked immediately before the
+                    // request is written (#720): a revocation during
+                    // startup, or one already restored, stops it here and
+                    // no further request goes to that account.
+                    let sent = if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                        Err(koko_drivers::DriverError::Other(anyhow!(reason)))
+                    } else {
+                        // The idle bound in force as this turn is sent; a later change is the next turn's.
+                        live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
+                        // A harness with a native plan mode runs a Plan turn in
+                        // it; other turns restore the mode Koko selected, and a
+                        // native plan selected independently is preserved.
+                        if let Err(error) = live.session.set_interaction_mode(self.turn_interaction_mode(turn_id, &thread)).await {
+                            tracing::warn!(thread_id = %thread.id, %error, "could not select the provider session's native mode for this turn");
+                        }
+                        live.session.send_message(&message_id.to_string(), &provider_message).await
+                    };
                     if sent.is_ok() {
                         if let Some(line) = &identity_update {
                             self.identity_seen(&thread, &live, line);
@@ -5979,8 +6038,13 @@ impl Orchestrator {
         self.emit(
             params.thread_id,
             turn_id,
-            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id, answers: params.answers, message_id, message },
+            EventPayload::AsyncQuestionsAnswered { request_id: params.request_id.clone(), answers: params.answers, message_id, message },
         )?;
+        if let Some(live) = self.inner.sessions.lock().await.get(&params.thread_id).cloned()
+            && let Some(turn) = live.turn.lock().await.as_mut()
+        {
+            turn.progress_watch.question_answered(&params.request_id);
+        }
         Ok(())
     }
 
@@ -8353,6 +8417,7 @@ impl Orchestrator {
         // the public driver handle retains a sender, because waiting for
         // channel EOF would keep that handle (and its background tasks)
         // alive forever, notably with Pi/OMP.
+        let watchdog = tokio::spawn(self.clone().watch_turn_progress(thread_id, live.clone(), turn_watchdog::TICK));
         let exit = event_pump::run_event_pump(
             events,
             &live.pump_health,
@@ -8364,6 +8429,7 @@ impl Orchestrator {
             |transition| self.note_pump_transition(thread_id, transition),
         )
         .await;
+        watchdog.abort();
         let exit_error = exit.exit_error;
         let exit_code = exit.exit_code;
         // Whether the daemon closed this session on purpose, captured before
@@ -8722,6 +8788,9 @@ impl Orchestrator {
         }
         match ev {
             DriverEvent::AppToolRequest { request_id, name, arguments } => {
+                if let Some(turn) = live.turn.lock().await.as_mut() {
+                    turn.progress_watch.progressed();
+                }
                 self.queue_app_tool_request(thread_id, live.clone(), request_id, name, arguments).await;
                 Ok(())
             }
@@ -8809,6 +8878,7 @@ impl Orchestrator {
                     {
                         turn.completed = false;
                         turn.response_id = Uuid::now_v7();
+                        turn.progress_watch.reopen();
                         // This response's elapsed time counts from the report
                         // that reopened it, never across the idle wait before
                         // it. Usage and cost stay cumulative for accounting.
@@ -8887,6 +8957,9 @@ impl Orchestrator {
                 phase = "first_provider_event",
                 elapsed_ms = turn.startup_started.elapsed().as_millis() as u64,
             );
+        }
+        if let Some(turn) = turn_guard.as_mut() {
+            turn.progress_watch.note_event(&ev);
         }
         match ev {
             DriverEvent::SubagentMessageDelivered { .. } | DriverEvent::SteerSettled { .. } => {
@@ -11638,6 +11711,7 @@ mod tests {
                 login_recovery_attempted: false,
                 network_edge_attempts: 0,
                 tool_loop: Default::default(),
+                progress_watch: Default::default(),
             })),
             continuation: Mutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -13207,6 +13281,36 @@ mod tests {
         }
         tokio::task::yield_now().await;
         assert_eq!(interrupts.load(Ordering::SeqCst), 1, "the new turn does not inherit the old count");
+    }
+
+    #[tokio::test]
+    async fn a_silent_turn_fails_at_the_progress_budget_with_a_notice() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        // A test-sized budget instead of the generous default; the provider
+        // then says nothing but housekeeping.
+        live.turn.lock().await.as_mut().unwrap().progress_watch = super::turn_watchdog::ProgressWatch::new(Some(Duration::from_millis(50)));
+        let watchdog = tokio::spawn(fixture.orchestrator.clone().watch_turn_progress(thread.id, live.clone(), Duration::from_millis(10)));
+        fixture.orchestrator.process_driver_event(thread.id, &live, DriverEvent::CommandsUpdated(Vec::new()), false).await.unwrap();
+        // Wait for the observable end: the failed turn in the thread log.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = fixture.store.events_for_thread(thread.id).unwrap();
+            if events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })) {
+                let notice = events.iter().find_map(|event| match &event.payload {
+                    EventPayload::ProviderNotice { text, .. } if text.contains("stopped responding") => Some(text.clone()),
+                    _ => None,
+                });
+                assert!(notice.is_some_and(|text| text.contains("No progress for")), "the notice names the silence");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the silent turn never failed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        watchdog.abort();
+        assert!(live.turn.lock().await.is_none(), "the turn is unwound");
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed);
     }
 
     #[tokio::test]
@@ -15837,6 +15941,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
         fixture
             .orchestrator
@@ -16400,6 +16505,7 @@ mod tests {
             login_recovery_attempted: false,
             network_edge_attempts: 0,
             tool_loop: Default::default(),
+            progress_watch: Default::default(),
         });
 
         let with_task = fixture.thread(ThreadStatus::Idle);

@@ -2,7 +2,7 @@
 // "3 hours later" pause, and jumping to one from the thread menu.
 //
 // Density is a per-device preference (`platform/prefs.ts`), like the math switch. "Important" keeps the rows that change
-// what the next turn runs with (session, model, permissions, branch, fork, rewind, harness, context refresh) and drops the
+// what the next turn runs with (session, model, permissions, branch, fork, rewind, harness, compaction, context refresh) and drops the
 // incidental ones (agent updates, background compactions, pauses, system rows). "None" hides every row that is only a
 // marker; a context refresh or an account notice holds content or an action, so it always shows.
 //

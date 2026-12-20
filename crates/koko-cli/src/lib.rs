@@ -2255,7 +2255,7 @@ pub async fn run() -> Result<()> {
             ProjectsCmd::Members { project, set, copy, retry, copy_large } => {
                 let project_id = resolve_project(&client, &project, false).await?;
                 if retry {
-                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large }).await?;
+                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large, shallow: false }).await?;
                 }
                 if set.is_some() || copy.is_some() {
                     client
@@ -2421,6 +2421,7 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
@@ -2468,6 +2469,7 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
@@ -2691,6 +2693,7 @@ pub async fn run() -> Result<()> {
                     after_seq: after,
                     include_tool_output: None,
                     gap_snapshot: None,
+                    shared_live_tool_output_deltas: None,
                 })
                 .await?;
             render::watch(&client, sub.subscription_id, json).await?;

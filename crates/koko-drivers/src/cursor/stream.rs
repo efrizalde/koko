@@ -645,6 +645,8 @@ fn context_usage(value: &Value) -> Option<ContextUsage> {
     Some(ContextUsage { used_tokens, window_tokens })
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn usage(value: &Value) -> Usage {
     Usage {
         input_tokens: value["inputTokens"].as_u64().unwrap_or(0),
