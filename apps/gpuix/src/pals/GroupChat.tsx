@@ -94,25 +94,70 @@ function usePalsById(): Map<PalId, Pal> {
   return useMemo(() => new Map(pals.map((pal) => [pal.id, pal])), [pals])
 }
 
+function GroupStatusChip({ label, onClick, testId }: { label: string; onClick: () => void; testId: string }) {
+  const t = useTheme()
+  return (
+    <div
+      testId={testId}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      onClick={onClick}
+      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        height: 22,
+        paddingLeft: 9,
+        paddingRight: 9,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: ink(t, 0.08),
+        backgroundColor: ink(t, 0.04),
+        cursor: 'pointer',
+        hover: { backgroundColor: ink(t, 0.09) },
+      }}
+    >
+      <Label color={muted(t, 0.85)} size={11} lineHeight={14} weight={500}>{label}</Label>
+    </div>
+  )
+}
+
 function GroupChatView({ group, view }: { group: PalGroup; view: 'chat' | 'settings' }) {
   const t = useTheme()
   const count = group.members.length
+  const activeCount = group.members.filter((m) => (m.status ?? 'active') === 'active').length
+  const replyLabel = (group.reply_mode ?? 'all') === 'mentioned' ? 'Only @mentioned' : 'Every Pal answers'
+  const speakingLabel = (group.speaking_mode ?? 'auto') === 'sequential' ? 'One at a time' : 'All at once, then in turns'
+  const goSettings = () => openGroup(group.id, 'settings')
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 20, paddingRight: 56, paddingTop: 18, paddingBottom: 10, flexShrink: 0 }}>
-        <GroupAvatars group={group} size={26} />
-        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1 }}>
-          <Label color={t.text} size={17} lineHeight={22} weight={600} truncate>{group.name}</Label>
-          <Label color={muted(t, 0.7)} size={12} lineHeight={16}>{`${count} ${count === 1 ? 'Pal' : 'Pals'}`}</Label>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, paddingLeft: 20, paddingRight: 56, paddingTop: 14, paddingBottom: 10, flexShrink: 0, borderBottomWidth: 1, borderColor: ink(t, 0.06) }}>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={`${group.name} settings`}
+          testId="group-floating-cluster"
+          onClick={() => openGroup(group.id, view === 'settings' ? 'chat' : 'settings')}
+          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openGroup(group.id, view === 'settings' ? 'chat' : 'settings') }}
+          style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+        >
+          <GroupAvatars group={group} size={30} />
+          <Label color={t.text} size={15} lineHeight={20} weight={600} truncate>{group.name}</Label>
         </div>
-        <Segmented
-          size="sm"
-          aria-label="View"
-          testId="group-chat-view"
-          options={[{ value: 'chat', label: 'Chat' }, { value: 'settings', label: 'Settings' }]}
-          value={view}
-          onChange={(next) => openGroup(group.id, next === 'settings' ? 'settings' : 'chat')}
-        />
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+          <GroupStatusChip testId="group-chip-members" label={`${activeCount} / ${count} ${count === 1 ? 'Pal' : 'Pals'} active`} onClick={goSettings} />
+          <GroupStatusChip testId="group-chip-reply" label={replyLabel} onClick={goSettings} />
+          <GroupStatusChip testId="group-chip-speaking" label={speakingLabel} onClick={goSettings} />
+          <Segmented
+            size="sm"
+            aria-label="View"
+            testId="group-chat-view"
+            options={[{ value: 'chat', label: 'Chat' }, { value: 'settings', label: 'Settings' }]}
+            value={view}
+            onChange={(next) => openGroup(group.id, next === 'settings' ? 'settings' : 'chat')}
+          />
+        </div>
       </div>
       {view === 'settings' ? <GroupSettings group={group} /> : <GroupTimeline group={group} />}
     </div>
@@ -291,32 +336,39 @@ function GroupComposer({ group, pals }: { group: PalGroup; pals: Map<PalId, Pal>
         </div>
       )}
       <ComposerAttachments attachments={attachments} onRemove={(assetId) => setAttachments((held) => held.filter((a) => a.asset_id !== assetId))} />
-      <TextArea
-        label="Message the group"
-        placeholder="Message the group. Type @ to mention a Pal."
-        value={text}
-        minRows={2}
-        maxRows={8}
-        invalid={over}
-        testId="group-composer"
-        onChange={setText}
-        onKeyDown={(event) => {
-          // ⌘/Ctrl+Enter sends; plain Enter stays a newline.
-          if (event.key === 'enter' && isPrimary(event.modifiers)) void send()
-        }}
-      />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      {group.members.length > 1 && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Button variant="ghost" size="sm" disabled={!canSplit || busy} testId="group-composer-split" onClick={() => void send(true)}>Split the work</Button>
+        </div>
+      )}
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, padding: 8, borderRadius: 16, borderWidth: 1, borderColor: ink(t, 0.1), backgroundColor: t.surface }}>
         <IconButton icon={G.paperclip} size="sm" motion="attachFiles" label="Attach files" disabled={uploading || busy} testId="group-composer-attach" onClick={() => void attach()} />
-        {error ? <Label color={t.red} size={12} truncate style={{ flexGrow: 1 }}>{error}</Label>
-          : over ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{charCounter(text, PAL_GROUP_MESSAGE_MAX_CHARS)}</Label>
-          : tooMany ? <Label color={t.red} size={12} style={{ flexGrow: 1 }}>{tooMany}</Label>
-          : uploading ? <Label color={muted(t, 0.7)} size={12} style={{ flexGrow: 1 }}>Attaching…</Label>
-          : <div style={{ flexGrow: 1 }} />}
-        {group.members.length > 1 && (
-          <Button variant="secondary" size="sm" disabled={!canSplit || busy} testId="group-composer-split" onClick={() => void send(true)}>Split the work</Button>
-        )}
+        <div style={{ flexGrow: 1, minWidth: 0 }}>
+          <TextArea
+            label="Message the group"
+            placeholder="Message the group. Type @ to mention a Pal."
+            value={text}
+            minRows={1}
+            maxRows={8}
+            invalid={over}
+            testId="group-composer"
+            onChange={setText}
+            onKeyDown={(event) => {
+              // ⌘/Ctrl+Enter sends; plain Enter stays a newline.
+              if (event.key === 'enter' && isPrimary(event.modifiers)) void send()
+            }}
+          />
+        </div>
         <Button variant="primary" size="sm" busy={busy} disabled={!canSend} kbd="⌘↵" testId="group-composer-send" onClick={() => void send()}>Send</Button>
       </div>
+      {(error || over || tooMany || uploading) && (
+        <div style={{ display: 'flex', paddingLeft: 4 }}>
+          {error ? <Label color={t.red} size={12} truncate>{error}</Label>
+            : over ? <Label color={t.red} size={12}>{charCounter(text, PAL_GROUP_MESSAGE_MAX_CHARS)}</Label>
+            : tooMany ? <Label color={t.red} size={12}>{tooMany}</Label>
+            : <Label color={muted(t, 0.7)} size={12}>Attaching…</Label>}
+        </div>
+      )}
     </div>
   )
 }

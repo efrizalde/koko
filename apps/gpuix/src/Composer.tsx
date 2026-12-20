@@ -161,6 +161,7 @@ import { normalizeCompare, resolveCompareRun, toggleCompare, unavailableCompareK
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
+import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
 import { draftProvider, draftSendAccount } from './composer/draftAccount.ts'
@@ -266,6 +267,7 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const pane = usePaneAccess()
   const threadId = thread.id
+  const pal = usePalForThread(threadId)
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   // An accepted send counts too: its turn is still connecting and the thread
@@ -339,6 +341,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   return (
     <ComposerView
       draftKey={`thread:${threadId}`}
+      chatOnly={!!pal}
       focusRef={(focus) => setThreadComposerFocus(pane.id, focus)}
       projectId={isFreeChatProject(thread.project_id) ? undefined : thread.project_id}
       currentThreadId={threadId}
@@ -350,9 +353,11 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
           : isSummonedCard(approval) ? 'Choose above to continue' : 'Resolve this approval request to continue'
           : running
             ? 'Ask for follow-up changes'
-            : coordinator
-              ? `What should we work on in ${projectName ?? 'this project'}?`
-              : undefined
+            : pal
+              ? `Message ${pal.profile.name || 'your Pal'}…`
+              : coordinator
+                ? `What should we work on in ${projectName ?? 'this project'}?`
+                : undefined
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
@@ -911,6 +916,8 @@ export interface ComposerViewProps {
   onEmptyDown?: () => boolean
   /** Receives a function that focuses the editor (focus comes back from the pick-up). */
   focusRef?: (focus: () => void) => void | (() => void)
+  /** Chat-only composer mode for Koko Pals: keeps only attach (+), text field, and send. */
+  chatOnly?: boolean
   /** The placeholder's entrance (the thread composer holds it while a prompt flies off the card). */
   placeholderEnter?: PaintTransformProps
   /** The machine chip of a new chat (`composer/MachinePicker.tsx`), before the agent and model chips. */
@@ -2529,14 +2536,14 @@ export function ComposerView(input: ComposerViewProps) {
           }),
         }}
       >
-        <div testId="composer-editor" backdrop={legacy ? undefined : surface.editor} style={{
+        <div testId="composer-editor" backdrop={legacy && !props.chatOnly ? undefined : surface.editor} style={{
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
-          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached ? 0 : COMPOSER_RADIUS,
-          ...(!legacy && !surface.attached && { borderWidth: 1, borderColor: t.border }),
-          backgroundColor: legacy ? undefined : surface.fill,
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
+          ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
+          backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
         }}>
-          {surface.attached && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
+          {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -2557,7 +2564,7 @@ export function ComposerView(input: ComposerViewProps) {
               {attachmentTray}
             </div>
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, minWidth: 0 }}>
-              {!legacy && addControl}
+              {(!legacy || props.chatOnly) && addControl}
               <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, marginTop: legacy ? 0 : 5, marginBottom: legacy ? 0 : 5 }}>
                 {!text && (
                   <div testId="composer-placeholder" paintTransform={props.placeholderEnter} style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none' }}>
@@ -2704,7 +2711,7 @@ export function ComposerView(input: ComposerViewProps) {
                   style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
                 />
               </div>
-              {!legacy && submitControl}
+              {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
               <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
@@ -2725,6 +2732,7 @@ export function ComposerView(input: ComposerViewProps) {
             )}
           </div>
         </div>
+        {!props.chatOnly && (
         <ComposerFooter
           legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
           attached={surface.attached}
@@ -2772,6 +2780,7 @@ export function ComposerView(input: ComposerViewProps) {
           modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
+        )}
       </div>
     </div>
   )

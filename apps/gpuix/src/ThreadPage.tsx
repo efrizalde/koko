@@ -13,6 +13,8 @@ import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
+import { PalFloatingHeader } from './pals/PalChatHero.tsx'
+import { usePalForThread } from './pals/store.ts'
 import { GUTTER, Transcript } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
@@ -35,8 +37,11 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
   const hasComposer = !!shown && !blocking && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
+  const pal = usePalForThread(selectedId)
+  const hasMessages = useApp((s) => s.open.blocks.length > 0)
   return (
     <>
+      {pal && hasMessages && <PalFloatingHeader pal={pal} />}
       {released ? <TranscriptReleased /> : (
         <ErrorBoundary label="the transcript">
           <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />

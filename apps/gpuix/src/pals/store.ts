@@ -41,6 +41,7 @@ export type PalSettingsPage = 'profile' | 'personality' | 'about-you' | 'memory'
 
 export interface PalsUi {
   creating: boolean
+  onboarding: boolean
   settings: { palId: PalId; page?: PalSettingsPage } | null
   deleting: PalId | null
   /** A saved memory opened in place from a receipt. */
@@ -49,7 +50,7 @@ export interface PalsUi {
 
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 let state: PalsState = { supported: null, pals: [], presets: [], threadIds: EMPTY_IDS }
-let ui: PalsUi = { creating: false, settings: null, deleting: null, entry: null }
+let ui: PalsUi = { creating: false, onboarding: false, settings: null, deleting: null, entry: null }
 const listeners = new Set<() => void>()
 const uiListeners = new Set<() => void>()
 
@@ -274,6 +275,8 @@ export async function readPal(palId: PalId): Promise<Pal> {
 
 export const openCreatePal = () => setPalsUi({ creating: true })
 export const closeCreatePal = () => setPalsUi({ creating: false })
+export const openPalOnboarding = () => setPalsUi({ onboarding: true })
+export const closePalOnboarding = () => setPalsUi({ onboarding: false })
 export const openPalSettings = (palId: PalId, page?: PalSettingsPage) => setPalsUi({ settings: { palId, page } })
 export const closePalSettings = () => setPalsUi({ settings: null })
 export const askDeletePal = (palId: PalId) => setPalsUi({ deleting: palId })

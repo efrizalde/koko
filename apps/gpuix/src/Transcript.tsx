@@ -9,6 +9,8 @@ import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
 import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
 import { SubagentDivider } from './subagents/Page.tsx'
+import { PalEmptyHero } from './pals/PalChatHero.tsx'
+import { usePalForThread } from './pals/store.ts'
 import { WorkViewport } from './transcript/WorkWindow.tsx'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 // The thread transcript (`views/Transcript.tsx`): turns grouped by the shared
@@ -142,6 +144,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const renderer = useGpuixRequired()
   const threadId = useApp((s) => s.selectedId)
   const thread = useApp(s => s.open.thread)
+  const pal = usePalForThread(threadId)
   const paced = usePacedBlocks()
   const sideFork = onOpenMain ? thread?.forked_from : null
   const { blocks, marker } = useMemo(() => sideHistory(paced, sideFork), [paced, sideFork])
@@ -927,13 +930,15 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       </div>
     )
 
-  if (turns.length === 0 && !marker)
+  if (turns.length === 0 && !marker) {
+    if (pal) return <PalEmptyHero pal={pal} />
     return (
       <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
         {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
         <Label color={muted(t, 0.3)}>{thread?.subagent ? 'Waiting for the first message.' : 'Send a message to start the conversation.'}</Label>
       </div>
     )
+  }
 
   return (
     <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}

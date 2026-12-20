@@ -16,22 +16,22 @@ import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted, Tip } fro
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
 import { pressRow } from '../shell/motion.ts'
-import { accent, accentActive, INSET, resting } from '../sidebar/rows.tsx'
+import { accent, accentActive, INSET } from '../sidebar/rows.tsx'
 import { iconGap, rowIndent } from '../sidebar/marks.tsx'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { PalMarkGlyph, usePalMark } from './marks.tsx'
+import { usePalMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
-import { PalAvatar } from './PalAvatar.tsx'
-import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
+import { PalAvatar, palStateColor } from './PalAvatar.tsx'
+import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
 import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
 import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
 import { remotePalThreadIds, useComputerPals, useLocalComputerName, useRemotePals, useRemotePalsFeed } from './transfer/remote.ts'
 
 const HIDE = glyph('eye-off')
 const SHOW = glyph('eye')
-/** Rows shown before "Show more". */
-const ROW_LIMIT = 6
+/** Cards shown before "Show more" (2 rows of 4). */
+const CARD_LIMIT = 8
 
 type MenuAt = { x: number; y: number }
 
@@ -86,9 +86,9 @@ export function PalsSection() {
   if (supported !== true) return null
   const remote = choice.machineId ? remotes.find((other) => other.machineId === choice.machineId) : undefined
   const newLabel = newPalLabel(choice)
-  const rows = showHidden ? [...sections.rows, ...sections.hidden] : sections.rows
-  const shownRows = expanded ? rows : rows.slice(0, ROW_LIMIT)
-  const more = rows.length - shownRows.length
+  const allCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
+  const shownCards = expanded ? allCards : allCards.slice(0, CARD_LIMIT)
+  const more = allCards.length - shownCards.length
   return (
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
       <div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0) + INSET.paddingLeft, paddingRight: 6 + INSET.paddingRight, gap: iconGap }}>
@@ -105,6 +105,7 @@ export function PalsSection() {
           trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="Pals options" size="sm" glyph={15} tabIndex={-1} testId="pals-options-button" />}
         >
           <MenuItem id="new" icon={N.plus} label={newLabel} onSelect={openCreatePal} />
+          <MenuItem id="onboarding" testId="pals-open-onboarding" icon={N.settings} label="Set up Pals…" onSelect={openPalOnboarding} />
           <MenuItem id="import" testId="pals-import" icon={N.folderOpen} label="Import Pal…" onSelect={importPal} />
           <MenuItem
             id="hidden"
@@ -122,12 +123,11 @@ export function PalsSection() {
         </Menu>
       </div>
       {remote && <RemotePalsList machineId={remote.machineId} name={remote.name} pals={remote.pals ?? []} />}
-      {!remote && sections.tiles.length > 0 && (
-        <div testId="pals-tiles" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, paddingLeft: INSET.paddingLeft, paddingRight: INSET.paddingRight, paddingBottom: 2 }}>
-          {sections.tiles.map((pal) => <PalTile key={pal.id} pal={pal} />)}
+      {!remote && shownCards.length > 0 && (
+        <div testId="pals-grid" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingLeft: INSET.paddingLeft + 4, paddingRight: INSET.paddingRight + 4, paddingTop: 2, paddingBottom: 4 }}>
+          {shownCards.map((pal) => <PalCard key={pal.id} pal={pal} />)}
         </div>
       )}
-      {!remote && shownRows.map((pal) => <PalRow key={pal.id} pal={pal} />)}
       {!remote && (more > 0 || expanded) ? (
         <div style={{ paddingTop: 2, ...INSET }}>
           <div
@@ -154,59 +154,8 @@ export function PalsSection() {
   )
 }
 
-/** A Pal in the list: avatar, name, its mark, and the overflow button on hover or focus. */
-function PalRow({ pal }: { pal: Pal }) {
-  const t = useTheme()
-  const menu = useRowMenu()
-  const mark = usePalMark(pal)
-  const selected = usePalSelected(pal)
-  const [hover, setHover] = useState(false)
-  const [focused, setFocused] = useState(false)
-  const reveal = hover || focused || !!menu.at
-  const fill = selected ? accentActive(t) : reveal ? accent(t) : undefined
-  const name = pal.profile.name || 'Untitled Pal'
-  return (
-    <div style={{ paddingTop: 2, ...INSET }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
-      <div style={{ position: 'relative' }}>
-        <div
-          testId={`pal-row-${pal.id}`}
-          ref={(el) => { menu.ref.current = el }}
-          role="button"
-          tabIndex={0}
-          aria-label={[name, PAL_MARK_LABEL[mark], pal.hidden ? 'hidden' : ''].filter(Boolean).join(', ')}
-          aria-current={selected ? 'page' : undefined}
-          onClick={() => void openPal(pal)}
-          onAuxClick={menu.onAuxClick}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={(e) => {
-            if (menu.onMenuKey(e)) return
-            if (e.key === 'enter' || e.key === 'space') void openPal(pal)
-          }}
-          style={{
-            display: 'flex', alignItems: 'center', gap: iconGap + 2, height: 28, paddingLeft: rowIndent(0) - 1, paddingRight: 30,
-            borderRadius: 8, cursor: 'pointer', backgroundColor: fill,
-            ...(focused ? { boxShadow: highlightRing(t) } : {}),
-            ...(pal.hidden ? { opacity: 0.6 } : {}),
-            ...pressRow(t, fill ?? accent(t)),
-          }}
-        >
-          <PalAvatar pal={pal} size={18} />
-          <Label color={selected ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>{name}</Label>
-        </div>
-        <div style={{ position: 'absolute', top: 0, bottom: 0, right: 2, display: 'flex', alignItems: 'center' }}>
-          {reveal
-            ? <IconButton icon={N.ellipsis} motion="fileActions" label={`${name} actions`} size="sm" glyph={15} testId={`pal-row-more-${pal.id}`} onClick={menu.below} />
-            : <div style={{ display: 'flex', width: 24, justifyContent: 'center', pointerEvents: 'none' }}><PalMarkGlyph mark={mark} /></div>}
-        </div>
-      </div>
-      {menu.at && <PalMenu at={menu.at} pal={pal} onClose={menu.close} />}
-    </div>
-  )
-}
-
-/** A pinned Pal: a larger avatar over its name, its mark on the avatar's corner. */
-function PalTile({ pal }: { pal: Pal }) {
+/** A compact Pal card for the 4-column sidebar grid: state ring avatar, status dot, and name. */
+function PalCard({ pal }: { pal: Pal }) {
   const t = useTheme()
   const menu = useRowMenu()
   const mark = usePalMark(pal)
@@ -214,15 +163,17 @@ function PalTile({ pal }: { pal: Pal }) {
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   const name = pal.profile.name || 'Untitled Pal'
-  const fill = selected ? accentActive(t) : hover || focused ? accent(t) : undefined
+  const ring = mark === 'none' ? 'idle' : mark
+  const fill = selected ? accentActive(t) : hover || focused ? accent(t) : ink(t, 0.025)
+  const borderColor = selected ? t.link : hover || focused ? ink(t, 0.14) : ink(t, 0.06)
   return (
-    <div style={{ position: 'relative' }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <div style={{ position: 'relative', width: 56, flexShrink: 0 }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div
-        testId={`pal-tile-${pal.id}`}
+        testId={`pal-card-${pal.id}`}
         ref={(el) => { menu.ref.current = el }}
         role="button"
         tabIndex={0}
-        aria-label={[name, PAL_MARK_LABEL[mark], 'pinned'].filter(Boolean).join(', ')}
+        aria-label={[name, PAL_MARK_LABEL[mark], pal.pinned ? 'pinned' : '', pal.hidden ? 'hidden' : ''].filter(Boolean).join(', ')}
         aria-current={selected ? 'page' : undefined}
         onClick={() => void openPal(pal)}
         onAuxClick={menu.onAuxClick}
@@ -233,25 +184,23 @@ function PalTile({ pal }: { pal: Pal }) {
           if (e.key === 'enter' || e.key === 'space') void openPal(pal)
         }}
         style={{
-          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, width: 60, paddingTop: 6, paddingBottom: 5,
-          borderRadius: 10, cursor: 'pointer', backgroundColor: fill,
+          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+          gap: 5, width: 56, height: 66, paddingLeft: 3, paddingRight: 3, paddingTop: 6, paddingBottom: 5,
+          borderRadius: 10, borderWidth: 1, borderColor, cursor: 'pointer', backgroundColor: fill,
           ...(focused ? { boxShadow: highlightRing(t) } : {}),
+          ...(pal.hidden ? { opacity: 0.6 } : {}),
           ...pressRow(t, fill ?? accent(t)),
         }}
       >
-        <div style={{ position: 'relative', display: 'flex' }}>
-          <PalAvatar pal={pal} size={30} />
-          {mark !== 'none' && (
-            <div style={{ position: 'absolute', right: -6, top: -5, display: 'flex', borderRadius: 8, backgroundColor: t.v('--sidebar') }}>
-              <PalMarkGlyph mark={mark} />
-            </div>
-          )}
+        <PalAvatar pal={pal} size={24} ring={ring} />
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3, maxWidth: '100%' }}>
+          <div style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: palStateColor(t, ring), flexShrink: 0 }} />
+          <Label color={selected ? t.text : ink(t, 0.85)} size={10} lineHeight={13} truncate style={{ maxWidth: 42 }}>{name}</Label>
         </div>
-        <Label color={selected ? t.text : ink(t, 0.8)} size={11} lineHeight={14} truncate style={{ maxWidth: 54 }}>{name}</Label>
       </div>
       {(hover || focused || !!menu.at) && (
-        <div style={{ position: 'absolute', top: 0, right: 0, display: 'flex' }}>
-          <IconButton icon={N.ellipsis} label={`${name} actions`} size="sm" glyph={13} testId={`pal-tile-more-${pal.id}`} onClick={menu.below} />
+        <div style={{ position: 'absolute', top: 1, right: 1, display: 'flex' }}>
+          <IconButton icon={N.ellipsis} label={`${name} actions`} size="sm" glyph={12} testId={`pal-card-more-${pal.id}`} onClick={menu.below} />
         </div>
       )}
       {menu.at && <PalMenu at={menu.at} pal={pal} onClose={menu.close} />}

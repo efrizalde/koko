@@ -7,6 +7,7 @@ import { CreatePalDialog } from './CreatePal.tsx'
 import { GroupChatSheet } from './GroupChat.tsx'
 import { usePalGroupsFeed } from './groups.ts'
 import { DeletePalDialog } from './DeletePal.tsx'
+import { PalOnboardingDialog } from './Onboarding.tsx'
 import { PalSettingsDrawer } from './PalSettings.tsx'
 import { MemoryEntryEditor } from './SavedMemories.tsx'
 import { closeMemoryEntry, usePals, usePalsUi, type PalsUi } from './store.ts'
@@ -17,6 +18,7 @@ export function PalsLayer() {
   if (supported !== true) return null
   return (
     <>
+      <PalOnboardingDialog />
       <CreatePalDialog />
       <PalSettingsDrawer />
       <DeletePalDialog />
