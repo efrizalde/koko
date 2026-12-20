@@ -359,3 +359,19 @@ test('publication lock covers baseline selection, signing and creation; only rel
     assert.match(job, /github\.event_name == 'push' && github\.ref_type == 'tag'/)
   }
 })
+
+test('release patch generates SBOMs before signing and gates before publishing', () => {
+  const patch = readText(new URL('./release-workflow.patch', import.meta.url))
+  const at = needle => {
+    const index = patch.indexOf(needle)
+    assert.notEqual(index, -1, needle)
+    return index
+  }
+  // SBOMs and the integrity manifest must exist before signing and
+  // attestation so both cover them, and the complete-set gate must run
+  // after attestation and before the release is created.
+  assert.ok(at('release-sbom.mjs generate') < at('- name: Sign release assets'))
+  assert.ok(at('release-sbom.mjs integrity') < at('- name: Sign release assets'))
+  assert.ok(at('- name: Attest release assets') < at('release-assets.mjs check'))
+  assert.ok(at('release-sbom.mjs verify') < at('- name: Create GitHub Release'))
+})
