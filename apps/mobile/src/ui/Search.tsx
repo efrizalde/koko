@@ -90,6 +90,7 @@ export function SearchField({
  * SearchField where you place it, above the list.
  */
 export function ListSearch(props: {
+  autoFocus?: boolean;
   value: string;
   onChangeText: (text: string) => void;
   placeholder: string;
@@ -99,6 +100,7 @@ export function ListSearch(props: {
   if (Platform.OS === "ios")
     return (
       <Stack.SearchBar
+        autoFocus={props.autoFocus}
         placeholder={props.placeholder}
         onChangeText={(e) => props.onChangeText(e.nativeEvent.text)}
         onSearchButtonPress={() => props.onSubmit?.()}

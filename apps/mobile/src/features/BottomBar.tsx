@@ -269,6 +269,7 @@ export function BottomBar() {
         style={{
           flexDirection: "row",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: DOCK_GAP,
         }}
       >

@@ -24,18 +24,18 @@ export default function Activity() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const mentions = orderedMentionReminders(useListState().mentionReminders);
-  const running = app.threads.filter(
+  const running = lists.threads.filter(
     (t) =>
       t.status === "running" ||
       t.status === "awaiting-approval" ||
-      app.activity.some(
+      lists.activity.some(
         (a) =>
           a.thread_id === t.id &&
           a.active_agents + a.active_processes + a.active_monitors > 0,
       ),
   );
   const title = (threadId: string) =>
-    app.threads.find((t) => t.id === threadId)?.title || "Untitled thread";
+    lists.threads.find((t) => t.id === threadId)?.title || "Untitled thread";
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -118,7 +118,7 @@ export default function Activity() {
             first={!app.approvals.length && !mentions.length}
           />
           {running.map((t, index) => {
-            const a = app.activity.find((x) => x.thread_id === t.id);
+            const a = lists.activity.find((x) => x.thread_id === t.id);
             const detail = [
               lists.projectLabelOf(t),
               a?.active_agents ? count(a.active_agents, "agent") : "",
