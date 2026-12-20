@@ -6590,6 +6590,75 @@ pub struct FilesSearchResult {
 }
 method!(FilesSearch, "files.search", Some(Scope::OrchestrationRead), FilesSearchParams, FilesSearchResult);
 
+/// One batch of a content search. Results stream batch by batch: pass
+/// `next_cursor` back as `cursor` until it comes back absent. Stopping is
+/// simply not asking for the next batch; each batch is time and size capped,
+/// so no daemon work outlives one batch. Daemons listing
+/// [`crate::network::features::FILES_SEARCH_CONTENT_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FilesSearchContentParams {
+    pub project_id: ProjectId,
+    /// Literal text to find in file contents. Case-insensitive unless `case_sensitive`.
+    pub query: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_sensitive: bool,
+    /// Match only where the text is not touching a letter, digit, or underscore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
+    /// Matches per batch, capped by the daemon.
+    #[serde(default = "default_content_limit")]
+    pub limit: u32,
+    /// Opaque resume point from the previous batch's `next_cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Search a thread's workspace (its worktree) instead of the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    /// Opaque id of the panel searching, as on `files.search`: a newer search
+    /// from the same connection and panel cancels the previous in-flight batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+}
+fn default_content_limit() -> u32 {
+    100
+}
+/// One matching line. One match per line, the first on that line.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileContentMatch {
+    /// Path relative to the searched root.
+    pub path: String,
+    /// 1-based line number.
+    pub line: u32,
+    /// The matching line, trimmed and clipped around the match when long.
+    pub text: String,
+    /// Match start and end in `text`, in UTF-16 code units for JS clients.
+    pub match_start: u32,
+    pub match_end: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FilesSearchContentResult {
+    pub matches: Vec<FileContentMatch>,
+    /// Pass back as `cursor` for the next batch. Absent when the search is done,
+    /// so a present cursor also means more matches may exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Files in the searched index, so clients can say "of N".
+    pub total_files: u32,
+    /// Files this batch skipped as binary.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_binary: u32,
+    /// Files this batch skipped for passing the size cap.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_large: u32,
+}
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+method!(FilesSearchContent, "files.search_content", Some(Scope::OrchestrationRead), FilesSearchContentParams, FilesSearchContentResult);
+
 /// One entry of a directory listing, for the file explorer.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FileEntry {
@@ -8877,6 +8946,7 @@ registry!(
     WorktreeInspect,
     WorktreeRemove,
     FilesSearch,
+    FilesSearchContent,
     FilesList,
     FilesRead,
     FilesWrite,

@@ -545,6 +545,195 @@ pub async fn search(indexes: &FileIndexCache, root: &Path, query: &str, limit: u
     Ok((found_files, found_folders, total))
 }
 
+/// Content search caps: one batch never scans more than this many files,
+/// returns more than this many matches, reads a file over the size cap, or
+/// runs past the time budget. The cursor resumes where the batch stopped.
+const MAX_CONTENT_FILES_PER_BATCH: usize = 2_000;
+const MAX_CONTENT_MATCHES_PER_BATCH: usize = 500;
+const MAX_CONTENT_FILE_BYTES: u64 = 1024 * 1024;
+const CONTENT_BATCH_BUDGET: Duration = Duration::from_millis(250);
+const MAX_CONTENT_LINE_CHARS: usize = 240;
+
+/// Literal content search over the same index `search` ranks, so ignore rules
+/// apply the same way. Streams in capped batches through `cursor`
+/// ("file:line" into the index); stopping is not asking for the next batch.
+/// Refused paths (`.env`, credential folders, `.git`) are never read, even
+/// when the index lists them.
+pub async fn search_content(
+    indexes: &FileIndexCache,
+    root: &Path,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<koko_protocol::methods::FilesSearchContentResult> {
+    let query = query.trim();
+    anyhow::ensure!(!query.is_empty(), "Type something to search for.");
+    anyhow::ensure!(query.chars().count() <= 512, "That search is too long. Keep it under 512 characters.");
+    let (start_file, start_line) = match cursor {
+        Some(cursor) => {
+            let (file, line) =
+                cursor.split_once(':').ok_or_else(|| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?;
+            (
+                file.parse::<usize>().map_err(|_| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?,
+                line.parse::<usize>().map_err(|_| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?,
+            )
+        }
+        None => (0, 0),
+    };
+    let files = indexes.list(root).await?;
+    let total_files = files.len() as u32;
+    let limit = limit.clamp(1, MAX_CONTENT_MATCHES_PER_BATCH);
+    let window: Vec<String> = files.iter().skip(start_file).take(MAX_CONTENT_FILES_PER_BATCH).cloned().collect();
+    let root = root.to_path_buf();
+    let query = query.to_string();
+    let (matches, scanned, resume_line, skipped_binary, skipped_large) =
+        tokio::task::spawn_blocking(move || scan_content(&root, &window, start_line, &query, case_sensitive, whole_word, limit)).await?;
+    let next_file = start_file + scanned;
+    let next_cursor = if let Some(resume_line) = resume_line {
+        Some(format!("{}:{resume_line}", next_file - 1))
+    } else if next_file < files.len() {
+        Some(format!("{next_file}:0"))
+    } else {
+        None
+    };
+    Ok(koko_protocol::methods::FilesSearchContentResult { matches, next_cursor, total_files, skipped_binary, skipped_large })
+}
+
+/// One batch of the scan. Returns the matches, how many files were entered,
+/// the line to resume at inside the last entered file (absent when it finished),
+/// and the skipped counts.
+fn scan_content(
+    root: &Path,
+    window: &[String],
+    start_line: usize,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    limit: usize,
+) -> (Vec<koko_protocol::methods::FileContentMatch>, usize, Option<usize>, u32, u32) {
+    use std::io::Read;
+    let started = Instant::now();
+    let mut matches = Vec::new();
+    let mut skipped_binary = 0;
+    let mut skipped_large = 0;
+    for (index, rel) in window.iter().enumerate() {
+        if index > 0 && (matches.len() >= limit || started.elapsed() >= CONTENT_BATCH_BUDGET) {
+            return (matches, index, None, skipped_binary, skipped_large);
+        }
+        let first_line = if index == 0 { start_line } else { 0 };
+        // Refused, missing, or escaping paths are skipped without a word:
+        // the index can list a tracked `.env`, and its contents stay closed.
+        let Ok(path) = resolve(root, rel) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > MAX_CONTENT_FILE_BYTES {
+            if first_line == 0 {
+                skipped_large += 1;
+            }
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        if file.take(MAX_CONTENT_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        if bytes.len() as u64 > MAX_CONTENT_FILE_BYTES {
+            if first_line == 0 {
+                skipped_large += 1;
+            }
+            continue;
+        }
+        if bytes[..bytes.len().min(8192)].contains(&0) {
+            if first_line == 0 {
+                skipped_binary += 1;
+            }
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (line_index, line) in text.lines().enumerate().skip(first_line) {
+            if matches.len() >= limit {
+                return (matches, index + 1, Some(line_index), skipped_binary, skipped_large);
+            }
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((start, end)) = find_match(line, query, case_sensitive, whole_word) {
+                matches.push(content_match(rel, line_index as u32 + 1, line, start, end));
+            }
+        }
+    }
+    (matches, window.len(), None, skipped_binary, skipped_large)
+}
+
+/// First match of `query` in `line` as byte offsets into `line`.
+fn find_match(line: &str, query: &str, case_sensitive: bool, whole_word: bool) -> Option<(usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if case_sensitive {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(query) {
+            let (start, end) = (from + found, from + found + query.len());
+            let before_ok = line[..start].chars().next_back().is_none_or(|c| !word(c));
+            let after_ok = line[end..].chars().next().is_none_or(|c| !word(c));
+            if !whole_word || (before_ok && after_ok) {
+                return Some((start, end));
+            }
+            from = start + line[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        return None;
+    }
+    // Case-folded search; offsets map back by character count, which holds
+    // unless folding changes a character count (rare, and then the highlight
+    // may sit a character off rather than the match being missed).
+    let haystack = line.to_lowercase();
+    let needle = query.to_lowercase();
+    let mut from = 0;
+    while let Some(found) = haystack[from..].find(&needle) {
+        let (start, end) = (from + found, from + found + needle.len());
+        let before_ok = haystack[..start].chars().next_back().is_none_or(|c| !word(c));
+        let after_ok = haystack[end..].chars().next().is_none_or(|c| !word(c));
+        if !whole_word || (before_ok && after_ok) {
+            let byte_at = |folded: usize| {
+                let chars = haystack[..folded].chars().count();
+                line.char_indices().nth(chars).map_or(line.len(), |(byte, _)| byte)
+            };
+            return Some((byte_at(start), byte_at(end)));
+        }
+        from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// A match with its line clipped around it; offsets are UTF-16 code units.
+fn content_match(path: &str, line: u32, text: &str, start: usize, end: usize) -> koko_protocol::methods::FileContentMatch {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let (mut shown, mut shown_start, mut shown_end) = (text.to_string(), start, end);
+    if chars.len() > MAX_CONTENT_LINE_CHARS {
+        let match_char = chars.iter().take_while(|(byte, _)| *byte < start).count();
+        let from = match_char.saturating_sub(80).min(chars.len() - MAX_CONTENT_LINE_CHARS);
+        let from_byte = chars[from].0;
+        let to_byte = chars.get(from + MAX_CONTENT_LINE_CHARS).map_or(text.len(), |(byte, _)| *byte);
+        shown = format!("{}{}{}", if from > 0 { "…" } else { "" }, &text[from_byte..to_byte], if to_byte < text.len() { "…" } else { "" });
+        let shift = if from > 0 { "…".len() } else { 0 };
+        // A match longer than the clip window ends past it; clamp to the
+        // window so the offsets stay inside `shown`.
+        shown_start = (start - from_byte + shift).min(shown.len());
+        shown_end = (end - from_byte + shift).min(shown.len());
+    }
+    let utf16 = |byte: usize| shown[..byte].encode_utf16().count() as u32;
+    koko_protocol::methods::FileContentMatch {
+        path: path.to_string(),
+        line,
+        match_start: utf16(shown_start),
+        match_end: utf16(shown_end),
+        text: shown,
+    }
+}
+
 pub(crate) fn relative_wire_path(path: &Path) -> String {
     path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
@@ -2236,6 +2425,57 @@ mod tests {
         let third = searches.begin(one, "panel-a");
         assert!(second.token().is_cancelled());
         assert!(!third.token().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn content_search_streams_batches_and_skips_binary_large_and_refused_files() {
+        let root = std::env::temp_dir().join(format!("koko-content-search-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.join("ignored.txt"), "needle in an ignored file\n").unwrap();
+        std::fs::write(root.join("src/a.rs"), "let needle = 1;\nlet Needle = 2;\nneedles everywhere\n").unwrap();
+        std::fs::write(root.join("src/b.rs"), "a needle here\n").unwrap();
+        std::fs::write(root.join(".env"), "needle=secret\n").unwrap();
+        std::fs::write(root.join("bin.dat"), b"needle\0binary\n").unwrap();
+        std::fs::write(root.join("big.txt"), format!("needle\n{}", "x".repeat(1024 * 1024))).unwrap();
+        std::fs::write(root.join("long.txt"), format!("{} {}\n", "y".repeat(300), "z".repeat(300))).unwrap();
+        let indexes = FileIndexCache::default();
+
+        // Batches of one match resume by cursor until done, in index order.
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        let (mut binary, mut large) = (0, 0);
+        loop {
+            let batch = super::search_content(&indexes, &root, "needle", false, false, 1, cursor.as_deref()).await.unwrap();
+            binary += batch.skipped_binary;
+            large += batch.skipped_large;
+            seen.extend(batch.matches.iter().map(|m| (m.path.clone(), m.line)));
+            cursor = batch.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, [("src/a.rs".into(), 1), ("src/a.rs".into(), 2), ("src/a.rs".into(), 3), ("src/b.rs".into(), 1)]);
+        assert_eq!((binary, large), (1, 1));
+
+        // Case and whole word narrow the same search.
+        let exact = super::search_content(&indexes, &root, "Needle", true, true, 100, None).await.unwrap();
+        assert_eq!(exact.matches.len(), 1);
+        assert_eq!((exact.matches[0].path.as_str(), exact.matches[0].line), ("src/a.rs", 2));
+        assert_eq!(&exact.matches[0].text[exact.matches[0].match_start as usize..exact.matches[0].match_end as usize], "Needle");
+        let word = super::search_content(&indexes, &root, "needle", false, true, 100, None).await.unwrap();
+        assert_eq!(word.matches.len(), 3);
+
+        // A match longer than the clipped line window stays in bounds.
+        let long = super::search_content(&indexes, &root, &"z".repeat(300), false, false, 100, None).await.unwrap();
+        assert_eq!(long.matches.len(), 1);
+        assert!(long.matches[0].match_end as usize <= long.matches[0].text.encode_utf16().count());
+
+        assert!(super::search_content(&indexes, &root, "  ", false, false, 100, None).await.is_err());
+        assert!(super::search_content(&indexes, &root, "needle", false, false, 100, Some("nope")).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
