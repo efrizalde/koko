@@ -243,6 +243,30 @@ describe('composer drafts', () => {
     })
   })
 
+  test('an identical re-keep and an empty mount write nothing out', () => {
+    interface Attachment { id: string; path: string; stale?: boolean }
+    let writes = 0
+    let saved: [string, StoredDraft<Attachment>][] = []
+    const drafts = createDraftStore<Attachment>(() => saved, (entries) => { writes++; saved = entries })
+    const image: Attachment = { id: 'asset-1', path: 'data:image/png;base64,AQID' }
+    const quote = { id: 'quote-1', text: 'earlier words', role: 'assistant' as const, truncated: false, sourceThreadId: 'thread-1', sourceSeq: 3, comment: '' }
+    drafts.keep('k', 'look', [image], [quote])
+    expect(writes).toBe(1)
+    // The next composer mounts and re-keeps what it read back, object for object; an empty
+    // composer elsewhere has nothing to forget. Neither rewrites the whole store.
+    drafts.keep('k', 'look', [image], [quote])
+    drafts.keep('never-typed', '', [])
+    expect(writes).toBe(1)
+    // The same attachment id with a changed field is a new object and still saves.
+    drafts.keep('k', 'look', [{ ...image, stale: true }], [quote])
+    expect(writes).toBe(2)
+    expect(saved[0]?.[1].attachments[0]?.stale).toBe(true)
+    // Clearing a stored draft still forgets it and writes that out.
+    drafts.keep('k', '', [])
+    expect(writes).toBe(3)
+    expect(saved).toEqual([])
+  })
+
   test('carrying with no draft, or to the same thread, changes nothing', () => {
     const { drafts } = store()
     drafts.keep('main:thread:thread-1', 'stay', [])

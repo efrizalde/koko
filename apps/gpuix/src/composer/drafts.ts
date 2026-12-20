@@ -91,9 +91,21 @@ export function createDraftStore<A>(
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = [], queuedEdit?: QueuedEditRef) {
       const existed = drafts.has(key)
       if (text || attachments.length || quotes.length) {
-        if (!same(drafts.get(key), text, attachments, quotes, queuedEdit)) bump(key)
+        const current = drafts.get(key)
+        // A remount re-keeps the exact objects it read back. Writing the store out again would
+        // only re-stringify every draft, data URIs included, so an identical keep saves nothing.
+        // Identity, not `same`: an attachment updated under the same id (its asset, path or stale
+        // flag) arrives as a new object and must still be saved.
+        if (current && !retained.has(key) && same(current, text, attachments, quotes, queuedEdit) &&
+          current.attachments.every((item, i) => item === attachments[i]) &&
+          (current.quotes ?? []).every((quote, i) => quote === quotes[i])) return
+        if (!same(current, text, attachments, quotes, queuedEdit)) bump(key)
         drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}), ...(queuedEdit ? { queuedEdit } : {}) })
         retained.delete(key)
+      } else if (!existed) {
+        // An empty composer with nothing stored (a mount, a thread switch) changes nothing; a
+        // retained draft under the key stays, and its own write already covered it.
+        return
       } else if (drafts.delete(key)) {
         bump(key)
 
