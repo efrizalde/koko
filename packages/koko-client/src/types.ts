@@ -2500,6 +2500,17 @@ export interface PendingMember {
   remote_url?: string | null;
   /** Set when the last try failed; absent while it is being added. Its `retry` is `projects.members.retry`. */
   problem?: Problem | null;
+  /** Live clone progress while it is being added, as git last reported it. */
+  progress?: CloneProgress | null;
+}
+
+/** One git progress report from a background clone. */
+export interface CloneProgress {
+  /** `fetching` while objects transfer, `checking-out` while files are written. */
+  phase: string;
+  percent: number;
+  bytes_done?: number | null;
+  bytes_per_sec?: number | null;
 }
 
 /** One repository of the project as the map saw it. */
@@ -7433,7 +7444,8 @@ export interface Methods {
   "projects.remove": [ProjectsRemoveParams, Empty];
   "projects.scan_repos": [ProjectsScanReposParams, ProjectsScanReposResult];
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
-  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean }, Empty];
+  "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
+  "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];

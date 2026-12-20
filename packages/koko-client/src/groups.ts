@@ -2,7 +2,8 @@
 // Pure helpers and copy shared by GPUIX and mobile so both clients match. The
 // daemon owns validation and the agents' repository note; these rules only
 // mirror it so the UI can explain what is missing before a call fails.
-import type { Diff, FileChange, OutsideEdits, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import type { CloneProgress, Diff, FileChange, OutsideEdits, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import { formatBytes } from "./textPreview.ts";
 import { isGeneratedFile } from "./generatedFiles.ts";
 
 /** "." is the group folder itself when it is a repository. */
@@ -392,6 +393,8 @@ export const GROUP_COPY = {
   locate: "Locate…",
   /** A repository another machine added to the group, being cloned here. */
   addingHere: "Adding…",
+  cancelClone: "Cancel",
+  shallowClone: "Shallow clone",
   done: "Done",
   addRepositoriesTitle: (projectName: string) => `Add repositories to ${projectName}`,
   addRepositoriesBody: (folder: string) => `Repositories in ${folder} that aren’t in the group yet. New chats get them; existing chats don’t.`,
@@ -430,3 +433,13 @@ export const GROUP_COPY = {
   // Transcript
   outsideChangeOpen: "Open",
 } as const;
+
+/** A background clone's progress as one short line: phase, percent, size and rate when git reports them. Compact keeps phase and percent only, so a narrow row still leaves room for the repository name. */
+export function cloneProgressLabel(progress: CloneProgress | null | undefined, compact = false): string {
+  if (!progress) return GROUP_COPY.addingHere;
+  const phase = progress.phase === "checking-out" ? "Checking out" : "Cloning";
+  const parts = [`${phase} ${progress.percent}%`];
+  if (!compact && progress.bytes_done != null) parts.push(formatBytes(progress.bytes_done));
+  if (!compact && progress.bytes_per_sec != null) parts.push(`${formatBytes(progress.bytes_per_sec)}/s`);
+  return parts.join(" · ");
+}

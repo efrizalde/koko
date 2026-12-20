@@ -552,7 +552,13 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ProjectsMembersRetry::NAME => {
             let p: ProjectsMembersRetryParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            crate::network::group_sync::retry(state, p.project_id, p.copy_large).await?;
+            crate::network::group_sync::retry(state, p.project_id, p.copy_large, p.shallow).await?;
+            ok(Empty {})
+        }
+        ProjectsMembersCancel::NAME => {
+            let p: ProjectsMembersCancelParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::cancel(state, p.project_id, &p.path);
             ok(Empty {})
         }
         ProjectsMap::NAME => {

@@ -251,6 +251,8 @@ pub struct CheckoutProgress {
     pub items_done: u64,
     pub items_total: u64,
     pub bytes_done: Option<u64>,
+    /// Transfer rate git reports after the byte count, when it reports one.
+    pub bytes_per_sec: Option<u64>,
 }
 
 /// Receives [`CheckoutProgress`] as git reports it, from the pipe task.
@@ -273,18 +275,24 @@ fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
     let counts = rest.trim().strip_prefix('(')?;
     let (counts, after) = counts.split_once(')')?;
     let (done, total) = counts.split_once('/')?;
-    let bytes_done = after.trim().strip_prefix(',').and_then(|tail| {
-        let mut parts = tail.split_whitespace();
-        let value: f64 = parts.next()?.parse().ok()?;
-        let unit = parts.next()?;
-        let scale = match unit {
+    let size = |value: &str, unit: &str| -> Option<u64> {
+        let scale = match unit.trim_end_matches("/s") {
             "B" => 1.0,
             "KiB" | "KB" => 1024.0,
             "MiB" | "MB" => 1024.0 * 1024.0,
             "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
             _ => return None,
         };
-        Some((value * scale) as u64)
+        Some((value.parse::<f64>().ok()? * scale) as u64)
+    };
+    let tail = after.trim().strip_prefix(',').map(str::trim);
+    let bytes_done = tail.and_then(|tail| {
+        let mut parts = tail.split_whitespace();
+        size(parts.next()?, parts.next()?)
+    });
+    let bytes_per_sec = tail.and_then(|tail| tail.split_once('|')).and_then(|(_, rate)| {
+        let mut parts = rate.split_whitespace();
+        size(parts.next()?, parts.next()?)
     });
     Some(CheckoutProgress {
         phase,
@@ -292,6 +300,7 @@ fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
         items_done: done.trim().parse().ok()?,
         items_total: total.trim().parse().ok()?,
         bytes_done,
+        bytes_per_sec,
     })
 }
 
@@ -1885,6 +1894,12 @@ impl Repo {
     /// Run git with extra environment and an optional time limit, and return what it printed.
     pub async fn output_env(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
         self.output_with(args, env, timeout).await
+    }
+
+    /// Like [`Repo::output_env`], forwarding git progress lines to `progress` as they arrive.
+    /// Dropping this future stops the whole git process tree.
+    pub async fn output_env_progress(&self, args: &[&str], env: &[(&str, &str)], progress: CheckoutProgressCallback) -> Result<GitOutput> {
+        self.output_with_progress(args, env, None, Some(progress)).await
     }
 
     async fn output_with(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
@@ -3854,12 +3869,23 @@ mod group_tests {
     #[test]
     fn checkout_progress_parses_git_report_lines() {
         let files = parse_checkout_progress("Updating files:  42% (123/456)\r").unwrap();
-        assert_eq!(files, CheckoutProgress { phase: "checking-out", percent: 42, items_done: 123, items_total: 456, bytes_done: None });
+        assert_eq!(
+            files,
+            CheckoutProgress {
+                phase: "checking-out",
+                percent: 42,
+                items_done: 123,
+                items_total: 456,
+                bytes_done: None,
+                bytes_per_sec: None
+            }
+        );
         let done = parse_checkout_progress("Updating files: 100% (456/456), done.\n").unwrap();
         assert_eq!(done.percent, 100);
         let receiving = parse_checkout_progress("Receiving objects:  42% (123/456), 1.50 MiB | 4.00 MiB/s\r").unwrap();
         assert_eq!(receiving.phase, "fetching");
         assert_eq!(receiving.bytes_done, Some(1_572_864));
+        assert_eq!(receiving.bytes_per_sec, Some(4_194_304));
         let remote = parse_checkout_progress("remote: Compressing objects:  10% (5/50)   \r").unwrap();
         assert_eq!((remote.phase, remote.percent, remote.items_done), ("fetching", 10, 5));
         assert!(parse_checkout_progress("Preparing worktree (new branch 'koko/x')\n").is_none());
