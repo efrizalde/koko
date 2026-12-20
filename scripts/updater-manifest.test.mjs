@@ -10,9 +10,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const version = '0.21.0'
 const mac = `koko-gpuix_${version}_aarch64.app.tar.gz`
 const macFiles = { [mac]: 'x', [`${mac}.sig`]: 'mac-sig' }
+const allFiles = Object.fromEntries([
+  mac, `koko-gpuix_${version}_x86_64.app.tar.gz`,
+  `koko-gpuix_${version}_x64-setup.exe`, `koko-gpuix_${version}_x86_64.AppImage`,
+].flatMap(name => [[name, 'x'], [`${name}.sig`, `${name}-sig`]]))
 
 function manifest(files) {
-  return manifestAt(version, files)['latest.json']
+  return manifestAt(version, { ...allFiles, ...files })['latest.json']
 }
 
 test('only publish compatibility evidence for the target release', () => {
@@ -22,48 +26,39 @@ test('only publish compatibility evidence for the target release', () => {
   assert.throws(() => manifest({ ...files, 'daemon-compatibility.json': '{"version":"9.0.0"}' }), /another release/)
 })
 
-test('without any signed GPUIX asset there is no manifest', () => {
-  assert.throws(() => manifest({}))
-  assert.throws(() => manifest({ [mac]: 'x' }))
+test('a missing platform asset or signature refuses the release', () => {
+  assert.throws(() => manifestAt(version, {}), /refusing to publish a partial release/)
+  const noWindows = { ...allFiles }
+  delete noWindows[`koko-gpuix_${version}_x64-setup.exe`]
+  assert.throws(() => manifestAt(version, noWindows), /x64-setup\.exe/)
+  const unsigned = { ...allFiles }
+  delete unsigned[`koko-gpuix_${version}_x64-setup.exe.sig`]
+  assert.throws(() => manifestAt(version, unsigned), /x64-setup\.exe\.sig/)
 })
 
 test('a GPUIX tarball and signature add the darwin-aarch64-gpuix entry, and only -gpuix keys are written', () => {
   const latest = manifest({ [mac]: 'x', [`${mac}.sig`]: 'gpuix-sig\n' })
   assert.equal(latest.version, version)
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix'])
+  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'darwin-x86_64-gpuix', 'windows-x86_64-gpuix', 'linux-x86_64-gpuix'])
   assert.deepEqual(latest.platforms['darwin-aarch64-gpuix'], { signature: 'gpuix-sig', url: `https://github.com/o/r/releases/download/release-v${version}/${mac}` })
 })
 
-test('a GPUIX tarball without its signature is not advertised', () => {
-  const intel = `koko-gpuix_${version}_x86_64.app.tar.gz`
-  assert.equal(manifest({ ...macFiles, [intel]: 'x' }).platforms['darwin-x86_64-gpuix'], undefined)
-})
 
 test('an Intel GPUIX tarball adds the darwin-x86_64-gpuix entry beside Apple Silicon', () => {
   const intel = `koko-gpuix_${version}_x86_64.app.tar.gz`
   const latest = manifest({ ...macFiles, [intel]: 'x', [`${intel}.sig`]: 'intel-sig\n' })
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'darwin-x86_64-gpuix'])
+  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'darwin-x86_64-gpuix', 'windows-x86_64-gpuix', 'linux-x86_64-gpuix'])
   assert.deepEqual(latest.platforms['darwin-x86_64-gpuix'], { signature: 'intel-sig', url: `https://github.com/o/r/releases/download/release-v${version}/${intel}` })
 })
 
 test('a Windows GPUIX installer and signature add the windows-x86_64-gpuix entry', () => {
   const asset = `koko-gpuix_${version}_x64-setup.exe`
   const latest = manifest({ ...macFiles, [asset]: 'x', [`${asset}.sig`]: 'win-sig\n' })
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'windows-x86_64-gpuix'])
+  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'darwin-x86_64-gpuix', 'windows-x86_64-gpuix', 'linux-x86_64-gpuix'])
   assert.deepEqual(latest.platforms['windows-x86_64-gpuix'], { signature: 'win-sig', url: `https://github.com/o/r/releases/download/release-v${version}/${asset}` })
 })
 
-test('a Windows GPUIX installer without its signature is not advertised', () => {
-  const asset = `koko-gpuix_${version}_x64-setup.exe`
-  assert.equal(manifest({ ...macFiles, [asset]: 'x' }).platforms['windows-x86_64-gpuix'], undefined)
-})
 
-test('a failed Windows job leaves no Windows GPUIX entry and does not hold back the macOS ones', () => {
-  // desktop.yml's manifest job runs when `gpuix-windows` fails; its artifact is then simply absent.
-  const latest = manifest(macFiles)
-  assert.equal(latest.platforms['windows-x86_64-gpuix'], undefined)
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix'])
-})
 
 test('a Linux GPUIX AppImage and signature add linux-x86_64-gpuix; its deb and rpm stay out of the feed', () => {
   const image = `koko-gpuix_${version}_x86_64.AppImage`
@@ -71,20 +66,11 @@ test('a Linux GPUIX AppImage and signature add linux-x86_64-gpuix; its deb and r
     ...macFiles, [image]: 'x', [`${image}.sig`]: 'linux-sig\n',
     [`koko-gpuix_${version}_x86_64.deb`]: 'x', [`koko-gpuix_${version}_x86_64.rpm`]: 'x',
   })
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'linux-x86_64-gpuix'])
+  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'darwin-x86_64-gpuix', 'windows-x86_64-gpuix', 'linux-x86_64-gpuix'])
   assert.deepEqual(latest.platforms['linux-x86_64-gpuix'], { signature: 'linux-sig', url: `https://github.com/o/r/releases/download/release-v${version}/${image}` })
 })
 
-test('a Linux GPUIX AppImage without its signature is not advertised', () => {
-  assert.equal(manifest({ ...macFiles, [`koko-gpuix_${version}_x86_64.AppImage`]: 'x' }).platforms['linux-x86_64-gpuix'], undefined)
-})
 
-test('a failed Linux job leaves no Linux GPUIX entry and does not hold back the others', () => {
-  const win = `koko-gpuix_${version}_x64-setup.exe`
-  const latest = manifest({ ...macFiles, [win]: 'x', [`${win}.sig`]: 'win-sig' })
-  assert.equal(latest.platforms['linux-x86_64-gpuix'], undefined)
-  assert.deepEqual(Object.keys(latest.platforms), ['darwin-aarch64-gpuix', 'windows-x86_64-gpuix'])
-})
 
 function manifestAt(workspace, files, tag = `release-v${workspace}`) {
   const scratch = mkdtempSync(join(tmpdir(), 'koko-manifest-root-'))
@@ -109,8 +95,8 @@ version = "${workspace}"
 }
 
 test('stable and nightly of the same version publish distinct manifests and URLs', () => {
-  const stable = manifestAt(version, macFiles)
-  const nightly = manifestAt(version, macFiles, `nightly-v${version}`)
+  const stable = manifestAt(version, allFiles)
+  const nightly = manifestAt(version, allFiles, `nightly-v${version}`)
   assert.deepEqual(Object.keys(stable), ['latest.json'])
   assert.deepEqual(Object.keys(nightly), ['latest-nightly.json'])
   assert.equal(nightly['latest-nightly.json'].version, version)
@@ -121,6 +107,6 @@ Literal $(value)`)
 
 test('staging, legacy and mismatched version tags cannot write an updater manifest', () => {
   for (const tag of ['staging-v0.21.0', 'v0.21.0', 'release-v0.21.1', 'nightly-v0.21.1']) {
-    assert.throws(() => manifestAt(version, macFiles, tag), /matching the workspace version/)
+    assert.throws(() => manifestAt(version, allFiles, tag), /matching the workspace version/)
   }
 })
