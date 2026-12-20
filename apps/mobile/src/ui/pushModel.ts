@@ -9,6 +9,14 @@ export type PushArrival = "push" | "fade" | "instant";
 /** How long the Android push slide runs. Settle timers match this. */
 export const PUSH_DURATION_MS = 320;
 
+/** Reduce Motion replaces the slide with a short cross-fade. */
+export const REDUCED_FADE_MS = 150;
+
+/** Stack animation length for an arrival, slide or reduced fade. */
+export function pushDurationMs(reducedMotion: boolean): number {
+  return reducedMotion ? REDUCED_FADE_MS : PUSH_DURATION_MS;
+}
+
 /** Covered page drift, as a share of the page width. */
 export const COVERED_DRIFT = 0.3;
 /** Veil over the covered page at full cover. Light, never a scrim. */
@@ -129,6 +137,18 @@ export function nextPageSettled(
     event === "system-back" ||
     event === "replace"
   );
+}
+
+/**
+ * The stack reports a finished transition, closing or not. A page that
+ * lands settles then, at the real end of the slide rather than a timer
+ * started at mount. A page that finishes closing settles too, so deferred
+ * work is never held for a page that is gone.
+ */
+export function pageSettleEventForTransition(
+  closing: boolean,
+): PageSettleEvent {
+  return closing ? "system-back" : "landed";
 }
 
 /** Rows drawn now: the first screenful until settled, then all of them. */
