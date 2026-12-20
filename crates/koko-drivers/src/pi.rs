@@ -1472,25 +1472,11 @@ impl PiSession {
         }
         let anchors = crate::TurnAnchors { turn_id: anchor, previous_end: None };
         let ev = if aborted {
-            DriverEvent::TurnCompleted {
-                stop_reason: StopReason::Interrupted,
-                usage,
-                cost_usd: cost,
-                duration_ms,
-                anchors,
-                partial: true,
-            }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: cost, duration_ms, anchors, partial: true }
         } else if let Some(error) = error {
             DriverEvent::turn_failed(PiDriver::kind_of(self.flavor), error)
         } else {
-            DriverEvent::TurnCompleted {
-                stop_reason: StopReason::Completed,
-                usage,
-                cost_usd: cost,
-                duration_ms,
-                anchors,
-                partial: false,
-            }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: cost, duration_ms, anchors, partial: false }
         };
         self.emit(ev).await;
         drop(_gate);
