@@ -271,7 +271,7 @@ test('adding Antigravity on a signed-out computer opens a new named account stra
     const tile = h.find('account-provider-antigravity')!
     expect(h.listeners(tile).has('click')).toBe(true)
     h.fire(tile, { eventType: 'click' })
-    expect(h.props(h.find('account-provider-antigravity')!)['aria-checked']).toBe(true)
+    // The stock host filters aria-checked. Verify the selection through the resulting account item.
     const start = h.find('account-start')!
     expect(h.listeners(start).has('click')).toBe(true)
     h.fire(start, { eventType: 'click' })
