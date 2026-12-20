@@ -2199,6 +2199,11 @@ export type ThreadEvent = {
 export interface EventNotification {
   subscription_id: SubscriptionId;
   event: ThreadEvent;
+  /**
+   * Other subscriptions on this socket that receive this same event. Sent only by a daemon that grouped
+   * opted-in live `tool_call_output_delta` notifications; older daemons omit it.
+   */
+  additional_subscription_ids?: SubscriptionId[];
 }
 
 /** Params of the `events.lagged` notification. */
@@ -4001,6 +4006,12 @@ export interface EventsSubscribeParams {
    * skip the replay and return `snapshot`, this `threads.get` page as of `head_seq`. Older daemons ignore it and replay.
    */
   gap_snapshot?: ThreadsGetParams;
+  /**
+   * Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on the same
+   * socket that also opt in receive one `event` notification with `additional_subscription_ids`. Omit for the
+   * client default (opted in); pass false for one notification per subscription. Older daemons ignore it.
+   */
+  shared_live_tool_output_deltas?: boolean;
 }
 
 export interface EventsSubscribeResult {

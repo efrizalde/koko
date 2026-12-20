@@ -3521,8 +3521,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     let mut activity: Vec<ThreadActivitySummary> = threads
         .iter()
         .map(|thread| {
-            let tasks = state.store.runtime_tasks_for_thread(thread.id).map_err(internal)?;
-            let mut summary = koko_store::project_thread_activity(thread.id, &tasks);
+            let mut summary = state.store.thread_activity(thread.id).map_err(internal)?;
             summary.active_children = running_children.get(&thread.id).copied().unwrap_or(0);
             summary.pending_request = own_pending.get(&thread.id).copied();
             summary.pending_child_request = child_pending.get(&thread.id).copied();

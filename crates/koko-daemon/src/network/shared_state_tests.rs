@@ -461,21 +461,19 @@ async fn queued_task_edit_delivers_once_and_owner_changes_win() {
 async fn preference_files_sync_without_appearance_or_secrets() {
     let Some(t) = trio().await else { return };
     std::fs::write(t.a.state.settings.dir().join("keybindings.json"), r#"{"send":"ctrl+enter"}"#).unwrap();
-    let link = t.a.state.network.peers.link(&t.b.id()).unwrap();
-    super::preferences::sync(&t.a.state, &link).await;
-    let value: Value = serde_json::from_slice(&std::fs::read(t.b.state.settings.dir().join("keybindings.json")).unwrap()).unwrap();
-    assert_eq!(value, json!({"send":"ctrl+enter"}));
+    // The peer worker retries on the current link. A single exchange can return
+    // before presence arrives or the connection can change between edits.
+    let bindings = t.b.state.settings.dir().join("keybindings.json");
+    let theme = t.b.state.settings.dir().join("themes/custom.json");
+    let read_bindings = || std::fs::read(&bindings).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    eventually("initial binding reaches b", WAIT, || read_bindings() == Some(json!({"send":"ctrl+enter"}))).await;
     // Replacing an existing file and deleting a custom theme must also converge on Windows.
     std::fs::write(t.a.state.settings.dir().join("keybindings.json"), r#"{"send":"enter"}"#).unwrap();
     std::fs::create_dir_all(t.a.state.settings.dir().join("themes")).unwrap();
     std::fs::write(t.a.state.settings.dir().join("themes/custom.json"), r#"{"name":"Custom"}"#).unwrap();
-    super::preferences::sync(&t.a.state, &link).await;
-    let value: Value = serde_json::from_slice(&std::fs::read(t.b.state.settings.dir().join("keybindings.json")).unwrap()).unwrap();
-    assert_eq!(value, json!({"send":"enter"}));
-    assert!(t.b.state.settings.dir().join("themes/custom.json").exists());
+    eventually("updated binding and theme reach b", WAIT, || read_bindings() == Some(json!({"send":"enter"})) && theme.is_file()).await;
     std::fs::remove_file(t.a.state.settings.dir().join("themes/custom.json")).unwrap();
-    super::preferences::sync(&t.a.state, &link).await;
-    assert!(!t.b.state.settings.dir().join("themes/custom.json").exists());
+    eventually("theme deletion reaches b", WAIT, || matches!(theme.try_exists(), Ok(false))).await;
     let fields = t.a.state.store.meta_get("network.preferences.v1").unwrap().unwrap();
     assert!(!fields.contains("settings.json"));
     assert!(!fields.contains("daemon.token"));

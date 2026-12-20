@@ -190,8 +190,10 @@ pub async fn refresh_claude_login(context: &ProbeContext, error: &str) -> LoginR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
 
+    #[cfg(unix)]
     fn context(dir: &Path, binary: Option<PathBuf>, extra: &[(&str, &str)]) -> ProbeContext {
         let mut env: std::collections::BTreeMap<String, String> =
             [("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())].into();
@@ -206,6 +208,7 @@ mod tests {
         ProbeContext { binary, cwd: None, env }
     }
 
+    #[cfg(unix)]
     fn write_login(dir: &Path, expires_at: u64, refresh_token: Option<&str>) {
         let mut oauth = serde_json::json!({ "accessToken": "a", "expiresAt": expires_at, "subscriptionType": "max" });
         if let Some(token) = refresh_token {
@@ -238,6 +241,7 @@ mod tests {
         binary
     }
 
+    #[cfg(unix)]
     fn runs(dir: &Path) -> usize {
         std::fs::read_to_string(dir.join("runs")).map_or(0, |text| text.lines().count())
     }

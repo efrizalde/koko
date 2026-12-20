@@ -1637,7 +1637,9 @@ export function shouldRevealLiveText(text: string, complete: boolean): boolean {
   const trimmed = text.trim()
   if (!trimmed) return false
   if (complete) return true
-  return /\s/u.test(text) || Array.from(trimmed).length >= 12
+  // Eleven code points occupy at most 22 UTF-16 units. Only count the
+  // ambiguous short strings, especially for long unbroken code or URLs.
+  return trimmed.length > 22 || /\s/u.test(text) || (trimmed.length >= 12 && Array.from(trimmed).length >= 12)
 }
 
 function splitAssistantForPresentation(block: AssistantBlock): {
@@ -1823,10 +1825,13 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
   let cache = new Map<TurnId, Entry>()
   let previousBlocks: Block[] | null = null
   let previousGroups: TurnGroup[] = []
+  let hasReverts = false
 
   const rebuild = (blocks: Block[]): TurnGroup[] => {
     const byTurn = new Map<TurnId, Block[]>()
+    hasReverts = false
     for (const block of blocks) {
+      if (block.kind === "reverted") hasReverts = true
       const turn = byTurn.get(block.turnId)
       if (turn) turn.push(block)
       else byTurn.set(block.turnId, [block])
@@ -1912,6 +1917,23 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
         previousBlocks = blocks
         previousGroups = groups
         return groups
+      }
+    }
+    // A new block on the final turn can only change that turn's groups.
+    // Rewinds are cross-turn, and any changed prefix requires a full rebuild.
+    if (previousBlocks && !hasReverts && blocks.length === previousBlocks.length + 1) {
+      const tail = blocks[blocks.length - 1]!
+      const entry = cache.get(tail.turnId)
+      if (tail.kind !== "reverted" && entry?.groups.length && previousGroups.at(-1) === entry.groups.at(-1)) {
+        for (let i = 0; i < previousBlocks.length; i++) {
+          if (blocks[i] !== previousBlocks[i]) return rebuild(blocks)
+        }
+        const turn = [...entry.blocks, tail]
+        const groups = groupTurns(turn)
+        cache.set(tail.turnId, { blocks: turn, groups })
+        previousBlocks = blocks
+        previousGroups = previousGroups.slice(0, -entry.groups.length).concat(groups)
+        return previousGroups
       }
     }
     return rebuild(blocks)

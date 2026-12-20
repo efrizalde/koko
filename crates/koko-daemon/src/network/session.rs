@@ -270,7 +270,9 @@ pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, Json(request
     let Some(membership) = network.membership() else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "the machine network is unavailable on this machine");
     };
-    if !network.is_enabled() {
+    // A draining HTTP connection can still post a session after the listener closes.
+    // Its socket would close immediately, causing the caller to dial in a loop.
+    if state.shutdown.is_cancelled() || !network.is_enabled() {
         return refuse(StatusCode::NOT_FOUND, "the machine network is turned off on this machine");
     }
     let Some(peer) = peer else { return refuse(StatusCode::BAD_REQUEST, "the source address is unknown") };

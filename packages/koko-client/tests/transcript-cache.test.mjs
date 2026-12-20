@@ -27,6 +27,17 @@ function fakeTimers() {
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
     },
+    /** Run one queued callback, like a single macrotask. */
+    runNext() {
+      const next = [...pending.entries()].sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+      if (!next) return false;
+      const [id, timer] = next;
+      now = Math.max(now, timer.at);
+      pending.delete(id);
+      timer.fn();
+      return true;
+    },
+    pendingCount: () => pending.size,
   };
 }
 
@@ -346,4 +357,257 @@ test("recent saved copies come back most recently used first, index only", async
   assert.deepEqual((await cache.recent(2)).map((row) => `${row.machineId}:${row.threadId}`), ["vps:new", "mac:mid"]);
   cache.setEnabled(false);
   assert.deepEqual(await cache.recent(), [], "a disabled cache names no saved copies");
+});
+
+test("automatic writes serialize one per macrotask and read fresh state after yielding", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    timing: { firstDelayMs: 100, intervalMs: 10_000 },
+  });
+  let reads = 0;
+  const state = { seq: 1, data: page(1) };
+  const read = () => {
+    reads++;
+    return { lastSeq: state.seq, data: state.data };
+  };
+  cache.schedule("mac", "t1", read);
+  cache.schedule("mac", "t2", () => (reads++, { lastSeq: 2, data: page(2) }));
+  cache.schedule("mac", "t3", () => (reads++, { lastSeq: 3, data: page(3) }));
+  await clock.advance(100);
+  assert.equal(store.rows.size, 0, "deadline callbacks only mark the saves ready");
+  assert.equal(reads, 0, "no snapshot is read or stringified in the timer burst");
+
+  // An update while the write waits for the pump must be picked up fresh.
+  state.seq = 4;
+  state.data = page(4);
+  cache.schedule("mac", "t1", read);
+
+  assert.equal(clock.runNext(), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.size, 1, "one serialization per macrotask");
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 4, data: page(4) });
+
+  assert.equal(clock.runNext(), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.size, 2);
+  assert.equal(clock.runNext(), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.size, 3, "the whole ready queue drains across macrotasks");
+  assert.equal(reads, 3, "each key is read once, at its serialization");
+});
+
+test("timed writes run without an explicit flush", async () => {
+  const store = memoryTranscriptCacheStore();
+  const cache = new TranscriptCache(store, { schema: 1, timing: { firstDelayMs: 0, intervalMs: 1_000 } });
+  cache.schedule("mac", "a", () => ({ lastSeq: 1, data: page(1) }));
+  cache.schedule("mac", "b", () => ({ lastSeq: 2, data: page(2) }));
+  const deadline = Date.now() + 2_000;
+  while (store.rows.size < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 2));
+  assert.deepEqual(ids(store), ["a", "b"]);
+});
+
+test("flush writes ready saves at once; clear, forget and delete order ahead of late pumps", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    timing: { firstDelayMs: 10, intervalMs: 10_000 },
+  });
+  for (const id of ["a", "b", "c"]) cache.schedule("mac", id, () => ({ lastSeq: 1, data: page(id) }));
+  await clock.advance(10);
+  assert.equal(store.rows.size, 0);
+  await cache.flush();
+  assert.deepEqual(ids(store), ["a", "b", "c"]);
+  assert.equal(clock.pendingCount(), 0, "flush cancels the pending pump timer");
+
+  // Clear between pump steps: a written record is wiped and the remaining ready save is cancelled.
+  cache.schedule("mac", "d", () => ({ lastSeq: 1, data: page(4) }));
+  cache.schedule("mac", "e", () => ({ lastSeq: 1, data: page(5) }));
+  await clock.advance(10);
+  assert.equal(clock.runNext(), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.has("mac\u0000d"), true);
+  await cache.clear();
+  while (clock.runNext()) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.size, 0, "no ready save resurrects a record after clear");
+
+  // Forget while the save is ready: its pump must not write it later.
+  cache.schedule("mac", "f", () => ({ lastSeq: 1, data: page(6) }));
+  await clock.advance(10);
+  await cache.forget("mac", "f");
+  while (clock.runNext()) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.rows.has("mac\u0000f"), false);
+  assert.equal(await cache.load("mac", "f"), undefined);
+});
+
+test("concurrent flush, delete and writes finish in call order without duplicates", async () => {
+  const store = memoryTranscriptCacheStore();
+  let writes = 0;
+  const writeRow = store.write;
+  store.write = async (row) => {
+    writes++;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    writeRow(row);
+  };
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    timers: { setTimeout: () => 0, clearTimeout: () => {} },
+    timing: { firstDelayMs: 0, intervalMs: 0 },
+  });
+  for (const id of ["a", "b", "c"]) cache.schedule("mac", id, () => ({ lastSeq: 1, data: page(id) }));
+  const flushing = cache.flush();
+  const clearing = cache.clear();
+  await Promise.all([flushing, clearing]);
+  assert.equal(store.rows.size, 0, "clear called after flush removes what flush wrote");
+
+  cache.schedule("mac", "x", () => ({ lastSeq: 1, data: page(1) }));
+  const flushingX = cache.flush();
+  const forgettingX = cache.forget("mac", "x");
+  await Promise.all([flushingX, forgettingX]);
+  assert.equal(store.rows.has("mac\u0000x"), false, "forget called after flush wins");
+
+  writes = 0;
+  for (const id of ["p", "q"]) cache.schedule("mac", id, () => ({ lastSeq: 2, data: page(id) }));
+  await Promise.all([cache.flush(), cache.flush()]);
+  assert.equal(writes, 2, "concurrent flushes write each pending key once");
+  assert.deepEqual(ids(store), ["p", "q"]);
+});
+
+test("a queued cache deletion releases hot snapshots from an earlier in-flight flush", async () => {
+  for (const action of ["forget", "wipeMachine", "clear"]) {
+    const store = memoryTranscriptCacheStore();
+    const cache = new TranscriptCache(store, { schema: 1 });
+    const schedule = (target, seq) => target.schedule("mac", "a", () => ({ lastSeq: seq, data: page(seq) }));
+    schedule(cache, 1);
+    const writing = cache.flush();
+    const deleting = action === "forget" ? cache.forget("mac", "a") : action === "wipeMachine" ? cache.wipeMachine("mac") : cache.clear();
+    await Promise.all([writing, deleting]);
+    // Another window creates a new record with the same key after the delete.
+    const other = new TranscriptCache(store, { schema: 1 });
+    schedule(other, 2);
+    await other.flush();
+    assert.equal((await cache.load("mac", "a"))?.lastSeq, 2, action);
+  }
+});
+
+test("an oversized snapshot cannot displace a useful hot working set", async () => {
+  const store = memoryTranscriptCacheStore();
+  const cache = new TranscriptCache(store, { schema: 1, limits: { maxHotBytes: 100 } });
+  cache.schedule("mac", "small", () => ({ lastSeq: 1, data: "ok" }));
+  cache.schedule("mac", "big", () => ({ lastSeq: 2, data: "x".repeat(101) }));
+  await cache.flush();
+  let reads = 0;
+  const read = store.read;
+  store.read = (...args) => { reads++; return read(...args); };
+  assert.equal((await cache.load("mac", "small"))?.data, "ok");
+  assert.equal(reads, 0);
+});
+
+test("the parsed hot map is bounded by serialized UTF-8 bytes with LRU and multibyte costs", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  let reads = 0;
+  const readRow = store.read;
+  store.read = (machineId, threadId) => {
+    reads++;
+    return readRow(machineId, threadId);
+  };
+  const payload = (n, text = "x".repeat(100)) => ({ thread: { id: `t${n}` }, transcript: [text] });
+  const pageBytes = new TextEncoder().encode(JSON.stringify(payload(1))).length;
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    limits: { maxEntries: 10, maxBytes: 100_000, maxHotBytes: pageBytes * 2 + 10 },
+  });
+  for (const n of [1, 2, 3]) {
+    cache.schedule("mac", `t${n}`, () => ({ lastSeq: n, data: payload(n) }));
+    await clock.advance(1);
+    await cache.flush();
+  }
+  reads = 0;
+  assert.deepEqual(await cache.load("mac", "t3"), { lastSeq: 3, data: payload(3) });
+  assert.deepEqual(await cache.load("mac", "t2"), { lastSeq: 2, data: payload(2) });
+  assert.equal(reads, 0, "the newest two fit the hot byte budget");
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 1, data: payload(1) });
+  assert.equal(reads, 1, "t1 was evicted from hot by the byte budget");
+  assert.deepEqual(await cache.load("mac", "t2"), { lastSeq: 2, data: payload(2) });
+  assert.equal(reads, 1, "loading t1 kept t2 hot");
+  assert.deepEqual(await cache.load("mac", "t3"), { lastSeq: 3, data: payload(3) });
+  assert.equal(reads, 2, "t3 became the least recently used and left hot");
+
+  await cache.setLimits({ maxHotBytes: 0 });
+  reads = 0;
+  assert.deepEqual(await cache.load("mac", "t2"), { lastSeq: 2, data: payload(2) });
+  assert.equal(reads, 1, "tightening maxHotBytes trims parsed entries immediately");
+
+  const multibyteStore = memoryTranscriptCacheStore();
+  let multibyteReads = 0;
+  const readMultibyte = multibyteStore.read;
+  multibyteStore.read = (machineId, threadId) => {
+    multibyteReads++;
+    return readMultibyte(machineId, threadId);
+  };
+  const multibyte = { thread: { id: "mb" }, transcript: ["é".repeat(60) + "😀".repeat(10)] };
+  const body = JSON.stringify(multibyte);
+  const utf8Bytes = new TextEncoder().encode(body).length;
+  assert.ok(utf8Bytes > body.length + 20, "the payload is much larger in UTF-8 than in UTF-16 units");
+  const multibyteCache = new TranscriptCache(multibyteStore, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    limits: { maxEntries: 4, maxBytes: 100_000, maxHotBytes: body.length + 1 },
+  });
+  multibyteCache.schedule("mac", "mb", () => ({ lastSeq: 1, data: multibyte }));
+  await clock.advance(1);
+  await multibyteCache.flush();
+  assert.equal(multibyteStore.rows.get("mac\u0000mb").bytes, utf8Bytes, "record bytes count UTF-8, not code units");
+  assert.deepEqual(await multibyteCache.load("mac", "mb"), { lastSeq: 1, data: multibyte });
+  assert.equal(multibyteReads, 1, "a multibyte hot entry over the UTF-8 budget is not kept warm");
+});
+
+test("old records with code-unit byte counts still load under the byte bounds", async () => {
+  const store = memoryTranscriptCacheStore();
+  const data = { thread: { id: "old" }, transcript: ["é".repeat(80)] };
+  const body = JSON.stringify(data);
+  const oldBytes = body.length;
+  store.write({ machineId: "mac", threadId: "old", schema: 1, lastSeq: 4, bytes: oldBytes, usedAt: 10, body });
+  let reads = 0;
+  const readRow = store.read;
+  store.read = (machineId, threadId) => {
+    reads++;
+    return readRow(machineId, threadId);
+  };
+  const cache = new TranscriptCache(store, { schema: 1, limits: { maxBytes: oldBytes, maxHotBytes: oldBytes } });
+  assert.deepEqual(await cache.load("mac", "old"), { lastSeq: 4, data });
+  assert.deepEqual(await cache.stats(), { entries: 1, bytes: oldBytes });
+  assert.deepEqual(await cache.load("mac", "old"), { lastSeq: 4, data }, "its parsed copy is still served hot");
+  assert.equal(reads, 1, "old record bytes stay compatible with the existing bound");
+});
+
+test("write throttles expire and never survive a thread, machine or profile reset", async () => {
+  const clock = fakeTimers();
+  const cache = new TranscriptCache(memoryTranscriptCacheStore(), { schema: 1, now: clock.now, timers: clock.timers });
+  const save = (machine, id) => cache.schedule(machine, id, () => ({ lastSeq: 1, data: page(1) }));
+  for (let i = 0; i < 500; i++) save("a", String(i));
+  await cache.flush();
+  await clock.advance(10001);
+  save("b", "keep");
+  await cache.flush();
+  assert.equal(cache.lastWrite.size, 1);
+  save("a", "deleted");
+  save("a", "other");
+  await cache.flush();
+  await cache.forget("a", "deleted");
+  assert.equal(cache.lastWrite.size, 2);
+  await cache.wipeMachine("a");
+  assert.equal(cache.lastWrite.size, 1);
+  await cache.clear();
+  assert.equal(cache.lastWrite.size, 0);
 });

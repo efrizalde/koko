@@ -188,6 +188,9 @@ interface EventSubscription {
   ready: { headSeq: number; resumed: boolean } | undefined;
   /** The replay pass between the subscribe answer and `events.ready`, while one is running. */
   replay: ReplayPass | undefined;
+  /** An `events.subscribe` call is in flight; a lagged burst reissues once, not per frame. */
+  issuing: boolean;
+  lagged: boolean;
 }
 /** One subscription's replay, bounded by its own progress and by an overall cap. */
 interface ReplayPass {
@@ -197,7 +200,7 @@ interface ReplayPass {
   lastProgressAt: number;
   /** Frames addressed to this subscription since the pass started. */
   frames: number;
-  progressTimer: ReturnType<typeof setTimeout>;
+  progressTimer: ReturnType<typeof setTimeout> | undefined;
   capTimer: ReturnType<typeof setTimeout>;
 }
 /** A fresh `threads.get` page as of `headSeq`; live events after it follow. */
@@ -524,14 +527,23 @@ export class KokoClient {
   ): Subscription {
     // A snapshot nobody takes would silently skip events: ask for one only with a handler.
     const { gap_snapshot, ...rest } = params;
+    const base = onSnapshot && gap_snapshot ? params : rest;
+    // New clients understand grouped live deltas, so they opt in unless the
+    // caller turned it off. Older daemons ignore the unknown param; a false or
+    // absent value keeps the legacy one-notification-per-subscription stream.
+    const subscribeParams: EventsSubscribeParams = { ...base };
+    if (base.shared_live_tool_output_deltas ?? true) subscribeParams.shared_live_tool_output_deltas = true;
+    else delete subscribeParams.shared_live_tool_output_deltas;
     const sub: EventSubscription = {
-      params: onSnapshot && gap_snapshot ? params : rest,
+      params: subscribeParams,
       handler,
       onSubscribed,
       onReady,
       onSnapshot,
       ready: undefined,
       replay: undefined,
+      issuing: false,
+      lagged: false,
       lastSeq: params.after_seq,
       remoteId: undefined,
       generation: 0,
@@ -898,17 +910,44 @@ export class KokoClient {
     } else if ("method" in frame) {
       if (frame.method === EVENT_NOTIFICATION) {
         const params = frame.params as EventNotification;
-        const sub =
-          params?.event && this.byRemoteId.get(params.subscription_id);
-        // Only this subscription's own frames are its replay progress; other traffic is
-        // socket liveness and must not keep a stuck replay alive.
-        if (sub) this.replayProgress(sub);
-        if (
-          sub &&
-          (sub.lastSeq === undefined || params.event.seq > sub.lastSeq)
-        ) {
-          sub.lastSeq = params.event.seq;
-          sub.handler(params.event);
+        const event = params?.event;
+        const additional = params?.additional_subscription_ids;
+        // Only a live tool output delta groups subscriptions. A frame naming
+        // extra IDs for anything else is treated as a legacy single-target frame.
+        if (event && event.kind === "tool_call_output_delta" && additional && additional.length > 0) {
+          // One grouped live delta for several of this socket's subscriptions:
+          // deliver to each current one, keeping its own replay progress, seq
+          // dedup and handler isolation. Resolve byRemoteId before each target
+          // so an earlier handler's unsubscribe or disconnect skips stale ones.
+          // The delta event is flat, so a shallow clone isolates each handler
+          // from another handler's mutation of seq, delta or tool_call_id.
+          const seq = event.seq;
+          let failure: { error: unknown } | undefined;
+          const seen = new Set<SubscriptionId>();
+          for (const id of [params.subscription_id, ...additional]) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const target = this.byRemoteId.get(id);
+            if (!target) continue;
+            this.replayProgress(target);
+            if (target.lastSeq !== undefined && seq <= target.lastSeq) continue;
+            target.lastSeq = seq;
+            try {
+              target.handler({ ...event });
+            } catch (error) {
+              failure ??= { error };
+            }
+          }
+          if (failure) throw failure.error;
+        } else if (event) {
+          const sub = this.byRemoteId.get(params.subscription_id);
+          // Only this subscription's own frames are its replay progress; other traffic is
+          // socket liveness and must not keep a stuck replay alive.
+          if (sub) this.replayProgress(sub);
+          if (sub && (sub.lastSeq === undefined || event.seq > sub.lastSeq)) {
+            sub.lastSeq = event.seq;
+            sub.handler(event);
+          }
         }
       } else if (frame.method === EVENTS_READY_NOTIFICATION) {
         const ready = frame.params as EventsReadyNotification;
@@ -923,7 +962,17 @@ export class KokoClient {
           sub.onReady?.(ready.head_seq, resumed);
         }
       } else if (frame.method === EVENTS_LAGGED_NOTIFICATION) {
-        for (const sub of this.subscriptions) void this.issueSubscribe(sub);
+        for (const sub of this.subscriptions) {
+          if (sub.lagged) continue;
+          sub.lagged = true;
+          // Batch a synchronous burst. A pending subscribe drains the flag on reply
+          // so even a lag warning during the handshake gets a fresh cursor request.
+          if (sub.issuing) continue;
+          const generation = sub.generation;
+          queueMicrotask(() => {
+            if (sub.generation === generation && sub.lagged) void this.issueSubscribe(sub);
+          });
+        }
       }
       if (frame.method === "settings.changed") normalizeSettings((frame.params as { settings?: Settings } | null)?.settings);
       for (const handler of this.notifications.get(frame.method) ?? [])
@@ -938,29 +987,38 @@ export class KokoClient {
    * cursor its delivered frames already advanced.
    */
   private startReplay(sub: EventSubscription, socket: WebSocket, generation: number): void {
-    const startedAt = this.now();
+    const startedAt = performance.now();
     const pass: ReplayPass = {
       socket,
       generation,
       startedAt,
       lastProgressAt: startedAt,
       frames: 0,
-      progressTimer: setTimeout(() => this.replayBoundFired(sub, pass, "no-progress"), this.options.replayProgressMs ?? 30_000),
+      progressTimer: undefined,
       capTimer: setTimeout(() => this.replayBoundFired(sub, pass, "overall cap"), this.options.replayCapMs ?? 300_000),
     };
     sub.replay = pass;
+    this.scheduleReplayProgress(sub, pass);
+  }
+
+  /** One timer per quiet interval, not one per frame: high-frequency replay never clears and re-arms per event. */
+  private scheduleReplayProgress(sub: EventSubscription, pass: ReplayPass): void {
+    const progressMs = this.options.replayProgressMs ?? 30_000;
+    const remaining = Math.max(1, progressMs - (performance.now() - pass.lastProgressAt));
+    pass.progressTimer = setTimeout(() => {
+      if (sub.replay !== pass || sub.generation !== pass.generation) return;
+      if (performance.now() - pass.lastProgressAt >= progressMs)
+        this.replayBoundFired(sub, pass, "no-progress");
+      else
+        this.scheduleReplayProgress(sub, pass);
+    }, remaining);
   }
 
   private replayProgress(sub: EventSubscription): void {
     const pass = sub.replay;
     if (!pass) return;
     pass.frames++;
-    pass.lastProgressAt = this.now();
-    clearTimeout(pass.progressTimer);
-    pass.progressTimer = setTimeout(
-      () => this.replayBoundFired(sub, pass, "no-progress"),
-      this.options.replayProgressMs ?? 30_000,
-    );
+    pass.lastProgressAt = performance.now();
   }
 
   private endReplay(sub: EventSubscription): void {
@@ -974,9 +1032,9 @@ export class KokoClient {
   private replayBoundFired(sub: EventSubscription, pass: ReplayPass, bound: "no-progress" | "overall cap"): void {
     if (sub.replay !== pass || sub.generation !== pass.generation) return;
     if (this.ws !== pass.socket || this.stopped || this._status !== "open") return;
-    const now = this.now();
+    const now = performance.now();
     this.log(
-      `koko-client: replay ${bound} bound fired after ${now - pass.startedAt}ms (${now - pass.lastProgressAt}ms without progress) with ${pass.frames} replay frames received; reconnecting`,
+      `koko-client: replay ${bound} bound fired after ${Math.round(now - pass.startedAt)}ms (${Math.round(now - pass.lastProgressAt)}ms without progress) with ${pass.frames} replay frames received; reconnecting`,
     );
     this.endReplay(sub);
     this.retry("Unable to sync with this computer; retrying");
@@ -984,6 +1042,8 @@ export class KokoClient {
 
   private async issueSubscribe(sub: EventSubscription) {
     const generation = ++sub.generation;
+    sub.issuing = true;
+    sub.lagged = false;
     const socket = this.ws;
     const resumed = sub.lastSeq !== undefined;
     sub.ready = undefined;
@@ -1053,6 +1113,11 @@ export class KokoClient {
         }
       } else {
         this.retry("Unable to sync with this computer; retrying");
+      }
+    } finally {
+      if (sub.generation === generation) {
+        sub.issuing = false;
+        if (sub.lagged && this._status === "open") void this.issueSubscribe(sub);
       }
     }
   }

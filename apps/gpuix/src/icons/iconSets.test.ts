@@ -29,8 +29,8 @@ test('no glyph shape is shared by two meanings in a bundled set', () => {
   }
 })
 
-test('bundled artwork is unique per meaning and never blank', () => {
-  for (const set of ['line', 'hugeicons', 'duo', 'solid', 'bauhaus'] as const) {
+for (const set of ['line', 'hugeicons', 'duo', 'solid', 'bauhaus'] as const) {
+  test(`bundled ${set} artwork is unique per meaning and never blank`, () => {
     const { artwork } = require(`./artwork/${set}.ts`) as { artwork: Record<string, string> }
     const entries = Object.entries(artwork)
     expect(entries.length).toBe(347)
@@ -38,8 +38,8 @@ test('bundled artwork is unique per meaning and never blank', () => {
     expect(new Set(svgs).size).toBe(svgs.length)
     for (const svg of svgs) expect(svg.startsWith('<svg')).toBe(true)
     for (const id of identity) expect(artwork[id]).toBeUndefined()
-  }
-})
+  })
+}
 
 test('fallback is set, then Koko Duotone, never blank', () => {
   for (const [id] of meanings) {
