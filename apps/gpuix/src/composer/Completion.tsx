@@ -211,6 +211,8 @@ export function useCompletion({
     if (referenceDrafts.size > 100) referenceDrafts.delete(referenceDrafts.keys().next().value!)
   }, [draftKey, hasText, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
+  // Keyboard dismissal (Escape, Enter, Tab pick) unmounts at once; a click pick plays the exit.
+  const [instantClose, setInstantClose] = useState(false)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })
   // This panel's mention searches supersede each other on the daemon: a new
@@ -591,6 +593,7 @@ export function useCompletion({
   const items = useMemo<Item[]>(() => (mention ? [...listed.filter((item) => attachedIds.has(item.id)), ...listed.filter((item) => !attachedIds.has(item.id))] : listed), [listed, attachedIds, mention !== null])
   const attachedCount = mention ? attachedIds.size : 0
   const open = !composing && !!menuKey && dismissed !== menuKey
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const itemIds = useMemo(() => items.map(item => item.id).join('|'), [items])
   const signature = `${menuKey}:${mention ? filter : ''}:${itemIds}`
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
@@ -626,9 +629,10 @@ export function useCompletion({
     return true
   }
 
-  const pick = (i: number) => {
+  const pick = (i: number, instant = false) => {
     const item = items[i]
     if (!item) return
+    setInstantClose(instant)
     // Drilling into a folder (or back up) never attaches it; only Use this folder, or a folder row under All, does.
     if (item.type === 'folder' && (item.browse === 'open' || item.browse === 'parent')) {
       if (mentionKey) setBrowse({ key: mentionKey, dir: item.path })
@@ -729,6 +733,7 @@ export function useCompletion({
     const key = emacs && raw === 'n' ? 'down' : emacs && raw === 'p' ? 'up' : raw
     if (key === 'escape') {
       setDismissed(menuKey)
+      setInstantClose(true)
       return true
     }
     if (!items.length) return false
@@ -738,7 +743,7 @@ export function useCompletion({
       return true
     }
     if (key === 'enter' && !shift) {
-      pick(index)
+      pick(index, true)
       return true
     }
     // Only plain Tab picks: a modified Tab belongs to the system or the app
@@ -746,7 +751,7 @@ export function useCompletion({
     // unhandled, as modified arrows do, and leaves the draft alone.
     if (key === 'tab' && !shift && !ctrl && !alt && !cmd) {
       // Native interception cancels the tab before it reaches the edit buffer.
-      pick(index)
+      pick(index, true)
       return true
     }
     return false
@@ -836,7 +841,7 @@ export function useCompletion({
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
   const menu = (width: number | null) =>
-    <PopupPresence>{open && <CompletionList
+    <PopupPresence instant={instantClose}>{open && <CompletionList
       width={width}
       items={items}
       index={index}

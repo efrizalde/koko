@@ -732,9 +732,14 @@ the footnote) sits in the header and body, not on the button.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
-key moves, and return focus to the trigger on close. Desktop sheets
-dock to an edge with a 60% scrim; mobile sheets are native form sheets
-on iOS and a custom equivalent on Android with identical anatomy.
+key moves, and return focus to the trigger on close. Dismissal follows
+the input that dismissed: Escape, or Enter or Space choosing a menu
+item, unmounts a menu, context menu or dialog at once with no exit;
+a pointer dismissal (clicking an item, pressing outside, the close
+button, a dialog's own buttons) plays the exit. The last input decides,
+submenus follow their root, and a busy dialog that declines Escape
+stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
 page-load failure is never a toast. A copy that would land on a folder

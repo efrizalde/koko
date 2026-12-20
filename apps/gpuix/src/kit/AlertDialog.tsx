@@ -5,8 +5,9 @@
 // Geometry (measured from the desktop gallery in WebKit, `scripts/kit9-overlays-probe.mjs`): a 512px card
 // (`max-w-lg`, 16px window margin), radius 22 (`rounded-3xl`), 1px `--color-border-light`, `bg-popover`, the
 // `0 16px 50px -12px` lift; header 16/16/8 with 6px gap, title 18/22.5 semibold, description 14/19.25 muted;
-// footer 12/16 with 8px gaps, buttons right-aligned. Escape closes it; a backdrop click does NOT (Base UI
-// AlertDialog). Motion: the scrim fades over 200 ms `--ease-out`, the card fades and scales from 0.98 over 200 ms
+// footer 12/16 with 8px gaps, buttons right-aligned. Escape closes it at once, with no exit; a backdrop
+// click does NOT (Base UI AlertDialog), and its own buttons play the exit. Motion: the scrim fades over
+// 200 ms `--ease-out`, the card fades and scales from 0.98 over 200 ms
 // `--ease-in-out` both ways (Base UI keeps the popup mounted through `data-ending-style`). Both are `paintTransform`s on
 // the layer's content (paint-only: no layout or render per frame; the anchored surface itself stays transparent).
 // Reduce Motion: opacity only, the same fade.
@@ -73,8 +74,10 @@ export function WindowSized({ children }: { children: (size: { width: number; he
 
 let generation = 3_000_000
 
-/** Keeps an overlay mounted through its exit tween. `phase` drives the layer motion; `done` unmounts. */
-export function usePresence(open: boolean, exitMs: number) {
+/** Keeps an overlay mounted through its exit tween. `phase` drives the layer motion; `done` unmounts.
+ * `instant` is a keyboard dismissal: unmount in the same frame instead of playing the exit. It may land
+ * a render after `open` flips, so it also cuts an exit already started. */
+export function usePresence(open: boolean, exitMs: number, instant = false) {
   const [mounted, setMounted] = useState(open)
   const [phase, setPhase] = useState<'enter' | 'exit'>('enter')
   const [gen, setGen] = useState(() => ++generation)
@@ -82,8 +85,9 @@ export function usePresence(open: boolean, exitMs: number) {
   if (open !== last.current) {
     last.current = open
     if (open) { setMounted(true); setPhase('enter'); setGen(++generation) }
+    else if (instant) setMounted(false)
     else if (mounted) { setPhase('exit'); setGen(++generation) }
-  }
+  } else if (!open && mounted && instant) setMounted(false)
   // The exit normally ends on the card's `onMotionComplete`; this only guarantees the unmount if a layer
   // never reports it (no visible motion is driven from here).
   useEffect(() => {
@@ -232,8 +236,11 @@ export function AlertDialog({
   const g = useGlass()
   const [own, setOwn] = useState(defaultOpen)
   const open = openProp ?? own
-  const setOpen = (next: boolean) => { if (openProp === undefined) setOwn(next); onOpenChange?.(next) }
-  const presence = usePresence(open, DURATION * 1000)
+  const [instantClose, setInstantClose] = useState(false)
+  // Clear a stale keyboard flag on open, and after a declined Escape (still open).
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
+  const setOpen = (next: boolean, instant = false) => { if (openProp === undefined) setOwn(next); onOpenChange?.(next); setInstantClose(!next && instant) }
+  const presence = usePresence(open, DURATION * 1000, instantClose)
   const escape = useEscapeLayer(open)
   useSettingsModal(open)
   useReturnFocus(open)
@@ -266,7 +273,7 @@ export function AlertDialog({
           backdrop={frostBackdrop(g, 'menus', 22)}
           testId={testId}
           focus
-          onKeyDown={(e) => { if (e.key === 'escape' && escape.claim()) setOpen(false) }}
+          onKeyDown={(e) => { if (e.key === 'escape' && escape.claim()) setOpen(false, true) }}
           style={{
             display: 'flex',
             flexDirection: 'column',
