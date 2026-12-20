@@ -1600,11 +1600,112 @@ test("confirmed revocation stops background attempts until a manual reconnect, o
   assert.equal(routeReads, routeReadsBefore, "background sync does not refresh a revoked machine's routes");
   assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock on the revoked machine");
   assert.equal(set.connection("a").status, "online", "the other direction keeps working");
-  // Reauthorized, then the user asks by hand: recovery is normal.
+  // Reauthorized, then the user asks by hand: recovery is normal. `reach` alone never clears
+  // a confirmed revocation, because automatic opens call it too; `retry` is the manual path.
+  assert.equal(await set.reach("b"), false, "reach does not dial a machine whose access was confirmed revoked");
   revoked = false;
-  assert.equal(await set.reach("b"), true);
+  await set.retry("b");
   assert.equal(set.connection("b").status, "online");
   assert.equal(creds.tokens.get("b"), "tok-b");
+  set.dispose();
+});
+
+// A connected pair where b then revokes this device: the held subscription on b, the socket
+// failure, the failover attempt and the member mint that confirms the revocation, end to end.
+async function deauthorizedPair() {
+  const ctx = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a", b: "tok-b" },
+    localMachineId: "a",
+  });
+  const { world, set, clock } = ctx;
+  world.host("https://100.64.0.1:4173", "a");
+  const hostB = world.host(T, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  const state = { mints: 0, routeReads: 0, revoked: true };
+  world.on("a", "network.client_grant", () => {
+    state.mints++;
+    if (state.revoked) throw new Error("This device was revoked. Pair it again to connect.");
+    return { token: "tok-b2", scopes: [], routes: [] };
+  });
+  world.on("a", "network.status", () => ({ enabled: true, self_machine: card("a"), members: [card("a"), card("b")] }));
+  world.on("a", "network.routes", () => {
+    state.routeReads++;
+    return { routes: [tailnet(T)] };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  const eventsA = [];
+  const eventsB = [];
+  set.handleFor("a").subscribeEvents({}, (event) => eventsA.push(event.seq));
+  const subB = set.handleFor("b").subscribeEvents({}, (event) => eventsB.push(event.seq));
+  const innerB = world.clients.filter((c) => c.machineId === "b").at(-1).client;
+  innerB.emit(1);
+  assert.deepEqual(eventsB, [1]);
+  // b withdraws access: its socket fails as revoked, failover tries the saved token once,
+  // then asks a member to mint, and the member confirms the revocation.
+  hostB.rejectToken = (token) => token !== "tok-b2";
+  innerB.failure = "auth";
+  innerB.setStatus("failed", "Access to this computer was revoked. Pair it again");
+  await clock.flush();
+  assert.equal(set.connection("b").status, "unpaired");
+  assert.equal(state.mints, 1, "one mint attempt confirmed the revocation");
+  const counts = () => ({
+    mints: state.mints,
+    routeReads: state.routeReads,
+    probesB: probesTo(world, T).length,
+    clientsB: world.clients.filter((c) => c.machineId === "b").length,
+    subsB: world.clients.filter((c) => c.machineId === "b").reduce((sum, c) => sum + c.client.subscriptions.length, 0),
+  });
+  return { ...ctx, state, eventsA, eventsB, subB, counts };
+}
+
+test("a held subscription stops retrying once revocation is confirmed, and resumes on manual reconnect", async () => {
+  const { world, set, clock, state, eventsB, subB, counts } = await deauthorizedPair();
+  const before = counts();
+  assert.equal(before.subsB, 0, "the subscription is held by the proxy, attached to no connection");
+  // Every automatic path: timers, foreground, network change, refresh, member sync, an
+  // automatic open reaching for the machine, and looking for alternate addresses.
+  await clock.advance(20 * 60_000);
+  await set.foreground();
+  await set.networkChanged();
+  await set.refresh();
+  await set.syncMembers();
+  assert.equal(await set.reach("b"), false, "an automatic open does not dial or clear the revocation");
+  assert.deepEqual(await set.alternateRoutes("b"), []);
+  await clock.advance(20 * 60_000);
+  assert.deepEqual(counts(), before, "no new probes, clients, mints, route reads or subscription attempts");
+  assert.deepEqual(eventsB, [1]);
+  // Reauthorized, then the user reconnects by hand: the held subscription is re-issued on
+  // the new connection from its cursor and events flow again.
+  state.revoked = false;
+  await set.retry("b");
+  assert.equal(set.connection("b").status, "online");
+  const innerB = world.clients.filter((c) => c.machineId === "b").at(-1).client;
+  assert.equal(innerB.subscriptions.length, 1, "the held subscription moved to the new connection");
+  assert.equal(innerB.subscriptions[0].params.after_seq, 1, "resumed from its cursor");
+  innerB.emit(2);
+  assert.deepEqual(eventsB, [1, 2]);
+  assert.equal(subB.lastSeq, 2);
+  set.dispose();
+});
+
+test("reverse-direction control keeps working while the other machine is deauthorized", async () => {
+  const { world, set, clock, eventsA, counts } = await deauthorizedPair();
+  const before = counts();
+  await clock.advance(10 * 60_000);
+  await set.foreground();
+  await set.refresh();
+  // The machine the user is at is untouched: still online, its subscription still delivers,
+  // and calls on it still answer, while b stays deauthorized and unknocked.
+  assert.equal(set.connection("a").status, "online");
+  const innerA = world.clients.filter((c) => c.machineId === "a").at(-1).client;
+  innerA.emit(7);
+  assert.deepEqual(eventsA, [7], "the reverse direction subscription still delivers");
+  assert.deepEqual(await set.handleFor("a").call("projects.list", {}), { projects: [] });
+  assert.equal(set.connection("b").status, "unpaired");
+  assert.deepEqual(counts(), before, "keeping the reverse direction alive never knocks on b");
   set.dispose();
 });
 

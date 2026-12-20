@@ -1029,7 +1029,10 @@ export class MachineSet {
   /**
    * Connect to a machine now, out of its backoff, and wait until it is up: what the app does when the user opens
    * something that lives there. Resolves true when the machine is connected (at once if it already is), false when
-   * it is paused, opened by the app itself, or still not connected after `timeoutMs`.
+   * it is paused, opened by the app itself, or still not connected after `timeoutMs`. Opening something is not a
+   * manual reconnect: automatic opens (a restored pane, a window shown again, the machines page) reach here too,
+   * so a machine whose access was confirmed revoked is never dialed and its state is never cleared by this path.
+   * Only `retry`, re-enabling, pairing again, or a new app-owned link clears that state.
    */
   async reach(machineId: MachineId, timeoutMs = REACH_TIMEOUT_MS): Promise<boolean> {
     await this.load();
@@ -1037,7 +1040,7 @@ export class MachineSet {
     if (!slot) throw new UnknownMachineError(machineId);
     const live = () => !!slot.inner && LIVE.has(slot.status) && slot.droppedAt === undefined && this.slots.get(slot.record.machineId) === slot;
     if (live()) return true;
-    if (slot.external || slot.record.paused || this.disposed) return false;
+    if (slot.external || slot.record.paused || slot.deauthorized || this.disposed) return false;
     let timer: unknown;
     let timedOut = false;
     const waited = new Promise<void>((resolve) => {
@@ -1049,7 +1052,8 @@ export class MachineSet {
     try {
       // The attempt under way (or a new one), then one more if that one failed: the first can be an attempt that
       // started before the machine came back. A machine that is up sooner ends the wait at once.
-      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused; round++) {
+      // A round that confirms revocation ends the wait: the next round must not clear it and knock again.
+      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused && !slot.deauthorized; round++) {
         slot.failures = 0;
         await Promise.race([this.connectSlot(slot, true), waited]);
       }
@@ -2248,7 +2252,7 @@ export class MachineSet {
 
   /** Probe the routes ranked ahead of the one in use and move to the first that verifies, keeping subscriptions. */
   private async probeBetter(slot: Slot): Promise<void> {
-    if (slot.external || slot.attempt || slot.probing || !slot.route || !slot.inner || !LIVE.has(slot.status)) return;
+    if (slot.external || slot.attempt || slot.probing || slot.record.paused || slot.deauthorized || !slot.route || !slot.inner || !LIVE.has(slot.status)) return;
     slot.probing = true;
     const gen = slot.gen;
     const current = slot.inner;
