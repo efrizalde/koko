@@ -1,3 +1,5 @@
+import { ApprovalPanel, AsyncQuestions } from "../Approvals";
+import { secretRequestInput } from "../../../../../packages/koko-client/src/secretRequest";
 import { recordReplyStyleText } from "../../state/replySuggestions";
 // A thread's compact card on Home's activity feed. Requests can be answered, active runs
 // directed or stopped, and settled threads replied to without opening the thread; the
@@ -77,6 +79,7 @@ const NO_SUGGESTIONS: readonly string[] = [];
 
 export type ActivityCardProps = {
   thread: Thread;
+  sectionLabel?: string;
   /** Opens the thread; used by the card header and full-form requests. */
   onOpen: (thread: Thread) => void;
   /** Suggested replies/answers for this card. Never used for approvals. */
@@ -274,15 +277,16 @@ function SuggestionBlock({
               onPress={() => onPickShort(text)}
               hitSlop={5}
               style={{
-                minHeight: 38,
-                paddingHorizontal: space.md,
+                minHeight: 36,
+                maxWidth: "100%",
+                paddingHorizontal: 10,
                 borderRadius: radius.full,
                 backgroundColor: colors.accentSoft,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <T variant="label" tone="accent" numberOfLines={1}>
+              <T variant="footnote" tone="accent" style={{ fontWeight: "600" }}>
                 {text}
               </T>
             </Tap>
@@ -462,7 +466,7 @@ function tileFor(
   return { background: colors.raised, icon: "checkmark.circle", color: colors.secondary };
 }
 
-export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
+export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
   const { colors } = useTheme();
   const approvals = useAppValue((state) => state.approvals);
   const lists = useLists(null);
@@ -491,9 +495,12 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
   const canAct = eligible && online;
   const running = isRunningThread(thread);
   const working = isWorkingThread(thread, summary);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const questions = !pending && online && (previewInputs.lastSeq ?? -1) >= thread.last_seq
+    ? previewInputs.pendingQuestions : undefined;
   const waiting =
     !pending &&
-    (thread.status === "awaiting-approval" || !!summary?.pending_request || !!summary?.pending_child_request);
+    (!!questions?.length || thread.status === "awaiting-approval" || !!summary?.pending_request || !!summary?.pending_child_request);
   const kind: ActivityCardKind = pending
     ? "pending"
     : waiting
@@ -581,10 +588,10 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
   const selectedSuggestion = reviewChoice?.text;
   const reviewing = (mode === "review" || mode === "edit") && reviewChoice !== null;
   const editing = mode === "edit" && reviewChoice !== null;
-  const autoComposer =
+  const needsAnswerButton =
     pendingInteractive && interactivePending.kind !== "ui-select" && choices.length === 0;
-  const showComposer = mode === "custom" || (mode === "list" && autoComposer) || editing;
-  const showSuggestions = choices.length > 0 && !reviewing;
+  const showComposer = mode === "custom" || editing;
+  const showSuggestions = choices.length > 0 && !reviewing && !showComposer;
 
   function beginAction(action: string): symbol | null {
     if (lock.current) return null;
@@ -858,7 +865,7 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
   } else if (kind === "waiting") {
     eyebrow = joinEyebrow([project, machine || "Needs you", time]);
   } else {
-    eyebrow = joinEyebrow([project, thread.status === "archived" ? "Archived" : "Settled", time]);
+    eyebrow = joinEyebrow([project, thread.status === "archived" ? "Archived" : sectionLabel ?? "Settled", time]);
   }
   const eyebrowTone: Tone = pendingView
     ? pendingFromUser
@@ -918,7 +925,7 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
         backgroundColor: colors.card,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: colors.line,
-        gap: space.md,
+        gap: space.sm,
       }}
     >
       <Tap
@@ -1024,11 +1031,25 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
         </>
       ) : null}
 
-      {pendingView?.kind === "open" ? (
-        <Button role="tinted" size="medium" label={pendingView.label} onPress={() => onOpen(thread)}>
-          {pendingView.label}
-        </Button>
+      {pending && pendingView?.kind === "open" ? (
+        secretRequestInput(pending) || !online ? (
+          <Button role="tinted" size="medium" label={pendingView.label} onPress={() => onOpen(thread)}>
+            {pendingView.label}
+          </Button>
+        ) : expandedId === pending.id ? (
+          <ApprovalPanel key={pending.id} approval={pending} />
+        ) : (
+          <Button role="tinted" size="medium" onPress={() => setExpandedId(pending.id)}>
+            Review request
+          </Button>
+        )
       ) : null}
+      {questions?.map(request => (
+        <AsyncQuestions key={request.id} request={request} threadId={thread.id} />
+      ))}
+      {waiting && !questions?.length && (
+        <Button role="tinted" size="medium" onPress={() => onOpen(thread)}>Open request</Button>
+      )}
 
       {pendingInteractive ? (
         <>
@@ -1037,6 +1058,11 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
               Reconnect to respond.
             </T>
           ) : null}
+          {needsAnswerButton && mode === "list" && (
+            <Button role="tinted" size="medium" disabled={composerDisabled} onPress={openCustom}>
+              Answer
+            </Button>
+          )}
           {showSuggestions ? (
             <SuggestionBlock
               choices={choices}
@@ -1127,7 +1153,7 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
               disabled={composerDisabled}
             />
           ) : null}
-          {!reviewing && !showComposer ? (
+          {!reviewing && !showComposer && (kind === "working" || !showSuggestions || showPr) ? (
             kind === "working" ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                 {workingSummary ? (
@@ -1172,7 +1198,7 @@ export function ActivityCard({ thread, onOpen, suggestions = NO_SUGGESTIONS, onO
               </View>
             ) : (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                {eligible ? (
+                {eligible && !showSuggestions ? (
                   <Tap
                     label="Reply"
                     hint="Writes a reply on this card"

@@ -38,6 +38,7 @@ export interface ActivityRow {
 }
 
 export interface ActivityEntry {
+  section: ActivitySection;
   thread: ActivityThread;
   /** Root row followed by visible nested child rows (respecting `expanded`). */
   rows: ActivityRow[];
@@ -364,6 +365,7 @@ export function activitySections(input: ActivitySectionsInput): ActivitySections
     }
 
     const entry: ActivityEntry = {
+      section,
       thread,
       rows,
       children: kids ?? EMPTY_CHILDREN,
