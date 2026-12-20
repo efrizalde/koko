@@ -21,6 +21,7 @@ import {
   passwordCopy,
   passwordMeta,
   passwordPurpose,
+  permissionAppName,
   permissionGrantedTitle,
   permissionPane,
   permissionStillOffMeta,
@@ -591,7 +592,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
   const well = (
     <Well
       rows={[
-        { key: "App", value: input.app },
+        { key: "App", value: permissionAppName(input) },
         ...(input.bundle_id || input.app_path ? [{ key: "Identity", value: (input.bundle_id ?? input.app_path)!, mono: true }] : []),
         { key: "Setting", value: input.pane_label },
       ]}
@@ -639,7 +640,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
       {well}
       {!off && (
         <T variant="footnote" tone="secondary">
-          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${input.app} with +` : ""}, then turn on ${input.app}.${input.relaunch ? ` macOS applies it after ${input.app} restarts.` : ""}`}
+          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${permissionAppName(input)} with +` : ""}, then turn on the switch next to ${permissionAppName(input)}.${input.relaunch ? ` macOS applies it after ${permissionAppName(input)} restarts.` : ""}`}
         </T>
       )}
       <ErrorBanner error={shown} />
