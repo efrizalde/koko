@@ -277,6 +277,7 @@ pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &
 pub(crate) enum GhErrorKind {
     GhMissing,
     GhAuth,
+    RateLimited,
     Forbidden,
     NotFound,
     NoRemote,
@@ -292,7 +293,12 @@ pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
 /// and offers the sign-in recovery. Without an account the copy stays generic.
 pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account: Option<&str>) -> Problem {
     let action = |id: &str, label: &str, params: Value| Some(ProblemAction { id: id.into(), label: label.into(), params: Some(params) });
-    let retry = Some(ProblemAction { id: "retry".into(), label: "Check again".into(), params: None });
+    let (rate_hint, rate_params) = rate_limit_wait(&detail);
+    let retry = Some(ProblemAction {
+        id: "retry".into(),
+        label: "Check again".into(),
+        params: if kind == GhErrorKind::RateLimited { rate_params } else { None },
+    });
     let not_found_hint = match account {
         Some(name) => format!(
             "GitHub couldn't find this for the account `{name}`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access."
@@ -316,6 +322,10 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
             action("sign_in", "Sign in to GitHub", serde_json::json!({ "provider": "gh" })),
             retry,
         ),
+        // Its own subject, not "gh": the fix is waiting, never signing in or
+        // checking repository access. The kind stays Permission, the shape
+        // provider rate limits already use, so no protocol change is needed.
+        GhErrorKind::RateLimited => (ProblemKind::Permission, "gh_rate_limit", "GitHub rate limit reached", "", retry, None),
         GhErrorKind::Forbidden => (
             ProblemKind::Permission,
             "gh",
@@ -349,7 +359,11 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
         kind: problem_kind,
         subject: Some(subject.into()),
         title: Some(title.into()),
-        hint: Some(if kind == GhErrorKind::NotFound { not_found_hint } else { hint.into() }),
+        hint: Some(match kind {
+            GhErrorKind::NotFound => not_found_hint,
+            GhErrorKind::RateLimited => rate_hint,
+            _ => hint.into(),
+        }),
         action,
         secondary,
         detail: Some(detail),
@@ -361,6 +375,74 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
 pub(crate) const GH_MISSING: &str =
     "The GitHub CLI (gh) isn't installed. Install it from cli.github.com, run gh auth login, and try again.";
 
+/// Whether lowercased `gh` failure text names a GitHub rate limit. Narrow
+/// phrases only, so a real permission or sign-in failure keeps its guidance:
+/// GitHub answers a primary limit with a 403 "API rate limit exceeded" and a
+/// secondary limit with "exceeded a secondary rate limit", either of which
+/// can also mention the sign-in command.
+pub(crate) fn is_gh_rate_limit(lower: &str) -> bool {
+    [
+        "api rate limit",
+        "rate limit exceeded",
+        "rate limit reached",
+        "secondary rate limit",
+        "rate-limited",
+        "rate limited",
+        "http 429",
+        "too many requests",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// The wait a rate-limit failure names: the hint saying when to check again,
+/// and the retry action's params (`retry_at_ms` for a reset time the text
+/// gives as a timestamp, `retry_after_seconds` for a named wait), so
+/// background polling can pause until then instead of spending more budget.
+fn rate_limit_wait(detail: &str) -> (String, Option<Value>) {
+    let lower = detail.to_ascii_lowercase();
+    // A named wait: "retry after 60 seconds", "try again in 5 minutes".
+    for marker in ["retry after ", "try again in ", "wait "] {
+        let Some(rest) = lower.split(marker).nth(1) else { continue };
+        let mut words = rest.split_whitespace();
+        let Some(Ok(amount)) = words.next().map(str::parse::<u64>) else { continue };
+        let unit = words.next().unwrap_or_default().trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (seconds, label) = match unit {
+            "second" | "seconds" | "sec" | "secs" | "s" => (amount, "second"),
+            "minute" | "minutes" | "min" | "mins" | "m" => (amount.saturating_mul(60), "minute"),
+            "hour" | "hours" | "hr" | "hrs" | "h" => (amount.saturating_mul(3600), "hour"),
+            _ => continue,
+        };
+        if seconds == 0 {
+            continue;
+        }
+        let plural = if amount == 1 { "" } else { "s" };
+        return (
+            format!("Wait {amount} {label}{plural} for the limit to reset, then check again."),
+            Some(serde_json::json!({ "retry_after_seconds": seconds })),
+        );
+    }
+    // A named reset: "rate limit will reset at 2026-12-20T23:00:00Z", "resets at 23:00 UTC".
+    for marker in ["reset at ", "resets at ", "reset time is ", "reset time: "] {
+        let Some(at) = lower.find(marker) else { continue };
+        let rest = &detail[at + marker.len()..];
+        let when = rest.split(['.', ')', ';', '\n']).next().unwrap_or_default().trim().trim_end_matches(',');
+        if !when.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let params = when
+            .split_whitespace()
+            .next()
+            .and_then(|token| chrono::DateTime::parse_from_rfc3339(token).ok())
+            .map(|reset| serde_json::json!({ "retry_at_ms": reset.timestamp_millis() }));
+        return (format!("Wait until {when} for the limit to reset, then check again."), params);
+    }
+    if lower.contains("a few minutes") {
+        return ("Wait a few minutes for the limit to reset, then check again.".into(), None);
+    }
+    ("Wait for the limit to reset, then check again.".into(), None)
+}
+
 /// What a `gh` failure means and the words that say what to do next, or `None` when it is none
 /// of the cases Koko knows. A known case with no client recovery has no kind.
 pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)> {
@@ -370,6 +452,10 @@ pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)>
     }
     Some(if lower.contains("program not found") || lower.contains("no such file") || lower.contains("run gh:") {
         (Some(GhErrorKind::GhMissing), GH_MISSING)
+    } else if is_gh_rate_limit(&lower) {
+        // Before sign-in and permission: a rate-limit answer can carry the
+        // sign-in command or arrive as a 403, and neither fix helps.
+        (Some(GhErrorKind::RateLimited), "GitHub rate limit reached. Wait for the limit to reset, then check again.")
     } else if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("http 401") {
         (Some(GhErrorKind::GhAuth), "gh isn't signed in. Run gh auth login and try again.")
     } else if lower.contains("workflow_dispatch") {
@@ -1736,6 +1822,41 @@ mod tests {
         assert_eq!(problem.kind, ProblemKind::SignedOut);
         assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({"provider": "gh"})));
         assert_eq!(kind("gh pr view 3: HTTP 403: Resource not accessible by integration"), Some((ProblemKind::Permission, "gh".into())));
+        // A 403 rate limit is its own problem, not a permission problem, and
+        // the reset the text names rides in the hint and the retry params.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh pr list: HTTP 403: API rate limit exceeded for user ID 7. Rate limit will reset at 2026-12-20T23:00:00Z."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(
+            (problem.kind, problem.subject.as_deref(), problem.title.as_deref()),
+            (ProblemKind::Permission, Some("gh_rate_limit"), Some("GitHub rate limit reached"))
+        );
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("2026-12-20T23:00:00Z")), "{:?}", problem.hint);
+        let action = problem.action.unwrap();
+        assert_eq!(action.id, "retry");
+        assert!(
+            action.params.as_ref().is_some_and(|params| params["retry_at_ms"].as_i64().is_some_and(|ms| ms > 0)),
+            "{:?}",
+            action.params
+        );
+        assert!(problem.secondary.is_none());
+        // A rate limit mentioning the sign-in command is not signed out, and
+        // a named wait is carried the same way.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh api x: You have exceeded a secondary rate limit. Please wait 5 minutes before you try again, or run gh auth login."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(problem.subject.as_deref(), Some("gh_rate_limit"));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("Wait 5 minutes")), "{:?}", problem.hint);
+        assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({ "retry_after_seconds": 300 })));
+        // No reset named: the hint still says wait, with no invented time.
+        let (_, problem) = friendly_problem(anyhow!("gh pr list: HTTP 429: Too many requests"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.hint.as_deref(), Some("Wait for the limit to reset, then check again."));
+        assert_eq!(problem.action.unwrap().params, None);
         assert_eq!(kind("gh api x: HTTP 404: Not Found"), Some((ProblemKind::NotFound, "gh".into())));
         assert_eq!(
             kind("gh pr list: none of the git remotes configured for this repository point to a known GitHub host"),
