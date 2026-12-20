@@ -48,7 +48,7 @@ pub use notes::{
 };
 pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
-pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
+pub use pricing::{CostEstimate, cache_saved as model_cache_saved, estimate_cost as estimate_model_cost};
 pub use roots::RootsApplyRefused;
 pub use schedules::{ScheduleClaim, ScheduleRunBlockEffect, ScheduleRunFinish};
 pub use secrets::{SecretMeta, SecretRow};
@@ -3078,6 +3078,10 @@ impl Store {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
                 let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
+                let cache_saved_usd = pricing::cache_saved(
+                    r.get_ref(2)?.as_str_or_null()?,
+                    &Usage { cache_read_tokens: n(6)?, ..Usage::default() },
+                );
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     provider: None,
@@ -3098,6 +3102,7 @@ impl Store {
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
                     unpriced: estimate.unpriced,
+                    cache_saved_usd,
                 })
             })?;
             let mut rows: Vec<methods::UsageRow> = Vec::new();
@@ -3112,6 +3117,9 @@ impl Store {
                         row.cost_usd += part.cost_usd;
                         row.cost_estimated |= part.cost_estimated;
                         row.unpriced |= part.unpriced;
+                        if let Some(saved) = part.cache_saved_usd {
+                            *row.cache_saved_usd.get_or_insert(0.0) += saved;
+                        }
                     }
                     _ => rows.push(part),
                 }

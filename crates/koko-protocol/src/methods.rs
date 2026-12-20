@@ -4339,6 +4339,11 @@ pub struct UsageRow {
     /// Some recorded tokens have neither a reported cost nor a known rate, so `cost_usd` understates this row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpriced: bool,
+    /// What cache reads saved against the same tokens at the full input
+    /// price, from a custom or built-in rate. Absent when no priced turn
+    /// read the cache, never zero for unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_saved_usd: Option<f64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryResult {

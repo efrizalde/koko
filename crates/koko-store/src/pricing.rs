@@ -182,6 +182,19 @@ pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
     CostEstimate { cost_usd: dollars.map(|d| d / 1_000_000.0), unpriced }
 }
 
+/// What cache reads saved against the full input price at the list rate.
+/// Absent when the model or its cache-read rate is unknown, or nothing was
+/// read from cache. Never zero for unknown.
+pub fn cache_saved(model: Option<&str>, usage: &Usage) -> Option<f64> {
+    if usage.cache_read_tokens == 0 {
+        return None;
+    }
+    let rate = model.and_then(rate)?;
+    let read = rate.cache_read?;
+    let saved = usage.cache_read_tokens as f64 * (rate.input - read) / 1_000_000.0;
+    (saved > 0.0).then_some(saved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +224,17 @@ mod tests {
             assert!(!estimate.unpriced, "{model}");
             assert!((estimate.cost_usd.unwrap() - expected).abs() < 1e-9, "{model}");
         }
+    }
+
+    #[test]
+    #[test]
+    fn cache_savings_need_a_priced_cache_read() {
+        // 1M cache reads at $0.5 against the $5 input rate save $4.50.
+        assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(0, 0, 1_000_000)), Some(4.5));
+        assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(100, 0, 0)), None, "no cache read, no figure");
+        assert_eq!(cache_saved(Some("gpt-5.5-pro"), &usage(0, 0, 1_000_000)), None, "unknown cache rate stays absent");
+        assert_eq!(cache_saved(Some("no-such-model"), &usage(0, 0, 1_000_000)), None);
+        assert_eq!(cache_saved(None, &usage(0, 0, 1_000_000)), None);
     }
 
     #[test]

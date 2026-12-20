@@ -4637,6 +4637,8 @@ export interface UsageRow {
   cost_estimated?: boolean;
   /** Tokens with neither a reported cost nor a known rate: cost understates this row. */
   unpriced?: boolean;
+  /** What cache reads saved against the full input price. Absent when no priced turn read the cache. */
+  cache_saved_usd?: number;
 }
 
 /** One machine's part in a pooled usage answer. */
