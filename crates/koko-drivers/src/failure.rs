@@ -96,11 +96,27 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
 /// failure is neither.
 pub fn terminal_reason(kind: ProviderKind, text: &str) -> Option<DelegationTerminalReason> {
     let lower = text.to_ascii_lowercase();
-    if model_unavailable(&lower) {
+    // The catalog shapes count too: Koko already names them model-not-found
+    // on the child thread, so its receipt must not call them generic.
+    if model_unavailable(&lower) || is_model_catalog_failure(text) {
         return Some(DelegationTerminalReason::ModelUnavailable);
     }
     if rate_limited(&lower) && !signed_out(kind, text, &lower) {
         return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    None
+}
+
+/// The named terminal reason a classified [`Problem`] is, when it is one.
+/// Some harnesses name the cause only in structured fields (a Codex
+/// `usageLimitExceeded` code over a generic "Request failed"), so the
+/// problem the turn recorded knows more than its failure text.
+pub fn terminal_reason_for_problem(problem: &Problem) -> Option<DelegationTerminalReason> {
+    if problem.subject.as_deref() == Some("rate_limit") {
+        return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    if problem.action.as_ref().is_some_and(|action| action.id == "choose_model") {
+        return Some(DelegationTerminalReason::ModelUnavailable);
     }
     None
 }
@@ -1022,6 +1038,11 @@ mod tests {
             "The model is unavailable for your account.",
             "invalid model identifier",
             "You do not have access to model opus-9.",
+            // Catalog shapes Koko already names on the child thread.
+            "The model `gpt-9` does not exist or you do not have access to it",
+            "{\"type\":\"not_found_error\",\"message\":\"model: gpt-9\"}",
+            "not a valid model: gpt-9",
+            "model catalog is stale",
         ] {
             assert_eq!(terminal_reason(ProviderKind::Codex, text), Some(ModelUnavailable), "{text}");
         }
@@ -1042,6 +1063,14 @@ mod tests {
         ] {
             assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), None, "{text}");
         }
+        // A classified problem knows more than generic failure text: a Codex
+        // limit code and a model catalog card name the receipt reason.
+        let quota = classify_codex(Some(&json!("usageLimitExceeded")), "Request failed").unwrap();
+        assert_eq!(terminal_reason_for_problem(&quota), Some(QuotaExhausted));
+        let model = model_catalog_problem(ProviderKind::Codex, "Request failed");
+        assert_eq!(terminal_reason_for_problem(&model), Some(ModelUnavailable));
+        let signed_out = classify(ProviderKind::ClaudeCode, "Invalid API key. Please run /login").unwrap();
+        assert_eq!(terminal_reason_for_problem(&signed_out), None);
     }
 
     #[test]
