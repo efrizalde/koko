@@ -1,5 +1,5 @@
 import { DOCK_ICONS } from './icons.ts'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitFileStatus, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
@@ -47,7 +47,7 @@ import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
-import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
+import { aheadLabel, beginGitWrite, defaultIncludeUnstaged, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, stagedFiles, stagingBlocker, subscribeGitWrites } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
 import { CommitHistory } from './CommitHistory.tsx'
@@ -181,6 +181,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const refresh = useCallback(() => setGeneration((n) => n + 1), [])
   const live = useThreadLive(thread.id)
   const group = isGroupThread(thread)
+  const writeKey = gitWriteKey(thread.id)
+  const writeHold = useSyncExternalStore(subscribeGitWrites, () => gitWriteHold(writeKey))
   useEffect(() => {
     const client = threadClientOrNull(thread.id)
     if (!client) return
@@ -265,12 +267,16 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   useEffect(() => { if (sourceDiscarded) staleDiffComments(thread.id, diffSourceKey(source)) }, [sourceDiscarded, source, thread.id])
   const run = async (kind: 'commit' | 'push' | 'pr') => {
     if (busy) return
+    const endWrite = kind === 'pr' ? null : beginGitWrite(writeKey, kind === 'commit' ? 'Commit' : 'Push')
+    if (kind !== 'pr' && !endWrite) return
     setBusy(kind); setNotice(null)
     try {
       if (kind === 'commit') {
-        const result = await callThread(thread.id, 'git.commit', { thread_id: thread.id })
+        const staged = stagedFiles(git, group)
+        const unstaged = git?.unstaged_files ?? (git?.files ?? []).filter((file) => file.unstaged || file.untracked).length
+        const result = await callThread(thread.id, 'git.commit', { thread_id: thread.id, include_unstaged: defaultIncludeUnstaged(staged) })
         const ahead = aheadLabel(result.ahead ?? 0)
-        setNotice(`Committed · ${result.message}${ahead ? ` · ${ahead}` : ''}`)
+        setNotice(`Committed · ${result.message}${ahead ? ` · ${ahead}` : ''}${staged > 0 && unstaged > 0 ? ' · Unstaged changes stay in the working tree.' : ''}`)
       } else if (kind === 'push') {
         const result = await callThread(thread.id, 'git.push', { thread_id: thread.id })
         setNotice(result.cancelled ? 'Push cancelled · the remote may already have accepted it' : `Pushed · ${result.branch} → ${result.remote}`)
@@ -280,14 +286,22 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         setNotice(`Pull request opened · #${result.number} ${result.title}`)
       }
       refresh()
-    } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : kind === 'push' ? { action: 'push', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
+    } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : kind === 'push' ? { action: 'push', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { endWrite?.(); setBusy(null) }
   }
   // Per-file staging (#109): only the uncommitted/staged sources describe the
   // index truthfully, and group threads stage per repository (not here yet).
   const fileStatus = new Map((git?.files ?? []).map((file) => [file.path, file]))
   const staging = !group && (source.kind === 'uncommitted' || source.kind === 'staged')
+  const fileBlocked = !live ? 'This machine is away. Git actions pause until it reconnects.'
+    : thread.subagent || thread.read_only ? 'This thread is read only.'
+    : thread.moved ? 'This thread moved to another machine.'
+    : thread.status === 'archived' ? 'This thread is archived.'
+    : stagingBlocker(git, thread.status, false)
+  const discardBlocked = fileBlocked ?? stagingBlocker(git, thread.status, true)
   const actOnFile = async (kind: 'stage' | 'unstage' | 'discard', filePath: string) => {
-    if (busy) return
+    if (busy || fileBlocked || (kind === 'discard' && discardBlocked)) return
+    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage' : kind === 'unstage' ? 'Unstage' : 'Discard')
+    if (!endWrite) return
     setBusy(kind)
     try {
       const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths: [filePath] })
@@ -295,10 +309,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       setConfirmingDiscard(null)
       setNotice(kind === 'stage' ? `Staged ${filePath}` : kind === 'unstage' ? `Unstaged ${filePath}` : `Discarded ${filePath}`)
       refresh()
-    } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { setBusy(null) }
+    } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
   const fileActions = (file: FileChange) => staging && fileStatus.get(file.path)
-    ? { status: fileStatus.get(file.path)!, busy: !!busy, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null) }
+    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null) }
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
@@ -416,8 +430,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       <EnvironmentRow icon={group ? (thread.worktree ? N.worktree : N.folders) : N.laptop} label={project?.name ?? 'Local'} trailing={group ? repoBadge(included.length) : 'Local'} />
       {group && <>
         <EnvironmentRow icon={N.branch} label={thread.worktree?.branch ?? git?.branch ?? 'detached'} trailing={`in ${repoBadge(included.length)}`} />
-        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || dirty.files === 0 || !!blocker} detail={blocker ?? undefined} onClick={() => void run('commit')} testId="dock-commit" trailing={dirty.files ? commitDetail(dirty.files, dirty.repos) : undefined} />
-        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker} onClick={() => void run('push')} testId="dock-push" />}
+        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || dirty.files === 0 || !!blocker || !!writeHold} detail={blocker ?? writeHold ?? (stagedFiles(git, true) > 0 ? `${stagedFiles(git, true)} staged only, unstaged stays` : undefined)} onClick={() => void run('commit')} testId="dock-commit" trailing={dirty.files ? commitDetail(dirty.files, dirty.repos) : undefined} />
+        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker || !!writeHold} detail={writeHold ?? undefined} onClick={() => void run('push')} testId="dock-push" />}
         <GroupEnvironmentRows
           thread={thread}
           diff={diff}
@@ -430,8 +444,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </>}
       {git?.is_git && !group && <>
         <EnvironmentRow icon={N.branch} label={git.branch ?? 'detached'} trailing={`${git.ahead ? `↑${git.ahead}` : ''}${git.behind ? ` ↓${git.behind}` : ''}`} />
-        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || git.dirty_files === 0 || !!blocker} detail={blocker ?? undefined} onClick={() => void run('commit')} testId="dock-commit" trailing={git.dirty_files ? String(git.dirty_files) : undefined} />
-        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker} detail={git.behind > 0 ? `${git.remote ?? 'origin'}/${git.branch ?? ''} has commits this branch does not` : undefined} onClick={() => void run('push')} testId="dock-push" trailing={git.ahead ? `↑${git.ahead}` : undefined} />}
+        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || git.dirty_files === 0 || !!blocker || !!writeHold} detail={blocker ?? writeHold ?? ((git.staged_files ?? 0) > 0 && (git.unstaged_files ?? 0) > 0 ? `${git.staged_files} staged only, unstaged stays` : undefined)} onClick={() => void run('commit')} testId="dock-commit" trailing={git.dirty_files ? String(git.dirty_files) : undefined} />
+        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker || !!writeHold} detail={writeHold ?? (git.behind > 0 ? `${git.remote ?? 'origin'}/${git.branch ?? ''} has commits this branch does not` : undefined)} onClick={() => void run('push')} testId="dock-push" trailing={git.ahead ? `↑${git.ahead}` : undefined} />}
         {git.remote_url && <>
           <div style={{ height: 1, marginTop: 4, marginBottom: 4, backgroundColor: t.borderLight }} />
           <Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 4, opacity: 0.4 }}>Repository</Label>
@@ -523,6 +537,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
 export interface FileGitActions {
   status: GitFileStatus
   busy: boolean
+  /** Why stage and unstage pause, shown in place of the file state. */
+  blocked?: string | null
+  /** Why discard pauses when stage and unstage still work, such as a git operation. */
+  discardBlocked?: string | null
   confirming: boolean
   onAct: (kind: 'stage' | 'unstage' | 'discard', path: string) => void
   onConfirmDiscard: () => void
@@ -532,21 +550,22 @@ export interface FileGitActions {
 /** Stage / Unstage / Discard for one file, with the discard confirmation naming what is lost. Short labels at rest; the consequence lives in the confirmation. */
 export function FileGitActionRow({ file, actions }: { file: FileChange; actions: FileGitActions }) {
   const t = useTheme()
-  const { status, busy, confirming } = actions
+  const { status, busy, blocked, discardBlocked, confirming } = actions
   if (confirming) return <div testId={`discard-confirm-${file.path}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>
     <Label size={12} color={t.text}>{discardWarning(status)}</Label>
+    {(blocked ?? discardBlocked) && <Label size={11} color={t.textSecondary}>{blocked ?? discardBlocked}</Label>}
     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
       <Button size="sm" variant="ghost" disabled={busy} onClick={actions.onCancelDiscard}>Cancel</Button>
-      <Button size="sm" variant="destructive" disabled={busy} testId={`discard-yes-${file.path}`} onClick={() => actions.onAct('discard', file.path)}>{status.untracked ? 'Delete' : 'Discard'}</Button>
+      <Button size="sm" variant="destructive" disabled={busy || !!discardBlocked} testId={`discard-yes-${file.path}`} onClick={() => actions.onAct('discard', file.path)}>{status.untracked ? 'Delete' : 'Discard'}</Button>
     </div>
   </div>
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: 10, paddingRight: 6, paddingTop: 4, paddingBottom: 4 }}
     onMouseDown={(e) => (e as { stopPropagation?: () => void }).stopPropagation?.()}
     onClick={(e) => (e as { stopPropagation?: () => void }).stopPropagation?.()}>
-    <Label size={11} color={t.textTertiary} style={{ flexGrow: 1 }}>{status.conflicted ? 'Conflicted' : status.untracked ? 'Untracked' : status.staged && status.unstaged ? 'Staged + unstaged' : status.staged ? 'Staged' : 'Unstaged'}</Label>
+    <Label size={11} color={t.textTertiary} style={{ flexGrow: 1 }}>{blocked ?? discardBlocked ?? (status.conflicted ? 'Conflicted' : status.untracked ? 'Untracked' : status.staged && status.unstaged ? 'Staged + unstaged' : status.staged ? 'Staged' : 'Unstaged')}</Label>
     {(status.unstaged || status.untracked) && <Button size="sm" variant="ghost" disabled={busy} testId={`stage-${file.path}`} onClick={() => actions.onAct('stage', file.path)}>Stage</Button>}
     {status.staged && <Button size="sm" variant="ghost" disabled={busy} testId={`unstage-${file.path}`} onClick={() => actions.onAct('unstage', file.path)}>Unstage</Button>}
-    <Button size="sm" variant="ghost" danger disabled={busy} testId={`discard-${file.path}`} onClick={actions.onConfirmDiscard}>Discard</Button>
+    <Button size="sm" variant="ghost" danger disabled={busy || !!discardBlocked} testId={`discard-${file.path}`} onClick={actions.onConfirmDiscard}>Discard</Button>
   </div>
 }
 
