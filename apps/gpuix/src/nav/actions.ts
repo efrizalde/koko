@@ -175,9 +175,12 @@ export async function archiveThread(threadId: ThreadId) {
   }
   // Hold the project in place (#722): if this was its last visible thread,
   // hide-empty or a filter would drop the header and shift every row below
-  // it up under the pointer. Navigation clears the hold; more archives add.
-  if (listed && !isFreeChatProject(listed.project_id) && !getNav().heldProjects.includes(listed.project_id))
-    setNav({ heldProjects: [...getNav().heldProjects, listed.project_id] })
+  // it up under the pointer. A child thread lives only in the children map,
+  // so its project comes from there. Navigation clears the hold; more
+  // archives add to it.
+  const heldProjectId = listed?.project_id ?? getNav().children[threadId]?.project_id
+  if (heldProjectId && !isFreeChatProject(heldProjectId) && !getNav().heldProjects.includes(heldProjectId))
+    setNav({ heldProjects: [...getNav().heldProjects, heldProjectId] })
   set({ threads: getState().threads.filter((t) => t.id !== threadId) })
   if (getNav().children[threadId]) {
     const children = { ...getNav().children }

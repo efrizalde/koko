@@ -163,7 +163,14 @@ function record() {
   // A newer navigation cancels a search jump still resolving (#734).
   cancelSearchJumpsExcept(entry.kind === 'thread' ? entry.id : null)
   const previous = getNav().history.entries[getNav().history.index]
+  const navigated = lastKey !== null
   lastKey = key
+  // Any change of view is intentional navigation (opening or creating a
+  // thread, switching project or page, back or forward, a space restore):
+  // an archive hold (#722) ends here, whichever path selected the view, so
+  // no caller can forget it. Archiving itself never changes the view, so
+  // repeated archives keep holding. The first record is boot, not a move.
+  if (navigated && getNav().heldProjects.length) setNav({ heldProjects: [] })
   if (entry.kind === 'thread') clearUnread(entry.id)
   if (booted) saveView(entry)
   if (restoring) return
@@ -284,6 +291,9 @@ export function openThread(id: string, machineId?: string, jump?: SearchJumpTarg
   const thread = getState().threads.find(t => t.id === id && t.machineId === machine)
   const owner = thread ? sideOwner(thread) : ownerHint
   if (!owner || owner === id) return openThreadInMain(id, machineId, jump)
+  // Opening a side thread is navigation too, even when its owner is already
+  // on screen and the recorded view does not change (#722).
+  if (getNav().heldProjects.length) setNav({ heldProjects: [] })
 
   cancelSideNavigation()
   takeThreadRowPress(id)
