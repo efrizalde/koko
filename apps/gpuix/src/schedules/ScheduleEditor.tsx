@@ -5,6 +5,7 @@
 // the way a chat is started.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onlyFullAccess } from '../../../../packages/koko-client/src/permissionModes.ts'
+import { daysOfTiming, missedDefaultForKind } from '../../../../packages/koko-client/src/scheduleTiming.ts'
 import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
 import type {
   PermissionMode,
@@ -51,18 +52,12 @@ import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, 
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
 
-type Kind = ScheduleTiming['kind']
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 /** Paused: two bars, drawn like the kit glyphs (black stroke, tinted). */
 const PAUSE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="#000" stroke-width="2.25" stroke-linecap="round" d="M9 6.5v11M15 6.5v11"/></svg>'
 /** One label column for every form row, More options included (the longest is "Use a cron line"). */
 const LABEL_WIDTH = 112
-
-/** T3 Code's rule as the default: clock times skip what was missed, intervals and one-time runs catch up once. */
-function missedDefault(kind: Kind): ScheduleDraft['missed'] {
-  return kind === 'daily' || kind === 'weekly' || kind === 'cron' ? 'skip' : 'run_once'
-}
 
 function firstLine(text: string) {
   return text.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 120) ?? ''
@@ -144,7 +139,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       time_zone: scheduleState().timeZone,
       thread_policy: target ? 'continue' : 'new_each',
       delivery: 'queue',
-      missed: missedDefault(timing.kind),
+      missed: missedDefaultForKind(timing.kind),
       enabled: true,
     }
   }
@@ -184,7 +179,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     if (locked) return
     setPreset(next)
     const timing = timingFor(next, draft.timing)
-    patch({ timing, ...(schedule ? {} : { missed: missedDefault(timing.kind) }) })
+    patch({ timing, ...(schedule ? {} : { missed: missedDefaultForKind(timing.kind) }) })
   }
 
   // ---- the timing preview: the next three times, or why the timing isn't valid ----
@@ -784,7 +779,7 @@ function TimingControls({ timing, onChange, onPreset, panel }: { panel?: TimingP
     case 'daily':
     case 'weekly': {
       if (panel) return <TimeHero compact value={timing.time} onChange={time => onChange({ ...timing, time })} />
-      const days = timing.kind === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : timing.days
+      const days = daysOfTiming(timing)
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 22, flexWrap: 'wrap' }}>
           <TimeHero value={timing.time} onChange={(time) => onChange({ ...timing, time })} />
