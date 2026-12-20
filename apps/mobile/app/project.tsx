@@ -67,7 +67,7 @@ export default function ProjectPage() {
 
   if (!project)
     return (
-      <View style={{ flex: 1, backgroundColor: colors.grouped }}>
+      <View style={{ flex: 1, backgroundColor: colors.page }}>
         <Empty icon="folder" title="Project not found" detail="It may have been removed on your computer." />
       </View>
     );
@@ -155,7 +155,7 @@ export default function ProjectPage() {
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{
         paddingHorizontal: gutter(width),

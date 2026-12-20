@@ -39,7 +39,7 @@ export default function ThreadTags() {
         <HeaderActions buttons={[{ title: "Save", prominent: true, disabled: !ready, onPress: () => void save() }]} />
       )}
       <ScrollView
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: space.lg, gap: space.lg }}
       >

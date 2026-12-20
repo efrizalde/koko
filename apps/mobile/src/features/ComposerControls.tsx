@@ -184,11 +184,11 @@ export function ComposerOptions({
         options={{
           headerShown: false,
           sheetGrabberVisible: false,
-          sheetAllowedDetents: [0.62, 1],
-          headerStyle: { backgroundColor: colors.surface },
+          sheetAllowedDetents: [0.49, 1],
+          headerStyle: { backgroundColor: colors.page },
         }}
       />
-      <View style={{ flex: 1, backgroundColor: colors.surface }}>
+      <View style={{ flex: 1, backgroundColor: colors.page }}>
         <ModelPickerPanel
           thread={thread}
           initialPanel={open === "permissions" ? "permissions" : open === "usage" ? "usage" : "main"}

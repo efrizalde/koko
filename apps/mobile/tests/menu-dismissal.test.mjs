@@ -152,7 +152,7 @@ for (const reduced of [false, true]) {
 test("a solid material menu drops the blur so it stays opaque", () => {
   const blurred = mountMenu("ios", false, "spring");
   assert.ok(blurred.find("BlurView"), "default material keeps the blur");
-  assert.equal(blurred.find("ScrollView").props.fadeColor, "#202020B8", "cut edges dissolve into the translucent menu fill");
+  assert.equal(blurred.find("ScrollView").props.fadeColor, "#202B368A", "cut edges dissolve into the translucent menu fill");
   const solid = mountMenu("ios", false, "spring", { solid: true, edge: true });
   assert.equal(solid.find("BlurView"), undefined);
   assert.equal(solid.find("ScrollView").props.fadeColor, "#202020", "solid material fades into the opaque surface");

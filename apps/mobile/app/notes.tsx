@@ -541,7 +541,7 @@ export default function Notes() {
     loaded && !unsupported ? <ScopeBar scope={scope} onChange={setScope} chips={chips} /> : null;
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen
         options={{
           title: "Notes",

@@ -39,7 +39,7 @@ export default function Activity() {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
-      style={{ flex: 1, backgroundColor: colors.background }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{
         flexGrow: 1,
         paddingBottom: insets.bottom + space["2xl"],

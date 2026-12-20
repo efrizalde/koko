@@ -1,8 +1,6 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import {
-  Alert as NativeAlert,
   Modal,
-  Platform,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -22,8 +20,7 @@ import { radius, space, useTheme } from "./theme";
 
 /**
  * Ask before an irreversible action, and only then. The title names the object
- * ("Delete “Project brief” forever?"); the button repeats the verb. iOS: a native
- * two-button alert. Android: the themed dialog with text buttons in a row.
+ * ("Delete “Project brief” forever?"); the button repeats the verb. Both platforms share the themed dialog.
  * Prefer Undo (a toast) for anything that can be restored.
  */
 export function confirm({
@@ -52,16 +49,6 @@ export const Alert = {
     buttons?: DialogButton[],
     options?: { cancelable?: boolean; onDismiss?: () => void },
   ) {
-    if (Platform.OS === "ios")
-      return NativeAlert.alert(
-        title,
-        message,
-        buttons?.map((button) => ({
-          ...button,
-          onPress: () => button.onPress?.(""),
-        })),
-        options,
-      );
     dialogQueue.enqueue({
       title,
       message,
@@ -77,19 +64,6 @@ export const Alert = {
     type?: "plain-text" | "secure-text",
     defaultValue?: string,
   ) {
-    if (Platform.OS === "ios")
-      return NativeAlert.prompt(
-        title,
-        message,
-        Array.isArray(callbackOrButtons)
-          ? callbackOrButtons.map((button) => ({
-              ...button,
-              onPress: (value?: string) => button.onPress?.(value ?? ""),
-            }))
-          : callbackOrButtons,
-        type,
-        defaultValue,
-      );
     dialogQueue.enqueue({
       title,
       message,
@@ -223,9 +197,8 @@ function DialogButtons({
         flexDirection: stacked ? "column" : "row",
         justifyContent: "flex-end",
         alignItems: stacked ? "flex-end" : "center",
-        gap: stacked ? 0 : space.sm,
+        gap: space.sm,
         marginTop: space.sm,
-        marginEnd: -space.md,
       }}
     >
       {buttons.map((button, index) => {
@@ -234,7 +207,7 @@ function DialogButtons({
             ? colors.secondary
             : button.style === "destructive"
               ? colors.negative
-              : colors.accent;
+              : colors.ink;
         return (
           <Tap
             key={index}
@@ -244,6 +217,9 @@ function DialogButtons({
             onPress={() => onSelect(index)}
             style={{
               minHeight: 44,
+              backgroundColor: button.style === "destructive" ? colors.negativeSoft : colors.panel,
+              borderWidth: 1,
+              borderColor: colors.line,
               paddingHorizontal: space.md,
               borderRadius: radius.full,
               alignItems: "center",

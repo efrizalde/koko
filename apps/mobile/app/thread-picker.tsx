@@ -140,7 +140,7 @@ export default function ThreadPicker() {
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       contentContainerStyle={{ padding: gutter(width), paddingBottom: space["2xl"], flexGrow: 1 }}

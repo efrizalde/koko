@@ -116,7 +116,7 @@ export default function Connect() {
   }
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
       {Platform.OS === "ios" && (
         <>

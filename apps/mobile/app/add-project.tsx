@@ -313,7 +313,7 @@ function GroupForm({
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Page>
         {header}
         <Animated.View entering={header ? swap : undefined}>

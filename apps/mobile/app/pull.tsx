@@ -135,7 +135,7 @@ export default function PullRequestScreen() {
   ];
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: `#${number}`, headerStyle: { backgroundColor: colors.grouped } }} />
       <HeaderActions
         buttons={open ? [

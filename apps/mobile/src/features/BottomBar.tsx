@@ -101,7 +101,7 @@ function open(href: BottomBarSection["href"] | string) {
 function GlassSurface({ scene }: { scene: ReturnType<typeof useGlassScene> }) {
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
+      <ActivitySurface variant="glass" sampleBackdrop={!!scene} style={StyleSheet.absoluteFill} />
       <LiquidLens scene={scene} />
     </View>
   );
@@ -119,7 +119,7 @@ function DockGlyph({
 }) {
   const { colors, dark } = useTheme();
   return (
-    <Icon name={icon} size={size} color={selected ? (dark ? "#C2FA8C" : colors.accent) : colors.ink} />
+    <Icon name={icon} size={size} color={selected ? (dark ? "#84C1FF" : colors.accent) : colors.ink} />
   );
 }
 
@@ -252,14 +252,14 @@ export function BottomBar() {
       style={{
         ...(floating ? { position: "absolute" as const, left: 0, right: 0, bottom: 0 } : {}),
         paddingTop: DOCK_TOP,
-        paddingBottom: insets.bottom + (floating ? 18 : 0),
+        paddingBottom: insets.bottom + 18,
         paddingHorizontal: DOCK_EDGE,
         backgroundColor: floating ? "transparent" : colors.background,
       }}
     >
       <LinearGradient
         pointerEvents="none"
-        colors={floating ? ["transparent", dark ? "#05111F95" : "#DDEBFF9A"] : [colors.background, colors.accentSoft]}
+        colors={floating ? ["transparent", dark ? "#192938CC" : "#DDEBFF9A"] : [colors.background, dark ? "#192938" : "#D8EBF6"]}
         style={StyleSheet.absoluteFill}
       />
       <View
@@ -304,7 +304,7 @@ export function BottomBar() {
                   pointerEvents="none"
                   style={[{
                     position: "absolute", top: 5, bottom: 5, borderRadius: radius.full,
-                    backgroundColor: dark ? "#D5E9FF30" : "#FFFFFFAF",
+                    backgroundColor: dark ? "#192129BA" : "#FFFFFFAF",
                     borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
                     borderTopColor: dark ? "#FFFFFFBA" : "#FFFFFF",
                     boxShadow: "0 2px 5px #00000014",

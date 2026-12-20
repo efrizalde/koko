@@ -74,8 +74,10 @@ export function InsetGroup({
     <View
       style={[
         {
-          backgroundColor: colors.surface,
-          borderRadius: radius.md,
+          backgroundColor: colors.panel,
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: radius.lg,
           overflow: "hidden",
         },
         style,
@@ -107,7 +109,7 @@ export function InsetGroupItem({
   return (
     <View
       style={{
-        backgroundColor: colors.surface,
+        backgroundColor: colors.panel,
         overflow: "hidden",
         ...(first ? { borderTopStartRadius: radius.md, borderTopEndRadius: radius.md } : null),
         ...(last ? { borderBottomStartRadius: radius.md, borderBottomEndRadius: radius.md } : null),
@@ -494,11 +496,12 @@ export function ListRow(props: ListRowProps) {
   const { colors } = useTheme();
   const position = useContext(RowPosition);
   const [surface, lift] = (useContext(RowSurface) ?? "").split("|");
+  // Swipeable mounts its actions behind the row, even when it is closed.
+  // Always give that foreground an opaque fill, including inside glass sheets.
+  const restingFill = position.inGroup ? colors.panel : colors.background;
   const background = selected
     ? colors.accentSoft
-    : position.inGroup
-      ? colors.surface
-      : surface || colors.background;
+    : swipe ? restingFill : surface || colors.page;
   const hasLeading = leading != null && leading !== false;
   const showSeparator = position.inGroup ? !position.last : !!separator;
   const lead = hasLeading ? (

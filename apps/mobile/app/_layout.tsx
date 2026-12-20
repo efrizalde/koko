@@ -248,9 +248,7 @@ function Navigation() {
       <View ref={scene} collapsable={false} style={{ flex: 1 }}>
       <Shell>
       <Stack
-        screenLayout={
-          Platform.OS === "android" ? androidScreenLayout : undefined
-        }
+        screenLayout={Platform.OS === "android" ? androidScreenLayout : undefined}
         screenOptions={{
           headerShadowVisible: false,
           header:
@@ -270,7 +268,10 @@ function Navigation() {
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="new-thread" options={{ headerShown: false }} />
+        <Stack.Screen name="new-thread" options={({ route }) => ({
+          headerShown: false,
+          ...(route.params && "fromFeed" in route.params ? { animation: "none" as const } : {}),
+        })} />
         <Stack.Screen
           name="library"
           options={{ title: "Threads", headerLargeTitleEnabled: true }}
@@ -415,12 +416,13 @@ function Navigation() {
       </View>
       </BlurTargetView>
       <BottomBar />
+      <DialogHost />
       </GlassTarget.Provider>
       </SceneTarget.Provider>
       <PreviewRequests />
       <ShareImageHost />
       <ToastHost />
-      <DialogHost />
+
     </View>
   );
 }

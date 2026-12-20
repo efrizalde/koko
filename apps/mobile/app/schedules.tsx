@@ -197,7 +197,7 @@ export default function SchedulesScreen() {
   const errors = Object.values(list.errors);
   const chosen = filterChoices.find((p) => p.key === projectKey);
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: chosen?.name ?? "Schedules", headerLargeTitleEnabled: true }} />
       <HeaderActions
         buttons={[
@@ -226,7 +226,7 @@ export default function SchedulesScreen() {
       />
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.background }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
         data={rows}
         keyExtractor={(row) => row.key}

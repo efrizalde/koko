@@ -165,7 +165,7 @@ export function ModelPickerSheet({
             }}
           >
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <ActivitySurface variant="glass" style={[StyleSheet.absoluteFill, { borderRadius: radius.xl }]} />
+              <ActivitySurface variant="glass" sampleBackdrop style={[StyleSheet.absoluteFill, { borderRadius: radius.xl }]} />
               <LiquidLens scene={scene} corner={radius.xl} />
             </View>
             <ModelPickerPanel
@@ -203,7 +203,7 @@ export function ModelPickerPanel({
 }) {
   const draft = useDraft();
   const { colors, dark } = useTheme();
-  const insetFill = dark ? "#D2E6FF14" : "#45689812";
+  const insetFill = colors.raised;
   const providers = useComposerProviders(thread);
   const { settings } = useSettings();
   const { accounts: accountSummaries } = useAccounts();
@@ -745,8 +745,8 @@ export function ModelPickerPanel({
     accessibilityLabel?: string;
     onPress: () => void;
   }) {
-    const tone = active ? colors.onProminent : traitLocked ? colors.muted : colors.ink;
-    const fill = active ? colors.prominent : insetFill;
+    const tone = active ? colors.ink : traitLocked ? colors.muted : colors.ink;
+    const fill = active ? (dark ? "#344454A8" : "#FFFFFFC9") : insetFill;
     const content = (
       <View
         style={{
@@ -757,6 +757,8 @@ export function ModelPickerPanel({
           paddingHorizontal: 10,
           borderRadius: radius.full,
           backgroundColor: fill,
+          borderWidth: 1,
+          borderColor: active ? (dark ? "#C8EFFFA6" : "#4784AE99") : "transparent",
         }}
       >
         <Icon name={traitLocked ? "lock" : icon} size={15} color={tone} />
@@ -1627,14 +1629,14 @@ function ReasoningSegmented({
         flexDirection: "row",
         padding: 2,
         borderRadius: radius.full,
-        backgroundColor: dark ? "#08152655" : "#45689812",
+        backgroundColor: colors.raised,
       }}
     >
       {index >= 0 && (
         <View pointerEvents="none" style={{ position: "absolute", inset: 2 }}>
           <Animated.View style={[{
             width: `${100 / count}%`, height: "100%", borderRadius: radius.full,
-            backgroundColor: dark ? "#D5EBFF30" : colors.surface,
+            backgroundColor: colors.surface,
             borderWidth: 1, borderColor: dark ? "#FFFFFF55" : "#FFFFFF",
             boxShadow: "0 2px 5px #00000014",
           }, indicator]} />

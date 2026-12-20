@@ -156,7 +156,7 @@ export default function SendTask() {
     return (
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ ...page, paddingTop: space.xl }}
       >
         <T tone="secondary">
@@ -295,7 +295,7 @@ export default function SendTask() {
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="interactive"
       contentInsetAdjustmentBehavior="automatic"
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{ ...page, paddingTop: space.xs, paddingBottom: insets.bottom + space.xl }}
     >
       <Stack.Screen

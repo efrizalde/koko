@@ -102,7 +102,7 @@ export default function SetupProject() {
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ padding: space.lg, gap: space.lg }}
       >
         {!plan && !error ? <Busy /> : null}

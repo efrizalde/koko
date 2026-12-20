@@ -626,6 +626,7 @@ export const Composer = memo(function Composer({
   stopping,
   disabled,
   prompt,
+  autoFocus,
   promptAttachments,
   onPromptConsumed,
   restoreLines,
@@ -642,6 +643,7 @@ export const Composer = memo(function Composer({
   stopping?: boolean;
   disabled?: boolean;
   prompt?: string;
+  autoFocus?: boolean;
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
   promptAttachments?: ContentPart[];
   onPromptConsumed?: () => void;
@@ -2244,9 +2246,9 @@ export const Composer = memo(function Composer({
             borderRadius: COMPOSER_PLATE_RADIUS,
             borderCurve: "continuous",
             overflow: "hidden",
-            backgroundColor: colors.surface,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: colors.line,
+            backgroundColor: dark ? "#202B36ED" : "#FFFFFFEA",
+            borderWidth: 1,
+            borderColor: dark ? "#A1D8FF59" : colors.line,
             padding: space.xs,
             boxShadow: dark ? undefined : "0 2px 10px #00000012",
           },
@@ -2660,6 +2662,7 @@ export const Composer = memo(function Composer({
           <TextInput
             underlineColorAndroid="transparent"
             ref={input}
+            autoFocus={autoFocus}
             accessibilityLabel={running ? "Follow-up message" : "Message"}
             placeholder={
               departed && sendTransition.flight

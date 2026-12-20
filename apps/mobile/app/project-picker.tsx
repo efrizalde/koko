@@ -26,7 +26,7 @@ export default function ProjectPicker() {
   const shown = ranked ? ranked.map((entry) => entry.item) : projects;
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ padding: gutter(width), gap: space.lg, flexGrow: 1 }}
     >

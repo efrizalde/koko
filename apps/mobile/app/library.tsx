@@ -1,3 +1,4 @@
+import { beginFreeChat } from "../src/state/draft";
 import { attentionItems } from "../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
@@ -311,11 +312,11 @@ export default function Library() {
   const clear = () => setFilter((f) => ({ ...DEFAULT_FILTER, query: f.query }));
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <HeaderActions
         buttons={[
           { icon: "gearshape", label: "Settings", onPress: () => router.push("/settings") },
-          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo("/new-thread") },
+          { icon: "square.and.pencil", label: "New thread", onPress: () => { beginFreeChat(); router.dismissTo("/new-thread"); } },
         ]}
         menu={{ label: "More", items: menu }}
       />
@@ -423,7 +424,7 @@ export default function Library() {
                     Clear filters
                   </Button>
                 ) : !filter.query ? (
-                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo("/new-thread")}>
+                  <Button size="medium" icon="square.and.pencil" onPress={() => { beginFreeChat(); router.dismissTo("/new-thread"); }}>
                     Start a thread
                   </Button>
                 ) : undefined

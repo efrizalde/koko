@@ -170,7 +170,7 @@ export default function FileScreen() {
       ];
   return (
     <ChatFileContext value={fileContext}>
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.background }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
         <Stack.Screen
           options={{
             title: name,

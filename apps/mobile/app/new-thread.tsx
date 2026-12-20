@@ -1,10 +1,10 @@
 import { isThreadCached, prefetchThreads, threadHasActivity, warmPressedThread } from "../src/state/runtime";
 import { markThreadTap } from "../src/state/devTiming";
-import { router, useFocusEffect, usePathname } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
-import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
+import Animated, { FadeIn, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
@@ -123,6 +123,9 @@ function FooterChip({
 
 function NewThreadScreen() {
   const root = usePathname() === "/";
+  const { fromFeed } = useLocalSearchParams<{ fromFeed?: string }>();
+  const reduced = useReducedMotion();
+  const hero = !root && fromFeed === "1";
   const app = useApp();
   const lists = useLists();
   // Live progress ordering (#658, #745): re-sort when a run anchors or clears.
@@ -176,7 +179,7 @@ function NewThreadScreen() {
   const project =
     spaceProjects.find((p) => p.id === draft.projectId) ??
     spaceProjects.find((p) => isFreeChatProject(p.id)) ??
-    spaceProjects[0];
+    (isFreeChatProject(draft.projectId) ? undefined : spaceProjects[0]);
   const workspaceLabel = draft.worktree ? "Worktree" : "This checkout";
   // Where the thread runs (`state/machineTarget.ts`): the last machine used for the project, else the one the phone is at.
   const target = useMachineTarget(project);
@@ -364,7 +367,7 @@ function NewThreadScreen() {
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
   };
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       {regular ? (
         // The sidebar already carries the brand, threads, and settings, so the
         // split-view home is a clean canvas — just a way back to the rail when
@@ -592,17 +595,33 @@ function NewThreadScreen() {
                 </Tap>
               )}
             </View>
-            <Composer
-              onSend={send}
-              disabled={!answering || !project}
-              prompt={prompt}
-              onPromptConsumed={() => setPrompt("")}
-            />
+            <Animated.View
+              entering={hero && !reduced ? composerEntry : undefined}
+            >
+              <Composer
+                autoFocus={hero}
+                onSend={send}
+                disabled={!answering || !project}
+                prompt={prompt}
+                onPromptConsumed={() => setPrompt("")}
+              />
+            </Animated.View>
           </View>
         </ChromeBar>
       </KeyboardStickyView>
     </View>
   );
+}
+
+// The feed field sits 90pt above the safe area. Match its center and
+// height before expanding the real editor into its keyboard-sticky position.
+function composerEntry({ targetHeight }: { targetHeight: number }) {
+  "worklet";
+  const spring = { damping: 23, stiffness: 230 };
+  return {
+    initialValues: { transform: [{ translateY: targetHeight / 2 - 108 }, { scaleY: 54 / Math.max(54, targetHeight) }, { scaleX: 0.96 }] },
+    animations: { transform: [{ translateY: withSpring(0, spring) }, { scaleY: withSpring(1, spring) }, { scaleX: withSpring(1, spring) }] },
+  };
 }
 
 export default function NewThread() {

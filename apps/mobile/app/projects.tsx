@@ -45,7 +45,7 @@ export default function Projects() {
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.background }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={{ paddingBottom: space["2xl"], maxWidth: CONTENT_MAX_WIDTH, width: "100%", alignSelf: "center", flexGrow: 1 }}
     >

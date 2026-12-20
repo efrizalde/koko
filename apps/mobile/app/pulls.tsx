@@ -177,7 +177,7 @@ export default function PullRequestsScreen() {
     </View>
   );
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: project?.name ?? "Pull requests", headerLargeTitleEnabled: true }} />
       {githubProjects.length > 1 && (
         <HeaderActions
@@ -197,7 +197,7 @@ export default function PullRequestsScreen() {
       )}
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.background }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
         data={failure || !data ? [] : rows}
         keyExtractor={(row) => row.key}

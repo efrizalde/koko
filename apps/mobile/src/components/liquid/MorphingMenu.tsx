@@ -422,9 +422,9 @@ export function MorphingMenu({
   const menuFill =
     canBlur
       ? dark
-        ? "#202020B8"
-        : "#FFFFFFB8"
-      : (dark ? colors.surface : colors.surface);
+        ? "#202B368A"
+        : "#F3FAFFAC"
+      : (colors.surface);
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
@@ -444,9 +444,9 @@ export function MorphingMenu({
           <BlurView
             blurTarget={backdrop}
             blurMethod="dimezisBlurViewSdk31Plus"
-            intensity={70}
+            intensity={46}
             tint={
-              dark ? "systemChromeMaterialDark" : "systemChromeMaterialLight"
+              dark ? "systemUltraThinMaterialDark" : "systemChromeMaterialLight"
             }
             style={blurRegion}
           />
@@ -571,7 +571,7 @@ export function MorphingMenu({
                   boxShadow: "0 8px 36px #00000025",
                   // A solid material carries a defined edge, not the hairline.
                   borderWidth: material.edge ? 1 : 0.5,
-                  borderColor: material.edge ? colors.muted : colors.line,
+                  borderColor: material.edge ? colors.muted : dark ? "#D4F3FF85" : "#FFFFFFDD",
                 },
                 shape,
               ]}

@@ -643,7 +643,7 @@ export function Page({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const background = grouped ? colors.grouped : colors.background;
+  const background = colors.page;
   const content = {
     paddingHorizontal: gutter(width),
     paddingTop: space.lg,

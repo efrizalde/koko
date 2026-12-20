@@ -207,8 +207,8 @@ function CardTile({
   return (
     <View
       style={{
-        width: 40,
-        height: 40,
+        width: 32,
+        height: 32,
         borderRadius: radius.md,
         borderCurve: "continuous",
         backgroundColor: background,
@@ -244,7 +244,7 @@ function SuggestionBlock({
   disabled: boolean;
   busy: boolean;
 }) {
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const short: { text: string; index: number }[] = [];
   const long: { text: string; index: number }[] = [];
   choices.forEach((text, index) => (isLongSuggestion(text) ? long : short).push({ text, index }));
@@ -281,14 +281,12 @@ function SuggestionBlock({
                 maxWidth: "100%",
                 paddingHorizontal: 10,
                 borderRadius: radius.full,
-                backgroundColor: dark ? "#76B6FF21" : "#2476D911",
-                borderWidth: 1,
-                borderColor: dark ? "#99CDFF24" : "#448AFF1C",
+                backgroundColor: colors.accentSoft,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <T variant="footnote" tone="accent" style={{ fontWeight: "600", color: dark ? "#AAD9FF" : "#125BAF" }}>
+              <T variant="footnote" tone="accent" style={{ fontWeight: "600", color: colors.accent }}>
                 {text}
               </T>
             </Tap>
@@ -469,7 +467,7 @@ function tileFor(
 }
 
 export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const approvals = useAppValue((state) => state.approvals);
   const lists = useLists(null);
   const connection = useThreadConnection(thread.id);
@@ -877,7 +875,7 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
       ? "positive"
       : kind === "failed"
         ? "negative"
-        : "secondary";
+        : "accent";
 
   const title = thread.title?.trim() || "Untitled thread";
   const body =
@@ -924,11 +922,9 @@ export function ActivityCard({ thread, sectionLabel, onOpen, suggestions = NO_SU
         padding: space.lg,
         borderRadius: radius.lg,
         borderCurve: "continuous",
-        backgroundColor: dark ? "#BCCFFF10" : "#FFFFFFAD",
+        backgroundColor: colors.card,
         borderWidth: 1,
-        borderColor: dark ? "#A8D5FF29" : "#FFFFFF",
-        borderTopColor: dark ? "#CBE3FF44" : "#FFFFFF",
-        boxShadow: dark ? "0 5px 14px #02081230" : "0 4px 14px #2B548012",
+        borderColor: colors.line,
         gap: space.sm,
       }}
     >
