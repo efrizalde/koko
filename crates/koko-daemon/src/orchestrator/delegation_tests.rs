@@ -267,22 +267,28 @@ impl Delegating {
     }
 }
 
-async fn eventually<T, F, Fut>(mut check: F) -> T
+#[track_caller]
+fn eventually<T, F, Fut>(mut check: F) -> impl std::future::Future<Output = T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(value) = check().await {
-                return value;
+    // Name the waiting call site: a bare timeout here says nothing about which
+    // condition never landed, and these tests have many waits in a row.
+    let caller = std::panic::Location::caller();
+    async move {
+        // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(value) = check().await {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("condition was not met in time")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("condition was not met in time (wait started at {caller})"))
+    }
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
