@@ -950,3 +950,50 @@ fn missing_binary_hint_names_the_shell_command_and_keeps_the_website_on_windows(
     assert_eq!(install_hint_for(false), "Install Grok Build with: curl -fsSL https://x.ai/cli/install.sh | bash, then restart Koko.");
     assert_eq!(install_hint_for(true), "Install Grok Build from https://x.ai/cli, then restart Koko.");
 }
+
+/// An empty Grok model list says why, and the provider stays available for its configured model.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_empty_grok_model_list_says_why() {
+    async fn listing(models_script: &str, timeout: Duration) -> (Vec<ProviderModel>, Option<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("grok");
+        koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\n{models_script}\n")).unwrap();
+        discover_models_with_timeout(&binary, &ProbeContext::default(), timeout).await
+    }
+
+    // Nonzero exit: a reason with the exit code, and Grok's own output stays out.
+    let (models, reason) = listing("echo 'signed out at /home/me/.grok' >&2; exit 3", Duration::from_secs(5)).await;
+    assert!(models.is_empty());
+    let reason = reason.expect("the failed listing is reported");
+    assert!(reason.contains("could not be listed (exit code 3)") && reason.contains("signed in"), "{reason}");
+    assert!(!reason.contains("/home/me"), "{reason}");
+
+    // Timeout: the reason names the timeout.
+    let (models, reason) = listing("sleep 5", Duration::from_millis(50)).await;
+    assert!(models.is_empty());
+    assert!(reason.expect("the timeout is reported").contains("timed out"));
+
+    // Empty success: still a reason, not a silent empty list.
+    let (models, reason) = listing("echo 'Available models:'", Duration::from_secs(5)).await;
+    assert!(models.is_empty());
+    assert!(reason.expect("the empty list is reported").contains("listed no models"));
+
+    // Normal success: models and no reason.
+    let (models, reason) = listing("printf '%s\\n' 'grok-4 (default)' 'grok-code-fast-1'", Duration::from_secs(5)).await;
+    assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["grok-4", "grok-code-fast-1"]);
+    assert_eq!(reason, None);
+
+    // The probe carries the reason while keeping the provider available.
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("grok");
+    koko_protocol::process::write_executable(
+        &binary,
+        "#!/bin/sh\ncase \" $* \" in *\" --version \"*) echo 'grok 1.0.92'; exit 0 ;; esac\nexit 1\n",
+    )
+    .unwrap();
+    let context = ProbeContext { binary: Some(binary), ..ProbeContext::default() };
+    let status = GrokDriver.probe_with_context(&context).await;
+    assert!(status.available && status.models.is_empty());
+    assert!(status.unavailable_reason.expect("the probe reports the empty list").contains("could not be listed"));
+}
