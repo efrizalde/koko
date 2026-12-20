@@ -44,6 +44,7 @@ function harness() {
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId),
     props: (testId: string) => custom.get(walk(rootId).find(id => custom.get(id)?.testId === testId)!),
+    ariaLabels: () => walk(rootId).map(id => custom.get(id)?.['aria-label']).filter(Boolean),
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
 }
@@ -86,6 +87,8 @@ test('keyboard opens the menu and picks with arrows and Enter', async () => {
     h.fire(panel, { eventType: 'keyDown', key: 'enter' })
     await tick()
     expect(copied).toEqual(['csv'])
+    expect(h.ariaLabels()).toContain('Copied')
+    expect(h.ariaLabels()).not.toContain('Copy table')
   } finally { h.close() }
 })
 

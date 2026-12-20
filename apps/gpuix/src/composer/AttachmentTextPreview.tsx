@@ -26,7 +26,7 @@ function CopyPreview({ text }: { text: string }) {
   return (
     <IconButton
       testId="attachment-text-copy"
-      label="Copy preview text"
+      label={copied ? 'Copied' : 'Copy preview text'}
       icon={G.copyPreview}
       motion="copyPreview"
       size="sm"
