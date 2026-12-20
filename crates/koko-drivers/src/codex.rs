@@ -1340,6 +1340,9 @@ struct State {
     file_changes: HashMap<String, Value>,
     /// Child Codex thread id -> active turn, when one is running.
     subagents: HashMap<String, Option<String>>,
+    /// MCP servers whose failed startup this session already warned about,
+    /// so a repeat failure adds no second notice.
+    mcp_startup_failures: HashSet<String>,
     /// Process ids returned by the experimental background terminal API.
     background_processes: HashMap<String, RuntimeTaskStats>,
     stopping_processes: HashSet<String>,
@@ -1377,6 +1380,7 @@ impl State {
             message_ids: HashMap::new(),
             file_changes: HashMap::new(),
             subagents: HashMap::new(),
+            mcp_startup_failures: HashSet::new(),
             background_processes: HashMap::new(),
             stopping_processes: HashSet::new(),
         }
@@ -2489,6 +2493,35 @@ impl CodexSession {
                         data: Some(data),
                     })
                     .await;
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                // A server that fails to start takes its tools with it, so
+                // say so once in the thread. Starting, ready and cancelled
+                // stay silent.
+                let failed_name = (p.get("status").and_then(Value::as_str) == Some("failed"))
+                    .then(|| p.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()))
+                    .flatten();
+                let first_failure = match failed_name {
+                    Some(name) => self.state.lock().await.mcp_startup_failures.insert(name.to_string()),
+                    None => false,
+                };
+                if let Some(name) = failed_name.filter(|_| first_failure) {
+                    let reason = p
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|error| !error.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (p.get("failureReason").and_then(Value::as_str) == Some("reauthenticationRequired"))
+                                .then(|| "sign in again to use its tools".to_string())
+                        });
+                    let text = match reason {
+                        Some(reason) => format!("The MCP server {name} failed to start: {reason}"),
+                        None => format!("The MCP server {name} failed to start, so its tools are missing."),
+                    };
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
                 }
             }
             "warning" | "configWarning" | "deprecationNotice" => {
@@ -5143,6 +5176,43 @@ printf 'Versioned title\n' > "$last"
         // A later episode starts silent again.
         session.handle_notification("error", &reconnect(1)).await;
         assert!(drain(&mut rx).is_empty(), "a new episode's first attempt stays silent");
+        session.child.kill().await;
+    }
+
+    /// A Codex MCP server that fails to start warns once in the thread,
+    /// naming the server and the reason. Starting and ready stay silent,
+    /// and the same server failing again adds no duplicate.
+    #[tokio::test]
+    async fn a_failed_mcp_server_startup_warns_once() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let status = |name: &str, status: &str, error: Value| json!({ "threadId": "root", "name": name, "status": status, "error": error, "failureReason": null });
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "starting", Value::Null)).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "ready", Value::Null)).await;
+        assert!(drain(&mut rx).is_empty(), "starting and ready stay silent");
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [(NoticeLevel::Warning, "The MCP server linear failed to start: subscription expired".to_string())],
+            "one warning, no duplicate on the repeat failure"
+        );
+        // A different server failing is its own warning.
+        session.handle_notification("mcpServer/startupStatus/updated", &status("figma", "failed", Value::Null)).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, [(NoticeLevel::Warning, "The MCP server figma failed to start, so its tools are missing.".to_string())]);
         session.child.kill().await;
     }
 
