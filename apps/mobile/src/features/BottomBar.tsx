@@ -1,11 +1,32 @@
-// The phone bottom bar: Home and Threads are fixed, the reader's first
-// enabled sections sit beside them, and the rest wait in More with
-// Settings. Order and hidden sections come from Settings › Bottom bar
-// (`state/bottomBar.ts`) and apply as soon as they change. The bar only
-// shows on the top-level section screens of the phone layout; detail
-// screens, sheets and the tablet sidebar keep their own chrome.
+// The phone bottom bar: a floating glass dock with Home, the reader's first
+// enabled sections and More on the left, plus a separate Search lens that
+// opens the Threads screen's search. Order and hidden sections come from
+// Settings › Bottom bar (`state/bottomBar.ts`). The bar only shows on the
+// top-level section screens of the phone layout; detail screens, sheets and
+// the tablet sidebar keep their own chrome.
+import { ActivitySurface } from "../ui/ActivitySurface";
+import { LinearGradient } from "expo-linear-gradient";
 import { router, useGlobalSearchParams, usePathname } from "expo-router";
-import { View } from "react-native";
+import { useEffect } from "react";
+import {
+  I18nManager,
+  Platform,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { PANE } from "../components/liquid/motion";
+import {
+  requestActivityHome,
+  setActivityDockCollapsed,
+  useActivityDockCollapsed,
+} from "../state/activityDock";
 import { useBottomBarPrefs } from "../state/bottomBar";
 import {
   bottomBarLayout,
@@ -13,10 +34,10 @@ import {
 } from "../state/bottomBarModel";
 import { useLayout } from "../state/layout";
 import { MenuButton } from "../ui/ActionMenu";
-import { ChromeBar } from "../ui/ChromeBar";
 import type { MenuItem } from "../ui/menuModel";
-import { Icon, T, Tap, type IconName } from "../ui/primitives";
-import { radius, space, useTheme } from "../ui/theme";
+import { Icon, Tap, type IconName } from "../ui/primitives";
+import { radius, useTheme } from "../ui/theme";
+import { useMaterial } from "../ui/useMaterial";
 
 export type BottomBarSection = {
   title: string;
@@ -66,24 +87,73 @@ const BAR_PATHS = new Set([
   ...Object.keys(SECTION_PATHS),
 ]);
 
-function open(href: BottomBarSection["href"]) {
+const DOCK_HEIGHT = 60;
+const DOCK_EDGE = 18;
+const DOCK_TOP = 18;
+const DOCK_GAP = 12;
+const DOCK_TRACK_PAD = 5;
+const DOCK_GLYPH = 24;
+
+function open(href: BottomBarSection["href"] | string) {
+  setActivityDockCollapsed(false);
   router.navigate(href as never);
 }
 
-function BarItem({
+function GlassSurface() {
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
+
+/** One dock glyph; the selected slot sits in a lighter inset pill. */
+function DockGlyph({
+  icon,
+  selected,
+  size = DOCK_GLYPH,
+}: {
+  icon: IconName;
+  selected: boolean;
+  size?: number;
+}) {
+  const { colors } = useTheme();
+  const material = useMaterial();
+  const translucent = Platform.OS === "ios" && !material.solid;
+  return (
+    <>
+      {selected ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: 5,
+            bottom: 5,
+            start: 0,
+            end: 0,
+            borderRadius: radius.full,
+            backgroundColor: translucent ? colors.surface : colors.raised,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.line,
+          }}
+        />
+      ) : null}
+      <Icon name={icon} size={size} color={selected ? colors.accent : colors.ink} />
+    </>
+  );
+}
+
+function DockTab({
   title,
-  short,
   icon,
   selected,
   onPress,
 }: {
   title: string;
-  short: string;
   icon: IconName;
   selected: boolean;
   onPress: () => void;
 }) {
-  const { colors } = useTheme();
   return (
     <Tap
       label={title}
@@ -92,23 +162,13 @@ function BarItem({
       onPress={onPress}
       style={{
         flex: 1,
+        height: DOCK_HEIGHT,
         alignItems: "center",
         justifyContent: "center",
-        gap: 2,
-        minHeight: 52,
-        paddingVertical: space.xs,
-        borderRadius: radius.md,
+        borderRadius: radius.full,
       }}
     >
-      <Icon name={icon} size={22} color={selected ? colors.accent : colors.secondary} />
-      <T
-        variant="caption"
-        tone={selected ? "accent" : "secondary"}
-        numberOfLines={1}
-        style={selected ? { fontWeight: "600" } : undefined}
-      >
-        {short}
-      </T>
+      <DockGlyph icon={icon} selected={selected} />
     </Tap>
   );
 }
@@ -118,10 +178,12 @@ export function BottomBar() {
   const pathname = usePathname();
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
-  const { colors } = useTheme();
-  if (regular || !BAR_PATHS.has(pathname)) return null;
+  const { colors, dark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const collapsed = useActivityDockCollapsed();
 
-  const current: BottomBarSectionId | "home" | "threads" | "settings" =
+  const current: BottomBarSectionId | "home" | "threads" | "settings" | null =
     pathname === "/"
       ? "home"
       : pathname === "/library"
@@ -131,10 +193,46 @@ export function BottomBar() {
           ? "settings"
           : pathname === "/settings-detail"
             ? "usage"
-            : SECTION_PATHS[pathname]!;
+            : (SECTION_PATHS[pathname] ?? null);
   const { bar, overflow } = bottomBarLayout(prefs, current);
+  const slotCount = bar.length + 2;
+  const expandedWidth = Math.max(
+    DOCK_HEIGHT,
+    width - DOCK_EDGE * 2 - DOCK_GAP - DOCK_HEIGHT,
+  );
+  const slotWidth = Math.max(0, (expandedWidth - DOCK_TRACK_PAD * 2) / slotCount);
+  const homeCenter = DOCK_TRACK_PAD + slotWidth / 2;
+  const collapseShift =
+    (DOCK_HEIGHT / 2 - homeCenter) * (I18nManager.isRTL ? -1 : 1);
+
+  const progress = useSharedValue(collapsed ? 0 : 1);
+  useEffect(() => {
+    progress.value = withSpring(collapsed ? 0 : 1, PANE);
+  }, [collapsed, progress]);
+  // Collapse belongs to the feed's scroll position, not to the next screen.
+  useEffect(() => {
+    setActivityDockCollapsed(false);
+  }, [pathname]);
+
+  const pillWidth = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progress.value));
+    return { width: DOCK_HEIGHT + p * (expandedWidth - DOCK_HEIGHT) };
+  });
+  const trackOffset = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progress.value));
+    return { transform: [{ translateX: (1 - p) * collapseShift }] };
+  });
+  const itemsOpacity = useAnimatedStyle(() => ({
+    opacity: Math.min(1, Math.max(0, progress.value)),
+  }));
+
+  if (regular || !BAR_PATHS.has(pathname)) return null;
+
   const moreSelected =
-    current === "settings" || overflow.includes(current as BottomBarSectionId);
+    current === "settings" ||
+    (current !== null &&
+      overflow.includes(current as BottomBarSectionId));
+  const searchSelected = current === "threads";
   const moreItems: MenuItem[] = [
     ...overflow.map<MenuItem>((id) => ({
       title: BOTTOM_BAR_SECTIONS[id].title,
@@ -146,74 +244,149 @@ export function BottomBar() {
       title: "Settings",
       icon: "gearshape",
       checked: current === "settings",
-      onPress: () => router.navigate("/settings"),
+      onPress: () => open("/settings"),
     },
   ];
 
+
   return (
-    <ChromeBar edge="bottom" style={{ position: "relative" }}>
+    <View
+      style={{
+        paddingTop: DOCK_TOP,
+        paddingBottom: insets.bottom,
+        paddingHorizontal: DOCK_EDGE,
+        backgroundColor: colors.background,
+      }}
+    >
+      <LinearGradient
+        pointerEvents="none"
+        colors={[colors.background, colors.accentSoft]}
+        style={StyleSheet.absoluteFill}
+      />
       <View
         accessibilityRole="tablist"
         accessibilityLabel="Sections"
         style={{
           flexDirection: "row",
-          alignItems: "stretch",
-          paddingHorizontal: space.sm,
-          paddingTop: space.xs,
+          alignItems: "center",
+          gap: DOCK_GAP,
         }}
       >
-        <BarItem
-          title="Home"
-          short="Home"
-          icon="house"
-          selected={current === "home"}
-          onPress={() => router.navigate("/")}
-        />
-        <BarItem
-          title="Threads"
-          short="Threads"
-          icon="list.bullet"
-          selected={current === "threads"}
-          onPress={() => router.navigate("/library")}
-        />
-        {bar.map((id) => (
-          <BarItem
-            key={id}
-            title={BOTTOM_BAR_SECTIONS[id].title}
-            short={BOTTOM_BAR_SECTIONS[id].short}
-            icon={BOTTOM_BAR_SECTIONS[id].icon}
-            selected={current === id}
-            onPress={() => open(BOTTOM_BAR_SECTIONS[id].href)}
-          />
-        ))}
-        <MenuButton
-          items={moreItems}
-          label="More sections"
-          radius={radius.md}
-          style={{ flex: 1 }}
+        <Animated.View
+          style={[
+            {
+              height: DOCK_HEIGHT,
+              borderRadius: radius.full,
+              boxShadow: dark
+                ? "0 8px 24px #00000055"
+                : "0 8px 24px #0000001A",
+            },
+            pillWidth,
+          ]}
         >
-          <View
+          <View style={{ flex: 1, borderRadius: radius.full, overflow: "hidden" }}>
+            <GlassSurface />
+            <Animated.View
+              style={[
+                {
+                  width: expandedWidth,
+                  height: DOCK_HEIGHT,
+                  flexDirection: "row",
+                  alignItems: "stretch",
+                  paddingHorizontal: DOCK_TRACK_PAD,
+                },
+                trackOffset,
+              ]}
+            >
+              <DockTab
+                title="Home"
+                icon="house"
+                selected={current === "home"}
+                onPress={() => {
+                  if (current !== "home") open("/");
+                  else if (collapsed) setActivityDockCollapsed(false);
+                  else requestActivityHome();
+                }}
+              />
+              <Animated.View
+                pointerEvents={collapsed ? "none" : "auto"}
+                accessibilityElementsHidden={collapsed}
+                importantForAccessibility={
+                  collapsed ? "no-hide-descendants" : "auto"
+                }
+                style={[
+                  {
+                    flex: Math.max(1, slotCount - 1),
+                    flexDirection: "row",
+                    alignItems: "stretch",
+                  },
+                  itemsOpacity,
+                ]}
+              >
+                {bar.map((id) => (
+                  <DockTab
+                    key={id}
+                    title={BOTTOM_BAR_SECTIONS[id].title}
+                    icon={BOTTOM_BAR_SECTIONS[id].icon}
+                    selected={current === id}
+                    onPress={() => open(BOTTOM_BAR_SECTIONS[id].href)}
+                  />
+                ))}
+                <MenuButton
+                  items={moreItems}
+                  label="More sections"
+                  radius={radius.full}
+                  style={{ flex: 1, height: DOCK_HEIGHT, justifyContent: "center" }}
+                >
+                  <View
+                    style={{
+                      width: "100%",
+                      height: DOCK_HEIGHT,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <DockGlyph icon="square.grid.2x2" selected={moreSelected} />
+                  </View>
+                </MenuButton>
+              </Animated.View>
+            </Animated.View>
+          </View>
+        </Animated.View>
+
+        <View
+          style={{
+            width: DOCK_HEIGHT,
+            height: DOCK_HEIGHT,
+            borderRadius: radius.full,
+            boxShadow: dark
+              ? "0 8px 24px #00000055"
+              : "0 8px 24px #0000001A",
+          }}
+        >
+          <Tap
+            label="Search threads"
+            selected={searchSelected}
+            feedback="highlight"
+            onPress={() => open({ pathname: "/library", params: { search: "1" } })}
             style={{
+              width: DOCK_HEIGHT,
+              height: DOCK_HEIGHT,
+              borderRadius: radius.full,
+              overflow: "hidden",
               alignItems: "center",
               justifyContent: "center",
-              gap: 2,
-              minHeight: 52,
-              paddingVertical: space.xs,
-              borderRadius: radius.md,
             }}
           >
-            <Icon name="ellipsis" size={22} color={moreSelected ? colors.accent : colors.secondary} />
-            <T
-              variant="caption"
-              tone={moreSelected ? "accent" : "secondary"}
-              numberOfLines={1}
-              style={moreSelected ? { fontWeight: "600" } : undefined}
-            >
-              More
-            </T>
-          </View>
-        </MenuButton>
+            <GlassSurface />
+            <Icon
+              name="magnifyingglass"
+              size={26}
+              color={searchSelected ? colors.accent : colors.ink}
+            />
+          </Tap>
+        </View>
       </View>
-    </ChromeBar>
+    </View>
   );
 }

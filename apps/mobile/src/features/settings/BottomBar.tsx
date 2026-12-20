@@ -1,5 +1,5 @@
 // Settings › Bottom bar: reorder the phone bar's customizable sections and
-// hide the ones that go unused. Home and Threads are fixed; the first
+// hide the ones that go unused. Home and Search are fixed; the first
 // enabled sections sit in the bar and the rest wait in More, so the footer
 // names where each row lands right now. Changes apply to the bar below as
 // soon as they are made and are kept on this phone.
@@ -65,10 +65,8 @@ export function BottomBarSettings() {
         })}
       </InsetGroup>
       <SectionFooter inset>
-        Home and Threads always stay in the bar. The first sections you show
-        sit beside them; the rest wait in More, with Settings. Hiding every
-        section still leaves Home, Threads and More. Applies on this phone
-        as soon as you change it.
+        Home and Search stay visible while you scroll. Your first two enabled
+        sections appear next to Home when the bar expands. Find the rest in More.
       </SectionFooter>
       <SectionHeader title="Reset" inset />
       <InsetGroup>
