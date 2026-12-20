@@ -181,10 +181,10 @@ test('conflicts are named, a replace moves the chord, and reset restores default
 
 test('search finds unassigned commands, not only bound ones', () => {
   resetAllBindings()
-  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read'])
+  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(9)
+  expect(searchCommands('')).toHaveLength(10)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -249,7 +249,7 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read'])
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read', 'settle-thread'])
   expect(THREAD_COMMANDS[0]!.defaultChord).toBeNull()
   expect(THREAD_COMMANDS[0]!.context).toBe('Thread')
   expect(commandChord('toggle-thread-read')).toBeNull()
@@ -258,6 +258,20 @@ test('toggle thread read/unread ships unbound beside the thread commands', () =>
   expect(formatChord(commandChord('toggle-thread-read')!)).toBe('mod+shift+r')
   resetAllBindings()
   expect(commandChord('toggle-thread-read')).toBeNull()
+})
+
+test('settle or reopen thread ships unbound, so no shipped chord can clash', () => {
+  resetAllBindings()
+  const settle = THREAD_COMMANDS.find(command => command.id === 'settle-thread')!
+  expect(settle.label).toBe('Settle or reopen thread')
+  expect(settle.defaultChord).toBeNull()
+  expect(settle.context).toBe('Thread')
+  expect(commandChord('settle-thread')).toBeNull()
+  expect(searchCommands('settle').map(command => command.id)).toContain('settle-thread')
+  setCommandBinding('settle-thread', 'mod+shift+d')
+  expect(formatChord(commandChord('settle-thread')!)).toBe('mod+shift+d')
+  resetAllBindings()
+  expect(commandChord('settle-thread')).toBeNull()
 })
 
 test('the effort pair ships on literal Control+Shift+comma and period, listed and rebindable', () => {
