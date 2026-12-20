@@ -20,7 +20,7 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { PANE } from "../components/liquid/motion";
+import { glide, LiquidLens, useGlassScene, useGlassTouch } from "../ui/LiquidLens";
 import {
   requestActivityHome,
   setActivityDockCollapsed,
@@ -98,10 +98,11 @@ function open(href: BottomBarSection["href"] | string) {
   router.navigate(href as never);
 }
 
-function GlassSurface() {
+function GlassSurface({ scene }: { scene: ReturnType<typeof useGlassScene> }) {
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
+      <LiquidLens scene={scene} />
     </View>
   );
 }
@@ -118,25 +119,7 @@ function DockGlyph({
 }) {
   const { colors, dark } = useTheme();
   return (
-    <>
-      {selected ? (
-        <View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            top: 5,
-            bottom: 5,
-            start: 0,
-            end: 0,
-            borderRadius: radius.full,
-            backgroundColor: dark ? "#D5E9FF30" : "#FFFFFFAF",
-            borderWidth: 1,
-            borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
-          }}
-        />
-      ) : null}
-      <Icon name={icon} size={size} color={selected ? (dark ? "#C2FA8C" : colors.accent) : colors.ink} />
-    </>
+    <Icon name={icon} size={size} color={selected ? (dark ? "#C2FA8C" : colors.accent) : colors.ink} />
   );
 }
 
@@ -204,9 +187,12 @@ export function BottomBar() {
   const collapseShift =
     (DOCK_HEIGHT / 2 - homeCenter) * (I18nManager.isRTL ? -1 : 1);
 
+  const scene = useGlassScene(floating && !regular, true);
+  const pill = useGlassTouch();
+  const search = useGlassTouch();
   const progress = useSharedValue(collapsed ? 0 : 1);
   useEffect(() => {
-    progress.value = withSpring(collapsed ? 0 : 1, PANE);
+    progress.value = withSpring(collapsed ? 0 : 1, glide);
   }, [collapsed, progress]);
   // Collapse belongs to the feed's scroll position, not to the next screen.
   useEffect(() => {
@@ -225,13 +211,25 @@ export function BottomBar() {
     opacity: Math.min(1, Math.max(0, progress.value)),
   }));
 
-  if (regular || !BAR_PATHS.has(pathname)) return null;
 
   const moreSelected =
     current === "settings" ||
     (current !== null &&
       overflow.includes(current as BottomBarSectionId));
   const searchSelected = current === "threads";
+  const activeSlot = current === "home" ? 0 : moreSelected ? slotCount - 1
+    : bar.findIndex(id => id === current) + 1;
+  const slot = useSharedValue(activeSlot);
+  useEffect(() => {
+    slot.value = withSpring(activeSlot, glide);
+  }, [activeSlot, slot]);
+  const selection = useAnimatedStyle(() => {
+    const p = Math.min(1, Math.max(0, progress.value));
+    const width = (DOCK_HEIGHT - 2 * DOCK_TRACK_PAD) * (1 - p) + slotWidth * p;
+    return { width, start: homeCenter + slot.value * slotWidth - width / 2 };
+  });
+
+  if (regular || !BAR_PATHS.has(pathname)) return null;
   const moreItems: MenuItem[] = [
     ...overflow.map<MenuItem>((id) => ({
       title: BOTTOM_BAR_SECTIONS[id].title,
@@ -275,6 +273,7 @@ export function BottomBar() {
         }}
       >
         <Animated.View
+          {...pill.events}
           style={[
             {
               height: DOCK_HEIGHT,
@@ -283,11 +282,11 @@ export function BottomBar() {
                 ? "0 8px 24px #00000055"
                 : "0 8px 24px #0000001A",
             },
-            pillWidth,
+            pillWidth, pill.style,
           ]}
         >
           <View style={{ flex: 1, borderRadius: radius.full, overflow: "hidden" }}>
-            <GlassSurface />
+            <GlassSurface scene={scene} />
             <Animated.View
               style={[
                 {
@@ -300,6 +299,18 @@ export function BottomBar() {
                 trackOffset,
               ]}
             >
+              {!searchSelected && (
+                <Animated.View
+                  pointerEvents="none"
+                  style={[{
+                    position: "absolute", top: 5, bottom: 5, borderRadius: radius.full,
+                    backgroundColor: dark ? "#D5E9FF30" : "#FFFFFFAF",
+                    borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
+                    borderTopColor: dark ? "#FFFFFFBA" : "#FFFFFF",
+                    boxShadow: "0 2px 5px #00000014",
+                  }, selection]}
+                />
+              )}
               <DockTab
                 title="Home"
                 icon="house"
@@ -356,15 +367,16 @@ export function BottomBar() {
           </View>
         </Animated.View>
 
-        <View
-          style={{
+        <Animated.View
+          {...search.events}
+          style={[search.style, {
             width: DOCK_HEIGHT,
             height: DOCK_HEIGHT,
             borderRadius: radius.full,
             boxShadow: dark
               ? "0 8px 24px #00000055"
               : "0 8px 24px #0000001A",
-          }}
+          }]}
         >
           <Tap
             label="Search threads"
@@ -380,14 +392,14 @@ export function BottomBar() {
               justifyContent: "center",
             }}
           >
-            <GlassSurface />
+            <GlassSurface scene={scene} />
             <Icon
               name="magnifyingglass"
               size={26}
               color={searchSelected ? colors.accent : colors.ink}
             />
           </Tap>
-        </View>
+        </Animated.View>
       </View>
     </View>
   );

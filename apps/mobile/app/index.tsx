@@ -35,6 +35,7 @@ import {
 import { currentSpaceId, loadSpacesThroughNetwork, useSpaces } from "../src/state/spaces";
 import { useLists } from "../src/state/useLists";
 import { MenuButton } from "../src/ui/ActionMenu";
+import { glassDidScroll, useGlassTouch } from "../src/ui/LiquidLens";
 import { ActivitySurface } from "../src/ui/ActivitySurface";
 import { Brand } from "../src/ui/Brand";
 import { Icon, IconButton, T, Tap } from "../src/ui/primitives";
@@ -69,6 +70,7 @@ function FeedCard({ entry }: { entry: ActivityEntry }) {
 }
 
 function Feed() {
+  const create = useGlassTouch();
   const app = useApp();
   const machines = useMachineView();
   const { answering, connected, reconnecting, reachable } = homeReach(app.status, machines.machines);
@@ -139,6 +141,7 @@ function Feed() {
   useEffect(reset, [scope, reset]);
   useFocusEffect(useCallback(() => subscribeActivityHome(reset), [reset]));
   function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
+    glassDidScroll();
     const y = Math.max(
       0,
       Math.min(
@@ -344,16 +347,17 @@ function Feed() {
       />
       {!typing && !collapsed && (
         <Animated.View
+          {...create.events}
           entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
           exiting={FadeOut.duration(140).reduceMotion(ReduceMotion.System)}
-          style={{
+          style={[create.style, {
             position: "absolute",
             bottom: 76 + insets.bottom,
             start: 0,
             end: 0,
             paddingHorizontal: 18,
             paddingVertical: 8,
-          }}
+          }]}
         >
           <Tap
             label="New thread"
