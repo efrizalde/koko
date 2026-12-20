@@ -42,6 +42,7 @@ import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader,
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
+import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
 import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
@@ -89,6 +90,60 @@ function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpo
     }
     case 'commit': return 'One commit against its parent'
   }
+}
+
+const BASE_PAGE_SIZE = 32
+const BASE_LIST_HEIGHT = 280
+
+/**
+ * The branch source's base picker. A short list stays a plain menu; a long one
+ * gets the composer branch picker's search and paging, so every branch stays
+ * reachable by name or by page and the footer says how many there are.
+ */
+export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: BranchInfo[]; base: string | null; automatic: string | null; onPick: (base: string | null) => void }) {
+  const t = useTheme()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
+  const candidates = useMemo(() => bases.filter((branch) => !branch.is_current), [bases])
+  const long = candidates.length > BASE_PAGE_SIZE
+  const searchable = long && !!query.trim()
+  const index = useMemo(() => searchable ? candidates.map((branch) => ({
+    branch, folded: foldSearchText(branch.name), exact: branch.name.normalize('NFC').toLowerCase(),
+  })) : undefined, [candidates, searchable])
+  const matches = useMemo(() => {
+    if (!index) return candidates
+    const needle = prepareSearchQuery(query)
+    if (!needle.folded) return []
+    const exact = []
+    const folded = []
+    for (const entry of index) {
+      if (!entry.folded.includes(needle.folded)) continue
+      if (entry.exact.includes(needle.exact)) exact.push(entry.branch)
+      else folded.push(entry.branch)
+    }
+    return exact.concat(folded)
+  }, [candidates, index, query])
+  const start = Math.min(page, Math.max(0, Math.ceil(matches.length / BASE_PAGE_SIZE) - 1)) * BASE_PAGE_SIZE
+  return <Menu align="end" minWidth={260} testId="diff-base-menu" open={open}
+    onOpenChange={(next) => { setOpen(next); setPage(0); setQuery('') }}
+    trigger={() => <Button size="sm" variant="ghost">{`Base: ${base ?? automatic ?? 'automatic'}`}</Button>}>
+    <MenuItem id="base-automatic" label={`Automatic${automatic && !base ? ` · ${automatic}` : ''}`} checked={!base} onSelect={() => onPick(null)} />
+    {long && <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
+      <SearchField testId="diff-base-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={(value) => { setPage(0); setQuery(value) }}
+        onSubmit={() => { const first = matches[start]; if (first) { setOpen(false); onPick(first.name) } }} />
+    </div>}
+    {matches.length === 0 && searchable
+      ? <MenuItem id="base-nomatch" label={`No branches match “${query.trim()}”`} disabled onSelect={() => {}} />
+      : <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: BASE_LIST_HEIGHT, overflowY: 'scroll' }}>
+        {matches.slice(start, start + BASE_PAGE_SIZE).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} testId={`diff-base-item-${branch.name}`} label={branch.name} checked={base === branch.name} onSelect={() => onPick(branch.name)} />)}
+      </div>}
+    {matches.length > BASE_PAGE_SIZE && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <MenuItem id="base-prev" testId="diff-base-prev" label="Previous" keepOpen disabled={start === 0} onSelect={() => setPage(start / BASE_PAGE_SIZE - 1)} />
+      <Label color={t.textSecondary} size={12}>{`${start + 1}–${Math.min(start + BASE_PAGE_SIZE, matches.length)} of ${matches.length}`}</Label>
+      <MenuItem id="base-next" testId="diff-base-next" label="Next" keepOpen disabled={start + BASE_PAGE_SIZE >= matches.length} onSelect={() => setPage(start / BASE_PAGE_SIZE + 1)} />
+    </div>}
+  </Menu>
 }
 
 export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus = false }: { thread: Thread; onStats?: (adds: number, dels: number) => void; mode?: 'list' | 'all'; path?: string; /** The main Changes tab takes "Open diff" focus requests (#385); the dock's copy must not steal them. */ acceptDiffFocus?: boolean }) {
@@ -215,7 +270,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         setNotice(`Committed · ${result.message}${ahead ? ` · ${ahead}` : ''}`)
       } else if (kind === 'push') {
         const result = await callThread(thread.id, 'git.push', { thread_id: thread.id })
-        setNotice(`Pushed · ${result.branch} → ${result.remote}`)
+        setNotice(result.cancelled ? 'Push cancelled · the remote may already have accepted it' : `Pushed · ${result.branch} → ${result.remote}`)
       } else {
         const result = await callThread(thread.id, 'github.pr.create', { thread_id: thread.id })
         setNotice(`Pull request opened · #${result.number} ${result.title}`)
@@ -417,10 +472,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
           {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
         </Menu>}
-        {source.kind === 'branch' && <Menu align="end" minWidth={260} testId="diff-base-menu" trigger={() => <Button size="sm" variant="ghost">{`Base: ${source.base ?? diff?.base ?? 'automatic'}`}</Button>}>
-          <MenuItem id="base-automatic" label={`Automatic${diff?.base && !source.base ? ` · ${diff.base}` : ''}`} checked={!source.base} onSelect={() => pickBase(null)} />
-          {bases.filter((branch) => !branch.is_current).slice(0, 30).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} label={branch.name} checked={source.base === branch.name} onSelect={() => pickBase(branch.name)} />)}
-        </Menu>}
+        {source.kind === 'branch' && <DiffBaseMenu bases={bases} base={source.base ?? null} automatic={diff?.base ?? null} onPick={pickBase} />}
       </div>
       {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Label color={t.textTertiary} size={11}>Repository</Label>

@@ -3,7 +3,6 @@ import {
   Alert as NativeAlert,
   Modal,
   Platform,
-  ScrollView,
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -17,6 +16,7 @@ import {
   type DialogButton,
   type DialogRequest,
 } from "./dialogQueue";
+import { EdgeFadeScroll } from "./EdgeFadeScroll";
 import { Field, T, Tap } from "./primitives";
 import { radius, space, useTheme } from "./theme";
 
@@ -165,8 +165,9 @@ function Dialog({ request }: { request: DialogRequest & { id: number } }) {
                 alignSelf: "center",
               }}
             >
-              <ScrollView
+              <EdgeFadeScroll
                 keyboardShouldPersistTaps="handled"
+                style={{ flexShrink: 1 }}
                 contentContainerStyle={{ padding: space.xl, gap: space.md }}
               >
                 <T variant="title" accessibilityRole="header">
@@ -190,7 +191,7 @@ function Dialog({ request }: { request: DialogRequest & { id: number } }) {
                   disabled={!open}
                   onSelect={select}
                 />
-              </ScrollView>
+              </EdgeFadeScroll>
             </MorphingSurface>
           </View>
         </KeyboardAvoidingView>

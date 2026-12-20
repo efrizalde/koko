@@ -67,6 +67,8 @@ import { startAgentToasts } from './shell/agentToasts.ts'
 import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
+import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
+import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
 import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
@@ -209,6 +211,7 @@ function Workspace() {
     startTerminalNotifications()
     startProactivePanels()
     startOsBadge()
+    startTurnAnnouncer()
     startRequestProgress()
     startFollowWatch()
     installWindowSurface()
@@ -309,6 +312,7 @@ function Workspace() {
       </>}
       <OnboardingLayer show={onboarding} />
       <HandoffController />
+      <TurnAnnouncer />
       <Palette />
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />

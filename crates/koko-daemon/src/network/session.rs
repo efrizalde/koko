@@ -270,7 +270,9 @@ pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, Json(request
     let Some(membership) = network.membership() else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "the machine network is unavailable on this machine");
     };
-    if !network.is_enabled() {
+    // A draining HTTP connection can still post a session after the listener closes.
+    // Its socket would close immediately, causing the caller to dial in a loop.
+    if state.shutdown.is_cancelled() || !network.is_enabled() {
         return refuse(StatusCode::NOT_FOUND, "the machine network is turned off on this machine");
     }
     let Some(peer) = peer else { return refuse(StatusCode::BAD_REQUEST, "the source address is unknown") };
@@ -466,9 +468,10 @@ pub enum SessionError {
 }
 
 /// A server retry hint (#600): `Retry-After` in seconds, or a bare 429's conventional
-/// minute. HTTP-date hints are not parsed; the bounded backoff covers those.
+/// minute. A zero hint is no hint at all, so the usual handling applies instead of an
+/// instant retry. HTTP-date hints are not parsed; the bounded backoff covers those.
 pub(super) fn retry_hint(status: u16, header: Option<&str>) -> Option<Duration> {
-    if let Some(seconds) = header.and_then(|value| value.trim().parse::<u64>().ok()) {
+    if let Some(seconds) = header.and_then(|value| value.trim().parse::<u64>().ok()).filter(|seconds| *seconds > 0) {
         return Some(Duration::from_secs(seconds));
     }
     (status == StatusCode::TOO_MANY_REQUESTS.as_u16()).then(|| Duration::from_secs(60))
@@ -604,6 +607,9 @@ mod tests {
         assert_eq!(retry_hint(429, Some("120")), Some(Duration::from_secs(120)));
         assert_eq!(retry_hint(503, Some(" 30 ")), Some(Duration::from_secs(30)));
         assert_eq!(retry_hint(429, None), Some(Duration::from_secs(60)));
+        assert_eq!(retry_hint(429, Some("0")), Some(Duration::from_secs(60)), "a zero hint keeps the standard wait");
+        assert_eq!(retry_hint(503, Some("0")), None, "a zero hint falls back to backoff");
+        assert_eq!(retry_hint(403, Some("0")), None, "a zero hint records no instant retry");
         assert_eq!(retry_hint(403, None), None, "a refusal is not a pause request");
         assert_eq!(retry_hint(503, Some("Wed, 21 Oct 2015 07:28:00 GMT")), None, "dates fall back to backoff");
     }

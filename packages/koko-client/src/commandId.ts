@@ -46,7 +46,7 @@ export const READ_METHODS: readonly string[] = [
 export const NON_LEDGERED_METHODS: readonly string[] = [
   "access.step_up.confirm", "access.step_up.request", "app_updater.attach", "app_updater.report",
   "clipboard.set", "daemon.drain", "daemon.drain_cancel", "daemon.shutdown",
-  "daemon_update.run", "events.subscribe", "events.unsubscribe", "network.relay_page.close",
+  "daemon_update.run", "events.subscribe", "events.unsubscribe", "git.push_cancel", "network.relay_page.close",
   "ports.forward", "ports.keep", "ports.stop", "previews.close",
   "previews.open", "previews.server.open", "terminals.activity.set", "terminals.input",
   "terminals.resize", "terminals.subscribe", "terminals.unsubscribe", "terminals.visibility",

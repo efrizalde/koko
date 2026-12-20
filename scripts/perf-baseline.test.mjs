@@ -10,6 +10,7 @@ import {
   parseArgs,
   parseFrameTimes,
   parseHistoryBench,
+  sampleProcess,
   summarize,
 } from './perf-baseline.mjs'
 
@@ -53,6 +54,14 @@ test('history bench lines group by workload through runner chatter', () => {
   )
   assert.equal(grouped['recent-warm'].length, 2)
   assert.equal(grouped['full-warm'][0].entries, 2000)
+})
+
+test('Windows samples the current working set and CPU time and leaves unavailable counters null', { skip: process.platform !== 'win32' }, () => {
+  const sample = sampleProcess(process.pid)
+  assert.ok(sample.rss_bytes > 0)
+  assert.ok(Number.isFinite(sample.cpu_ms) && sample.cpu_ms >= 0)
+  assert.equal(sample.pss_bytes, null)
+  assert.deepEqual(sampleProcess(-1), { rss_bytes: null, pss_bytes: null, cpu_ms: null })
 })
 
 test('simulated agents measure aggregate cost and clean up', async () => {

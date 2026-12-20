@@ -510,7 +510,7 @@ export function MorphingMenu({
           fadeColor={menuFill}
           keyboardShouldPersistTaps="handled"
           bounces={false}
-          style={{ maxHeight }}
+          style={{ maxHeight, borderRadius: MENU_RADIUS }}
           onContentSizeChange={(_, h) => setContentHeight(h)}
           contentContainerStyle={{ padding: 6 }}
         >

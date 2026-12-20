@@ -1,6 +1,6 @@
 import type { ProviderUsage } from "./types.ts"
 import { mediaSource } from "./responseImages.ts"
-import { backgroundCompactionDiscardedText, backgroundCompactionText } from "./compaction.ts"
+import { backgroundCompactionDiscardedText, backgroundCompactionText, harnessCompaction } from "./compaction.ts"
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 import { applyMessagePinEvent, sortMessagePins } from "./messagePins.ts"
@@ -238,7 +238,7 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     providerCommands: res.provider_commands ?? [],
     providerUsage: res.provider_usage ?? {},
     thread: res.thread,
-    blocks: settleIdleCompactions(foldAccountNotices(foldRetryNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b))))),
+    blocks: settleIdleCompactions(foldCompactionNotices(foldAccountNotices(foldRetryNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b)))))),
     pendingApprovals: res.pending_approvals,
     pendingQuestions: res.pending_questions ?? [],
     checkpoints: prev?.checkpoints ?? [],
@@ -263,7 +263,7 @@ export function prependThreadHistory(base: ThreadState, page: ThreadsGetResult, 
   let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false, openingGap: openingGapFilled(gap, page.next_before_seq) ? null : gap ?? null }
   for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false, openingGap: next.openingGap }
   // A wait on the older page and its end on the newer one are one line.
-  next.blocks = foldRetryNotices(foldAccountNotices(next.blocks))
+  next.blocks = foldCompactionNotices(foldRetryNotices(foldAccountNotices(next.blocks)))
   const currentById = new Map(visible.blocks.map((block) => [key(block), block]))
   next.blocks = next.blocks.map((block) => {
     const current = currentById.get(key(block))
@@ -1067,6 +1067,8 @@ const HOOK_ROW_SCAN = 24
 /** Add a notice, folding a hook warning into the row before it: the same turn, and either the same call or nothing but that row
  * since. Claude Code sends one warning per hook, so eight failing hooks are one row of eight, not eight rows. */
 function appendNotice(blocks: Block[], block: NoticeBlock): Block[] {
+  const compaction = foldCompaction(blocks, block)
+  if (compaction) return compaction
   // Retry and reconnect repeats merge into the row before them under their
   // stable identity, showing the latest attempt; a changed reason is new.
   const identity = retryIdentity(block.data)
@@ -1080,6 +1082,48 @@ function appendNotice(blocks: Block[], block: NoticeBlock): Block[] {
   const row = blocks[target] as NoticeBlock
   const hooks = [...(row.hooks ?? []), hook!]
   return replaceAt(blocks, target, { ...row, hooks, text: hookWarningTitle(hooks.length) })
+}
+
+/** How far back a finished compaction looks for the row of its start. */
+const COMPACTION_ROW_SCAN = 24
+
+/** The open "Compacting context…" row of `turnId`: the latest compaction row of the turn, if it has not finished. */
+function findRunningCompaction(blocks: readonly Block[], turnId: TurnId): number {
+  for (let i = blocks.length - 1; i >= 0 && blocks.length - i <= COMPACTION_ROW_SCAN; i--) {
+    const block = blocks[i]!
+    if (block.turnId !== turnId) return -1
+    if (block.kind !== "notice") continue
+    const compaction = harnessCompaction(block.text, block.data)
+    if (compaction) return compaction.state === "running" ? i : -1
+  }
+  return -1
+}
+
+/** A harness compaction is one row: its finish replaces its start in place (keeping the row's identity, so the row
+ * settles rather than a second one appearing), and a repeated start is dropped. `null` for any other notice. */
+function foldCompaction(blocks: Block[], block: NoticeBlock): Block[] | null {
+  const compaction = harnessCompaction(block.text, block.data)
+  if (!compaction) return null
+  const open = findRunningCompaction(blocks, block.turnId)
+  if (open < 0) return [...blocks, block]
+  if (compaction.state === "running") return blocks
+  const start = blocks[open] as NoticeBlock
+  const started = harnessCompaction(start.text, start.data)
+  const done = (jsonObject(block.data) ?? {}) as Record<string, JsonValue>
+  const data: Record<string, JsonValue> = {
+    ...done,
+    compaction_started_at: start.at,
+    ...(done.trigger === undefined && started?.trigger ? { trigger: started.trigger } : {}),
+  }
+  return replaceAt(blocks, open, { ...start, level: block.level, text: block.text, at: block.at, data })
+}
+
+/** `foldCompaction` over a list of rows, for a transcript read in one piece. */
+export function foldCompactionNotices(blocks: readonly Block[]): Block[] {
+  if (!blocks.some((block) => block.kind === "notice" && harnessCompaction(block.text, block.data))) return blocks as Block[]
+  let out: Block[] = []
+  for (const block of blocks) out = block.kind === "notice" ? foldCompaction(out, block) ?? [...out, block] : [...out, block]
+  return out
 }
 
 /** `appendNotice` over a list of rows, for a transcript read in one piece. Blocks with no hook warning are returned as they are. */
@@ -1637,7 +1681,9 @@ export function shouldRevealLiveText(text: string, complete: boolean): boolean {
   const trimmed = text.trim()
   if (!trimmed) return false
   if (complete) return true
-  return /\s/u.test(text) || Array.from(trimmed).length >= 12
+  // Eleven code points occupy at most 22 UTF-16 units. Only count the
+  // ambiguous short strings, especially for long unbroken code or URLs.
+  return trimmed.length > 22 || /\s/u.test(text) || (trimmed.length >= 12 && Array.from(trimmed).length >= 12)
 }
 
 function splitAssistantForPresentation(block: AssistantBlock): {
@@ -1823,10 +1869,13 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
   let cache = new Map<TurnId, Entry>()
   let previousBlocks: Block[] | null = null
   let previousGroups: TurnGroup[] = []
+  let hasReverts = false
 
   const rebuild = (blocks: Block[]): TurnGroup[] => {
     const byTurn = new Map<TurnId, Block[]>()
+    hasReverts = false
     for (const block of blocks) {
+      if (block.kind === "reverted") hasReverts = true
       const turn = byTurn.get(block.turnId)
       if (turn) turn.push(block)
       else byTurn.set(block.turnId, [block])
@@ -1912,6 +1961,23 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
         previousBlocks = blocks
         previousGroups = groups
         return groups
+      }
+    }
+    // A new block on the final turn can only change that turn's groups.
+    // Rewinds are cross-turn, and any changed prefix requires a full rebuild.
+    if (previousBlocks && !hasReverts && blocks.length === previousBlocks.length + 1) {
+      const tail = blocks[blocks.length - 1]!
+      const entry = cache.get(tail.turnId)
+      if (tail.kind !== "reverted" && entry?.groups.length && previousGroups.at(-1) === entry.groups.at(-1)) {
+        for (let i = 0; i < previousBlocks.length; i++) {
+          if (blocks[i] !== previousBlocks[i]) return rebuild(blocks)
+        }
+        const turn = [...entry.blocks, tail]
+        const groups = groupTurns(turn)
+        cache.set(tail.turnId, { blocks: turn, groups })
+        previousBlocks = blocks
+        previousGroups = previousGroups.slice(0, -entry.groups.length).concat(groups)
+        return previousGroups
       }
     }
     return rebuild(blocks)

@@ -267,22 +267,28 @@ impl Delegating {
     }
 }
 
-async fn eventually<T, F, Fut>(mut check: F) -> T
+#[track_caller]
+fn eventually<T, F, Fut>(mut check: F) -> impl std::future::Future<Output = T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(value) = check().await {
-                return value;
+    // Name the waiting call site: a bare timeout here says nothing about which
+    // condition never landed, and these tests have many waits in a row.
+    let caller = std::panic::Location::caller();
+    async move {
+        // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(value) = check().await {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("condition was not met in time")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("condition was not met in time (wait started at {caller})"))
+    }
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -1927,6 +1933,50 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
     // Settling again delivers nothing more.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(t.queued_results().into_iter().flatten().count(), 2);
+}
+
+#[tokio::test]
+async fn a_classified_problem_names_the_receipt_reason_over_generic_text() {
+    let t = Delegating::new().await;
+    let quota = t.delegate(json!({"task": "coded quota job"})).await;
+    let model = t.delegate(json!({"task": "coded model job"})).await;
+    t.end_parent_turn().await;
+    // Structured harness codes name these endings; the text says neither.
+    t.agent("coded quota job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed {
+            error: "Request failed".into(),
+            problem: koko_drivers::failure::classify_codex(Some(&json!("usageLimitExceeded")), "Request failed"),
+            accounting: None,
+        })
+        .await
+        .unwrap();
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("coded model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed {
+                error: "Request failed".into(),
+                problem: Some(koko_drivers::failure::model_catalog_problem(ProviderKind::ClaudeCode, "Request failed")),
+                accounting: None,
+            })
+            .await
+            .unwrap();
+    }
+    let items = eventually(|| async {
+        let items: Vec<AgentResultItem> = t.queued_results().into_iter().flatten().collect();
+        (items.len() == 2).then_some(items)
+    })
+    .await;
+    let by_task = |result: &serde_json::Value| {
+        let task_id = Uuid::parse_str(result["task_id"].as_str().unwrap()).unwrap();
+        items.iter().find(|item| item.task_id == task_id).unwrap().clone()
+    };
+    assert_eq!(by_task(&quota).terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert_eq!(by_task(&model).terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 2, "each receipt lands once");
 }
 
 #[tokio::test]

@@ -2906,6 +2906,7 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
     }
 }
 
+/// Basis: `input_tokens` is fresh input; cache reads and writes are apart.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -3616,6 +3617,41 @@ mod tests {
         // A bare 403 and a real sign-out keep their current readings.
         assert_eq!(super::native_usage_unread(Some("403 Forbidden")).reason, LimitsStale::Unavailable);
         assert_eq!(super::native_usage_unread(Some("Please sign in")).reason, LimitsStale::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn missing_total_cost_is_no_cost_and_reported_zero_stays_zero() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "duration_ms":1,
+            "usage":{"input_tokens":10, "cache_read_input_tokens":900}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens), (10, 900));
+        assert_eq!(cost_usd, None, "no reported cost is not a reported zero");
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "total_cost_usd":0, "duration_ms":1,
+            "usage":{"input_tokens":10}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!(cost_usd, Some(0.0), "a reported zero stays zero");
     }
 
     #[tokio::test]

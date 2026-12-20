@@ -205,4 +205,23 @@ describe('switch feedback', () => {
     expect(rolledBack).toBe(true)
     expect(getSwitchIndicator()).toBeNull()
   })
+  test('a skipped rollback and a failing rollback both settle without an indicator', async () => {
+    expect(await runSwitchFeedback('s2', () => { throw new Error('read failed') }, () => false)).toBe(false)
+    expect(await runSwitchFeedback('s2', () => { throw new Error('read failed') }, () => { throw new Error('restore failed') })).toBe(false)
+    expect(getSwitchIndicator()).toBeNull()
+  })
+  test('an older switch settling does not clear the newer switch indicator', async () => {
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    const first = runSwitchFeedback('s2', () => new Promise<void>((resolve) => { releaseFirst = resolve }), () => {})
+    const second = runSwitchFeedback('s1', () => new Promise<void>((resolve) => { releaseSecond = resolve }), () => {})
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(getSwitchIndicator()).toBe('s1')
+    releaseFirst()
+    expect(await first).toBe(true)
+    expect(getSwitchIndicator()).toBe('s1')
+    releaseSecond()
+    expect(await second).toBe(true)
+    expect(getSwitchIndicator()).toBeNull()
+  })
 })

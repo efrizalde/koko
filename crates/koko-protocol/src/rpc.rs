@@ -283,6 +283,7 @@ pub const NON_LEDGERED_METHODS: &[&str] = &[
     "daemon_update.run",
     "events.subscribe",
     "events.unsubscribe",
+    "git.push_cancel",
     "network.relay_page.close",
     "ports.forward",
     "ports.keep",
