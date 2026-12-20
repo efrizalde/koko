@@ -343,7 +343,6 @@ function childClock(thread: { subagent?: SubagentInfo | null; delegation?: Deleg
  * viewed (it stays until you navigate away), and any that settled a moment ago (its row
  * holds a check, then leaves). Rows dismissed by hand stay gone. A parent child is kept
  * while one of its children is still listed, so a nested row never jumps to the top level.
- * The selected parent also keeps its native children available for inspection.
  */
 export function visibleSubagentThreads<T extends { id: string; parent_thread_id?: string | null; status?: string; subagent?: SubagentInfo | null; delegation?: DelegationInfo | null }>(
   threads: readonly T[],
@@ -357,8 +356,7 @@ export function visibleSubagentThreads<T extends { id: string; parent_thread_id?
     if (!clock || thread.status === "archived" || options.dismissed.has(thread.id)) continue;
     const settledAt = timeOf(clock.completedAt);
     const recent = !clock.working && settledAt !== null && options.now - settledAt < SUBAGENT_SIDEBAR_RECENT_MS;
-    const viewingParent = thread.subagent && options.selectedId && thread.parent_thread_id === options.selectedId;
-    if (clock.working || recent || viewingParent || thread.id === options.selectedId) keep.add(thread.id);
+    if (clock.working || recent || thread.id === options.selectedId) keep.add(thread.id);
   }
   for (const id of [...keep]) {
     let parentId = byId.get(id)?.parent_thread_id;

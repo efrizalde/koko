@@ -1229,20 +1229,21 @@ export const ChildRow = memo(function ChildRow({
   // The hold elapsed (or Dismiss was pressed): the row collapses, then is dismissed.
   // Viewing the row, or it working again, stops the leave.
   const [leaveAsked, setLeaveAsked] = useState(false)
-  const leaving = leaveAsked && !working && !selected
-  useSidebarRowLease(leaving || (delegated && !working && !selected))
-  if (leaveAsked && working) setLeaveAsked(false)
+  const canLeave = !working && !selected && childCount === 0
+  const leaving = leaveAsked && canLeave
+  useSidebarRowLease(canLeave)
+  if (leaveAsked && !canLeave) setLeaveAsked(false)
 
   // A finished row that is not open holds its check, then leaves.
   useEffect(() => {
-    if (!delegated || working || selected || leaveAsked) return
+    if (!canLeave || leaveAsked) return
     const age = Number.isFinite(completedAt) ? Date.now() - completedAt : SUBAGENT_SIDEBAR_HOLD_MS
     const hold = Math.min(SUBAGENT_SIDEBAR_HOLD_MS, Math.max(0, SUBAGENT_SIDEBAR_HOLD_MS - age))
     const timer = setTimeout(() => setLeaveAsked(true), hold)
     return () => clearTimeout(timer)
-  }, [delegated, working, selected, leaveAsked, completedAt, thread.id])
+  }, [canLeave, leaveAsked, completedAt, thread.id])
 
-  const reveal = hover && !working && !leaving
+  const reveal = hover && canLeave && !leaving
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
