@@ -10,6 +10,8 @@
 // scale and blur); tooltips wait like Base UI's, then fade in over 150 ms
 // (`POPUP.tooltip`), at once when a neighbour's just closed (`data-instant`).
 // Dialogs fade their backdrop and card in over 250 ms. Their exit takes 150 ms.
+// Dismissal follows the input that dismissed: Escape, or Enter/Space choosing
+// a menu item, unmounts at once; a pointer dismissal plays the exit.
 //
 // The tween runs on the `<anchored>` surface itself (the composer's `PopupLayer`):
 // GPUIX paints an opaque #1A1A1A backing under every anchored layer, so fading
@@ -79,7 +81,8 @@ interface ChildHandle {
 }
 
 interface MenuTree {
-  close: () => void
+  /** Close the root. `instant` is a keyboard dismissal: no exit, gone in the same frame. */
+  close: (instant?: boolean) => void
   /** The depth whose handlers get the keys. */
   owner: { current: number }
   levels: Map<number, { onKeyDown: (event: MenuKeyEvent) => void; panel: () => PublicInstance | null; closeChild: () => void; clearActive: () => void }>
@@ -98,7 +101,7 @@ interface MenuContextValue {
   /** A row was hovered. False when a submenu's safe path protects the pointer (the highlight stays put). */
   hover: (key: string, point?: PointerPayload) => boolean
   register: (entry: Entry) => () => void
-  pick: (key: string) => void
+  pick: (key: string, instant?: boolean) => void
   child: { current: ChildHandle | null }
   pending: { current: { key: string; cancel: () => void } | null }
   tree: MenuTree
@@ -111,7 +114,7 @@ export const MenuContext = createContext<MenuContextValue | null>(null)
 /** The root menu is leaving (its exit plays): its submenus leave with it instead of staying on screen at full opacity. */
 const MenuLeaving = createContext(false)
 
-function useMenuTree(close: () => void): MenuTree {
+function useMenuTree(close: (instant?: boolean) => void): MenuTree {
   const { renderer } = useGpuix()
   const tree = useRef<MenuTree | null>(null)
   if (!tree.current) {
@@ -182,11 +185,11 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     }
   }, [])
   const pick = useCallback(
-    (key: string) => {
+    (key: string, instant = false) => {
       const entry = entries.current.find((e) => e.key === key)
       if (!entry || entry.disabled) return
       if (entry.openSub) return entry.openSub(false)
-      if (!entry.keepOpen) tree.close()
+      if (!entry.keepOpen) tree.close(instant)
       entry.onSelect()
     },
     [tree],
@@ -223,7 +226,7 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     if (el) renderer?.focusElement?.(el.id)
   }, [tree, depth, renderer])
   const onKeyDown = (e: MenuKeyEvent) => {
-    if (e.key === 'escape') return depth > 0 ? closeSelf() : tree.close()
+    if (e.key === 'escape') return depth > 0 ? closeSelf() : tree.close(true)
     // Only the bare arrows step between levels: a modified ←/→ is a navigation chord, not a submenu step.
     const bare = !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && !e.modifiers?.shift
     if (e.key === 'left' && depth > 0) return bare ? closeSelf() : undefined
@@ -235,7 +238,7 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
       sub.openSub?.(true)
     } else if (e.key === 'down' || (e.key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
     else if (e.key === 'up' || (e.key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
-    else if ((e.key === 'enter' || e.key === 'space') && activeRef.current) pick(activeRef.current)
+    else if ((e.key === 'enter' || e.key === 'space') && activeRef.current) pick(activeRef.current, true)
   }
   useLayoutEffect(() => {
     tree.levels.set(depth, { onKeyDown, panel: () => panelRef.current, closeChild: () => child.current?.close(), clearActive: () => setActive(null) })
@@ -321,7 +324,12 @@ export function Menu({
     },
     [openProp, onOpenChange, renderer],
   )
-  const close = useCallback(() => setOpen(false), [setOpen])
+  const close = useCallback((instant = false) => {
+    setOpen(false)
+    // Keyboard dismissal: drop the panel now instead of keeping it for the exit.
+    // A controlled owner that declines the close keeps `open`, and `present` restores above.
+    if (instant) setPresent(false)
+  }, [setOpen])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
   // GPUI's own `switch` mirrors the popup around one point (the trigger edge plus the gap), which lands it
@@ -434,7 +442,9 @@ export function ContextMenu({
   const t = useTheme()
   const { renderer } = useGpuix()
   const [leaving, setLeaving] = useState(false)
-  const close = useCallback(() => setLeaving(true), [])
+  // Keyboard dismissal calls `onClose` at once; pointer keeps the exit, then `onLeft`.
+  // An owner that declines the instant close keeps the menu fully present.
+  const close = useCallback((instant = false) => { if (instant) onClose(); else setLeaving(true) }, [onClose])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
   useEffect(() => noteMenuOpen(), [])
@@ -996,9 +1006,11 @@ export function Tip({
  * lift shadow. Escape and a click outside close. The scrim fades in over
  * `--duration-fast` smooth-out and the card grows from 0.96 with a 2 px blur
  * (`dialog.tsx:27,55`), both paint-only; the exit is 150 ms (the card to 0.98).
- * Escape, the X and an outside press play the exit before calling
- * `onClose`; `instant` skips both transitions, and
- * `useDialogClose()` gives the dialog's own buttons the same exit. A
+ * Escape calls `onClose` at once, with no exit: a busy dialog that declines
+ * stays fully present, never half-faded. The X, an outside press and the
+ * dialog's own buttons play the exit before calling `onClose`; `instant`
+ * skips both transitions, and `useDialogClose()` gives the dialog's own
+ * buttons the same exit. A
  * caller that unmounts the dialog itself (an action button's `setOpen(false)`)
  * closes at once. `palette` is the command dialog (`rounded-2xl`, raised by
  * `sm:pb-[15vh]`).
@@ -1110,7 +1122,7 @@ export function Dialog({
           if (!kitOverlayOpen()) closeWithExit()
         }}
         onKeyDown={(e) => {
-          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); closeWithExit() }
+          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); closeNow.current() }
         }}
         style={{
           display: 'flex',

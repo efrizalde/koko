@@ -13,8 +13,9 @@ import { isEmacsCtrl } from '../platform/keys.ts'
 // paint-only), and closes instantly unless the owner passes `leaving` (then it
 // scales to 99% and fades over 150 ms, and `onLeft` fires).
 // Keyboard: ↑/↓ move the highlight, Enter/Space pick, Escape closes and returns
-// focus to the trigger. Nothing is highlighted until the pointer or a key moves,
-// like Base UI menus opened with the pointer.
+// focus to the trigger. A keyboard dismissal (Escape, Enter, Space) unmounts
+// at once; a pointer dismissal plays the exit. Nothing is highlighted until
+// the pointer or a key moves, like Base UI menus opened with the pointer.
 import { useGpuix, type AnchoredProps, type Props, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import {
   cloneElement,
@@ -299,7 +300,7 @@ export function muted(t: Theme, fraction: number): string {
 /** Freeze the open layer's children through the native exit. A quick reopen retargets
  * the same layer without remounting expensive lists or restarting their entrance. */
 export type PopupExit = { leaving?: boolean; onLeft?: () => void }
-export const PopupPresence = memo(function PopupPresence({ children }: { children: ReactElement<PopupExit> | false | null }) {
+export const PopupPresence = memo(function PopupPresence({ children, instant = false }: { children: ReactElement<PopupExit> | false | null; /** The dismissal came from the keyboard: unmount now, no exit. Reset by the owner on each open. */ instant?: boolean }) {
   const last = useRef<ReactElement<PopupExit> | null>(null)
   const [present, setPresent] = useState(!!children)
   if (children) {
@@ -312,7 +313,7 @@ export const PopupPresence = memo(function PopupPresence({ children }: { childre
     last.current = null
     setPresent(false)
   }
-  if (exitsInstantly(EXIT.menu)) {
+  if (instant || exitsInstantly(EXIT.menu)) {
     gone()
     return null
   }
@@ -395,6 +396,9 @@ export function PickerMenu({
   const { renderer } = useGpuix()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = openProp ?? ownOpen
+  // How the last dismissal arrived: keyboard closes at once, pointer plays the exit.
+  const [instantClose, setInstantClose] = useState(false)
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const [active, setActive] = useState<string | null>(null)
   const entries = useRef<Entry[]>([])
   const triggerRef = useRef<PublicInstance | null>(null)
@@ -408,9 +412,10 @@ export function PickerMenu({
   }, [open])
 
   const setOpen = useCallback(
-    (next: boolean) => {
+    (next: boolean, instant = false) => {
       if (openProp === undefined) setOwnOpen(next)
       onOpenChange?.(next)
+      setInstantClose(!next && instant)
       setActive(null)
       if (!next && triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
     },
@@ -425,11 +430,11 @@ export function PickerMenu({
   }, [])
 
   const pick = useCallback(
-    (key: string) => {
+    (key: string, instant = false) => {
       const entry = entries.current.find((e) => e.key === key)
       if (!entry || entry.disabled) return
       entry.onSelect()
-      if (!entry.keepOpen) setOpen(false)
+      if (!entry.keepOpen) setOpen(false, instant)
     },
     [setOpen],
   )
@@ -481,7 +486,7 @@ export function PickerMenu({
       >
         {trigger(open)}
       </div>
-      <PopupPresence>{open && (
+      <PopupPresence instant={instantClose}>{open && (
         <PopupLayer
           side={side}
           align={align}
@@ -502,10 +507,10 @@ export function PickerMenu({
           }}
           onKeyDown={(e) => {
             // Esc closes the menu only: a dock or dialog around the chip must not take the same press.
-            if (e.key === 'escape') { e.preventDefault(); setOpen(false) }
+            if (e.key === 'escape') { e.preventDefault(); setOpen(false, true) }
             else if (e.key === 'down' || (e.key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
             else if (e.key === 'up' || (e.key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
-            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active)
+            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active, true)
           }}
           style={{
             ...popoverStyle(t),

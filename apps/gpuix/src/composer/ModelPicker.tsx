@@ -206,6 +206,7 @@ export function ModelPicker(props: ModelPickerProps) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const [open, setOpen] = useState(false)
+  const [instantClose, setInstantClose] = useState(false)
   // A reopen can interrupt the exit. Keep the animated surface, but start a fresh
   // search on the committed provider instead of reusing the dismissed preview.
   const panelSession = useRef(0)
@@ -217,6 +218,7 @@ export function ModelPicker(props: ModelPickerProps) {
   const fit = useFooterFit()
   const onOpenChangeRef = useRef(props.onOpenChange)
   onOpenChangeRef.current = props.onOpenChange
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   useEffect(() => {
     if (!props.onRegisterOpen || !enabled) return
     return props.onRegisterOpen(() => {
@@ -224,10 +226,11 @@ export function ModelPicker(props: ModelPickerProps) {
       onOpenChangeRef.current?.(true)
     })
   }, [props.onRegisterOpen, enabled])
-  const close = () => {
+  const close = (instant = false) => {
     panelSession.current++
     setOpen(false)
     props.onOpenChange?.(false)
+    setInstantClose(instant)
     if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
   }
   return (
@@ -269,7 +272,7 @@ export function ModelPicker(props: ModelPickerProps) {
           {props.label(t.text)}
         </PickerChip>}
       </div>
-      <PopupPresence>{open && (
+      <PopupPresence instant={instantClose}>{open && (
         // The desktop popover's open (`ModelPicker.tsx:129`): 250 ms smooth-out fade from the trigger.
         <PopupLayer
           side={props.side ?? 'top'}
@@ -324,7 +327,7 @@ function ModelPickerPanel({
   fromFavorites,
   rememberSource,
 }: ModelPickerProps & {
-  close: () => void
+  close: (instant?: boolean) => void
   fromFavorites: boolean
   rememberSource: (starred: boolean) => void
 }) {
@@ -586,7 +589,7 @@ function ModelPickerPanel({
     patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, kind, row.model, instance, config) }))
   }
 
-  const pick = async (row: Row) => {
+  const pick = async (row: Row, instant = false) => {
     if (busy) return
     if (row.kind !== 'more' && row.disabled) return
     if (row.kind === 'more') {
@@ -631,7 +634,7 @@ function ModelPickerPanel({
         const key = `${kind}:${instance}`
         patch((d) => ({ recents: { ...d.recents, [key]: rememberModel(d.recents[key] ?? [], row.kind === 'model' ? row.model.id : id) } }))
       }
-      close()
+      close(instant)
     } else {
       // The agent may just have refused this value; re-read its memory so
       // the still-open panel stops offering it.
@@ -671,12 +674,12 @@ function ModelPickerPanel({
 
   const onKeyDown = (key: string, cmd: boolean, shift = false) => {
     if (key === 'escape') {
-      close()
+      close(true)
       return
     }
     if (cmd && /^[1-9]$/.test(key)) {
       const row = shortcutRows[Number(key) - 1]
-      if (row) void pick(row)
+      if (row) void pick(row, true)
       return
     }
     if (!navigableRows.length || !(key === 'up' || key === 'down' || key === 'enter' || (cmd && key === 'd'))) return
@@ -690,7 +693,7 @@ function ModelPickerPanel({
     } else if (key === 'enter' && activeRow && (shift || compareActive) && compare) {
       toggleCompareRow(activeRow)
     } else if (key === 'enter' && activeRow) {
-      void pick(activeRow)
+      void pick(activeRow, true)
     } else if (key === 'd' && cmd && activeRow?.kind === 'model') {
       star(activeRow)
     }
