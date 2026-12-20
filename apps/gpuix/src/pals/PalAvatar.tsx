@@ -1,9 +1,17 @@
-// A Pal's picture: an emoji on a quiet disc, an uploaded image, or a preset drawn as its initial on the Pal's hue.
+// A Pal's picture: an emoji on a quiet disc, an uploaded image, or a bundled preset portrait (Riri), else its initial.
 // Optionally framed by a subtle state ring matching the Pal's live state (idle / working / paused / waiting / error).
+import { fileURLToPath } from 'node:url'
 import type { Pal, PalAvatar as Avatar } from '../../../../packages/koko-client/src/types.ts'
 import { palHue, palInitial, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { usePalAvatarFile } from './store.ts'
+
+const RIRI_PORTRAIT = fileURLToPath(new URL('../assets/pals/riri.webp', import.meta.url))
+
+function presetPortrait(avatar: Avatar | null): string | null {
+  if (avatar?.kind === 'preset' && avatar.id === 'riri') return RIRI_PORTRAIT
+  return null
+}
 
 export type PalRingState = PalMark | 'idle'
 
@@ -33,8 +41,9 @@ export function PalAvatarView({ avatar, name, seed, hue, image, size = 20, ring,
 }) {
   const t = useTheme()
   const round = { width: size, height: size, borderRadius: size / 2, flexShrink: 0 }
-  const core = avatar?.kind === 'image' && image ? (
-    <img testId={ring ? undefined : testId} src={image} alt="" objectFit="cover" style={{ ...round, borderWidth: 1, borderColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)', pointerEvents: 'none' }} />
+  const src = avatar?.kind === 'image' && image ? image : presetPortrait(avatar)
+  const core = src ? (
+    <img testId={ring ? undefined : testId} src={src} alt="" objectFit="cover" style={{ ...round, borderWidth: 1, borderColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)', pointerEvents: 'none' }} />
   ) : avatar?.kind === 'emoji' ? (
     <div testId={ring ? undefined : testId} aria-label={name} style={{ ...round, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: ink(t, 0.06) }}>
       <Label color={t.text} size={Math.max(9, Math.round(size * 0.62))} lineHeight={size} style={{ pointerEvents: 'none' }}>{avatar.emoji}</Label>

@@ -5,7 +5,7 @@
 // the form is rebased onto the newer copy (the user's edits stay, the other side's land in untouched fields) and saved again.
 // Sections: Profile, Personality, What you know about me, Memory, Model, Capabilities, Chat apps, Advanced, Lifecycle.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Pal, PalCapabilities, PalModel, ProviderInstance } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, PalCapabilities, PalModel } from '../../../../packages/koko-client/src/types.ts'
 import { PAL_DESCRIPTION_MAX_CHARS, PAL_SOUL_MAX_CHARS, PAL_SYSTEM_PROMPT_MAX_CHARS, PAL_USER_CONTEXT_MAX_CHARS } from '../../../../packages/koko-client/src/types.ts'
 import {
   changedPalFields,
@@ -17,10 +17,6 @@ import {
   rebasePalForm,
   type PalForm,
 } from '../../../../packages/koko-client/src/pals.ts'
-import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
-import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
-import { accountLead, ModelPicker, ModelTriggerLabel } from '../composer/ModelPicker.tsx'
-import { ensureLoaded, loadProviders, useComposer } from '../composer/store.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Sheet } from '../kit/Sheet.tsx'
@@ -31,19 +27,18 @@ import { N } from '../nav/glyphs.ts'
 import { osLabels, revealPath } from '../platform/os.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { agentLabel, modelAfterAgentPick } from '../schedules/templates.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { toast } from '../shell/toasts.tsx'
-import { useApp } from '../state.ts'
 import { copyText } from '../transcript/store.ts'
 import { FONT_MONO } from '../theme.ts'
-import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
+import { ink, Label, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { ChatApps } from './channels/ChatApps.tsx'
 import { PalField } from './Field.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
+import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
 import { useChannels } from './channels/store.ts'
 import { SaveLabel, SavedMemories } from './SavedMemories.tsx'
 import {
@@ -237,10 +232,8 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
       ? `${palChannels[0]!.provider[0]!.toUpperCase()}${palChannels[0]!.provider.slice(1)}`
       : `${palChannels.length} chat apps`
 
-  const modelProvider = form.capabilities.model.provider?.kind
-  const modelLabel = !modelProvider
-    ? 'Default agent'
-    : `${form.capabilities.model.model || agentLabel(modelProvider, PROVIDER_LABEL[modelProvider], modelProvider)}${form.capabilities.model.effort ? ` · ${formatEffort(form.capabilities.model.effort)}` : ''}`
+  const modelChosen = hasExplicitPalModel(form.capabilities.model)
+  const modelLabel = palModelLabel(form.capabilities.model)
   const stateLabel = pal.status === 'paused' ? 'Paused' : mark === 'working' ? 'Working' : mark === 'waiting' ? 'Needs approval' : mark === 'error' ? 'Error' : 'Idle'
 
   // ---- the avatar ----
@@ -295,7 +288,7 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
             }}
           >
             <HeaderStatusPill testId="pal-pill-state" label={stateLabel} dotColor={palStateColor(t, ring)} active={active === 'lifecycle'} onClick={() => setActive('lifecycle')} />
-            <HeaderStatusPill testId="pal-pill-model" label={modelLabel} active={active === 'model'} onClick={() => setActive('model')} />
+            <HeaderStatusPill testId="pal-pill-model" label={modelLabel} dotColor={modelChosen ? undefined : (t.variant === 'dark' ? '#dfbd7c' : '#c97b00')} active={active === 'model'} onClick={() => setActive('model')} />
             <HeaderStatusPill testId="pal-pill-memory" label={form.capabilities.memory ? 'Memory on' : 'Memory off'} dotColor={form.capabilities.memory ? (t.variant === 'dark' ? '#40c977' : '#16a34a') : muted(t, 0.5)} active={active === 'memory'} onClick={() => setActive('memory')} />
             <HeaderStatusPill testId="pal-pill-apps" label={connectedLabel} active={active === 'chat-apps'} onClick={() => setActive('chat-apps')} />
           </div>
@@ -498,77 +491,18 @@ function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilit
   )
 }
 
-/** The agent, model and effort the Pal runs on, picked with the composer's own model picker; or the app's default agent. */
+/** Every Pal uses an explicitly chosen agent and model — never the app's default agent. */
 function ModelSection({ model, onChange }: { model: PalModel; onChange: (next: PalModel) => void }) {
   const t = useTheme()
-  const connection = useApp((s) => s.status)
-  const providers = useComposer((s) => s.providers)
-  const settings = useComposer((s) => s.settings)
-  const accounts = useComposer((s) => s.accounts)
-  const loading = useComposer((s) => s.providersLoading)
-  const available = useMemo(() => providers.filter((p) => p.available && p.kind !== 'acp'), [providers])
-  useEffect(() => { if (connection === 'open') ensureLoaded() }, [connection])
-  const usesDefault = !model.provider
-  const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]
-  const provider: ProviderInstance = model.provider ?? { kind: fallback?.kind ?? 'claude-code', instance: 'default' }
-  const status = available.find((p) => p.kind === provider.kind)
-  const models = status?.models ?? []
-  const current = model.model ? findModel(models, model.model) : models.find((m) => m.is_default)
-  const traits = triggerTraits(current, model.model ?? undefined)
-  const effortLabel = model.effort ?? selectorEffort(current, model.model ?? undefined) ?? current?.default_effort ?? null
-  const account = provider.instance !== 'default' ? accounts.find((a) => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null : null
-  const agentName = agentLabel(provider.kind, PROVIDER_LABEL[provider.kind], provider.kind)
-  const modelName = agentLabel(model.model, current?.display_name, agentName)
+  const chosen = hasExplicitPalModel(model)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <SwitchRow
-        title="Use the default agent"
-        description={usesDefault ? `New conversations use ${fallback ? agentLabel(fallback.kind, PROVIDER_LABEL[fallback.kind], fallback.kind) : 'your default agent'} with its default model.` : 'This Pal runs on the agent and model below.'}
-        checked={usesDefault}
-        onChange={(checked) => onChange(checked ? {} : { provider, model: model.model ?? null, effort: model.effort ?? null })}
-        testId="pal-model-default"
-      />
-      {!usesDefault && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <ProviderMark kind={provider.kind} size={15} />
-          <Label color={t.text} size={14} weight={500} style={{ flexGrow: 1 }}>Agent</Label>
-          <ModelPicker
-            provider={provider}
-            providers={available}
-            model={model.model}
-            effort={model.effort}
-            canPickModel
-            canPickProvider
-            canReload={!!status?.available && status.supports_model_switch}
-            loading={loading}
-            busy={false}
-            accounts={accounts}
-            accountInstance={provider.instance}
-            onAccountChange={async (instance) => { onChange({ ...model, provider: { ...provider, instance: instance ?? 'default' } }); return true }}
-            onModelChange={async (next, effort) => { onChange({ ...model, provider, model: next || null, effort: effort ?? null }); return true }}
-            onEffortChange={async (effort) => { onChange({ ...model, provider, effort }); return true }}
-            onProviderChange={async (next: ProviderInstance, choice) => {
-              const picked = modelAfterAgentPick(provider.kind, next.kind, model.model ?? null, choice?.model)
-              onChange({ provider: next, model: picked, effort: picked ? (choice?.effort ?? model.effort ?? null) : null })
-              return true
-            }}
-            onReload={() => void loadProviders(true)}
-            side="bottom"
-            priority={IN_SHEET}
-            lead={accountLead(provider.kind, account)}
-            label={() => (
-              <ModelTriggerLabel
-                account={account}
-                model={modelName}
-                qualifier={modelQualifier(models, current)}
-                fast={traits.fast}
-                effort={effortLabel ? formatEffort(effortLabel) : null}
-                traits={traits.labels}
-              />
-            )}
-          />
-        </div>
-      )}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <Label color={muted(t, 0.8)} size={13} lineHeight={18}>
+        {chosen
+          ? 'This Pal always runs on the agent and model below.'
+          : 'Choose the agent and model this Pal should run on. Pals never fall back to a default agent.'}
+      </Label>
+      <PalModelControl model={model} onChange={onChange} priority={IN_SHEET} label="Agent & model" testId="pal-settings-model-picker" />
     </div>
   )
 }

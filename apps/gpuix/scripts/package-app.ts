@@ -77,6 +77,7 @@ cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(re
 cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(resources, 'mathjax-tex-svg.js'))
 cpSync(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'), {recursive:true})
 cpSync(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'), {recursive:true})
+cpSync(path.join(root, 'src/assets/pals'), path.join(resources, 'src/assets/pals'), {recursive:true})
 // The release announcement's artwork (`platform/UpdateSurface.tsx`).
 cpSync(path.join(root, '../../assets/release-background.png'), path.join(resources, 'release-background.png'))
 // The ported window-translucency code carries its MIT notice (`THIRD_PARTY_NOTICES.md`).

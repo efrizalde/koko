@@ -100,6 +100,7 @@ cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(re
 cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(resources, 'mathjax-tex-svg.js'))
 copyTree(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'))
 copyTree(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'))
+copyTree(path.join(root, 'src/assets/pals'), path.join(resources, 'src/assets/pals'))
 cpSync(path.join(root, 'src/assets/release-artwork.jpg'), path.join(resources, 'src/assets/release-artwork.jpg'))
 cpSync(path.join(root, 'src/assets/release-artwork-card.jpg'), path.join(resources, 'src/assets/release-artwork-card.jpg'))
 cpSync(path.join(root, '../../assets/release-background.png'), path.join(resources, 'release-background.png'))

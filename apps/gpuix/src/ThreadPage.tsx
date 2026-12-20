@@ -41,12 +41,12 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
   const hasMessages = useApp((s) => s.open.blocks.length > 0)
   return (
     <>
-      {pal && hasMessages && <PalFloatingHeader pal={pal} />}
       {released ? <TranscriptReleased /> : (
         <ErrorBoundary label="the transcript">
           <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
         </ErrorBoundary>
       )}
+      {pal && hasMessages && <PalFloatingHeader pal={pal} />}
       {motion.under}
       <div ref={measureComposerOverlay} {...motion.overlay} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, display: 'flex', justifyContent: 'center', paddingLeft: gutter, paddingRight: gutter, paddingBottom: 16 }}>
         {/* Pending approvals and questions stack on the composer; a blocking one replaces it. */}

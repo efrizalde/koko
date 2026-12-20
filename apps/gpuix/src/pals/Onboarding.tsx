@@ -4,7 +4,7 @@
 //         Model & optional Chat apps).
 // Only shown on explicit open (`openPalOnboarding`) or once when the user opens Pals for the first time with no completed setup.
 import { useEffect, useState } from 'react'
-import type { Pal } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, PalModel } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Switch } from '../kit/Switch.tsx'
@@ -13,6 +13,7 @@ import { Dialog, muted } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
+import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
 import { closePalOnboarding, openCreatePal, openPal, openPalSettings, updatePal, usePals, usePalsUi } from './store.ts'
 
 const ONBOARDING_KEY = 'koko.pals.onboarding.done'
@@ -80,6 +81,7 @@ function PalOnboardingView({ pals, onClose }: { pals: Pal[]; onClose: () => void
   const selected = pals.find((p) => p.id === selectedId) ?? pals[0] ?? null
   const [name, setName] = useState(selected?.profile.name ?? '')
   const [aboutYou, setAboutYou] = useState(selected?.profile.user_context ?? '')
+  const [model, setModel] = useState<PalModel>(selected?.profile.capabilities.model ?? {})
   const [memory, setMemory] = useState(selected?.profile.capabilities.memory ?? true)
   const [tasks, setTasks] = useState(selected?.profile.capabilities.tasks ?? true)
   const [automations, setAutomations] = useState(selected?.profile.capabilities.automations ?? true)
@@ -91,6 +93,7 @@ function PalOnboardingView({ pals, onClose }: { pals: Pal[]; onClose: () => void
     setSelectedId(pal.id)
     setName(pal.profile.name)
     setAboutYou(pal.profile.user_context)
+    setModel(pal.profile.capabilities.model ?? {})
     setMemory(pal.profile.capabilities.memory)
     setTasks(pal.profile.capabilities.tasks)
     setAutomations(pal.profile.capabilities.automations)
@@ -99,6 +102,10 @@ function PalOnboardingView({ pals, onClose }: { pals: Pal[]; onClose: () => void
 
   const finish = async (openAppsAfter = false) => {
     if (!selected || busy) { onClose(); return }
+    if (!hasExplicitPalModel(model)) {
+      setError(`Choose a model for ${name.trim() || selected.profile.name} before finishing.`)
+      return
+    }
     setBusy(true); setError('')
     try {
       const next = await updatePal({
@@ -108,6 +115,7 @@ function PalOnboardingView({ pals, onClose }: { pals: Pal[]; onClose: () => void
         user_context: aboutYou,
         capabilities: {
           ...selected.profile.capabilities,
+          model,
           memory,
           tasks,
           automations,
@@ -195,9 +203,13 @@ function PalOnboardingView({ pals, onClose }: { pals: Pal[]; onClose: () => void
           </div>
           <div style={{ display: 'flex', gap: 16 }}>
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, gap: 10, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: ink(t, 0.08), backgroundColor: ink(t, 0.02) }}>
+              <Label color={t.text} size={14} weight={600}>Model (required)</Label>
+              <Label color={muted(t, 0.75)} size={12}>Pals never use a default agent — pick the exact model here.</Label>
+              <PalModelControl model={model} onChange={(next) => { setModel(next); setError('') }} priority={7} label="Agent & model" testId="onboarding-model-picker" />
+              <div style={{ height: 4 }} />
               <Label color={t.text} size={14} weight={600}>About you</Label>
               <Label color={muted(t, 0.75)} size={12}>Shared across your Pal so you never repeat yourself.</Label>
-              <TextArea label="About you" placeholder="Your name, what you work on, how you like answers." value={aboutYou} minRows={5} maxRows={9} testId="onboarding-about-input" onChange={setAboutYou} />
+              <TextArea label="About you" placeholder="Your name, what you work on, how you like answers." value={aboutYou} minRows={3} maxRows={7} testId="onboarding-about-input" onChange={setAboutYou} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: ink(t, 0.08), backgroundColor: ink(t, 0.02) }}>
               <Label color={t.text} size={14} weight={600}>Memory & capabilities</Label>

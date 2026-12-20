@@ -984,7 +984,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           ...(hasEarlier
             ? [
                 <Row key="__earlier">
-                  <div testId="earlier-status" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingTop: 8, paddingBottom: 8 }}>
+                  <div testId="earlier-status" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingTop: pal ? 68 : 8, paddingBottom: 8 }}>
                     {earlierError ? (
                       <>
                         <Label color={muted(t)} truncate style={{ flexShrink: 1 }}>{earlierError}</Label>
@@ -1014,7 +1014,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
               ]
             : [
                 <div key="__top" style={{ display: 'flex', flexDirection: 'column' }}>
-                  <div ref={topRef} testId={`transcript-top:${pane.id}`} style={{ height: 16 }} />
+                  <div ref={topRef} testId={`transcript-top:${pane.id}`} style={{ height: pal ? 68 : 16 }} />
                   {marker ? <Row><ForkedRow block={marker} onOpenMain={onOpenMain} /></Row> : <QuotedFromRow />}
                 </div>,
               ]),
