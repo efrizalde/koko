@@ -32,7 +32,8 @@ const thread = {
   last_seq: 2000,
 };
 // KOKO_FIXTURE_FEED=1 adds list-only samples for scroll, text and filter checks.
-const feed = process.env.KOKO_FIXTURE_FEED === "1"
+const feedMode = process.env.KOKO_FIXTURE_FEED === "1";
+const feed = feedMode
   ? Array.from({ length: 18 }, (_, i) => ({
       ...thread,
       id: i ? thread.id.slice(0, -3) + String(100 + i) : thread.id,
@@ -243,11 +244,14 @@ wss.on("connection", (socket) =>
               kind: "codex",
               display_name: "Codex",
               available: true,
-              supported_permission_modes: ["supervised"],
+              supported_permission_modes: feedMode ? ["supervised", "accept-edits", "auto", "full-access"] : ["supervised"],
               supports_fork: false,
               supports_model_switch: false,
               instances: ["default"],
-              models: [],
+              models: feedMode ? [
+                { id: "sample", display_name: "Sample model", efforts: ["low", "medium", "high"] },
+                { id: "small", display_name: "Small model", efforts: ["low", "medium"] },
+              ] : [],
             },
           ],
         };
