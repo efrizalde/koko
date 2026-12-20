@@ -61,11 +61,11 @@ pub(crate) async fn run(cwd: &Path, program: &str, args: &[&str]) -> Result<Stri
 /// can stop the one its row started. A guard removes only its own entry:
 /// a second push for the same thread replaces the entry (cancel then
 /// reaches the newest) without the first guard evicting it on the way out.
+type LivePushes = std::collections::HashMap<(ThreadId, Option<ProjectRootId>), (u64, tokio_util::sync::CancellationToken)>;
+
 #[derive(Clone, Default)]
 pub struct Pushes {
-    live: std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<(ThreadId, Option<ProjectRootId>), (u64, tokio_util::sync::CancellationToken)>>,
-    >,
+    live: std::sync::Arc<std::sync::Mutex<LivePushes>>,
     next: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -81,7 +81,7 @@ impl Pushes {
         let generation = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let token = tokio_util::sync::CancellationToken::new();
         let key = (thread_id, root_id);
-        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.clone(), (generation, token.clone()));
+        self.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key, (generation, token.clone()));
         PushGuard { pushes: self.clone(), key, generation, token }
     }
 
