@@ -7,7 +7,7 @@ import { launchFixture } from './harness.ts'
 
 const out = process.env.SHOT_OUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-69-71/L-requests/ui'
 const themes = (process.env.SHOT_THEMES ?? 'dark').split(',')
-const ALL = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'permission-ask', 'permission-wait', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
+const ALL = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'permission-ask', 'permission-wait', 'permission-wait-added', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
 const modes = process.argv.slice(2).length ? process.argv.slice(2) : ALL
 mkdirSync(out, { recursive: true })
 for (const theme of themes) {

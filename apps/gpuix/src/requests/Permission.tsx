@@ -66,6 +66,15 @@ export function usePermissionStale(waiting: boolean): boolean {
   return stale
 }
 
+/** While waiting, an app that must be added can be shown in Finder again, so it can be dragged into the list. */
+export const permissionShowsFinder = (input: Pick<PermissionRequestInput, 'needs_app_added' | 'app_path'>) => input.needs_app_added && !!input.app_path
+
+/** The waiting hint: the drag step while the app still has to be added, the check cadence otherwise. */
+export function permissionWaitHint(input: Pick<PermissionRequestInput, 'needs_app_added' | 'app_path' | 'detects'>): string {
+  if (permissionShowsFinder(input)) return 'Drag it from Finder into the list, or use +.'
+  return input.detects ? 'Koko checks every 2 s and continues on its own.' : 'Turn it on, then choose I’ve granted it.'
+}
+
 export function PermissionRequestPanel({ approval, input, count, threadId }: { approval: ApprovalRequest; input: PermissionRequestInput; count: number; threadId: ThreadId }) {
   const k = useCardTokens()
   const progress = useRequestProgress(approval.id)
@@ -119,10 +128,11 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
           <AppWell input={input} />
           <StatusRow testId="permission-status" label={permissionWaitingLine(input)} />
           <Hints
-            left={<HintText>{stale ? permissionRecoveryLine(input) : input.detects ? 'Koko checks every 2 s and continues on its own.' : 'Turn it on, then choose I’ve granted it.'}</HintText>}
+            left={<HintText>{stale ? permissionRecoveryLine(input) : permissionWaitHint(input)}</HintText>}
             right={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                 <Button variant="ghost" size="sm" testId="permission-stop" onKeyboard={keyboardAnswer} onClick={() => void stop(false)}>Stop waiting</Button>
+                {permissionShowsFinder(input) && <Button variant="ghost" size="sm" testId="permission-finder" onClick={() => void revealInFinder(input.app_path!).catch(() => setActError('Couldn’t show the app in Finder.'))}>Show in Finder</Button>}
                 {input.detects
                   ? <Button size="sm" testId="permission-reopen" onClick={() => void openSystemSettings(progress?.url || input.url).catch(() => setActError(systemSettingsFailure(input.pane_label, '')))}>Open System Settings</Button>
                   : <Button size="sm" testId="permission-granted" onClick={() => void act('granted').catch((e) => setActError(actionFailed(e)))}>I’ve granted it</Button>}
