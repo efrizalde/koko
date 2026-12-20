@@ -2755,6 +2755,8 @@ impl ClaudeSession {
             let mut st = self.state.lock().await;
             let growth = match (total_cost, st.last_total_cost) {
                 (Some(total), Some(baseline)) if total >= baseline => Some(total - baseline),
+                // A reported zero total holds no earlier spend to recount.
+                (Some(0.0), None) => Some(0.0),
                 _ => None,
             };
             if let Some(total) = total_cost {
