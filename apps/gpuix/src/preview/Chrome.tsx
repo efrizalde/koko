@@ -117,7 +117,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
       {entry && address && <IconButton testId="preview-bookmark" icon={bookmark ? starFilledIcon : starIcon} motion="bookmarkPage" size="md" label={bookmark ? 'Remove bookmark' : 'Bookmark this page'} active={!!bookmark} onClick={toggleBookmark} />}
-      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
+      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} motion="pickElement" size="md" label={picking ? 'Stop picking' : 'Pick an element or region for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
       {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
       {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={A.devicePreview} motion="devicePreview" size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} motion="floatPreview" size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={A.menuPreview} motion="menuPreview" label="More" size="md" />}>
