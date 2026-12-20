@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
-const { awakeLine, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort } = await import("../src/state/schedulesModel.ts");
+const { awakeLine, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort, zoneLabel } = await import("../src/state/schedulesModel.ts");
 
 const at9 = clockLabel("09:00");
 const schedule = (patch = {}) => ({
@@ -52,7 +52,7 @@ test("#200: timings read in words, as on the desktop", () => {
 
 test("#200: a clock time names the schedule's time zone when it isn't the phone's", () => {
   assert.equal(timingLine(schedule(), "Asia/Jakarta"), `Weekdays at ${at9}`);
-  assert.equal(timingLine(schedule(), "Europe/Berlin"), `Weekdays at ${at9} (Asia/Jakarta)`);
+  assert.equal(timingLine(schedule(), "Europe/Berlin"), `Weekdays at ${at9} (Jakarta (GMT+7))`, "a zone reads as a place and offset, never the raw id");
   // A timing with no clock time has no zone to name.
   assert.equal(timingLine(schedule({ timing: { kind: "every_hours", hours: 2, from: "00:00" } }), "Europe/Berlin"), "Every 2 hours");
 });
@@ -223,10 +223,10 @@ test("#732: changing computer keeps the project copy, and zones keep current and
 test("#732: an empty zone follows the keeper and the row names whose zone it is", () => {
   assert.equal(editor.effectiveZone("", "Europe/Berlin"), "Europe/Berlin");
   assert.equal(editor.effectiveZone("Asia/Jakarta", "Europe/Berlin"), "Asia/Jakarta");
-  assert.equal(editor.zoneRowValue("", "fedora", "Europe/Berlin"), "Europe/Berlin", "the row stays one line; the footer names whose");
-  assert.equal(editor.followZoneLabel("fedora", "Europe/Berlin"), "fedora's zone (Europe/Berlin)");
+  assert.match(editor.zoneRowValue("", "fedora", "Europe/Berlin"), /^Berlin \(GMT[+-]\d/, "the row stays one line and reads as a place; the footer names whose");
+  assert.match(editor.followZoneLabel("fedora", "Europe/Berlin"), /^fedora's zone \(Berlin \(GMT/);
   assert.equal(editor.zoneRowValue("", "fedora", ""), "fedora's zone", "an away keeper is named even before its zone is known");
-  assert.equal(editor.zoneRowValue("Asia/Jakarta", "fedora", "Europe/Berlin"), "Asia/Jakarta");
+  assert.equal(editor.zoneRowValue("Asia/Jakarta", "fedora", "Europe/Berlin"), "Jakarta (GMT+7)");
   const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
   assert.match(screen, /timeZone: "",/, "a new draft follows the keeper, not the phone");
   assert.doesNotMatch(screen, /timeZone: PHONE_ZONE/);
@@ -325,4 +325,79 @@ test("#301: starter templates prefill the mobile editor unsaved and save like an
   const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
   assert.match(screen, /applyTemplate\(initial\(\), template\)/);
   assert.match(screen, /useState<ScheduleDraft>\(initial\);/, "the baseline is blank, so a template starts dirty and unsaved");
+});
+
+test("#732: zones read as a place and offset, next runs collapse, and the summary names keeper and sleep", () => {
+  assert.equal(zoneLabel("Asia/Jakarta", new Date("2026-12-19T00:00:00Z")), "Jakarta (GMT+7)");
+  assert.equal(zoneLabel("Europe/Berlin", new Date("2026-01-15T00:00:00Z")), "Berlin (GMT+1)");
+  assert.equal(zoneLabel("Europe/Berlin", new Date("2026-07-15T00:00:00Z")), "Berlin (GMT+2)", "the offset follows daylight saving");
+  assert.equal(zoneLabel("Asia/Kolkata", new Date("2026-12-19T00:00:00Z")), "Kolkata (GMT+5:30)");
+  assert.equal(zoneLabel("UTC"), "UTC");
+  assert.equal(zoneLabel("Not/AZone"), "Not/AZone", "a bad stored value stays visible");
+  assert.equal(editor.nextRunsLine(["a", "b", "c", "d"], (x) => x.toUpperCase()), "Next runs: A · B · C");
+  const base = { missed: "skip", runsOnName: "fedora", keeperName: "fedora" };
+  assert.equal(
+    editor.keeperSummary({ ...base, machine: { kind: "fixed", machine_id: "m-fedora", name: "fedora" } }),
+    "Runs on fedora, which also keeps the timer. If fedora is asleep then, that run is skipped.",
+  );
+  assert.equal(
+    editor.keeperSummary({ ...base, missed: "run_once", runsOnName: "mac", machine: { kind: "fixed", machine_id: "m-mac", name: "mac" } }),
+    "Runs on mac. fedora keeps the timer. If fedora is asleep then, it runs once when fedora is back.",
+  );
+  assert.match(editor.keeperSummary({ ...base, machine: { kind: "any" } }), /^Runs on any computer that is online\. fedora keeps the timer\./);
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /nextRunsLine\(previewNow\.times, whenLabel\)/, "the next three runs are one line");
+  assert.doesNotMatch(screen, /previewNow\.times\.slice\(0, 3\)\.map/, "no three-line preview list");
+  assert.match(screen, /keeperSummary\(\{/, "the summary sits with the preview");
+  assert.doesNotMatch(screen, /title: zone,/, "the zone picker never shows a raw zone id");
+});
+
+test("#732: a link draft is sanitized field by field and can never arm itself", () => {
+  const blank = editor.newDraft({ projectId: "p1", provider: { kind: "claude-code", instance: "default" }, machine: { kind: "fixed", machine_id: "m-fedora", name: "fedora" }, timeZone: "" });
+  const raw = JSON.stringify({
+    name: "  Nightly   check  " + "x".repeat(200),
+    prompt: "Run the tests".padEnd(5000, "."),
+    timing: { kind: "weekly", days: [5, 1, 1, 9, "2"], time: "08:30" },
+    time_zone: "Europe/Berlin",
+    thread_policy: "continue",
+    missed: "run_once",
+    enabled: true,
+    permission_mode: "full-access",
+    machine: { kind: "any" },
+    project_id: "other",
+    provider: { kind: "codex", instance: "x" },
+    script: "rm -rf /",
+    unknown_field: true,
+  });
+  const draft = editor.linkDraft(raw, blank, new Date("2026-12-19T00:00:00Z"));
+  assert.equal(draft.enabled, false, "enabled is never carried");
+  assert.equal(draft.name.length, 120, "the name is capped");
+  assert.equal(draft.prompt.length, 4000, "the prompt is capped");
+  assert.deepEqual(draft.timing, { kind: "weekly", days: [1, 5], time: "08:30" }, "timing is validated and cleaned");
+  assert.equal(draft.time_zone, "Europe/Berlin");
+  assert.equal(draft.thread_policy, "continue");
+  assert.equal(draft.missed, "run_once");
+  assert.equal(draft.permission_mode, blank.permission_mode, "permissions never ride a link");
+  assert.deepEqual(draft.machine, blank.machine, "the computer never rides a link");
+  assert.equal(draft.project_id, "p1");
+  assert.deepEqual(draft.provider, blank.provider);
+  assert.equal(draft.script, null, "a script never rides a link");
+  assert.equal(editor.isDirty(draft, blank), true, "a link draft opens unsaved");
+  // Bad fields drop alone; the rest still opens.
+  const partial = editor.linkDraft(JSON.stringify({ prompt: "Go", timing: { kind: "weekly", days: [], time: "25:00" }, time_zone: "Not/AZone", thread_policy: "nope", enabled: true }), blank);
+  assert.equal(partial.prompt, "Go");
+  assert.deepEqual(partial.timing, blank.timing, "an invalid timing falls back to the blank one");
+  assert.equal(partial.time_zone, "");
+  assert.equal(partial.thread_policy, blank.thread_policy);
+  assert.equal(partial.enabled, false);
+  // Intervals count from now when the link gives no anchor.
+  const interval = editor.linkDraft(JSON.stringify({ prompt: "Go", timing: { kind: "every_hours", hours: 4 } }), blank, new Date("2026-12-19T10:00:00Z"));
+  assert.deepEqual(interval.timing, { kind: "every_hours", hours: 4, from: "2026-12-19T10:00:00.000Z" });
+  // Malformed input opens the blank editor, never an error.
+  for (const bad of ["not json", "[]", "42", '"text"', "null"]) assert.equal(editor.linkDraft(bad, blank), blank, bad);
+  assert.equal(editor.linkDraft(undefined, blank), blank);
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /draft: linkDraftRaw/, "the editor reads the link draft param");
+  assert.match(screen, /linkDraft\(linkDraftRaw, initial\(\)\)/, "it opens over the blank draft");
+  assert.match(screen, /useState<ScheduleDraft>\(initial\);/, "the baseline stays blank, so a link draft starts dirty and unsaved");
 });
