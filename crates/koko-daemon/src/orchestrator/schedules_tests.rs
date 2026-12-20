@@ -234,7 +234,7 @@ mod schedule_tests {
     }
 
     #[tokio::test]
-    async fn a_claimed_run_that_never_started_is_failed_after_a_restart() {
+    async fn a_claimed_run_that_never_started_runs_after_a_restart() {
         let t = Scheduled::new();
         let due = utc("2026-11-29T09:00:00Z");
         let next = utc("2026-11-30T09:00:00Z");
@@ -258,18 +258,23 @@ mod schedule_tests {
             check_output: None,
             output: None,
         };
-        // The daemon claimed the run, then stopped before starting it.
+        // The daemon claimed the run, then stopped before delivering its prompt.
         let run = claimed(due);
         let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
         assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
-        // Two restarts in a row: T3 Code's rule, the run failed; nothing is started late.
-        t.restarted().schedules_recover().await;
-        t.restarted().schedules_recover().await;
-        let runs = t.runs(schedule.id);
-        assert_eq!((runs.len(), runs[0].outcome, runs[0].thread_id), (1, ScheduleRunOutcome::Failed, None));
-        assert!(runs[0].reason.as_deref().unwrap().starts_with("Koko stopped before this run started"));
-        assert!(t.threads().is_empty());
-        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "the next due time still runs");
+        // The restart launches the same run, and a second restart starts nothing new.
+        let after = t.restarted();
+        after.schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(schedule.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!((runs[0].id, runs[0].due_at, runs[0].thread_id), (run.id, Some(due), run.thread_id), "the same run, delivered once");
+        after.schedules_recover().await;
+        assert_eq!(t.runs(schedule.id).len(), 1);
+        assert_eq!(t.threads().len(), 1);
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "no double-fire of the recovered slot");
 
         // One whose message reached its thread before the stop did start, and says so.
         let run = claimed(next);
@@ -300,7 +305,125 @@ mod schedule_tests {
         t.restarted().schedules_recover().await;
         let latest = t.runs(schedule.id).into_iter().next().unwrap();
         assert_eq!((latest.id, latest.outcome, latest.thread_id), (run.id, ScheduleRunOutcome::Started, run.thread_id));
-        assert_eq!(t.threads().len(), 1);
+        assert_eq!(t.threads().len(), 2, "the accepted prompt is not delivered a second time");
+    }
+
+    #[tokio::test]
+    async fn a_claimed_one_time_or_interval_run_that_never_started_runs_after_a_restart() {
+        let due = utc("2026-11-29T09:00:00Z");
+        // The one-time case skips missed runs: a claimed run is not a missed one, so it still runs.
+        for (timing, missed, next) in [
+            (ScheduleTiming::Once { at: due }, ScheduleMissed::Skip, None),
+            (ScheduleTiming::EveryHours { hours: 1, from: due }, ScheduleMissed::RunOnce, Some(due + chrono::Duration::hours(1))),
+        ] {
+            let t = Scheduled::new();
+            let schedule = t.due_at(t.draft(timing, ScheduleThreadPolicy::NewEach, missed), due);
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: Some(due),
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: due,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: Some(Uuid::now_v7()),
+                outcome: ScheduleRunOutcome::Starting,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: Some(due), next_run_at: next, message_id: Uuid::now_v7() };
+            assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+            let after = t.restarted();
+            after.schedules_recover().await;
+            let runs = eventually(|| async {
+                let runs = t.runs(schedule.id);
+                (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+            })
+            .await;
+            assert_eq!((runs[0].id, runs[0].due_at), (run.id, Some(due)), "the same run, delivered once");
+            assert_eq!(t.threads().len(), 1);
+            assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, next, "the next due time is as the claim set it");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manual_or_paused_claimed_run_still_fails_after_a_restart() {
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let next = utc("2026-11-30T09:00:00Z");
+        let claimed = |schedule_id, trigger| ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: Some(Uuid::now_v7()),
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        // A manual run interrupted by the stop keeps its current handling.
+        let manual = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(manual.id, ScheduleRunTrigger::Manual);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        // A schedule paused after the claim is not run by recovery either.
+        let paused = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(paused.id, ScheduleRunTrigger::Scheduled);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        let mut paused_now = t.fixture.store.schedule_get(paused.id).unwrap().unwrap();
+        paused_now.enabled = false;
+        t.fixture.store.schedule_save(&paused_now).unwrap();
+        // A next due time that moved after the claim (an edit, or a later slot claimed after a
+        // long stop) does not lose the claimed run, and the moved time stands.
+        let edited = t.due_at(
+            t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce),
+            due,
+        );
+        let run = claimed(edited.id, ScheduleRunTrigger::Scheduled);
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id: Uuid::now_v7() };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        let moved = next + chrono::Duration::days(1);
+        let mut edited_now = t.fixture.store.schedule_get(edited.id).unwrap().unwrap();
+        edited_now.next_run_at = Some(moved);
+        t.fixture.store.schedule_save(&edited_now).unwrap();
+
+        t.restarted().schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(edited.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!(runs[0].id, run.id, "the claimed run still runs");
+        assert_eq!(t.fixture.store.schedule_get(edited.id).unwrap().unwrap().next_run_at, Some(moved), "the moved time stands");
+        for id in [manual.id, paused.id] {
+            let runs = t.runs(id);
+            assert_eq!((runs.len(), runs[0].outcome), (1, ScheduleRunOutcome::Failed));
+            assert!(runs[0].reason.as_deref().unwrap().starts_with("Koko stopped before this run started"), "{:?}", runs[0].reason);
+            assert_eq!(t.fixture.store.schedule_get(id).unwrap().unwrap().next_run_at, Some(next));
+        }
+        assert_eq!(t.threads().len(), 1, "only the claimed timed run started");
     }
 
     #[tokio::test]
@@ -848,6 +971,7 @@ mod schedule_tests {
     struct Members {
         online: std::sync::Mutex<Vec<&'static str>>,
         calls: std::sync::Mutex<Vec<String>>,
+        starts: std::sync::Mutex<Vec<serde_json::Value>>,
         adopted: std::sync::Mutex<Vec<serde_json::Value>>,
     }
 
@@ -882,6 +1006,7 @@ mod schedule_tests {
             }
             assert_eq!(method, methods::PeerSchedulesStart::NAME);
             self.calls.lock().unwrap().push(target.to_string());
+            self.starts.lock().unwrap().push(params);
             if !self.online.lock().unwrap().contains(&target) {
                 return Err(CallFailure::Offline("gone".into()));
             }
@@ -899,7 +1024,7 @@ mod schedule_tests {
 
     #[tokio::test]
     async fn a_run_goes_to_an_online_machine_and_is_skipped_when_none_is() {
-        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default(), adopted: Default::default() });
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["c"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
         let t = Scheduled::with_hub(Some(hub.clone()));
         // The project is a repository whose folder is gone here, so "any machine" has to look elsewhere.
         let mut project = t.fixture.project.clone();
@@ -933,8 +1058,64 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_claimed_run_sent_to_another_machine_is_sent_again_with_the_same_ids_after_a_restart() {
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let due = utc("2026-11-29T09:00:00Z");
+        let next = utc("2026-11-30T09:00:00Z");
+        let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.machine = ScheduleMachine::Any;
+        let schedule = t.due_at(draft, due);
+        // Claimed and sent to b, then the home daemon stopped before b's answer was recorded.
+        // Whether b accepted it is not known here, so recovery sends the same run again and
+        // b dedupes on its thread and message ids.
+        let thread_id = Uuid::now_v7();
+        let message_id = Uuid::now_v7();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: "b".into(),
+            machine_name: "Box B".into(),
+            thread_id: Some(thread_id),
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(next), message_id };
+        assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+
+        t.fixture.orchestrator.schedules_recover().await;
+        let runs = eventually(|| async {
+            let runs = t.runs(schedule.id);
+            (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
+        })
+        .await;
+        assert_eq!((runs[0].id, runs[0].machine_id.as_str()), (run.id, "b"), "the same run, on the same machine");
+        assert_eq!(*hub.calls.lock().unwrap(), vec!["b".to_string()]);
+        let starts = hub.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0]["launch"]["thread_id"], thread_id.to_string(), "the same thread id dedupes on b");
+        assert_eq!(starts[0]["launch"]["message_id"], message_id.to_string(), "the same message id dedupes on b");
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(next), "no double-fire of the recovered slot");
+    }
+
+    #[tokio::test]
     async fn a_forwarded_create_carries_the_keepers_zone_not_the_forwarders() {
-        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), adopted: Default::default() });
+        let hub = Arc::new(Members { online: std::sync::Mutex::new(vec!["b"]), calls: Default::default(), starts: Default::default(), adopted: Default::default() });
         let t = Scheduled::with_hub(Some(hub.clone()));
         let mut project = t.fixture.project.clone();
         project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
@@ -1346,7 +1527,7 @@ mod schedule_tests {
     }
 
     #[tokio::test]
-    async fn an_unaccepted_after_finish_launch_is_restored_after_a_restart() {
+    async fn an_unaccepted_after_finish_launch_runs_after_a_restart() {
         let t = Scheduled::new();
         let due = utc("2026-11-29T09:00:00Z");
         let schedule = t.due_at(
@@ -1377,17 +1558,14 @@ mod schedule_tests {
         assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
         let after = t.restarted();
         after.schedules_recover().await;
-        assert!(t.runs(schedule.id).is_empty(), "the unaccepted launch does not count as an attempt");
-        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(due), "the saved due time is back");
-        // Normal scheduling then runs it, once.
-        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
-        after.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        // The same run launches, once, and no due time appears while it goes.
         let runs = eventually(|| async {
             let runs = t.runs(schedule.id);
             (runs.len() == 1 && runs[0].outcome == ScheduleRunOutcome::Started).then_some(runs)
         })
         .await;
-        assert_eq!(runs[0].due_at, Some(due));
+        assert_eq!((runs[0].id, runs[0].due_at), (run.id, Some(due)));
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, None, "no due time while it runs");
     }
 
     #[tokio::test]
@@ -1720,6 +1898,7 @@ mod schedule_tests {
         let runs = t.runs(schedule.id);
         assert_eq!(runs.len(), 1, "the cut-off step is not restored for a rerun");
         assert_eq!(runs[0].outcome, ScheduleRunOutcome::Failed);
+        assert!(runs[0].reason.as_deref().unwrap().contains("check or script may have started"), "{:?}", runs[0].reason);
         assert!(runs[0].reason.as_deref().unwrap().contains("not rerun"), "{:?}", runs[0].reason);
         // The finish-relative cadence counts from this end, so the schedule does not stall.
         let next = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.unwrap();
