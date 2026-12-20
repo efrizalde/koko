@@ -130,18 +130,23 @@ describe('PickStep Antigravity tile', () => {
     const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
     function Observer() {
       const dialog = useDialog()
-      // Record during render: a passive effect may not flush before the assertion reads it.
       observed.dialog = dialog
       return null
     }
     const h = harness()
     try {
-      h.render(<ThemeProvider><Observer /><Account close={() => {}} /></ThemeProvider>)
+      h.render(<ThemeProvider><Account close={() => {}} /></ThemeProvider>)
       h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
+      // The picker must commit the selection before Continue has an enabled handler.
+      const ready = () => h.props(h.find('account-provider-antigravity')!)['aria-checked'] === true
+        && h.listeners(h.find('account-start')!).has('click')
+      const deadline = performance.now() + 2000
+      while (!ready() && performance.now() < deadline) await Bun.sleep(5)
+      expect(ready()).toBe(true)
       h.fire(h.find('account-start')!, { eventType: 'click' })
+      // showDialog updates the store synchronously. Read a fresh snapshot on mount.
+      h.render(<ThemeProvider><Account close={() => {}} /><Observer /></ThemeProvider>)
       const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
-      // Wait for the dialog state instead of reading it in the same tick as the click.
-      for (let i = 0; i < 50 && added() === undefined; i++) await new Promise<void>((resolve) => setImmediate(resolve))
       expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
