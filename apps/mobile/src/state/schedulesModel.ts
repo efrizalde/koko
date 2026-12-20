@@ -193,12 +193,18 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
     if (retired) return { text: "Removed from the repository", tone: "muted" };
     if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };
+    // A daemon pause (#460) outranks the failed run that caused it, as on the desktop.
+    if (!schedule.enabled && schedule.paused_reason) {
+      return schedule.paused_reason.startsWith("Paused after")
+        ? { text: "Paused · needs permission", tone: "danger" }
+        : { text: "Paused · its thread moved", tone: "muted" };
+    }
     if (schedule.last_run?.outcome === "failed") {
       const reason = failedReason(schedule);
       const what = schedule.last_run.thread_id ? "Last run failed" : "Last run didn’t start";
       return { text: reason ? `${what}: ${reason}` : `${what} · ${timing}`, tone: "danger" };
     }
-    if (!schedule.enabled) return { text: schedule.paused_reason ? `Paused · its thread moved` : `Paused · ${timing}`, tone: "muted" };
+    if (!schedule.enabled) return { text: `Paused · ${timing}`, tone: "muted" };
     if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
   })();
