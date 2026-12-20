@@ -1108,7 +1108,9 @@ anatomy where stock controls would break the language.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
-  surfaces announce politely; dialogs trap accessibility focus and
+  surfaces announce politely; agent turn status speaks through the
+  platform announcement, background threads named, with a per-device
+  off switch in Appearance settings; dialogs trap accessibility focus and
   dismiss on escape. Reduce Motion and Reduce Transparency are
   honoured globally.
 
