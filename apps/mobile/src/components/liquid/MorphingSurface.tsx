@@ -19,6 +19,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useTheme } from "../../ui/theme";
+import { ActivitySurface } from "../../ui/ActivitySurface";
 import { DURATION, SHEET, SHEET_OUTLINE } from "./motion";
 
 /** `radius.xl`: sheets and dialogs. */
@@ -238,7 +239,7 @@ export function MorphingSurface({
                 position: "absolute",
                 left: 0,
                 top: 0,
-                backgroundColor: background ?? colors.surface,
+                backgroundColor: background ?? colors.chrome,
                 borderWidth: 1,
                 borderColor: colors.line,
                 boxShadow: "0 8px 36px #00000025",
@@ -247,6 +248,7 @@ export function MorphingSurface({
               silhouette,
             ]}
           >
+            <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
             {/* Only the clipping bounds deform. The page is positioned at its
                 final dimensions, so its opaque background cannot escape the
                 liquid outline and its labels never scale or rewrap. */}
@@ -286,6 +288,7 @@ export function MorphingSurface({
             rise,
           ]}
         >
+          <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
           {children}
         </Animated.View>
       )}

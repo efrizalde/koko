@@ -252,7 +252,7 @@ export function BottomBar() {
       style={{
         ...(floating ? { position: "absolute" as const, left: 0, right: 0, bottom: 0 } : {}),
         paddingTop: DOCK_TOP,
-        paddingBottom: insets.bottom + (floating ? 10 : 0),
+        paddingBottom: insets.bottom + (floating ? 18 : 0),
         paddingHorizontal: DOCK_EDGE,
         backgroundColor: floating ? "transparent" : colors.background,
       }}

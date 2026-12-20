@@ -175,7 +175,7 @@ function NewThreadScreen() {
   const spaceProjects = useSpaceProjects();
   const project =
     spaceProjects.find((p) => p.id === draft.projectId) ??
-    spaceProjects.find((p) => !isFreeChatProject(p.id)) ??
+    spaceProjects.find((p) => isFreeChatProject(p.id)) ??
     spaceProjects[0];
   const workspaceLabel = draft.worktree ? "Worktree" : "This checkout";
   // Where the thread runs (`state/machineTarget.ts`): the last machine used for the project, else the one the phone is at.

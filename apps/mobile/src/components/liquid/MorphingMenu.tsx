@@ -424,7 +424,7 @@ export function MorphingMenu({
       ? dark
         ? "#202020B8"
         : "#FFFFFFB8"
-      : colors.surface;
+      : (dark ? colors.surface : colors.surface);
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
