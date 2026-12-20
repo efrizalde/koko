@@ -294,6 +294,8 @@ export interface AnchorPayload {
   screenshot_asset?: string
   /** The crop could not be captured; the element details still attach. */
   screenshot_failed?: boolean
+  /** The box was drawn by hand; selector and tag name the element under its centre. */
+  region?: boolean
 }
 
 const toBase64Url = (text: string): string => {
