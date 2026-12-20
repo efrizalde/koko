@@ -8,6 +8,7 @@ mod folders;
 mod fork;
 mod image_preview;
 mod machines;
+mod mcp;
 mod mcp_bridge;
 mod open_url;
 mod outbox;
@@ -737,6 +738,11 @@ enum Cmd {
     Visuals {
         #[command(subcommand)]
         cmd: VisualsCmd,
+    },
+    /// Manage MCP gateway servers: list, enable, disable, save, remove, found, check.
+    Mcp {
+        #[command(subcommand)]
+        cmd: mcp::McpCmd,
     },
     /// MCP Apps that tool calls opened in a thread.
     McpApps {
@@ -3123,6 +3129,7 @@ pub async fn run() -> Result<()> {
                 print_json(&result)?;
             }
         },
+        Cmd::Mcp { cmd } => mcp::run(&client, cmd, json).await?,
         Cmd::McpApps { cmd } => match cmd {
             McpAppsCmd::Frame { thread, tool_call } => {
                 print_json(&client.call::<McpAppFrame>(McpAppFrameParams { thread_id: thread.parse()?, tool_call_id: tool_call }).await?)?;
