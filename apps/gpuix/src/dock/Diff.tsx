@@ -10,6 +10,7 @@ import { findInPatch, hideWhitespaceOnly, patchCopyVerdict, whitespaceHiddenLabe
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
+import { autoFollowPull } from '../pulls/follow.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -275,6 +276,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         setNotice(result.cancelled ? 'Push cancelled · the remote may already have accepted it' : `Pushed · ${result.branch} → ${result.remote}`)
       } else {
         const result = await callThread(thread.id, 'github.pr.create', { thread_id: thread.id })
+        autoFollowPull(thread.project_id, result)
         setNotice(`Pull request opened · #${result.number} ${result.title}`)
       }
       refresh()
