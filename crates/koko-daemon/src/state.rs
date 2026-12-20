@@ -37,6 +37,8 @@ pub struct Inner {
     pub dir_listings: crate::files::DirListingCache,
     /// One live mention search per composer panel; a new query cancels the last.
     pub panel_searches: crate::files::PanelSearches,
+    /// Pushes running now, so `git.push_cancel` can stop one by thread.
+    pub pushes: crate::github::Pushes,
     /// Files outside a workspace the desktop user opened once.
     pub file_once: crate::files_outside::OnceFiles,
     pub settings: SettingsStore,
@@ -239,6 +241,7 @@ impl AppState {
                 file_indexes: crate::files::FileIndexCache::default(),
                 dir_listings: crate::files::DirListingCache::default(),
                 panel_searches: crate::files::PanelSearches::default(),
+                pushes: crate::github::Pushes::default(),
                 file_once: Default::default(),
                 settings,
                 provider_catalogs,

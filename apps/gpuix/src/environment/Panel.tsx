@@ -2,7 +2,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { useNav } from '../nav/store.ts'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from '@gpuix/react'
-import { PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { GIT_PUSH_CANCEL_FEATURE, PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { gitFolders } from './gitFolders.ts'
 import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
@@ -13,7 +13,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip, navDialogOpen, navMenuOp
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
-import { aheadLabel, gitWriteBlocker, hasRemote, pushRemote, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, gitWriteBlocker, hasRemote, pushCancelledNotice, pushRemote, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 import { TextArea } from '../kit/TextArea.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
@@ -125,6 +125,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const [diff, setDiff] = useState<Diff | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState<'commit' | 'push' | 'pr' | 'terminal' | 'git' | null>(null)
+  const [cancellingPush, setCancellingPush] = useState(false)
   const [stashes, setStashes] = useState<GitStash[]>([])
   const [stashing, setStashing] = useState(false)
   const [stashMessage, setStashMessage] = useState('')
@@ -220,11 +221,15 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           const ahead = aheadLabel(result.ahead ?? 0)
           toast('Committed', { description: ahead ? `${result.message} · ${ahead}` : result.message })
         } else {
-          // A failed push leaves the commit in place, ahead of the remote.
+          // A failed or cancelled push leaves the commit in place, ahead
+          // of the remote. The row turns into the push state, with Cancel,
+          // for this half.
+          setBusy('push')
           try {
             const pushed = await client.call('git.push', { thread_id: threadId, ...scoped })
             if (!current()) return
-            toast('Committed and pushed', { description: `${result.message} · ${pushed.branch} → ${pushed.remote}` })
+            if (pushed.cancelled) { const notice = pushCancelledNotice(true); toast(notice.title, { description: notice.description }) }
+            else toast('Committed and pushed', { description: `${result.message} · ${pushed.branch} → ${pushed.remote}` })
           } catch (e) {
             toastProblem(e, { action: 'push the commit', projectId: thread?.project_id })
           }
@@ -235,7 +240,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           : { thread_id: threadId, ...scoped })
         if (!current()) return
         setConfirmingForce(false)
-        toast(kind === 'forcePush' ? 'Force pushed' : 'Pushed', { description: `${result.branch} → ${result.remote}` })
+        if (result.cancelled) { const notice = pushCancelledNotice(false); toast(notice.title, { description: notice.description }) }
+        else toast(kind === 'forcePush' ? 'Force pushed' : 'Pushed', { description: `${result.branch} → ${result.remote}` })
       } else if (kind === 'pr') {
         const result = await client.call('github.pr.create', { thread_id: threadId, draft })
         if (!current()) return
@@ -250,7 +256,20 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       refresh()
     } catch (e) {
       toastProblem(e, { action: kind === 'commit' || kind === 'commitPush' ? 'commit' : kind === 'push' || kind === 'forcePush' ? 'push' : kind === 'pr' ? 'create the pull request' : 'open a terminal', projectId: thread?.project_id })
-    } finally { running.current = false; setBusy(null) }
+    } finally { running.current = false; setBusy(null); setCancellingPush(false) }
+  }
+  // Stop the push the row started. The push call itself answers cancelled
+  // and run() reports it; this only asks, and a push that already finished
+  // keeps its own result.
+  const cancelPush = async () => {
+    if (cancellingPush) return
+    setCancellingPush(true)
+    try {
+      await requireThreadClient(threadId, machineId).call('git.push_cancel', { thread_id: threadId, ...scoped })
+    } catch (e) {
+      setCancellingPush(false)
+      toastProblem(e, { action: 'cancel the push', projectId: thread?.project_id })
+    }
   }
   // Stage/unstage-all and stash actions (#109): one write at a time, disabled
   // while any git write runs, and the panel refreshes from the reply.
@@ -376,7 +395,10 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       changes: git?.is_git && (changes > 0 || dirty.files > 0 || hidden.changes === false) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
         trailing={changes ? <><Label color={t.green} size={12}>{`+${diff!.files.reduce((n, f) => n + f.additions, 0)}`}</Label><Label color={t.red} size={12}>{`−${diff!.files.reduce((n, f) => n + f.deletions, 0)}`}</Label></> : hint(dirty.files ? `${dirty.files} modified` : 'Clean')} />,
       gitActions: git?.is_git ? <>
-        <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'push' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
+        {busy === 'push' && threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_PUSH_CANCEL_FEATURE)
+          ? <DetailRow icon={DOCK_ICONS.commit} spinning label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'}
+              trailing={<Button testId="environment-push-cancel" size="sm" variant="ghost" disabled={cancellingPush} onClick={() => void cancelPush()}>Cancel</Button>} />
+          : <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'push' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
           <MenuItem id="commit" icon={DOCK_ICONS.commit} label="Commit…" description={blocker ?? (dirty.files ? undefined : 'Nothing to commit')} disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => openCommit(group)} />
           <MenuItem id="push" icon={A.pushCommits} label="Push" description={blocker ?? (!remote ? 'No remote to push to' : diverged ? `${pushRemote(git)}/${branch} has commits this branch does not; pushing will be rejected` : git.ahead > 0 ? `↑${git.ahead} to ${pushRemote(git)}/${branch ?? ''}` : undefined)} disabled={!canWrite || !remote || !!blocker} onSelect={() => void run('push')} />
           {diverged && branch && <MenuItem id="force-push" icon={A.forcePush} label="Force push…" description={`Overwrite ${branch} on ${pushRemote(git)}`} disabled={!canWrite || !!blocker} onSelect={() => { setConfirmingForce(true); setCommitting(false) }} />}
@@ -396,7 +418,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
               {!pr && <MenuItem id="draft" label="Create draft pull request" disabled={!canWrite} onSelect={() => void run('pr', undefined, true)} />}
             </>}
           </>}
-        </Menu>
+        </Menu>}
         {confirmingForce && branch && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
           <Label size={12} color={t.text}>{`Force push ${branch} to ${pushRemote(git)}?`}</Label>
           <Label size={12} color={t.textSecondary}>{`This overwrites ${pushRemote(git)}/${branch} with this branch. Commits only on the remote are lost.`}</Label>

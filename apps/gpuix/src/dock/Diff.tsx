@@ -215,7 +215,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         setNotice(`Committed · ${result.message}${ahead ? ` · ${ahead}` : ''}`)
       } else if (kind === 'push') {
         const result = await callThread(thread.id, 'git.push', { thread_id: thread.id })
-        setNotice(`Pushed · ${result.branch} → ${result.remote}`)
+        setNotice(result.cancelled ? 'Push cancelled · the remote may already have accepted it' : `Pushed · ${result.branch} → ${result.remote}`)
       } else {
         const result = await callThread(thread.id, 'github.pr.create', { thread_id: thread.id })
         setNotice(`Pull request opened · #${result.number} ${result.title}`)

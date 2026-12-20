@@ -223,6 +223,7 @@ expression: names
 - git.commit
 - git.commit_draft
 - git.push
+- git.push_cancel
 - git.stage
 - git.unstage
 - git.discard

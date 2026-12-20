@@ -5349,6 +5349,11 @@ pub struct GitPushResult {
     pub ahead: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
+    /// The push was cancelled while it ran. The remote may already have
+    /// accepted it before the cancel landed, so this never claims the
+    /// branch is still only local.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     /// Group threads: every member pushed, in project order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoPush>,
@@ -5360,6 +5365,24 @@ pub struct RepoPush {
     pub remote: String,
 }
 method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
+
+/// Stop the push running for this thread (and folder, when named). The
+/// `git.push` call itself answers with `cancelled` set; this call only
+/// reports whether a push was there to stop. Daemons listing
+/// [`crate::network::features::GIT_PUSH_CANCEL_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelResult {
+    /// A push was running and was told to stop. False when it had already
+    /// finished, so its own result stands.
+    pub cancelled: bool,
+}
+method!(GitPushCancel, "git.push_cancel", Some(Scope::OrchestrationOperate), GitPushCancelParams, GitPushCancelResult);
 
 /// Stage or unstage whole files. Paths are repository-relative; the daemon
 /// refuses anything that would escape the checkout. The reply is the fresh
@@ -8817,6 +8840,7 @@ registry!(
     GitCommit,
     GitCommitDraft,
     GitPush,
+    GitPushCancel,
     GitStage,
     GitUnstage,
     GitDiscard,
