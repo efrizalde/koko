@@ -135,7 +135,7 @@ export default function ThreadPicker() {
     addContext(threadId ?? "new", threadReferencePart(thread));
     if (threadId)
       router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-    else router.dismissTo("/");
+    else router.dismissTo("/new-thread");
   }
 
   return (

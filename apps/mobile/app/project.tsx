@@ -186,7 +186,7 @@ export default function ProjectPage() {
           leading="square.and.pencil"
           onPress={() => {
             setDraft({ projectId: project.id });
-            router.dismissTo("/");
+            router.dismissTo("/new-thread");
           }}
         />
         <ListRow

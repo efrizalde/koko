@@ -166,7 +166,7 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                       setDraft({ provider: target.provider as ProviderKind, ...(target.model ? { model: target.model } : {}) });
                     seedComposerText("new", target.pullRequest ? `${target.text}\n\nPull request: ${target.pullRequest}` : target.text);
                     if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
-                    router.push("/");
+                    router.push("/new-thread");
                   }
                   else if (target.kind === "thread") router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");

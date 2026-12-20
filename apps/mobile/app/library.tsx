@@ -1,7 +1,7 @@
 import { attentionItems } from "../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, RefreshControl, useWindowDimensions, View } from "react-native";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "../src/features/ThreadRows";
@@ -82,6 +82,7 @@ export default function Library() {
   const list = useListState();
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
+  const { search } = useLocalSearchParams<{ search?: string }>();
   const spaceMenu = useSpaceMenuItems();
   const { colors } = useTheme();
   const { regular } = useLayout();
@@ -314,12 +315,12 @@ export default function Library() {
       <HeaderActions
         buttons={[
           { icon: "gearshape", label: "Settings", onPress: () => router.push("/settings") },
-          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo("/") },
+          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo("/new-thread") },
         ]}
         menu={{ label: "More", items: menu }}
       />
       {Platform.OS === "ios" && (
-        <ListSearch value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+        <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
       )}
       <PullRefresh offset={offset} refreshing={refreshing} onRefresh={reload} label="Refreshing threads">
         <Animated.FlatList
@@ -345,7 +346,7 @@ export default function Library() {
           ListHeaderComponent={
             <View style={{ paddingHorizontal: space.lg, gap: space.md, paddingTop: space.sm }}>
               {Platform.OS !== "ios" && (
-                <ListSearch value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+                <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
               )}
               {filter.archived ? (
                 <SectionHeader
@@ -422,7 +423,7 @@ export default function Library() {
                     Clear filters
                   </Button>
                 ) : !filter.query ? (
-                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo("/")}>
+                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo("/new-thread")}>
                     Start a thread
                   </Button>
                 ) : undefined

@@ -168,7 +168,7 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
       }, target);
       await refresh(target);
       setDraft({ projectId: project.id, baseBranch: "" });
-      router.dismissTo("/");
+      router.dismissTo("/new-thread");
     } catch (e) {
       setError(errorText(e, "add the project"));
     } finally {
@@ -303,7 +303,7 @@ function GroupForm({
         const project = await rpc("projects.add", { path: scan.path, kind: "group", members: orderMemberPaths(selected) }, target);
         await refresh(target);
         setDraft({ projectId: project.id, baseBranch: "" });
-        router.dismissTo("/");
+        router.dismissTo("/new-thread");
       }
     } catch (e) {
       setError(errorText(e, "add the project group"));
@@ -400,7 +400,7 @@ function GroupForm({
                 label={GROUP_COPY.openIt}
                 onPress={() => {
                   setDraft({ projectId: duplicate, baseBranch: "" });
-                  router.dismissTo("/");
+                  router.dismissTo("/new-thread");
                 }}
               >
                 <T variant="label" tone="accent">

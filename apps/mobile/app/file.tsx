@@ -151,7 +151,7 @@ export default function FileScreen() {
     showToast(`Quoted ${fileQuoteLabel({ path, startLine: picked.start, endLine: capped.endLine })}${capped.truncated ? " (truncated)" : ""} in the draft`);
     haptics.success();
     if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-    else router.dismissTo("/");
+    else router.dismissTo("/new-thread");
   }
   const buttons: HeaderButton[] = editing
     ? [
@@ -333,7 +333,7 @@ export default function FileScreen() {
                   onPress={() => {
                     addContext(threadId ?? "new", { type: "file_mention", path });
                     if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-                    else router.dismissTo("/");
+                    else router.dismissTo("/new-thread");
                   }}
                 >
                   Add to message

@@ -262,6 +262,7 @@ function Navigation() {
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="new-thread" options={{ headerShown: false }} />
         <Stack.Screen
           name="library"
           options={{ title: "Threads", headerLargeTitleEnabled: true }}
