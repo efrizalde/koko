@@ -1100,8 +1100,9 @@ export class MachineSet {
    * something that lives there. Resolves true when the machine is connected (at once if it already is), false when
    * it is paused, opened by the app itself, or still not connected after `timeoutMs`. Opening something is not a
    * manual reconnect: automatic opens (a restored pane, a window shown again, the machines page) reach here too,
-   * so a machine whose access was confirmed revoked is never dialed and its state is never cleared by this path.
-   * Only `retry`, re-enabling, pairing again, or a new app-owned link clears that state.
+   * so a machine whose access was confirmed revoked, or that permanently refused, is never dialed and its state
+   * is never cleared by this path. Only `retry`, a manual refresh, re-enabling, pairing again, a new app-owned
+   * link, or the bounded fallback clears that state.
    */
   async reach(machineId: MachineId, timeoutMs = REACH_TIMEOUT_MS): Promise<boolean> {
     await this.load();
@@ -1109,7 +1110,7 @@ export class MachineSet {
     if (!slot) throw new UnknownMachineError(machineId);
     const live = () => !!slot.inner && LIVE.has(slot.status) && slot.droppedAt === undefined && this.slots.get(slot.record.machineId) === slot;
     if (live()) return true;
-    if (slot.external || slot.record.paused || slot.deauthorized || this.disposed) return false;
+    if (slot.external || slot.record.paused || slot.deauthorized || slot.refusal || this.disposed) return false;
     let timer: unknown;
     let timedOut = false;
     const waited = new Promise<void>((resolve) => {
@@ -1121,8 +1122,8 @@ export class MachineSet {
     try {
       // The attempt under way (or a new one), then one more if that one failed: the first can be an attempt that
       // started before the machine came back. A machine that is up sooner ends the wait at once.
-      // A round that confirms revocation ends the wait: the next round must not clear it and knock again.
-      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused && !slot.deauthorized; round++) {
+      // A round that confirms revocation or a permanent refusal ends the wait: the next round must not clear it and knock again.
+      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused && !slot.deauthorized && !slot.refusal; round++) {
         slot.failures = 0;
         await Promise.race([this.connectSlot(slot, true), waited]);
       }
@@ -1366,8 +1367,10 @@ export class MachineSet {
     if (manual) {
       // A user-triggered refresh attempts even a permanently refusing machine:
       // dial it first when it is down, then read. Success clears the pause in
-      // `refreshSlot`; a fresh permanent refusal pauses it again.
-      await mapLimit(wanted.filter((slot) => !LIVE.has(slot.status) && !slot.external && !slot.record.paused), 4, (slot) => this.connectSlot(slot, true));
+      // `refreshSlot`; a fresh permanent refusal pauses it again. A confirmed
+      // revocation is not a refresh's to clear: only `retry`, re-enabling,
+      // pairing again, or a new app-owned link dials that machine.
+      await mapLimit(wanted.filter((slot) => !LIVE.has(slot.status) && !slot.external && !slot.record.paused && !slot.deauthorized), 4, (slot) => this.connectSlot(slot, true));
     }
     const targets = wanted.filter(
       // `inner.status` is the socket itself: inside the status grace a machine still reads live, but its

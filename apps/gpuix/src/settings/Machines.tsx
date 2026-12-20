@@ -268,6 +268,7 @@ function NameYourMachines({ cards }: { cards: MachineCardModel[] }) {
 export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { card: MachineCardModel; busy: boolean; /** Its `machines.info` has not answered yet: the chip rows reserve their height (#786). */ infoPending?: boolean; onRemove: () => void }) {
   const t = useTheme()
   const [renaming, setRenaming] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [name, setName] = useState(card.name)
   const { row } = card
   const save = () => {
@@ -280,6 +281,7 @@ export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { 
   const osGlyph = card.os === 'macos' ? S.osMacos : card.os === 'windows' ? S.osWindows : S.osLinux
   const nameLabel = <Label color={t.text} size={14} lineHeight={21} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{card.name}</Label>
   const actions = <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+    {card.canRetry && <Button testId={`machine-retry-${card.machineId}`} size="sm" busy={retrying} onClick={() => { setRetrying(true); void machineHub().set.retry(card.machineId).catch((e) => toastProblem(e, { action: 'reach the machine' })).finally(() => setRetrying(false)) }}>Try again</Button>}
     {card.canPause && <Button testId={`machine-pause-${card.machineId}`} size="sm" busy={busy} onClick={() => void pauseMachine(card.machineId, !row.paused).catch((e) => toastProblem(e, { action: 'change the machine' }))}>{row.paused ? 'Resume' : 'Pause'}</Button>}
     {!row.isLocal && <Button testId={`machine-remove-${card.machineId}`} size="sm" variant="secondary" danger onClick={onRemove}>Remove</Button>}
   </div>

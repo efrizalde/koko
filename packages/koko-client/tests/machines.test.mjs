@@ -1882,6 +1882,7 @@ test("a version refusal pauses background sync until the bounded fallback, manua
   await set.networkChanged();
   await set.foreground();
   await set.refresh();
+  assert.equal(await set.reach("b"), false, "an automatic open does not dial or clear the pause");
   assert.equal(world.clients.length, clients, "no background attempt while paused");
   assert.equal(probesTo(world, T).length, probes, "no background probe while paused");
   // Manual refresh attempts now, and the fresh refusal pauses it again.

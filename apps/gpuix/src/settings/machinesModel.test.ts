@@ -41,6 +41,21 @@ test('a card: status, facts, harnesses, relay name, and whether it is behind', (
   expect(sat!.status).toBe('Offline · last seen 3h ago')
   expect(sat!.specs).toEqual({ cpu: 'Ryzen', cores: '12 cores', memory: null, gpus: [] })
   expect(sat!.canPause).toBe(true)
+  expect([mac!.canRetry, vps!.canRetry, sat!.canRetry]).toEqual([false, false, true])
+})
+
+test('Try again is offered only for a down or errored machine that is not already connecting', () => {
+  const cards = buildCards({
+    rows: [
+      row({ machineId: 'err', name: 'Err', error: 'Needs an update' }),
+      row({ machineId: 'paused', name: 'Paused', status: 'paused', offline: true, paused: true }),
+      row({ machineId: 'busy', name: 'Busy', status: 'offline', offline: true, connecting: true }),
+      row({ machineId: 'here', name: 'Here', isLocal: true, status: 'offline', offline: true }),
+    ],
+    members: [],
+    infos: {},
+  })
+  expect(cards.map((card) => card.canRetry)).toEqual([true, false, false, false])
 })
 
 test('a card carries the often-offline learning from the member card or the row', () => {
