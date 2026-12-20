@@ -135,6 +135,24 @@ describe('a sign-in that can’t be followed', () => {
     expect(sheet.h.find('account-show-terminal')).toBeUndefined()
   })
 
+  test('one that ends canceled before a code shows the failure, and Try again retries in place', async () => {
+    let starts = 0
+    const fedora = fakeClient({
+      'providers.accounts.login.start': () => (++starts === 1 ? login({ phase: 'canceled', error: 'raw provider secret' }) : login({ id: 'l2' })),
+      'providers.accounts.login.cancel': () => login({ phase: 'canceled' }),
+    })
+    world = { info: { fedora: NEW }, clients: { fedora }, own: fakeClient() }
+    const sheet = open()
+    await settle()
+    expect(sheet.h.text()).toContain('Unable to sign in')
+    expect(sheet.h.text()).toContain('The sign-in stopped before it finished. Try again.')
+    expect(sheet.h.text()).not.toContain('secret')
+    sheet.click('account-retry')
+    await settle()
+    expect(starts).toBe(2)
+    expect(sheet.h.find('account-code')).toBeDefined()
+  })
+
   test('a machine that is away offers Try again, which works once it is back', async () => {
     world = { info: {}, clients: {}, own: fakeClient() }
     const sheet = open()

@@ -118,6 +118,41 @@ describe('a pasted code', () => {
   })
 })
 
+describe('a cancellation nobody asked for', () => {
+  test('a start that ends canceled before a code is a failure, in Koko’s words only', async () => {
+    const run = await follow({ 'providers.accounts.login.start': () => login({ mode: 'device_code', phase: 'canceled', error: 'raw provider secret' }) })
+    expect(run.api().failure).toBe('The sign-in stopped before it finished. Try again.')
+    expect(run.api().failure).not.toContain('secret')
+  })
+
+  test('one reported while waiting is a failure too, and Try again runs one new attempt', async () => {
+    let starts = 0
+    const run = await follow({
+      'providers.accounts.login.start': () => (++starts === 1 ? login({ mode: 'device_code', phase: 'starting' }) : login({ id: 'l2', mode: 'device_code', phase: 'waiting', user_code: 'ABCD' })),
+      'providers.accounts.login.get': () => (starts === 1 ? login({ mode: 'device_code', phase: 'canceled' }) : login({ id: 'l2', mode: 'device_code', phase: 'waiting', user_code: 'ABCD' })),
+      'providers.accounts.login.cancel': () => login({ mode: 'device_code', phase: 'canceled' }),
+    })
+    expect(run.api().failure).toContain('stopped before it finished')
+    await Promise.all([run.api().retry(), run.api().retry()])
+    await settle()
+    expect(starts).toBe(2)
+    expect(run.api().failure).toBeNull()
+    expect(run.api().login?.user_code).toBe('ABCD')
+  })
+
+  test('the user’s own cancel stays silent', async () => {
+    let canceled = false
+    const run = await follow({
+      'providers.accounts.login.get': () => (canceled ? login({ phase: 'canceled' }) : login()),
+      'providers.accounts.login.cancel': () => { canceled = true; return login({ phase: 'canceled' }) },
+    })
+    await run.api().cancel()
+    await settle()
+    expect(run.api().login?.phase).toBe('canceled')
+    expect(run.api().failure).toBeNull()
+  })
+})
+
 describe('cancel', () => {
   test('a sign-in again that ended on someone else is cancelled, so the old account stays', async () => {
     const other = login({ phase: 'signed_in', instance: 'a1', previous_email: 'me@x.com', identity: { email: 'other@x.com' } })
