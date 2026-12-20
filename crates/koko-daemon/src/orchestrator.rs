@@ -312,6 +312,21 @@ impl Orchestrator {
         self.update_thread(thread)
     }
 
+    /// Plan mode (#111) gate for Koko's own tools, which never raise a
+    /// provider permission request: only the explicit read-only allowlist
+    /// in [`plan_app_tool_allowed`] runs, everything else, unknown tools
+    /// included, is refused and named. Checked before gateway, federated,
+    /// and forwarded calls too, so a Plan turn cannot mutate through
+    /// another machine or an MCP gateway server either.
+    fn refuse_plan_app_tool(&self, thread: &Thread, turn_id: TurnId, name: &str, arguments: &serde_json::Value) -> Result<()> {
+        if self.turn_interaction_mode(turn_id, thread) == InteractionMode::Plan && !plan_app_tool_allowed(name, arguments) {
+            return Err(anyhow!(
+                "Plan mode: {name} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn execute_native_app_tool_call<'a>(
         &'a self,
         thread_id: ThreadId,
@@ -336,10 +351,10 @@ impl Orchestrator {
                 .owns_app_tool_turn(thread_id, &live, None)
                 .await
                 .ok_or_else(|| anyhow!("native tool request has no active owning turn"))?;
+            let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
+            self.refuse_plan_app_tool(&thread, turn_id, name, &arguments)?;
             // A tool of an MCP gateway server (#201): the gateway checks the scope again and journals it.
             if crate::mcp_gateway::is_gateway_tool(name) {
-                let thread =
-                    self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
                 let session = session_instance_id.to_string();
                 return self.inner.mcp_gateway.call(&thread, &session, call_id, name, arguments).await;
             }
@@ -419,6 +434,9 @@ impl Orchestrator {
         Box::pin(async move {
             let thread_id = thread.id;
             let live = live.clone();
+            // Defense in depth for forwarded and direct calls that reach
+            // dispatch without the entry gate above.
+            self.refuse_plan_app_tool(thread, turn_id, name, &arguments)?;
             if matches!(name, "koko_html_preview" | "koko_html_publish") {
                 anyhow::ensure!(serde_json::to_vec(&arguments)?.len() <= 768 * 1024, "HTML tool arguments exceed 768 KiB.");
                 if name == "koko_html_preview" {
@@ -9316,10 +9334,10 @@ impl Orchestrator {
                     }
                     .with_questions();
                     let decision = ApprovalDecision::Deny {
-                        reason: Some(
-                            "Plan mode: this turn only inspects and proposes a plan. Do not mutate; finish with the proposed plan instead."
-                                .into(),
-                        ),
+                        reason: Some(format!(
+                            "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
+                            approval.tool_name
+                        )),
                     };
                     drop(turn_guard);
                     self.inner.store.approval_insert(&approval)?;
@@ -10056,6 +10074,48 @@ fn asks_user(tool_name: &str) -> bool {
 /// daemon-issued; a harness sending it gains nothing, since the gate stamps
 /// it only on requests it classified itself.
 const PLAN_READ_ONCE: &str = "koko_plan_read_once";
+
+/// Whether one of Koko's own tools may run in a Plan turn (#111): an
+/// explicit read-only allowlist, fail closed. Inspection reads and asking
+/// the person a question run as they do in any mode; everything else is
+/// refused, including writes that would only open an approval card,
+/// delegation and messaging (another turn could mutate), publishing,
+/// terminal and computer action, secret, login, and permission requests,
+/// gateway tools, and any name this build does not know. `koko_git` is
+/// allowed only for its read operations, by exact `op`.
+fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
+    if name == "koko_git" {
+        return matches!(arguments.get("op").and_then(serde_json::Value::as_str), Some("status" | "log" | "diff" | "branches"));
+    }
+    matches!(
+        name,
+        "koko_agent_capabilities"
+            | "koko_agent_status"
+            | "koko_agent_wait"
+            | "koko_ask_user"
+            | "koko_computer_apps"
+            | "koko_computer_help"
+            | "koko_computer_observe"
+            | "koko_computer_screenshot"
+            | "koko_list_files"
+            | "koko_list_terminals"
+            | "koko_machines"
+            | "koko_note_read"
+            | "koko_notes_search"
+            | "koko_pending_questions"
+            | "koko_project_map"
+            | "koko_read_file"
+            | "koko_read_terminal"
+            | "koko_request_pick"
+            | "koko_runtime_tasks"
+            | "koko_task_read"
+            | "koko_tasks_list"
+            | "koko_thread_context"
+            | "koko_thread_read"
+            | "koko_threads_search"
+            | "koko_workspace_diff"
+    )
+}
 
 /// Whether a permission request is verifiably read-only inspection, by the
 /// exact shape its harness sends: an explicit allowlist per provider, never
