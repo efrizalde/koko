@@ -3,7 +3,7 @@
 // control, Fast / UltraCode / permission chips on one row, and Cancel /
 // Reset / Apply. The same body renders in the composer's sheet and in the
 // `/composer-options` route (ThreadPanels' "Switch model").
-import Animated, { FadeInDown, useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { glide, LiquidLens, useGlassScene } from "../ui/LiquidLens";
 import { ActivitySurface } from "../ui/ActivitySurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -106,8 +106,6 @@ const PERMISSION_ICON: Record<PermissionMode, IconName> = {
   "full-access": "lock.open",
 };
 
-const AnimatedSheet = Animated.createAnimatedComponent(SafeAreaView);
-
 /** The composer's model & permission picker as a compact bottom sheet. */
 export function ModelPickerSheet({
   visible,
@@ -148,8 +146,9 @@ export function ModelPickerSheet({
             onPress={onClose}
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim }]}
           />
-          <AnimatedSheet
-            entering={FadeInDown.withInitialValues({ transform: [{ translateY: 90 }] }).springify().damping(21).stiffness(196)}
+          {/* The native modal owns the fade. An entering animation on the
+              safe-area view can leave the whole panel invisible on Android. */}
+          <SafeAreaView
             edges={["bottom"]}
             mode="margin"
             accessibilityViewIsModal
@@ -175,7 +174,7 @@ export function ModelPickerSheet({
               showGrabber
               bottomInset={14}
             />
-          </AnimatedSheet>
+          </SafeAreaView>
         </KeyboardAvoidingView>
       </SafeAreaProvider>
     </Modal>
