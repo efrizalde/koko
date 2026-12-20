@@ -84,7 +84,7 @@ function Chat() {
 }
 
 setWindowWidth(1000)
-set({ status: 'open', threads: [thread], projects: [project], selectedId: thread.id, open: { ...state, thread } })
+set({ status: 'open', threads: [thread], projects: [project], selectedId: thread.id, open: { ...state, thread, providerUsage: { context: { used_tokens: 46_000, window_tokens: 1_000_000 } } as never } })
 render(<ThemeProvider><Chat /></ThemeProvider>, { title: 'Compaction in the chat', width: 1000, height: 900, focus: false, onKeyDown: onWindowKeyDown })
 process.stdin.on('end', () => process.exit(0))
 process.stdin.on('close', () => process.exit(0))

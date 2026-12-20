@@ -68,24 +68,39 @@ export function CompactionSizes({ before, after, size = 12, lineHeight = 16 }: {
   return only ? <Label color={muted(t, 0.8)} size={size} lineHeight={lineHeight} style={{ flexShrink: 0 }}>{only}</Label> : null
 }
 
-/** Two bars to scale, before over after, for a card with room: the drop reads at a glance. */
-export function CompactionMeter({ before, after, testId = 'compaction-meter' }: { before: number; after: number | null; testId?: string }) {
+/** One bar on the model's context scale: the current context filled in the brand accent, then the rest of what it held
+ *  before compacting in a quiet fill, then the room left up to the model's maximum as an empty outline. Without a known
+ *  maximum the bar's end is the size before. A one-line key under it names the three. */
+export function CompactionMeter({ before, after, window, testId = 'compaction-meter' }: { before: number; after: number | null; window?: number | null; testId?: string }) {
   const t = useTheme()
   const dark = t.variant === 'dark'
-  const share = after == null ? null : Math.max(0.015, Math.min(1, after / before))
-  const row = (label: string, value: string, fill: number | null, color: string, strong: boolean) => (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-      <Label color={muted(t, 0.8)} size={11} lineHeight={16} style={{ width: 38, flexShrink: 0 }}>{label}</Label>
-      <div style={{ position: 'relative', flexGrow: 1, flexBasis: 0, height: 6, borderRadius: 3, backgroundColor: fg(t, dark ? 0.07 : 0.06), overflow: 'hidden' }}>
-        {fill !== null && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${fill * 100}%`, borderRadius: 3, backgroundColor: color }} />}
-      </div>
-      <Label color={strong ? fg(t, 0.85) : muted(t, 0.8)} size={11.5} lineHeight={16} weight={strong ? 500 : undefined} style={{ width: 40, flexShrink: 0, textAlign: 'right' }}>{value}</Label>
+  const max = window && window >= before ? window : before
+  const pct = (tokens: number) => `${Math.max(0, Math.min(100, (tokens / max) * 100))}%`
+  const current = after ?? 0
+  const accent = brandAccent(t, dark ? 0.85 : 0.9)
+  const freed = muted(t, dark ? 0.32 : 0.28)
+  const room = max - before
+  const swatch = (fill: string | null) => (
+    <div style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, ...(fill ? { backgroundColor: fill } : { borderWidth: 1, borderColor: muted(t, 0.6) }) }} />
+  )
+  const key = (fill: string | null, value: string, label: string, testId: string, strong = false) => (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+      {swatch(fill)}
+      <Label color={strong ? fg(t, 0.85) : muted(t, 0.9)} size={11.5} lineHeight={16} weight={strong ? 500 : undefined}>{value}</Label>
+      <Label color={muted(t, 0.75)} size={11.5} lineHeight={16}>{label}</Label>
     </div>
   )
   return (
-    <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {row('Before', tokenSize(before), 1, muted(t, 0.42), false)}
-      {row('After', after == null ? '—' : tokenSize(after), share, brandAccent(t, dark ? 0.85 : 0.9), true)}
+    <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+      <div testId={`${testId}-bar`} style={{ position: 'relative', height: 10, borderRadius: 5, borderWidth: 1, borderColor: muted(t, dark ? 0.4 : 0.45), overflow: 'hidden' }}>
+        <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: pct(before), backgroundColor: freed }} />
+        {after != null && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: pct(Math.max(current, max * 0.012)), backgroundColor: accent }} />}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+        {after != null && key(accent, tokenSize(after), 'now', `${testId}-now`, true)}
+        {key(freed, tokenSize(before), 'before', `${testId}-before`)}
+        {room > 0 && key(null, tokenSize(room), `left of ${tokenSize(max)}`, `${testId}-room`)}
+      </div>
     </div>
   )
 }

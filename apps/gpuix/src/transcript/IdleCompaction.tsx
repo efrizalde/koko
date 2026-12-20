@@ -1,7 +1,7 @@
 // Koko's compaction of an idle thread (issue #295): the context-refresh row's look (`Rotation.tsx`), a wavy-rule
 // event row (`WavyLine.tsx`) with the label between the waves. It says "Compacting…" with a shimmer while the turn runs, then settles in
-// place ("⇲ Compacted while you were away · 14:58 −88%") with a chevron that opens a small card: sizes before and after
-// drawn to scale (`Compaction.tsx` `CompactionMeter`), how early it ran, what it means for the next message, and a way to
+// place ("⇲ Compacted while you were away · 14:58 −88%") with a chevron that opens a small card: one bar on the model's
+// context scale, now / before / room left (`Compaction.tsx` `CompactionMeter`), how early it ran, what it means for the next message, and a way to
 // the setting. It stands for the whole turn: the `/compact` message and the harness's own compaction notices are folded
 // into it by the shared projection.
 import { memo } from 'react'
@@ -17,6 +17,7 @@ import { brandAccent, CompactionMeter, CompactionSizes, SavingPill } from './Com
 import { T } from './glyphs.ts'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { useRowState } from './store.ts'
+import { useApp } from '../state.ts'
 
 const LABEL = { size: 12, lineHeight: 16 }
 const BODY = { size: 13, lineHeight: 19.5 }
@@ -35,6 +36,8 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
   const pending = !block.finishedAt
   const label = idleCompactionRowLabel(block, clockTime(block.finishedAt ?? block.at))
   const timing = idleCompactionTiming(block)
+  // The model's context maximum, the meter's scale: the open thread's latest report (this row only renders in it).
+  const contextWindow = useApp((s) => s.open.providerUsage?.context?.window_tokens ?? null)
   const toggle = () => { if (!pending) setOpen(!open) }
   return (
     <div testId={`idle-compaction-${block.turnId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
@@ -71,7 +74,7 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
             {!block.failed && <CompactionSizes before={block.contextTokens} after={block.contextAfter} />}
           </div>
           {timing && <Para color={muted(t)} size={11.5} lineHeight={16} style={{ marginTop: 2 }}>{timing}</Para>}
-          {!block.failed && <div style={{ marginTop: 10 }}><CompactionMeter before={block.contextTokens} after={block.contextAfter} testId={`idle-compaction-meter-${block.turnId}`} /></div>}
+          {!block.failed && <div style={{ marginTop: 10 }}><CompactionMeter before={block.contextTokens} after={block.contextAfter} window={contextWindow} testId={`idle-compaction-meter-${block.turnId}`} /></div>}
           <Para color={t.text} size={BODY.size} lineHeight={BODY.lineHeight} selectable style={{ marginTop: 10 }}>{block.failed ? IDLE_COMPACTION_COPY.failedBody : IDLE_COMPACTION_COPY.body}</Para>
           <div style={{ display: 'flex', marginTop: 10 }}>
             <Button variant="ghost" size="sm" testId="idle-compaction-settings" onClick={openCompactionSettings}>{IDLE_COMPACTION_COPY.settings}</Button>
