@@ -1,0 +1,72 @@
+{
+  "nativeFork": {
+    "repo": "https://github.com/efrizalde/gpuix.git",
+    "commit": "10cc0dde658eb8682366fd744591bf5de3c84c3d",
+    "zed": "ef86db875e3de55858fa2725b0e56fc6aaeb441d",
+    "upstream": "@gpuix/native@0.11.0",
+    "version": "0.11.0"
+  },
+  "patches": [
+    {
+      "path": "apps/gpuix/native/app-integration-3.patch",
+      "sha256": "7b2a29a4389409c36e1e92d95663961bb8824c9dbf2afa523a8cea532effcc23",
+      "appliesTo": "recorded diff for apps/gpuix/src/Composer.tsx, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/app-integration-4.patch",
+      "sha256": "c53961823addaa216394262ffe2030a6b8f48071c67b934c6f1c01a087cf3026",
+      "appliesTo": "recorded diff for apps/gpuix/src/Composer.tsx, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/app-integration-5.patch",
+      "sha256": "b6f5ef419e8d18a323289417ee4c9823b1c4bdf7d79f6b9f188e3cc90d820190",
+      "appliesTo": "recorded diff for apps/gpuix/src/transcript/kit.tsx, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/app-integration-6.patch",
+      "sha256": "48df9433625e0f48dc2e089f80d1b17ee84fccc4454e9aa4b59a1c30aea081e5",
+      "appliesTo": "recorded diff for apps/gpuix/src/pulls/PrTabs.tsx, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/app-integration-7.patch",
+      "sha256": "79a6c1b3a7db5e67dc265de42ba73691ade0385cab39c46287efc191dee4c013",
+      "appliesTo": "recorded diff for apps/gpuix/src/composer/Menu.tsx, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/app-integration.patch",
+      "sha256": "6ab996d93008ded018264ada8844a5f20b4baea75a9e84aff34b114e4fd2e67a",
+      "appliesTo": "recorded diff for apps/gpuix/src/shell/window.ts, unreferenced by build scripts"
+    },
+    {
+      "path": "apps/gpuix/native/wpe/wpe-gcc12.patch",
+      "sha256": "8ac2d65ce92af8f6c51d728230a36a06bb37d4369f1fc749651128362d500b19",
+      "appliesTo": "WPE WebKit source, ANGLE ResourceMap.h"
+    },
+    {
+      "path": "apps/gpuix/native/wpe/wpe-relocatable.patch",
+      "sha256": "88b6408e41f5b133891f4fed49cbaf7a2ba3f85167d8afcc3ae71626a3da35d2",
+      "appliesTo": "WPE WebKit source, ProcessExecutablePathGLib.cpp"
+    },
+    {
+      "path": "apps/gpuix/native/wpe/wpe-sandbox.patch",
+      "sha256": "d86d87581373d4898a4dead8b6debd705b8bf9f73c1e9673f423a895a1e55e67",
+      "appliesTo": "WPE WebKit source, Sandbox.cpp"
+    },
+    {
+      "path": "apps/gpuix/patches/@gpuix__native@0.11.0.patch",
+      "sha256": "35c1365f5189b029f3cbcb88a6f2d6dfb6d21e38d93d9b311094d89acab9a0c1",
+      "appliesTo": "@gpuix/native@0.11.0 via pnpm patchedDependencies"
+    },
+    {
+      "path": "apps/gpuix/patches/@gpuix__react@0.11.0.patch",
+      "sha256": "082db6102100af424624056555eb327d13d983f9759e14e116e3c900f5bc5fc8",
+      "appliesTo": "@gpuix/react@0.11.0 via pnpm patchedDependencies"
+    },
+    {
+      "path": "apps/mobile/patches/expo-camera@58.0.14.patch",
+      "sha256": "80ae7131cf0e84e0d2063643936de09f1bcae875f651f75f3f4465746fc26b9c",
+      "appliesTo": "expo-camera@58.0.14 via pnpm patchedDependencies"
+    }
+  ],
+  "embeddedBinaries": []
+}

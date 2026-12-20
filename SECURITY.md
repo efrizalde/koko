@@ -28,6 +28,26 @@ Other checks cover selected regressions, license terms, and common credential pa
 
 The curated security test set (the `security` nextest profile in `.config/nextest.toml`) includes the native credential-store checks: DPAPI wrapping and the owner-only file ACL on Windows, the Keychain round trip on macOS, owner-only file modes on Unix, and an isolated Secret Service test on Linux that stays ignored until CI provides an isolated session, so the skip is visible rather than silent. The set currently runs on Linux in CI; running the same profile on Windows and macOS runners is tracked in issue #13. Mobile transport, storage, backup and pairing checks run as unit and config-plugin tests on Linux, and the signed Android APK is signature-verified at build time; emulator and packaged-build checks are also tracked in issue #13.
 
+## Static analysis baseline and triage
+
+The reviewed baseline is the set of gates that already run, plus CodeQL for the JavaScript, TypeScript, and workflow code once its workflow is in place:
+
+| Surface | Gate | Blocking rule |
+| :--- | :--- | :--- |
+| Rust | Clippy with warnings denied, `cargo deny` advisories, bans, licenses, and sources | Any warning or denied dependency |
+| JavaScript and TypeScript | Typecheck in both apps, the advisory gate above | Type error, high or critical advisory |
+| Secrets | Gitleaks over reachable history, Trivy secret scan of the checkout | Any finding |
+| JavaScript, TypeScript, workflows | CodeQL `security-extended` queries | Triaged below; results stay in the private Security tab |
+| Native provenance | `scripts/check-native-provenance.mjs` against `security/native-provenance.json` | Pin, patch, or binary drift from the inventory |
+
+Rust has no CodeQL coverage in this baseline. Clippy and the curated security regression set carry that surface until a Rust SAST tool is chosen and its first findings are triaged privately.
+
+Classify each new SAST finding before it becomes public work: record the rule, the evidence in code, whether untrusted input can reach it, and the affected scope. Fix reachable findings, or record an exception with the rule id, path, owner, reason, review date, and an expiry date, in the same shape as `security/js-advisory-exceptions.json`. An expired exception blocks again. Keep finding details in the private Security tab or a private advisory until triage decides they are safe to file in public. Do not paste match text, tokens, or exploit detail into pull request logs or public issues.
+
+## Native dependency provenance
+
+`security/native-provenance.json` is the reviewed inventory of the pinned GPUIX native fork and its Zed submodule commit, every shipped patch under the desktop and mobile patch roots, and any embedded binary tracked in the tree. There are currently no tracked embedded binaries; the native addon is built from the pinned fork. `node scripts/check-native-provenance.mjs` refuses a moved pin, a changed or unlisted patch, a patched dependency naming the wrong version, and any unlisted binary. After a reviewed pin or patch change, regenerate the inventory with `--write` in the same change so the diff shows exactly what moved.
+
 ## Know which process has authority
 
 A fresh phone pairing normally gets the `agent` role. It can supervise threads and use configured agent tools. Direct terminal RPCs and administration of accounts, machine membership, or other device credentials require broader authority. Elevated `operator` and `admin` pairings require explicit consent. An upgrade retains stored token scopes and treats unrecognized role metadata as absent.
