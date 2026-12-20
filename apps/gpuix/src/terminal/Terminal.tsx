@@ -42,7 +42,7 @@ import { announcementText, newCompletedLines, visibleTerminalLines } from './scr
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
 import { observeElementBounds } from '../native/layout.ts'
-import { terminalCommand, terminalKey, terminalPaste, terminalMouse, terminalViewportKey, type TerminalMouseEvent } from './keys.ts'
+import { terminalCommand, terminalKey, terminalPaste, terminalMouse, terminalViewportKey, terminalWheelCell, type TerminalMouseEvent } from './keys.ts'
 import { SHORTCUT } from '../platform/keys.ts'
 import { Utf8ToUtf32 } from './utf8.ts'
 import { fitTerminal, PANE_BOTTOM, PANE_X, XTERM_X, XTERM_Y } from './fit.ts'
@@ -228,7 +228,7 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
     runs.push({ run, plain, overlays, fg, bg, drawn })
     col += run.columns
   }
-  return <div ref={row} testId={`terminal-line-${line.id}`} onScroll={e => { reportMouse(line, mouseColumn(e.x), e, 'wheel') }}
+  return <div ref={row} testId={`terminal-line-${line.id}`}
     // The capture also hides the press from the screen's own focus-on-press and click, so the row focuses it.
     onMouseDown={e => { press(); if (!reportMouse(line, mouseColumn(e.x), e, 'down') && e.button === 0) selectCell(line, e.clickCount && e.clickCount > 1 ? cell(e.x) : column(e.x), true, false, e.clickCount ?? 1, !!e.modifiers?.shift) }}
     onMouseMove={e => { const dy = rows(e.y); if (!reportMouse(line, mouseColumn(e.x), e, 'move', dy) && e.pressedButton === 0) selectCell(line, column(e.x), false, false, 1, false, dy) }}
@@ -572,6 +572,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
       onAuxClick={e => { if ((!model.mouseTracking || e.modifiers?.shift) && (e.isRightClick || e.button === 2)) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 }) }}
       onMouseUp={() => { selecting.current = false }} onMouseDownOutside={() => { selecting.current = false }}
+      // Wheel routes from the whole surface, scrollbar strip and padding included, not only from a row: the strip is part of the terminal, and a dead strip reads as a frozen program. The reported cell clamps to the grid edge. Native scrollback scrolling and scrollbar dragging stay with the list.
+      onScroll={e => { const bounds = host.current && renderer?.getElementBounds?.(host.current.id); const cell = terminalWheelCell(bounds && e.x !== undefined ? e.x - bounds.x - PAD_X : 0, bounds && e.y !== undefined ? e.y - bounds.y - PAD_TOP : 0, CELL, ROW, model.cols, model.rows); const line = model.screen[cell.row]; if (line) reportMouse(line, cell.column, e, 'wheel') }}
       onClick={() => { if (host.current) renderer?.focusElement?.(host.current.id); fit() }}
       onKeyDown={e => {
         const action = terminalViewportKey(e)
