@@ -9336,8 +9336,8 @@ impl Orchestrator {
                         settled.pending_completion = Some(completion.clone());
                         drop(continuation);
                         drop(turn_guard);
-                        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
-                            if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
+                        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id)
+                            && let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
                                 turn_id,
                                 thread_id,
                                 provider: thread.provider.kind,
@@ -9347,9 +9347,9 @@ impl Orchestrator {
                                 duration_ms: delta_duration,
                                 at: Utc::now(),
                                 partial: completion.partial,
-                            }) {
-                                tracing::warn!(%thread_id, %turn_id, %error, "could not record a late usage report");
-                            }
+                            })
+                        {
+                            tracing::warn!(%thread_id, %turn_id, %error, "could not record a late usage report");
                         }
                     }
                     return Ok(());
