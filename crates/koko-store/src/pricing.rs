@@ -341,7 +341,7 @@ mod summary_tests {
         // includes cache reads and writes are stored raw (1000 = 50 fresh +
         // 800 read + 150 write); the rest store fresh input apart, or are
         // split at parse time, so their stored input is already 50.
-        let raw = Usage { input_tokens: 1_000, output_tokens: 10, cache_read_tokens: 800, cache_write_tokens: 150 };
+        let raw = Usage { input_tokens: 1_000, output_tokens: 10, cache_read_tokens: 800, cache_write_tokens: 150, ..Usage::default() };
         let fresh = Usage { input_tokens: 50, ..raw.clone() };
         for provider in [ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::GrokBuild] {
             turn(&store, provider, "gpt-6.2-sol", raw.clone(), None);
