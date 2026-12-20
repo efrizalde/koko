@@ -5,7 +5,7 @@
 import { expect, test } from 'bun:test'
 import { harness } from '../dialogs/gpuixHarness.tsx'
 
-const { TablePreview } = await import('./FilePreview.tsx')
+const { HtmlPreview, TablePreview } = await import('./FilePreview.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 
 const SOURCE = 'name,count\nAda,3\nBo,10\nCy,2\n'
@@ -71,5 +71,28 @@ test('a failed copy shows inline and retries the same text', async () => {
     expect(attempts).toBe(2)
     expect(copied).toEqual(['Cy'])
     expect(h.find('file-table-copy-problem')).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('HTML preview draws inert blocks and states its limits', () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><HtmlPreview source={'<title>Report</title><h1>Sales</h1><p>Up <a href="https://example.invalid/">this week</a>.</p><script>alert(1)</script><table><tr><th>Month</th></tr><tr><td>May</td></tr></table>'} /></ThemeProvider>)
+    expect(h.find('file-html-preview')).toBeDefined()
+    expect(h.text()).toContain('Sales')
+    expect(h.text()).toContain('Up this week.')
+    expect(h.text()).toContain('May')
+    expect(h.text()).toContain('Read-only preview. Scripts, links and images are off.')
+    expect(h.text()).not.toContain('alert')
+    expect(h.text()).not.toContain('example.invalid')
+  } finally { h.close() }
+})
+
+test('HTML with no readable text names the reason instead of a blank pane', () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><HtmlPreview source={'<script>alert(1)</script>'} /></ThemeProvider>)
+    expect(h.text()).toContain("Couldn't preview this HTML")
+    expect(h.text()).toContain('No readable text was found in this HTML. Switch to Source to read it.')
   } finally { h.close() }
 })
