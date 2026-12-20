@@ -17,7 +17,7 @@ import { isArchiveNewActivity } from "../../../../packages/koko-client/src/probl
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
-import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+import { isSnoozed, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
 
 /**
  * Archive a thread, then "Thread archived · Undo" for five seconds. The
@@ -159,7 +159,7 @@ export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e
     items.push({ title: `Wake (snoozed ${wakeLabel(thread)})`, icon: "bell", onPress: () => void wakeThread(thread).then(refresh).catch(fail) });
   for (const preset of SNOOZE_PRESETS)
     items.push({
-      title: `Snooze ${preset.label.toLowerCase()}`,
+      title: `Snooze ${snoozePresetLabel(preset).replace(/^./, (c) => c.toLowerCase())}`,
       icon: "moon",
       onPress: () => void snoozeThread(thread, preset.choice(new Date())).then(refresh).catch(fail),
     });
