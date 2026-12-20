@@ -627,9 +627,11 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
     })
   }
   if (problem.kind === "update_needed" && problem.subject === tool) {
+    // A daemon that named the missing piece (a command this build lacks) keeps
+    // its words: they say what to do after updating, which the generic line cannot.
     return view({
-      title: `Update ${label}`,
-      body: `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
+      title: problem.title ?? `Update ${label}`,
+      body: plainSentence(problem.hint ?? "") ?? `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
       action: { id: "update_agent", label: `Update ${label}`, params: { provider: tool } },
       secondary: retry("Check again"),
     })
