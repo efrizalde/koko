@@ -75,8 +75,8 @@ fn set_mode(thread: &Thread, mode: PermissionMode) -> methods::ThreadsUpdatePara
         interaction_mode: None,
         snoozed_until: None,
         snooze_indefinitely: None,
+        promote_side_chat: false,
     }
-    promote_side_chat: false,
 }
 
 /// A thread in `mode` with an active turn on a session whose permission

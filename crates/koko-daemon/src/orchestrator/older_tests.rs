@@ -28,8 +28,8 @@ fn older_update(thread: &Thread, keep_out_of_older: Option<bool>, move_out_of_ol
         snoozed_until: None,
         snooze_indefinitely: None,
         interaction_mode: None,
+        promote_side_chat: false,
     }
-    promote_side_chat: false,
 }
 
 fn settle_update(thread: &Thread) -> methods::ThreadsUpdateParams {

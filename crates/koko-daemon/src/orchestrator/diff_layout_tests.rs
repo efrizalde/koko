@@ -16,8 +16,8 @@ fn layout_update(thread: &Thread, diff_layout: Option<Option<DiffLayout>>) -> me
         snoozed_until: None,
         snooze_indefinitely: None,
         interaction_mode: None,
+        promote_side_chat: false,
     }
-    promote_side_chat: false,
 }
 
 #[tokio::test]

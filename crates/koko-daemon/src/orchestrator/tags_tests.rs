@@ -16,8 +16,8 @@ fn tags_update(thread: &Thread, tags: Option<Vec<String>>) -> methods::ThreadsUp
         snoozed_until: None,
         snooze_indefinitely: None,
         interaction_mode: None,
+        promote_side_chat: false,
     }
-    promote_side_chat: false,
 }
 
 #[tokio::test]
