@@ -1,7 +1,8 @@
 // Preview console panel (#217): a quiet strip under the preview chrome, the
-// find bar's anatomy. Entries are page output, rendered as text only. Capture
-// comes from the bridge Koko injects into file previews; a page without it
-// says so plainly instead of showing an empty list that looks like silence.
+// find bar's anatomy. Entries are page output, rendered as text only. File
+// previews report every level through the injected bridge; server previews
+// report errors only, and the empty state says so plainly instead of
+// showing an empty list that looks like silence.
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -26,7 +27,7 @@ export function PreviewConsolePanel({ threadId }: { threadId: string }) {
   const buffer = s.console ?? emptyConsole
   const filter = s.consoleFilter ?? 'all'
   const shown = filterConsole(buffer.entries, filter)
-  const captured = entry?.kind === 'file'
+  const captured = entry?.kind === 'file' || entry?.kind === 'server'
   const levelColor = (level: string) => level === 'error' ? t.red : level === 'warn' ? t.warning : t.textSecondary
   return <div testId="preview-console" style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 4, height: 36, paddingLeft: 8, paddingRight: 6 }}>
@@ -39,9 +40,9 @@ export function PreviewConsolePanel({ threadId }: { threadId: string }) {
     </div>
     <div testId="preview-console-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 180, overflowY: 'scroll', paddingLeft: 12, paddingRight: 12, paddingBottom: 8 }}>
       {!captured
-        ? <Label color={t.textSecondary} size={12} lineHeight={18}>Console output is not available for this page yet. File previews show it here.</Label>
+        ? <Label color={t.textSecondary} size={12} lineHeight={18}>Console output is not available for this page.</Label>
         : !shown.length
-          ? <Label color={t.textSecondary} size={12} lineHeight={18}>{buffer.entries.length ? 'Nothing at this level.' : 'Nothing logged yet.'}</Label>
+          ? <Label color={t.textSecondary} size={12} lineHeight={18}>{buffer.entries.length ? 'Nothing at this level.' : entry?.kind === 'server' ? 'No errors yet. Server pages show errors here, not console logs.' : 'Nothing logged yet.'}</Label>
           : <>
             {buffer.dropped > 0 && <Label color={t.textSecondary} size={11} lineHeight={16}>{`${buffer.dropped} earlier ${buffer.dropped === 1 ? 'entry' : 'entries'} dropped`}</Label>}
             {shown.map((item, index) => <div key={index} testId={`preview-console-entry-${index}`} style={{ display: 'flex', gap: 8, paddingTop: 2, paddingBottom: 2 }}>

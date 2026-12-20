@@ -12,7 +12,7 @@ import { recordRecent, recentsKeyForThread } from './recents.ts'
 import { currentAddress, reloadAddress } from './address.ts'
 import { DeviceRails } from './DeviceRails.tsx'
 import { applyPreviewControls } from './controls.ts'
-import { appendConsole, emptyConsole } from './console.ts'
+import { appendConsole, emptyConsole, installConsoleObserver, validateConsoleReport } from './console.ts'
 import { crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { watch } from 'node:fs'
@@ -101,7 +101,7 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
     const stop = webHost.subscribe(event => {
       if (event.id !== id || !alive || (event.generation !== undefined && event.generation !== generation)) return
       if (event.type === 'created') { webHost.mute(id, effectiveMuted(live.current.muted, shown.current)); webDocumentEnter(id, webHost.present) }
-      if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }); applyPreviewControls(threadId); installPageState(id) }
+      if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }); applyPreviewControls(threadId); installPageState(id); if (entry.kind === 'server') installConsole(id) }
       if (event.type === 'failed') setPreview(threadId, { loading: false, audible: undefined, load: { phase: 'error', message: event.message ?? 'The page stopped responding. Reload to try again.' } })
       if (event.type === 'terminated') {
         // A crashed renderer reloads itself a bounded number of times with
@@ -121,7 +121,7 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
           }, delay)
         }
       }
-      if (event.type === 'navigation') { setPreview(threadId, { loading: false, audible: undefined, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) }); applyPreviewControls(threadId); installPageState(id) }
+      if (event.type === 'navigation') { setPreview(threadId, { loading: false, audible: undefined, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) }); applyPreviewControls(threadId); installPageState(id); if (entry.kind === 'server') installConsole(id) }
       if (event.type === 'visibility') visibility.current(!!event.visible)
       if (event.type === 'externalNavigation') setPreview(threadId, { error: 'This link opens outside the preview. Use Open in browser to continue.' })
       if (event.type === 'frameMessage') {
@@ -130,6 +130,11 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
         // tab and chrome. File pages already sync title through the bridge;
         // the same value arriving here changes nothing.
         const state = validatePageState(event.data)
+        // Server page errors (#217) buffer like file entries, panel open or
+        // not. File pages report through the bridge instead, so one error
+        // is never counted twice.
+        const report = entry.kind === 'server' ? validateConsoleReport(event.data) : null
+        if (report) setPreview(threadId, { console: appendConsole(live.current.console ?? emptyConsole, { level: 'error', message: report.message, at: report.at, receivedAt: Date.now() }) })
         if (state) {
           const pageTitle = state.title || undefined
           if (pageTitle !== live.current.pageTitle || state.audible !== !!live.current.audible)
@@ -191,6 +196,13 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
  *  navigation; the observer itself installs only once per document. */
 function installPageState(id: string) {
   void webHost.frame(id, `(${installPageStateObserver.toString()})()`).catch(() => { /* the page is still loading; the load handler installs again */ })
+}
+
+/** Ask a server page to report its errors (`console.ts`). Same timing as
+ *  the page-state observer: after every load and navigation, once per
+ *  document. */
+function installConsole(id: string) {
+  void webHost.frame(id, `(${installConsoleObserver.toString()})()`).catch(() => { /* the page is still loading; the load handler installs again */ })
 }
 
 export function previewCommand(threadId: string, action: 'reload' | 'back' | 'forward' | 'stop', fresh = false) {
