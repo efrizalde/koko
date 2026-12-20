@@ -628,7 +628,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           onMouseMove={trackProjectDrag}
           onMouseUp={endProjectPending}
           onMouseLeave={(e) => { if (!leftSource(e, renderer)) return; trackProjectDrag(e, true); endProjectPending() }}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming) menu.onAuxClick(e) }}
           onFileDragChange={(e) => setFileOver(hasDraft && !renaming && !!e.hovered)}
           onFileDrop={(e) => {
             setFileOver(false)
@@ -654,7 +654,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           }}
         >
           <div style={markSlot}><ProjectMark project={project} open={open} /></div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={rename.open ? renameEditMenu.onAuxClick : undefined}>
             {rename.open ? (
               <input
                 autoFocus
@@ -667,7 +667,6 @@ export const ProjectHeader = memo(function ProjectHeader({
                 onFocus={editableFocus.onFocus}
                 onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                 onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                onAuxClick={renameEditMenu.onAuxClick}
                 ref={(el) => { ownerRef(el); renameInput.current = el }} testId={`rename-project-${project.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
@@ -929,7 +928,7 @@ export const ThreadRow = memo(function ThreadRow({
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming && !tagging) menu.onAuxClick(e) }}
           onFileDragChange={(e) => setFileOver(!renaming && !tagging && !!e.hovered)}
           onFileDrop={(e) => {
             setFileOver(false)
@@ -962,7 +961,7 @@ export const ThreadRow = memo(function ThreadRow({
               ? <CoordinatorMark />
               : <ProviderMark kind={thread.provider.kind} size={12} />)}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={renaming ? renameEditMenu.onAuxClick : tagging ? tagsEditMenu.onAuxClick : undefined}>
             {tagging ? (
               <input
                 autoFocus
@@ -976,7 +975,6 @@ export const ThreadRow = memo(function ThreadRow({
                 onKeyDown={(e) => {
                   if (e.key === 'escape') setTagging(false)
                 }}
-                onAuxClick={tagsEditMenu.onAuxClick}
                 ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`tags-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 13 }}
               />
@@ -991,7 +989,6 @@ export const ThreadRow = memo(function ThreadRow({
                 onFocus={editableFocus.onFocus}
                 onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                 onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                onAuxClick={renameEditMenu.onAuxClick}
                 ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`rename-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />

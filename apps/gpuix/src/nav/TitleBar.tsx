@@ -443,6 +443,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             {renaming ? (
               <>
                 <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                <div onAuxClick={renameEditMenu.onAuxClick} style={{ display: 'flex' }}>
                 <input
                   autoFocus
                   value={rename.draft}
@@ -453,10 +454,10 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                   onFocus={editableFocus.onFocus}
                   onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                   onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                  onAuxClick={renameEditMenu.onAuxClick}
                   ref={(el) => { ownerRef(el); renameInput.current = el }} testId="header-rename"
                   style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
                 />
+                </div>
                 {renameEditMenu.menu}
               </>
             ) : strip ? (

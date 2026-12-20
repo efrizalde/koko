@@ -7,6 +7,10 @@ import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
 import { readClipboardText, writeClipboardText } from '../platform/os.ts'
 import { claimEditClick, editReplacement, editRows, selectedText, type EditAction, type EditMenuState } from './editMenuModel.ts'
 
+// Attach onAuxClick to a wrapper around the field, not the raw input: the
+// native input does not receive aux clicks, the wrapper does (kit Field does
+// the same). A container menu behind the field must also yield while the
+// field is open, since aux click propagation is not stopped.
 export function useEditMenu(opts: {
   value: string
   disabled?: boolean

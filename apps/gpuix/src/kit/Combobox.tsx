@@ -181,7 +181,6 @@ export function Combobox({
       onFocus={() => { editableFocus.onFocus(); setFocused(true) }}
       onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
       onClick={() => { if (!disabled && !open) setOpen(true) }}
-      onAuxClick={editMenu.onAuxClick}
       style={chips
         ? { flexGrow: 1, flexShrink: 1, width: 48, minWidth: 48, height: 24, paddingLeft: selectedList.length ? 2 : 8, fontFamily: FONT_UI, fontSize: 14, lineHeight: 20, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: 0 }
         : { flexGrow: 1, minWidth: 0, height: 30, paddingLeft: 12, paddingRight: showTrigger || showClear ? 28 : 12, fontFamily: FONT_UI, fontSize: 14, lineHeight: 21, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: 0 }}
@@ -280,6 +279,7 @@ export function Combobox({
       <div
         ref={(el) => { fieldRef.current = el }}
         testId={testId ? `${testId}-chips` : undefined}
+        onAuxClick={editMenu.onAuxClick}
         onClick={() => { if (!disabled) { focusInput(); if (!open) setOpen(true) } }}
         style={{
           display: 'flex',
@@ -311,6 +311,7 @@ export function Combobox({
   return (
     <div
       ref={(el) => { fieldRef.current = el }}
+      onAuxClick={editMenu.onAuxClick}
       style={{
         display: 'flex',
         alignItems: 'center',
