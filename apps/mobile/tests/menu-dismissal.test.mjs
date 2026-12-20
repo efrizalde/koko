@@ -43,7 +43,7 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     return value;
   };
   const modules = {
-    react: {
+    react: { useContext: () => null,
       useState: (initial) => {
         const state = slot(() => ({ value: initial }));
         return [state.value, (value) => { state.value = value; }];
@@ -74,6 +74,8 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 24, bottom: 20 }) },
     "@react-native-masked-view/masked-view": { default: "MaskedView" },
     "expo-blur": { BlurView: "BlurView" },
+    "../../ui/ActivitySurface": { GlassTarget: {} },
+    "../../ui/LiquidLens": { useGlassScene: () => null },
     "../../ui/primitives": { Icon: "Icon" },
     "../../ui/EdgeFadeScroll": { EdgeFadeScroll: "ScrollView" },
     "../../ui/measure": { useOverlayOffset: () => 0 },

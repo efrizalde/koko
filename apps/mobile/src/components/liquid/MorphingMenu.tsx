@@ -3,7 +3,9 @@
 // https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/liquid-gooey
 import MaskedView from "@react-native-masked-view/masked-view";
 import { BlurView } from "expo-blur";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { GlassTarget } from "../../ui/ActivitySurface";
+import { LiquidLens, useGlassScene } from "../../ui/LiquidLens";
+import { useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Modal,
   Platform,
@@ -123,6 +125,10 @@ export function MorphingMenu({
   const insets = useSafeAreaInsets();
   const { colors, dark } = useTheme();
   const material = useMaterial();
+  const backdrop = useContext(GlassTarget);
+  const canBlur = !material.solid && (Platform.OS === "ios" ||
+    (Platform.OS === "android" && Number(Platform.Version) >= 31 && !!backdrop));
+  const scene = useGlassScene(canBlur && open);
   const reduced = useReducedMotion();
   const [contentHeight, setContentHeight] = useState(0);
   const [shown, setShown] = useState(false);
@@ -412,10 +418,9 @@ export function MorphingMenu({
   }));
   const scrimStyle = useAnimatedStyle(() => ({ opacity: dim.get() }));
   // The menu material fill. The capped scroller below dissolves into this
-  // exact fill, translucent over the iOS blur and opaque when the material
-  // is solid (Reduce Transparency, Increase Contrast) or on Android.
+  // exact fill. A translucent tint needs an actual sampled backdrop.
   const menuFill =
-    Platform.OS === "ios" && !material.solid
+    canBlur
       ? dark
         ? "#202020B8"
         : "#FFFFFFB8"
@@ -435,8 +440,10 @@ export function MorphingMenu({
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, materialStyle]}
       >
-        {Platform.OS === "ios" && !material.solid && (
+        {canBlur && (
           <BlurView
+            blurTarget={backdrop}
+            blurMethod="dimezisBlurViewSdk31Plus"
             intensity={70}
             tint={
               dark ? "systemChromeMaterialDark" : "systemChromeMaterialLight"
@@ -444,18 +451,12 @@ export function MorphingMenu({
             style={blurRegion}
           />
         )}
-        <View
-          style={[
-            StyleSheet.absoluteFill,
-            {
-              // Android menus use our solid themed surface. Translucent tint
-              // without a sampled backdrop lets transcript text bleed through.
-              // Reduce Transparency or Increase Contrast makes the iOS menu
-              // opaque too, so its text never sits over moving transcript.
-              backgroundColor: menuFill,
-            },
-          ]}
-        />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: menuFill }]} />
+        {scene && (
+          <View style={{ position: "absolute", left: menuX, top: menuY, width: menuWidth, height: menuHeight }}>
+            <LiquidLens scene={scene} corner={MENU_RADIUS} />
+          </View>
+        )}
       </Animated.View>
       {sourceIcon && <Animated.View
         pointerEvents="none"

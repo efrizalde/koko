@@ -3,6 +3,8 @@
 // control, Fast / UltraCode / permission chips on one row, and Cancel /
 // Reset / Apply. The same body renders in the composer's sheet and in the
 // `/composer-options` route (ThreadPanels' "Switch model").
+import Animated, { FadeInDown, useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
+import { glide, LiquidLens, useGlassScene } from "../ui/LiquidLens";
 import { ActivitySurface } from "../ui/ActivitySurface";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -104,6 +106,8 @@ const PERMISSION_ICON: Record<PermissionMode, IconName> = {
   "full-access": "lock.open",
 };
 
+const AnimatedSheet = Animated.createAnimatedComponent(SafeAreaView);
+
 /** The composer's model & permission picker as a compact bottom sheet. */
 export function ModelPickerSheet({
   visible,
@@ -120,12 +124,13 @@ export function ModelPickerSheet({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const { wide } = useLayout();
+  const scene = useGlassScene(visible);
   const maxHeight = Math.max(320, height - insets.top - 24);
   return (
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType="fade"
       statusBarTranslucent
       navigationBarTranslucent
       hardwareAccelerated
@@ -143,7 +148,8 @@ export function ModelPickerSheet({
             onPress={onClose}
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.scrim }]}
           />
-          <SafeAreaView
+          <AnimatedSheet
+            entering={FadeInDown.withInitialValues({ transform: [{ translateY: 90 }] }).springify().damping(21).stiffness(196)}
             edges={["bottom"]}
             mode="margin"
             accessibilityViewIsModal
@@ -160,6 +166,7 @@ export function ModelPickerSheet({
           >
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               <ActivitySurface variant="glass" style={[StyleSheet.absoluteFill, { borderRadius: radius.xl }]} />
+              <LiquidLens scene={scene} corner={radius.xl} />
             </View>
             <ModelPickerPanel
               thread={thread}
@@ -168,7 +175,7 @@ export function ModelPickerSheet({
               showGrabber
               bottomInset={14}
             />
-          </SafeAreaView>
+          </AnimatedSheet>
         </KeyboardAvoidingView>
       </SafeAreaProvider>
     </Modal>
@@ -1603,6 +1610,15 @@ function ReasoningSegmented({
   disabled?: boolean;
 }) {
   const { colors, dark } = useTheme();
+  const index = options.findIndex(option => option.value === value);
+  const position = useSharedValue(Math.max(index, 0));
+  const count = Math.max(1, options.length);
+  useEffect(() => {
+    if (index >= 0) position.value = withSpring(index, glide);
+  }, [index, position]);
+  const indicator = useAnimatedStyle(() => ({
+    start: `${100 * position.value / count}%` as const,
+  }));
   return (
     <View
       accessibilityRole="radiogroup"
@@ -1614,6 +1630,16 @@ function ReasoningSegmented({
         backgroundColor: dark ? "#08152655" : "#45689812",
       }}
     >
+      {index >= 0 && (
+        <View pointerEvents="none" style={{ position: "absolute", inset: 2 }}>
+          <Animated.View style={[{
+            width: `${100 / count}%`, height: "100%", borderRadius: radius.full,
+            backgroundColor: dark ? "#D5EBFF30" : colors.surface,
+            borderWidth: 1, borderColor: dark ? "#FFFFFF55" : "#FFFFFF",
+            boxShadow: "0 2px 5px #00000014",
+          }, indicator]} />
+        </View>
+      )}
       {options.map((option) => {
         const selected = option.value === value;
         return (
@@ -1630,8 +1656,7 @@ function ReasoningSegmented({
               minHeight: 40,
               borderRadius: radius.full,
               alignItems: "center",
-              backgroundColor: selected ? (dark ? "#D5EBFF30" : colors.surface) : "transparent",
-              ...(selected && !dark ? { boxShadow: "0 1px 3px #0000001A" } : null),
+
             }}
           >
             <T
