@@ -1592,11 +1592,15 @@ impl Repo {
     // ---- state queries used by delegated-worktree cleanup ----
 
     /// Whether the working tree has no changes, counting untracked files
-    /// (ignored files do not count). Bounded like the other probes around
-    /// creation: a hung status (a stuck file-system monitor, say) must not
-    /// hold a checkout failure path, or the queue behind it, forever.
+    /// (ignored files do not count). Display settings that hide untracked
+    /// files or submodule changes never make a dirty tree read as clean:
+    /// this decides whether a checkout may move, so it looks at the real
+    /// state. Bounded like the other probes around creation: a hung status
+    /// (a stuck file-system monitor, say) must not hold a checkout failure
+    /// path, or the queue behind it, forever.
     pub async fn is_clean(&self) -> Result<bool> {
-        Ok(self.git_checked(&["status", "--porcelain"], std::time::Duration::from_secs(120)).await?.stdout.is_empty())
+        let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+        Ok(self.git_checked(&args, std::time::Duration::from_secs(120)).await?.stdout.is_empty())
     }
 
     /// Branch tips, the current branch and `origin/HEAD` in one git call that
@@ -1644,10 +1648,12 @@ impl Repo {
     }
 
     /// `git status --porcelain` lines, leaving out `exclude` (paths relative to
-    /// the workdir, such as the nested repositories of a group folder).
+    /// the workdir, such as the nested repositories of a group folder). Like
+    /// `is_clean`, settings that hide untracked files or submodule changes
+    /// do not apply: callers decide whether a checkout is clean or changed.
     pub async fn status_porcelain(&self, exclude: &[String]) -> Result<Vec<String>> {
         let excludes = exclude_pathspecs(exclude);
-        let mut args = vec!["status", "--porcelain", "--", "."];
+        let mut args = vec!["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", "."];
         args.extend(excludes.iter().map(String::as_str));
         Ok(self.git(&args).await?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
     }
@@ -2008,7 +2014,7 @@ impl Repo {
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
     pub async fn status_entries(&self) -> Result<Vec<StatusEntry>> {
-        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]).await?;
         let mut entries = Vec::new();
         let mut parts = out.split('\0').filter(|part| !part.is_empty());
         while let Some(part) = parts.next() {
@@ -2923,6 +2929,43 @@ mod tests {
         assert!(repo.is_ancestor("does-not-exist", &head).await.is_err());
         assert_eq!(repo.diffstat(&base, &head).await.unwrap(), DiffStat { files: 2, additions: 3, deletions: 0 });
         assert_eq!(repo.diffstat(&head, &head).await.unwrap(), DiffStat::default());
+    }
+
+    #[tokio::test]
+    async fn clean_checks_ignore_settings_that_hide_changes() {
+        let (sub_dir, sub) = init_repo().await;
+        std::fs::write(sub_dir.path().join("f.txt"), "one\n").unwrap();
+        sub.git(&["add", "."]).await.unwrap();
+        sub.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let sub_path = sub_dir.path().to_str().unwrap().to_owned();
+        repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "add sub"]).await.unwrap();
+        // Hide untracked files and submodule changes, as a person may for a
+        // readable status. Guards must still see the real state.
+        repo.git(&["config", "status.showUntrackedFiles", "no"]).await.unwrap();
+        repo.git(&["config", "diff.ignoreSubmodules", "all"]).await.unwrap();
+        repo.git(&["config", "submodule.sub.ignore", "all"]).await.unwrap();
+
+        std::fs::write(dir.path().join("ignored.log"), "x\n").unwrap();
+        assert!(repo.is_clean().await.unwrap(), "ignored files do not block a clean checkout");
+        assert!(repo.status_porcelain(&[]).await.unwrap().is_empty());
+
+        std::fs::write(dir.path().join("new.txt"), "hi\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "hidden untracked file is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), ["?? new.txt"]);
+        std::fs::remove_file(dir.path().join("new.txt")).unwrap();
+
+        std::fs::write(dir.path().join("sub/f.txt"), "edited\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "ignored submodule edit is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), [" M sub"]);
+        let entries = repo.status_entries().await.unwrap();
+        assert!(entries.iter().any(|entry| entry.path == "sub"), "{entries:?}");
     }
 
     #[tokio::test]

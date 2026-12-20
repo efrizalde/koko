@@ -697,7 +697,10 @@ pub async fn commit_all(cwd: &Path, message: &str) -> Result<String> {
 }
 
 pub async fn has_changes(cwd: &Path) -> bool {
-    run(cwd, "git", &["status", "--porcelain"]).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
+    // A guard check, not display: settings that hide untracked files or
+    // submodule changes must not make a dirty checkout read as clean.
+    let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.map(|s| !s.trim().is_empty()).unwrap_or(false)
 }
 
 /// `has_changes`, leaving out `exclude` (the nested members of a group folder).
@@ -775,7 +778,10 @@ pub async fn unpushed_count(cwd: &Path) -> u32 {
 
 /// Whether anything is staged (the index differs from HEAD).
 pub async fn has_staged(cwd: &Path) -> bool {
-    run(cwd, "git", &["diff", "--cached", "--name-only"]).await.is_ok_and(|names| !names.trim().is_empty())
+    // A staged submodule update counts even when submodule changes are
+    // hidden by setting; git itself would commit it.
+    let args = ["diff", "--cached", "--name-only", "--ignore-submodules=none"];
+    run(cwd, "git", &args).await.is_ok_and(|names| !names.trim().is_empty())
 }
 
 /// Commit with the exact `message`: every change when `include_unstaged`, else
@@ -1712,6 +1718,35 @@ mod commit_push_tests {
         let error = commit_changes(&dir, "Nope", false, &[]).await.unwrap_err().to_string();
         assert!(error.contains("Nothing is staged"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn staged_and_change_checks_ignore_settings_that_hide_changes() {
+        let sub = repo("hide-sub");
+        let dir = repo("hide-main");
+        let sub_path = sub.to_str().unwrap().to_owned();
+        git(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]);
+        git(&dir, &["commit", "-q", "-m", "add sub"]);
+        git(&dir, &["config", "status.showUntrackedFiles", "no"]);
+        git(&dir, &["config", "diff.ignoreSubmodules", "all"]);
+        git(&dir, &["config", "submodule.sub.ignore", "all"]);
+        assert!(!has_changes(&dir).await, "genuinely clean");
+        assert!(!has_staged(&dir).await);
+
+        std::fs::write(dir.join("new.txt"), "hi\n").unwrap();
+        assert!(has_changes(&dir).await, "hidden untracked file is still a change");
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+        // Stage a submodule update: it counts as staged even though the
+        // setting hides it from a plain diff.
+        std::fs::write(dir.join("sub/a.txt"), "two\n").unwrap();
+        git(&dir.join("sub"), &["commit", "-q", "-am", "edit"]);
+        git(&dir, &["add", "sub"]);
+        assert!(has_staged(&dir).await, "staged submodule update counts as staged");
+        assert!(has_changes(&dir).await);
+        commit_changes(&dir, "bump sub", false, &[]).await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&sub).unwrap();
     }
 
     #[tokio::test]
