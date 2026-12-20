@@ -71,3 +71,12 @@ test('waiver applies to the named tag only, and staging is never gated', () => {
   assert.deepEqual(decide('staging-v1.0.0', problems, ''), { ok: true, waived: false, problems: [] })
   assert.deepEqual(decide('nightly-v1.0.0', [], ''), { ok: true, waived: false, problems: [] })
 })
+
+test('the nightly-daily waiver covers dated nightlies only, never stable or plain nightly', () => {
+  const problems = ['main is not protected']
+  assert.deepEqual(decide('nightly-v1.2.4-nightly.20261221.1', problems, 'nightly-daily'),
+    { ok: true, waived: true, problems })
+  for (const tag of ['release-v1.2.4', 'nightly-v1.2.4', 'nightly-v1.2.4-nightly.20260230.1']) {
+    assert.deepEqual(decide(tag, problems, 'nightly-daily'), { ok: false, waived: false, problems }, tag)
+  }
+})

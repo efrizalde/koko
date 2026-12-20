@@ -77,9 +77,14 @@ export function endpointCandidates(listen: string | undefined, fallbackPort: num
 }
 export const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 const portNumber = (value: number) => { if (!Number.isInteger(value) || value < 1 || value > 65535) throw Error('Choose a port between 1 and 65535'); return value }
-const publishedVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.(0|[1-9]\d*))?$(?![\s\S])/
+const publishedVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-dev\.(0|[1-9]\d*)|-nightly\.[0-9]{8}\.[1-9]\d*)?$(?![\s\S])/
 function sshReleaseTag(version: string, tag = `v${version}`) {
-  if (!publishedVersion.test(version) || (tag !== `v${version}` && (version.includes('-') || tag !== `release-v${version}` && tag !== `nightly-v${version}`))) {
+  const matching = version.includes('-nightly.')
+    ? tag === `nightly-v${version}`
+    : version.includes('-dev.')
+      ? tag === `v${version}`
+      : tag === `v${version}` || tag === `release-v${version}` || tag === `nightly-v${version}`
+  if (!publishedVersion.test(version) || !matching) {
     throw Error('Use a published Koko version and its matching release tag for remote setup.')
   }
   return tag

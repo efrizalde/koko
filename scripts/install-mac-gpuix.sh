@@ -45,12 +45,13 @@ TAG=$VERSION
 case "$VERSION" in
   release-v*|nightly-v*) VERSION=${VERSION#*-v} ;;
   v*) VERSION=${VERSION#v} ;;
+  *-nightly.*) TAG="nightly-v$VERSION" ;;
   *-dev.*) TAG="v$VERSION" ;;
   *) TAG="release-v$VERSION" ;;
 esac
-case "$VERSION" in ''|*[!0-9.dev-]*) echo 'Invalid release version.' >&2; exit 1 ;; esac
-printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.(0|[1-9][0-9]*))?$' || { echo 'Invalid release version.' >&2; exit 1; }
-case "$TAG:$VERSION" in release-v*:*dev.*|nightly-v*:*dev.*) exit 1 ;; esac
+case "$VERSION" in ''|*[!0-9a-z.-]*) echo 'Invalid release version.' >&2; exit 1 ;; esac
+printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-dev\.(0|[1-9][0-9]*)|-nightly\.[0-9]{8}\.[1-9][0-9]*)?$' || { echo 'Invalid release version.' >&2; exit 1; }
+case "$TAG:$VERSION" in release-v*:*dev.*|nightly-v*:*dev.*|release-v*:*nightly.*|v*:*nightly.*) exit 1 ;; esac
 URL="https://github.com/$REPO/releases/download/$TAG/koko-gpuix_${VERSION}_${ARCH}.app.tar.gz"
 
 if [ ! -w "$DEST" ]; then

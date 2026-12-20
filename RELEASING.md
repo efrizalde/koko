@@ -8,9 +8,12 @@ The candidate originates on main. A feature branch may be integrated directly in
 | :--- | :--- | :--- |
 | `release-vX.Y.Z` | main | A signed GitHub release and the stable `latest.json` update feed |
 | `nightly-vX.Y.Z` | main | A signed prerelease for manual installation |
+| `nightly-vX.Y.Z-nightly.YYYYMMDD.N` | main | The daily nightly prerelease, tagged and dispatched by the Nightly workflow |
 | `staging-vX.Y.Z` | development | Daemon and CLI archives and checksums in Actions artifacts, with no public release or desktop signing |
 
 The tag number has three decimal SemVer parts with no leading zeroes. It matches the workspace version in the tagged Cargo manifest. Update `Cargo.lock` in the version PR. Mobile versions separately.
+
+The daily nightly is the exception: it tags main without a version bump commit. Its core is the workspace version while that stable tag is missing, then the next patch once the stable ships, so `0.3.9-nightly.20261221.1` sorts after `0.3.8` and before `0.3.9`. The Nightly workflow runs daily at 00:00 Asia/Jakarta and on manual dispatch, skips a main that has not moved since the newest nightly (dispatch with force to rebuild the same commit), tags the main commit, and dispatches the Release workflow on that tag. Build jobs stamp the nightly version into their checkouts with [stamp-nightly-version.mjs](scripts/stamp-nightly-version.mjs), so bundles, installers, the APK and `latest-nightly.json` all carry the prerelease version. Stable releases stay manual: nothing schedules a stable tag.
 
 ## Write the version-bump PR
 
@@ -40,7 +43,7 @@ The baseline is the highest non-draft published version in that channel, with it
 
 ## What the installed clients trust
 
-Stable GPUIX retrieves [latest.json](https://github.com/efrizalde/koko/releases/latest/download/latest.json). Existing Dev-track installations also check the legacy `dev-feed` when it exists and use the greater version. The publisher leaves that legacy feed in place. The nightly `latest-nightly.json` describes one release and does not subscribe the client to future nightlies. Stable with the same numeric version cannot automatically replace a manually installed nightly.
+Stable GPUIX retrieves [latest.json](https://github.com/efrizalde/koko/releases/latest/download/latest.json). Existing Dev-track installations also check the legacy `dev-feed` when it exists and use the greater version. The publisher leaves that legacy feed in place. The nightly `latest-nightly.json` describes one release and does not subscribe the client to future nightlies. Stable with the same numeric version cannot automatically replace a manually installed plain nightly; a dated nightly is a prerelease of its core, so that stable does replace it.
 
 The desktop updater pins the minisign key in its updater configuration, with daemon-side installs enforcing their configured key. macOS, Linux, and remote installers accept `--version X.Y.Z` for stable, a full nightly tag, or an explicit legacy `vX.Y.Z` tag. Packaged desktop releases carry their full tag for SSH installation so the archive and signature come from the same source. Legacy builds without tag metadata keep their historical pin. Desktop and daemon ship together at the tagged version.
 
@@ -99,7 +102,7 @@ The `plan` job runs [check-release-protection.mjs](scripts/check-release-protect
 2. An **active** tag ruleset whose targets include `refs/tags/release-v*` and `refs/tags/nightly-v*`, with the *Restrict creations*, *Restrict updates* and *Restrict deletions* rules. Add release maintainers to its bypass list so they can still push tags.
 3. The `koko-release-publication` environment has *Required reviewers* with at least one reviewer and *Prevent self-review* turned on.
 
-Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings → Secrets and variables → Actions → Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only and the run summary records that it was used; clear it afterwards.
+Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings, Secrets and variables, Actions, Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only and the run summary records that it was used; clear it afterwards. The one standing exception is the value `nightly-daily`, which waives dated nightly prereleases only so the daily automation can publish; stable and plain nightly tags still need the protections or a waiver naming their exact tag. Delete the variable to stop daily nightlies at the gate.
 
 For SSH installs, provision the separate RSA public key in `~/.config/koko/release-public.pem` or through `KOKO_RELEASE_PUBLIC_KEY`. Set `KOKO_REPO` to the real release destination. Trust the signed archive after verification using that independently provisioned key. A daemon build needs a trusted source before the production feed can be enabled.
 

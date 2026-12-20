@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Only stable releases write the file that the updater discovers.
-// Usage: node scripts/updater-manifest.mjs [--tag release-vX.Y.Z|nightly-vX.Y.Z] [--repo owner/name]
+// Usage: node scripts/updater-manifest.mjs [--tag release-vX.Y.Z|nightly-vX.Y.Z|nightly-vX.Y.Z-nightly.YYYYMMDD.N] [--repo owner/name]
 //        [--notes-file path/to/release-notes.md] [--dist dir]
 //
 // scripts/bundle-gpuix.sh's koko-gpuix_<version>_<arch>.app.tar.gz and its
@@ -31,7 +31,7 @@ const repo = args.repo ?? process.env.GITHUB_REPOSITORY ?? "efrizalde/koko"
 const version = workspaceVersion(readFileSync(join(root, 'Cargo.toml'), 'utf8'))
 const release = releaseTag(args.tag || `release-v${version}`)
 if (args.tag && (!release || release.channel === 'staging' || release.version !== version)) {
-  console.error('The updater manifest requires a stable or nightly tag matching the workspace version.')
+  console.error('The updater manifest requires a stable or nightly tag matching the workspace version. A dated nightly checkout must be stamped first (scripts/stamp-nightly-version.mjs).')
   process.exit(1)
 }
 const tag = args.tag || (release ? `release-v${version}` : `v${version}`)

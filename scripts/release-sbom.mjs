@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { releaseTag } from './release-tag.mjs'
 import { fileURLToPath } from 'node:url'
 
 /** Release platforms and which lockfiles describe what they bundle. */
@@ -178,10 +179,10 @@ function serialNumber(seed) {
 
 function checkReleaseIdentity({ version, tag, commit }) {
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error(`commit must be a full 40-hex SHA, got ${commit}`)
-  const match = /^(release|nightly|staging)-v(\d+\.\d+\.\d+)$/.exec(tag ?? '')
-  if (!match) throw new Error(`tag must look like release-vX.Y.Z, got ${tag}`)
-  if (version && match[2] !== version) throw new Error(`tag ${tag} does not match version ${version}`)
-  return match[2]
+  const release = releaseTag(tag)
+  if (!release) throw new Error(`tag must look like release-vX.Y.Z or nightly-vX.Y.Z-nightly.YYYYMMDD.N, got ${tag}`)
+  if (version && release.version !== version) throw new Error(`tag ${tag} does not match version ${version}`)
+  return release.version
 }
 
 function buildInputs(root) {
