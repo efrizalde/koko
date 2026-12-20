@@ -1681,16 +1681,42 @@ impl Orchestrator {
                 body: brief,
             }],
         };
-        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
-            let reason = cap_error(format!("The agent could not start: {error}"));
-            let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
-            let _ = self.delegation_update(child_id, |info| {
-                info.status = DelegationStatus::Failed;
-                info.error = Some(reason.clone());
-                info.terminal_reason = terminal_reason;
-                info.completed_at = Some(Utc::now());
-                true
-            });
+        // A cancel can land while this start is still in flight: the thread
+        // row already exists, so the stop marks it cancelled and interrupts
+        // a session that does not exist yet. The start must not then run
+        // the brief anyway, and a start failure must not overwrite the
+        // cancellation with a failure.
+        let cancelled = |orchestrator: &Self| {
+            orchestrator
+                .inner
+                .store
+                .thread_get(child_id)
+                .ok()
+                .flatten()
+                .and_then(|thread| thread.delegation)
+                .is_some_and(|info| info.status == DelegationStatus::Cancelled)
+        };
+        if !cancelled(self) {
+            match self.send_with_id(child_id, message_id, message, false, false, None).await {
+                Err(error) => {
+                    let reason = cap_error(format!("The agent could not start: {error}"));
+                    let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
+                    let _ = self.delegation_update(child_id, |info| {
+                        if info.status != DelegationStatus::Running {
+                            return false;
+                        }
+                        info.status = DelegationStatus::Failed;
+                        info.error = Some(reason.clone());
+                        info.terminal_reason = terminal_reason;
+                        info.completed_at = Some(Utc::now());
+                        true
+                    });
+                }
+                // A cancel that lands after this point is caught where the
+                // turn starts: the brief is not delivered under a cancelled
+                // delegation (`start_turn_with`).
+                Ok(_) => {}
+            }
         }
         let created = self.inner.store.thread_get(child_id).map_err(internal)?.unwrap_or(thread);
         Ok(delegate_result(&created))

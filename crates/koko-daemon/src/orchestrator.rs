@@ -5136,6 +5136,18 @@ impl Orchestrator {
 
     /// Bring up the session, snapshot the tree and hand the message to the agent.
     /// Failures mark the thread failed and are surfaced as `TurnFailed`.
+    /// Whether this thread's delegation was cancelled, so a turn still
+    /// starting must not deliver its message.
+    fn delegation_cancelled(&self, thread_id: ThreadId) -> bool {
+        self.inner
+            .store
+            .thread_get(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|thread| thread.delegation)
+            .is_some_and(|info| info.status == DelegationStatus::Cancelled)
+    }
+
     async fn start_turn(
         &self,
         thread: Thread,
@@ -5188,7 +5200,8 @@ impl Orchestrator {
                 self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
                 let thread_id = thread.id;
                 let mut failed = thread;
-                failed.status = ThreadStatus::Failed;
+                // Cancelled while starting: the cancellation stands.
+                failed.status = if self.delegation_cancelled(thread_id) { ThreadStatus::Idle } else { ThreadStatus::Failed };
                 self.update_thread(failed)?;
                 self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
                 return Err(error);
@@ -5260,6 +5273,16 @@ impl Orchestrator {
             Self::leave_resent_turn(turn_id, &live).await;
             return Ok(());
         }
+        // A delegated agent cancelled while its provider was starting: the
+        // stop interrupted a session that did not exist yet, so end this
+        // turn here instead of delivering the brief under a cancelled
+        // delegation and leaving it running.
+        if self.delegation_cancelled(thread.id) {
+            if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
+            return Ok(());
+        }
         let checkpoint_started = std::time::Instant::now();
         self.checkpoint(&thread, turn_id, "before").await;
         if !group_git::is_group(&thread) {
@@ -5282,6 +5305,13 @@ impl Orchestrator {
         // pending. A notice appended while the provider starts sits above
         // this sequence, so marking it can never skip that notice.
         let mut workspace_checked_through = None;
+        // Cancelled during the checkpoint: nothing is delivered.
+        if self.delegation_cancelled(thread.id) {
+            if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
+            return Ok(());
+        }
         let delivery = if is_compact_message(&message) {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
@@ -5386,7 +5416,11 @@ impl Orchestrator {
                     // request is written (#720): a revocation during
                     // startup, or one already restored, stops it here and
                     // no further request goes to that account.
-                    let sent = if let Some(reason) = self.turn_revoked(&thread, turn_id) {
+                    let sent = if self.delegation_cancelled(thread.id) {
+                        // Cancelled during the pre-delivery work: the brief
+                        // is not written to the provider.
+                        Err(koko_drivers::DriverError::Other(anyhow!("the agent was cancelled while starting")))
+                    } else if let Some(reason) = self.turn_revoked(&thread, turn_id) {
                         Err(koko_drivers::DriverError::Other(anyhow!(reason)))
                     } else {
                         // The idle bound in force as this turn is sent; a later change is the next turn's.
@@ -5446,6 +5480,14 @@ impl Orchestrator {
         if let Err(e) = delivery {
             if live.stop_cleanup.load(Ordering::Relaxed) {
                 // Stop closed the process while the message was on its way and already ended the turn.
+                return Ok(());
+            }
+            if self.delegation_cancelled(thread.id) {
+                // Cancelled while starting: the cancellation stands, not a
+                // start failure, and the turn ends interrupted.
+                if let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await {
+                    tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+                }
                 return Ok(());
             }
             let (text, problem) = crate::problem::driver_failure(thread.provider.kind, &e);
