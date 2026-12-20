@@ -167,16 +167,39 @@ describe('composer drafts', () => {
     )
     before.keep('main:project:proj-1', 'look at this', ['big.png'])
     expect(listed.at(-1)).toEqual({ 'project:proj-1:main': true })
-    // The send drops the in-memory draft while it waits; the persisted copy is
-    // only flushed away once the turn is dispatched, so a reload restores it.
-    before.drop('main:project:proj-1', false, before.token('main:project:proj-1'))
+    // The send retains the draft while its create waits on the upload: the composer
+    // lets go, but it stays persisted and listed, and a later write for another
+    // draft cannot erase the persisted copy.
+    const sent = before.token('main:project:proj-1')
+    expect(before.retain('main:project:proj-1', sent)).toBe(true)
+    expect(before.get('main:project:proj-1')).toBeUndefined()
+    expect(listed.at(-1)).toEqual({ 'project:proj-1:main': true })
+    before.keep('main:thread:other', 'typed meanwhile', [])
+    before.drop('main:project:proj-1', false, sent)
+    expect(saved).toContainEqual(['main:project:proj-1', { text: 'look at this', attachments: ['big.png'] }])
     const afterReload = createDraftStore<string>(() => saved, () => {})
     expect(afterReload.get('main:project:proj-1')).toEqual({ text: 'look at this', attachments: ['big.png'] })
-    expect(sidebarDraftKeys(afterReload.keys())).toEqual({ 'project:proj-1:main': true })
+    expect(sidebarDraftKeys(afterReload.keys())).toEqual({ 'project:proj-1:main': true, 'thread:other': true })
     // A completed send drops with a flush: no duplicate draft survives it.
-    before.drop('main:project:proj-1', true)
-    expect(saved).toEqual([])
-    expect(listed.at(-1)).toEqual({})
+    expect(before.drop('main:project:proj-1', true, sent)).toBe(true)
+    expect(saved).toEqual([['main:thread:other', { text: 'typed meanwhile', attachments: [] }]])
+    expect(listed.at(-1)).toEqual({ 'thread:other': true })
+  })
+
+  test('a retained draft survives the composer clearing, and a newer draft replaces it', () => {
+    const { drafts, saved } = store()
+    drafts.keep('main:project:proj-1', 'sent words', ['big.png'])
+    const sent = drafts.token('main:project:proj-1')
+    drafts.retain('main:project:proj-1', sent)
+    // The composer clears because the prompt left; the retained draft stays.
+    drafts.keep('main:project:proj-1', '', [])
+    expect(saved()).toEqual([['main:project:proj-1', { text: 'sent words', attachments: ['big.png'] }]])
+    // Typing a new draft under the same key replaces it, and the old send's
+    // late dispatch drop cannot clear the new one.
+    drafts.keep('main:project:proj-1', 'new draft', [])
+    expect(drafts.drop('main:project:proj-1', true, sent)).toBe(false)
+    expect(drafts.get('main:project:proj-1')).toEqual({ text: 'new draft', attachments: [] })
+    expect(saved()).toEqual([['main:project:proj-1', { text: 'new draft', attachments: [] }]])
   })
 
   test('a moved thread carries its draft to the continued thread, in the same pane, once', () => {
