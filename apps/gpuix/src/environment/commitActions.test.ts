@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote, pushCancelledNotice, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -57,5 +57,58 @@ describe('pushCancelledNotice', () => {
     expect(pushCancelledNotice(true).title).toContain('Committed')
     expect(pushCancelledNotice(true).description).toContain('may already have accepted')
     expect(pushCancelledNotice(true).description).toContain('saved here')
+  })
+})
+
+describe('staged commit scope', () => {
+  test('commits staged only by default once anything is staged', () => {
+    expect(defaultIncludeUnstaged(0)).toBe(true)
+    expect(defaultIncludeUnstaged(2)).toBe(false)
+  })
+
+  test('the summary names the staged set and what stays behind', () => {
+    const status = git({ staged_files: 4, files: [
+      { path: 'a.txt', staged: true },
+      { path: 'b.txt', staged: true, unstaged: true },
+      { path: 'c.txt', staged: true },
+      { path: 'd.txt', staged: true },
+      { path: 'e.txt', unstaged: true },
+    ] })
+    expect(commitSummary(status, false, false, 5)).toBe('Commits staged only: a.txt, b.txt, c.txt, and 1 more. Unstaged changes stay.')
+    expect(commitSummary(status, false, true, 5)).toContain('Commits all 5 files, staged included: a.txt')
+    expect(commitSummary(git({ staged_files: 0, files: [] }), false, true, 1)).toBeNull()
+    expect(commitSummary(git({ staged_files: 2 }), false, false, 3)).toBe('Commits staged only: 2 staged files. Unstaged changes stay.')
+  })
+
+  test('a group summary names each repository', () => {
+    const grouped = git({ repos: [
+      { repo: 'api', name: 'api', included: true, status: 'ok', ...git({ staged_files: 1, files: [{ path: 'a.txt', staged: true }] }) },
+      { repo: 'web', name: 'web', included: false, status: 'ok', ...git({ staged_files: 1, files: [{ path: 'b.txt', staged: true }] }) },
+    ] })
+    expect(commitSummary(grouped, true, false, 2)).toBe('Commits staged only: api: a.txt. Unstaged changes stay.')
+  })
+})
+
+describe('git write holds', () => {
+  test('one write per repository, other repositories keep working', () => {
+    const main = gitWriteKey('thread-1')
+    const folder = gitWriteKey('thread-1', 'root-1')
+    const end = beginGitWrite(main, 'Commit')
+    expect(end).not.toBeNull()
+    expect(gitWriteHold(main)).toBe('Commit is running in this repository.')
+    expect(beginGitWrite(main, 'Discard')).toBeNull()
+    const endFolder = beginGitWrite(folder, 'Discard')
+    expect(endFolder).not.toBeNull()
+    end!()
+    expect(gitWriteHold(main)).toBeNull()
+    endFolder!()
+    expect(gitWriteHold(folder)).toBeNull()
+  })
+
+  test('staging pauses for an agent run, destructive actions also for a git operation', () => {
+    expect(stagingBlocker(git(), 'running', false)).toContain('agent run')
+    expect(stagingBlocker(git({ operation: 'rebase' }), 'idle', false)).toBeNull()
+    expect(stagingBlocker(git({ operation: 'rebase' }), 'idle', true)).toContain('rebase is in progress')
+    expect(stagingBlocker(git({ conflicted_files: 1, branch: null }), 'idle', true)).toBeNull()
   })
 })
