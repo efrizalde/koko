@@ -5,7 +5,7 @@ use koko_protocol::process::{NoWindow, SpawnError};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use koko_git::{Repo, RepoState};
+use koko_git::{Repo, RepoState, scrub_git_env};
 use koko_protocol::methods::*;
 use koko_protocol::model::{ProjectRootId, ThreadId};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
@@ -19,8 +19,11 @@ use tokio::process::Command;
 pub(crate) fn spawn(cwd: &Path, program: &str, args: &[&str], stdin: std::process::Stdio) -> Result<tokio::process::Child> {
     let mut stdin = Some(stdin);
     let mut start = || {
-        Command::new(program)
-            .no_window()
+        let mut command = Command::new(program).no_window();
+        if matches!(koko_protocol::process::tool_name(program).as_str(), "git" | "gh") {
+            scrub_git_env(&mut command);
+        }
+        command
             .current_dir(cwd)
             .args(args)
             .stdin(stdin.take().unwrap_or_else(std::process::Stdio::null))
