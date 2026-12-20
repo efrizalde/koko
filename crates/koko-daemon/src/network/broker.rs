@@ -46,7 +46,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, TimeZone, Utc};
-use koko_drivers::login_lend::{self, LoginSource, RenewReason};
+use koko_drivers::login_lend::{self, LoginSource};
 use koko_protocol::methods::*;
 use koko_protocol::*;
 use koko_store::{LoanRole, LoanRow, Store};
@@ -57,8 +57,11 @@ use uuid::Uuid;
 use super::{Network, TARGET};
 use crate::orchestrator::remote_delegation::{CallFailure, MemberView, RemoteHub};
 use crate::state::AppState;
+mod lease;
 mod policy;
 mod secrets;
+pub use lease::Lease;
+use lease::{LeaseKey, LeaseSource, LeaseState, expiring, renew_on_retry};
 #[cfg(test)]
 use policy::chosen_in;
 pub use policy::{BorrowRefusal, Borrower, BrokerError, CHOICE_REGISTER, LOGINS_OFF, Parties, effective_lender, usable_for_new};
@@ -166,78 +169,8 @@ fn expiry_of(login: &BorrowedLogin) -> Option<DateTime<Utc>> {
     }
 }
 
-/// Whether a retry of a failed borrow asks the lender again. Only a lender that was offline leaves a held, still
-/// valid token in use; any refusal is asked again, so a lender that said no is never worked around.
-fn renew_on_retry(state: &LeaseState) -> bool {
-    !(state.login.is_some() && !expiring(state.expires_at) && matches!(state.last_error, Some(BrokerError::Offline(_))))
-}
-
-/// Whether a held login dies within the next minute: a session must not start on it.
-fn expiring(expires_at: Option<DateTime<Utc>>) -> bool {
-    expires_at.is_some_and(|at| at.timestamp_millis() < Utc::now().timestamp_millis() + HARD_EXPIRY_MS)
-}
-
-// ---- borrower: leases ----
-
-type LeaseKey = (ProviderKind, String);
-
-#[derive(Default)]
-struct LeaseState {
-    /// The broker this lease borrowed from.
-    broker: String,
-    loan_id: Option<String>,
-    generation: u32,
-    login: Option<BorrowedLogin>,
-    expires_at: Option<DateTime<Utc>>,
-    last_error: Option<BrokerError>,
-    /// When `last_error` happened, so a refusal is tried again in the background now and then.
-    failed_at: Option<std::time::Instant>,
-}
-
-/// One borrowed login on this machine, shared by every session of the account.
-pub struct Lease {
-    kind: ProviderKind,
-    /// The local named account that signs in through the broker.
-    instance: String,
-    /// The broker's account that is lent.
-    account: String,
-    state: Mutex<LeaseState>,
-    /// Borrow and push do not interleave.
-    gate: tokio::sync::Mutex<()>,
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// What a session's driver asks for its credential.
-struct LeaseSource {
-    broker: Arc<LoginBroker>,
-    lease: Arc<Lease>,
-}
-
-#[async_trait]
-impl LoginSource for LeaseSource {
-    async fn current(&self) -> Result<BorrowedLogin, String> {
-        // A machine that left the network keeps nothing it borrowed through it, even before the worker clears it.
-        if !self.broker.in_network() {
-            return Err(BrokerError::Left.message(self.lease.kind));
-        }
-        let (held, expired) = {
-            let state = lock(&self.lease.state);
-            (state.login.clone(), expiring(state.expires_at))
-        };
-        match held {
-            // A held token that is about to die is renewed first: a session never starts on a dead one.
-            Some(login) if !expired => Ok(login),
-            Some(_) => self.broker.borrow(&self.lease, true).await.map_err(|error| error.message(self.lease.kind)),
-            None => self.broker.borrow(&self.lease, false).await.map_err(|error| error.message(self.lease.kind)),
-        }
-    }
-
-    async fn renew(&self, _reason: RenewReason) -> Result<BorrowedLogin, String> {
-        self.broker.borrow(&self.lease, true).await.map_err(|error| error.message(self.lease.kind))
-    }
 }
 
 // ---- the service ----
