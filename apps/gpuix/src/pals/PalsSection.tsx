@@ -1,17 +1,16 @@
 // Portions adapted from Cindy (https://github.com/makecindy/cindy), Copyright 2026 XD Inc., Apache License 2.0. Modified for Koko.
 //
-// The sidebar's Pals section (#248 §1): pinned Pals as tiles, then the rest by last activity, each with one mark (waiting for
-// you beats unread). Every Pal has the same menu from a right-click, the context-menu key (it opens below the control) and a
-// visible overflow button. "New Pal" opens the create dialog; hidden Pals show from the section's options. On a daemon
-// without Pals the section is absent. While another computer publishes Pals a computer filter beside the title lists one
-// computer's Pals at a time, and New Pal creates on the selected computer.
+// The sidebar's Pals section (#248 §1): responsive 4-column card grid (pinned first, then by last activity), each card
+// pairing the Pal's state-ringed avatar with its name. Every Pal shares the same menu from right-click, Shift+F10, or
+// the quiet corner overflow button. "New Pal" opens the create dialog; hidden Pals show from the section's options.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { palSections, palThreads, PAL_MARK_LABEL } from '../../../../packages/koko-client/src/pals.ts'
-import { glyph } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { highlightRing } from '../kit/highlightRing.ts'
+import { withAlpha } from '../kit/Switch.tsx'
 import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
@@ -22,7 +21,7 @@ import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalGroupsArea } from './GroupsSection.tsx'
-import { PalAvatar, palStateColor } from './PalAvatar.tsx'
+import { PalAvatar } from './PalAvatar.tsx'
 import { askDeletePal, duplicatePal, openCreatePal, openPal, openPalOnboarding, openPalSettings, setPalFlags, setRemotePalThreadIds, usePals } from './store.ts'
 import { ComputerFilter, PalsEmptyLine, PalTransferItems, RemotePalsList, useImportPal } from './transfer/ComputerPals.tsx'
 import { computerChoices, newPalLabel, selectedChoice, showComputerFilter } from './transfer/logic.ts'
@@ -30,8 +29,9 @@ import { remotePalThreadIds, useComputerPals, useLocalComputerName, useRemotePal
 
 const HIDE = glyph('eye-off')
 const SHOW = glyph('eye')
+const COLS = 4
 /** Cards shown before "Show more" (2 rows of 4). */
-const CARD_LIMIT = 8
+const CARD_LIMIT = COLS * 2
 
 type MenuAt = { x: number; y: number }
 
@@ -66,6 +66,12 @@ function usePalSelected(pal: Pal): boolean {
   return page === 'home' && !!selectedId && palThreads(pal).includes(selectedId)
 }
 
+function chunkRows<T>(items: readonly T[], size: number): T[][] {
+  const rows: T[][] = []
+  for (let i = 0; i < items.length; i += size) rows.push(items.slice(i, i + size))
+  return rows
+}
+
 export function PalsSection() {
   const t = useTheme()
   const supported = usePals((s) => s.supported)
@@ -88,6 +94,7 @@ export function PalsSection() {
   const newLabel = newPalLabel(choice)
   const allCards = showHidden ? [...sections.tiles, ...sections.rows, ...sections.hidden] : [...sections.tiles, ...sections.rows]
   const shownCards = expanded ? allCards : allCards.slice(0, CARD_LIMIT)
+  const rows = chunkRows(shownCards, COLS)
   const more = allCards.length - shownCards.length
   return (
     <div testId="pals-section" style={{ display: 'flex', flexDirection: 'column', paddingTop: 6, paddingBottom: 2 }}>
@@ -123,9 +130,16 @@ export function PalsSection() {
         </Menu>
       </div>
       {remote && <RemotePalsList machineId={remote.machineId} name={remote.name} pals={remote.pals ?? []} />}
-      {!remote && shownCards.length > 0 && (
-        <div testId="pals-grid" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingLeft: INSET.paddingLeft + 4, paddingRight: INSET.paddingRight + 4, paddingTop: 2, paddingBottom: 4 }}>
-          {shownCards.map((pal) => <PalCard key={pal.id} pal={pal} />)}
+      {!remote && rows.length > 0 && (
+        <div testId="pals-grid" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: INSET.paddingLeft + 4, paddingRight: INSET.paddingRight + 4, paddingTop: 2, paddingBottom: 4 }}>
+          {rows.map((row, rowIndex) => (
+            <div key={rowIndex} style={{ display: 'flex', gap: 6, width: '100%' }}>
+              {row.map((pal) => <PalCard key={pal.id} pal={pal} />)}
+              {row.length < COLS && Array.from({ length: COLS - row.length }).map((_, idx) => (
+                <div key={`pad-${idx}`} style={{ flexGrow: 1, flexBasis: 0, minWidth: 0 }} />
+              ))}
+            </div>
+          ))}
         </div>
       )}
       {!remote && (more > 0 || expanded) ? (
@@ -154,9 +168,10 @@ export function PalsSection() {
   )
 }
 
-/** A compact Pal card for the 4-column sidebar grid: state ring avatar, status dot, and name. */
+/** A compact, responsive Pal card for the 4-column sidebar grid: state-ringed avatar and crisp name. */
 function PalCard({ pal }: { pal: Pal }) {
   const t = useTheme()
+  const dark = t.variant === 'dark'
   const menu = useRowMenu()
   const mark = usePalMark(pal)
   const selected = usePalSelected(pal)
@@ -164,10 +179,15 @@ function PalCard({ pal }: { pal: Pal }) {
   const [focused, setFocused] = useState(false)
   const name = pal.profile.name || 'Untitled Pal'
   const ring = mark === 'none' ? 'idle' : mark
-  const fill = selected ? accentActive(t) : hover || focused ? accent(t) : ink(t, 0.025)
-  const borderColor = selected ? t.link : hover || focused ? ink(t, 0.14) : ink(t, 0.06)
+  const fill = selected ? accentActive(t) : hover || focused ? accent(t) : ink(t, dark ? 0.025 : 0.02)
+  const borderColor = selected
+    ? withAlpha(t.link, dark ? 0.52 : 0.44)
+    : hover || focused
+      ? ink(t, dark ? 0.13 : 0.12)
+      : ink(t, dark ? 0.06 : 0.06)
+
   return (
-    <div style={{ position: 'relative', width: 56, flexShrink: 0 }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <div style={{ position: 'relative', flexGrow: 1, flexBasis: 0, minWidth: 0 }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div
         testId={`pal-card-${pal.id}`}
         ref={(el) => { menu.ref.current = el }}
@@ -184,23 +204,63 @@ function PalCard({ pal }: { pal: Pal }) {
           if (e.key === 'enter' || e.key === 'space') void openPal(pal)
         }}
         style={{
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-          gap: 5, width: 56, height: 66, paddingLeft: 3, paddingRight: 3, paddingTop: 6, paddingBottom: 5,
-          borderRadius: 10, borderWidth: 1, borderColor, cursor: 'pointer', backgroundColor: fill,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 5,
+          width: '100%',
+          height: 68,
+          paddingLeft: 4,
+          paddingRight: 4,
+          paddingTop: 6,
+          paddingBottom: 5,
+          borderRadius: 11,
+          borderWidth: 1,
+          borderColor,
+          cursor: 'pointer',
+          backgroundColor: fill,
           ...(focused ? { boxShadow: highlightRing(t) } : {}),
-          ...(pal.hidden ? { opacity: 0.6 } : {}),
+          ...(pal.hidden ? { opacity: 0.55 } : {}),
           ...pressRow(t, fill ?? accent(t)),
         }}
       >
-        <PalAvatar pal={pal} size={24} ring={ring} />
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 3, maxWidth: '100%' }}>
-          <div style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: palStateColor(t, ring), flexShrink: 0 }} />
-          <Label color={selected ? t.text : ink(t, 0.85)} size={10} lineHeight={13} truncate style={{ maxWidth: 42 }}>{name}</Label>
-        </div>
+        <PalAvatar pal={pal} size={28} ring={ring} />
+        <Label
+          color={selected ? t.text : t.textSecondary}
+          size={11}
+          lineHeight={14}
+          weight={selected ? 600 : 500}
+          truncate
+          style={{ maxWidth: '100%', textAlign: 'center' }}
+        >
+          {name}
+        </Label>
       </div>
       {(hover || focused || !!menu.at) && (
-        <div style={{ position: 'absolute', top: 1, right: 1, display: 'flex' }}>
-          <IconButton icon={N.ellipsis} label={`${name} actions`} size="sm" glyph={12} testId={`pal-card-more-${pal.id}`} onClick={menu.below} />
+        <div
+          testId={`pal-card-more-${pal.id}`}
+          role="button"
+          tabIndex={0}
+          aria-label={`${name} actions`}
+          onClick={() => menu.below()}
+          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') menu.below() }}
+          style={{
+            position: 'absolute',
+            top: 3,
+            right: 3,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 18,
+            height: 18,
+            borderRadius: 6,
+            cursor: 'pointer',
+            backgroundColor: dark ? 'rgba(20, 20, 22, 0.72)' : 'rgba(255, 255, 255, 0.85)',
+            hover: { backgroundColor: dark ? 'rgba(38, 38, 42, 0.92)' : 'rgba(240, 240, 244, 0.96)' },
+          }}
+        >
+          <Icon source={N.ellipsis} size={11} color={t.textSecondary} style={{ pointerEvents: 'none' }} />
         </div>
       )}
       {menu.at && <PalMenu at={menu.at} pal={pal} onClose={menu.close} />}

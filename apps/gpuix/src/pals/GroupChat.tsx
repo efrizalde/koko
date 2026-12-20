@@ -83,7 +83,7 @@ export function GroupChatSheet() {
   if (group && group !== shown) setShown(group)
   const current = group ?? shown
   return (
-    <Sheet open={!!open && !!group} onOpenChange={(next) => { if (!next) closeGroup() }} width={640} testId="group-chat">
+    <Sheet open={!!open && !!group} onOpenChange={(next) => { if (!next) closeGroup() }} variant="inset" width={660} testId="group-chat">
       {current && <GroupChatView key={current.id} group={current} view={open?.view ?? 'chat'} />}
     </Sheet>
   )
@@ -142,8 +142,8 @@ function GroupChatView({ group, view }: { group: PalGroup; view: 'chat' | 'setti
           onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openGroup(group.id, view === 'settings' ? 'chat' : 'settings') }}
           style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, cursor: 'pointer' }}
         >
-          <GroupAvatars group={group} size={30} />
-          <Label color={t.text} size={15} lineHeight={20} weight={600} truncate>{group.name}</Label>
+          <GroupAvatars group={group} size={36} />
+          <Label color={t.text} size={15.5} lineHeight={20} weight={600} truncate>{group.name}</Label>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
           <GroupStatusChip testId="group-chip-members" label={`${activeCount} / ${count} ${count === 1 ? 'Pal' : 'Pals'} active`} onClick={goSettings} />

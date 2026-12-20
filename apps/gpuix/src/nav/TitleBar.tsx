@@ -61,7 +61,6 @@ import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
-import { PalHeader } from '../pals/PalHeader.tsx'
 import { usePalForThread } from '../pals/store.ts'
 
 export const TITLEBAR = 46
@@ -458,8 +457,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                 />
               </>
             ) : pal && (!strip || group.tabs.length <= 1) ? (
-              // With other tabs open the strip stays, so they remain reachable.
-              <PalHeader pal={pal} size={size} />
+              // Single Pal chat keeps the title bar quiet; its floating avatar & chip live inside the canvas.
+              null
             ) : strip ? (
               <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />
             ) : (
@@ -484,7 +483,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
       </div>
       <div windowDrag style={{ flexGrow: 1, minWidth: 8, height: '100%' }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: size === 'md' ? 8 : 4, flexShrink: 0 }}>
-        {!thread.subagent && others.length > 0 && (
+        {!thread.subagent && !pal && others.length > 0 && (
           <Menu
             align="end"
             minWidth={192}

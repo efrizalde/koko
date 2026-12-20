@@ -2547,6 +2547,7 @@ export function ComposerView(input: ComposerViewProps) {
           borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
           ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
           backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
+          ...(props.chatOnly && props.readOnly ? { opacity: 0.5, pointerEvents: 'none' as const } : {}),
         }}>
           {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}

@@ -10,6 +10,10 @@ mkdirSync(out, { recursive: true })
 const STATES: Record<string, { mode: string; page?: string }> = {
   both: { mode: 'both' },
   sidebar: { mode: 'sidebar' },
+  floating: { mode: 'floating' },
+  'floating-working': { mode: 'floating-working' },
+  empty: { mode: 'empty' },
+  create: { mode: 'create' },
   memory: { mode: 'drawer', page: 'memory' },
   model: { mode: 'drawer', page: 'model' },
   lifecycle: { mode: 'drawer', page: 'lifecycle' },
