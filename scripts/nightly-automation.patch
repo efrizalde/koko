@@ -12,7 +12,11 @@ Apply on this branch with a workflow-scope token, then commit and push:
 The patch adds .github/workflows/nightly.yml (daily schedule plus manual
 dispatch, tags main, dispatches Release on the nightly tag), lets Release
 run from workflow_dispatch on a tag, stamps the dated nightly version in
-every build job, and updates scripts/release-workflow.patch so
+every build job, publishes the Dev feed manifest after each nightly
+release (the fixed dev-feed prerelease asset latest-nightly.json that
+Dev clients read, replaced by scripts/publish-dev-feed.mjs, never
+Latest, stable untouched), updates the check-release-ci guard for that
+step, and updates scripts/release-workflow.patch so
 node scripts/check-release-workflow.mjs still matches dist output.
 Stable releases stay manual. Nothing here schedules a stable tag.
 
@@ -76,7 +80,7 @@ index d7fb0cd9..c6bf2d2a 100644
          with:
            distribution: temurin
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
-index b22b3fe8..cf57fce2 100644
+index b22b3fe8..13544e9d 100644
 --- a/.github/workflows/ci.yml
 +++ b/.github/workflows/ci.yml
 @@ -158,7 +158,7 @@ jobs:
@@ -84,7 +88,7 @@ index b22b3fe8..cf57fce2 100644
            node-version: 22
        - name: Release gate and updater manifest regression tests
 -        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/check-release-protection.test.mjs
-+        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/check-release-protection.test.mjs scripts/stamp-nightly-version.test.mjs scripts/release-assets.test.mjs scripts/release-sbom.test.mjs
++        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/check-release-protection.test.mjs scripts/stamp-nightly-version.test.mjs scripts/release-assets.test.mjs scripts/release-sbom.test.mjs scripts/publish-dev-feed.test.mjs
        - name: Verify the remote installer's pinned archive and signature
          run: sh scripts/test-remote-signature.sh
        - name: Install verified cargo-dist
@@ -269,7 +273,7 @@ index 3285c302..dea7bda1 100644
      steps:
        - name: Verify published asset inventory
 diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
-index 4c07c8c2..02291ec0 100644
+index 4c07c8c2..c3a2124d 100644
 --- a/.github/workflows/release.yml
 +++ b/.github/workflows/release.yml
 @@ -13,7 +13,12 @@ on:
@@ -339,11 +343,47 @@ index 4c07c8c2..02291ec0 100644
        - name: Generate release notes and manifests
          shell: bash
          run: |
+@@ -335,6 +366,15 @@ jobs:
+           done
+           [[ "$kind" == commit && "$object" == "$RELEASE_COMMIT" ]]
+           gh release create "$tag" --verify-tag --target "$RELEASE_COMMIT" "${flags[@]}" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md" target/distrib/*
++      - name: Publish the Dev feed manifest
++        # Dev clients read the fixed dev-feed prerelease asset. Replace it
++        # with this nightly manifest, creating the prerelease when absent.
++        # Stable never runs this step and latest.json stays untouched.
++        if: needs.plan.outputs.channel == 'nightly'
++        env:
++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
++        shell: bash
++        run: node scripts/publish-dev-feed.mjs --tag "$GITHUB_REF_NAME" --manifest target/distrib/latest-nightly.json --commit "$RELEASE_COMMIT"
+ 
+   custom-release-assets:
+     needs: host
 diff --git a/scripts/check-release-ci.test.mjs b/scripts/check-release-ci.test.mjs
-index 08d88f7e..6f9fb7b9 100644
+index 20473914..56716a91 100644
 --- a/scripts/check-release-ci.test.mjs
 +++ b/scripts/check-release-ci.test.mjs
-@@ -341,7 +341,7 @@ test('publication lock covers baseline selection, signing and creation; only rel
+@@ -330,11 +330,14 @@ test('nightly is never Latest and stable and nightly use the same signed publish
+   assert.match(host, /release\) flags=\(--latest=true\)/)
+   assert.match(host, /nightly\) flags=\(--prerelease --latest=false\)/)
+   assert.match(host, /Sign release assets[\s\S]*Attest release assets[\s\S]*gh release create .*--notes-file/)
+-  // The Dev feed step travels in scripts/nightly-automation.patch until a
+-  // workflow-scope token applies it. That patch replaces this guard with
+-  // assertions that the nightly host job publishes dev-feed. Until then
+-  // the checked-in workflow must not mention the feed at all.
+-  assert.doesNotMatch(readWorkflow('release.yml'), /dev-feed|latest-dev\.json/)
++  // Dev clients subscribe to the fixed dev-feed prerelease asset. The
++  // nightly host job replaces it after creating the nightly release, and
++  // no other job or channel touches the feed. The legacy latest-dev.json
++  // name never comes back.
++  assert.match(host, /gh release create[\s\S]*Publish the Dev feed manifest[\s\S]*?if: needs\.plan\.outputs\.channel == 'nightly'[\s\S]*?publish-dev-feed\.mjs --tag "\$GITHUB_REF_NAME" --manifest target\/distrib\/latest-nightly\.json/)
++  assert.equal(readWorkflow('release.yml').match(/publish-dev-feed\.mjs/g).length, 1)
++  assert.doesNotMatch(readWorkflow('release.yml'), /latest-dev\.json/)
++  assert.match(readWorkflow('ci.yml'), /scripts\/publish-dev-feed\.test\.mjs/)
+ })
+ 
+ 
+@@ -345,7 +348,7 @@ test('publication lock covers baseline selection, signing and creation; only rel
    assert.match(jobs.host, /release-tag\.mjs notes[\s\S]*updater-manifest\.mjs[\s\S]*Sign release assets[\s\S]*gh release create/)
    assert.doesNotMatch(jobs.plan, /release-tag\.mjs notes/)
    const desktop = readWorkflow('desktop.yml')
@@ -352,7 +392,7 @@ index 08d88f7e..6f9fb7b9 100644
    const required = new Map([
      ['TAURI_SIGNING_PRIVATE_KEY', 'true'],
      ['TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'false'],
-@@ -356,6 +356,22 @@ test('publication lock covers baseline selection, signing and creation; only rel
+@@ -360,6 +363,22 @@ test('publication lock covers baseline selection, signing and creation; only rel
    assert.equal(signing.length, 3)
    for (const job of signing) {
      assert.match(job, /environment: koko-desktop-release-signing/)
@@ -377,7 +417,7 @@ index 08d88f7e..6f9fb7b9 100644
 +  assert.equal(readWorkflow('android.yml').match(/stamp-nightly-version\.mjs/g).length, 1)
 +})
 diff --git a/scripts/release-workflow.patch b/scripts/release-workflow.patch
-index 0b096247..3cc6b26d 100644
+index 0b096247..d26546de 100644
 --- a/scripts/release-workflow.patch
 +++ b/scripts/release-workflow.patch
 @@ -1,6 +1,6 @@
@@ -536,7 +576,7 @@ index 0b096247..3cc6b26d 100644
         - name: Install cached dist
           uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
 -@@ -274,66 +277,111 @@
-+@@ -274,66 +304,116 @@
++@@ -274,66 +304,125 @@
             pattern: artifacts-*
             path: target/distrib/
             merge-multiple: true
@@ -616,9 +656,19 @@ index 0b096247..3cc6b26d 100644
  +          set -euo pipefail
  +          case "$CHANNEL" in
  +            release) flags=(--latest=true) ;;
-@@ -336,18 +354,22 @@
+@@ -335,19 +353,32 @@
+ +          done
  +          [[ "$kind" == commit && "$object" == "$RELEASE_COMMIT" ]]
  +          gh release create "$tag" --verify-tag --target "$RELEASE_COMMIT" "${flags[@]}" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md" target/distrib/*
+++      - name: Publish the Dev feed manifest
+++        # Dev clients read the fixed dev-feed prerelease asset. Replace it
+++        # with this nightly manifest, creating the prerelease when absent.
+++        # Stable never runs this step and latest.json stays untouched.
+++        if: needs.plan.outputs.channel == 'nightly'
+++        env:
+++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+++        shell: bash
+++        run: node scripts/publish-dev-feed.mjs --tag "$GITHUB_REF_NAME" --manifest target/distrib/latest-nightly.json --commit "$RELEASE_COMMIT"
   
 -   custom-release-assets:
 +-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
@@ -649,7 +699,7 @@ index 0b096247..3cc6b26d 100644
  +  android-publish:
  +    name: attach signed APK to GitHub Release
  +    needs: [host, custom-release-assets, android-build]
-@@ -358,14 +380,28 @@
+@@ -358,14 +389,28 @@
  +      contents: write
  +      id-token: write
  +      attestations: write
