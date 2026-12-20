@@ -130,12 +130,12 @@ export function createDraftStore<A>(
       }
       // A retained draft leaves only on a flushing drop (dispatched) or a tokenless
       // forget; a plain drop clears the composer copy and keeps it listed.
-      if (held && (token === undefined || (flushNow && held.token === token))) retained.delete(key)
+      const heldRemoved = !!held && (token === undefined || (flushNow && held.token === token)) && retained.delete(key)
       if (flushNow) {
         dirty = true
         persistNow()
       }
-      if (deleted) changed()
+      if (deleted || heldRemoved) changed()
       return true
     },
     /**
