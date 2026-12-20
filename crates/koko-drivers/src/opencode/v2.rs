@@ -23,9 +23,9 @@ use tokio::process::Child;
 use tokio::sync::{Mutex, mpsc};
 
 use super::{
-    CHILD_RULES_TIMEOUT, FIRST_SUBSCRIBE_TIMEOUT, MAX_LISTED_CHILDREN, OPENCODE_READ_ONLY_TOOLS, RECONCILE_CALL_TIMEOUT, RULE_WRITE_TRIES,
-    SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, is_database_locked, mcp_config, model_window, net, read_frames,
-    retry_locked_start, split_model, unruled_child_notice,
+    CHILD_RULES_TIMEOUT, DisconnectNotice, FIRST_SUBSCRIBE_TIMEOUT, MAX_LISTED_CHILDREN, OPENCODE_READ_ONLY_TOOLS, RECONCILE_CALL_TIMEOUT,
+    RULE_WRITE_TRIES, SILENT_STREAM_TIMEOUT, SUBSCRIBE_TIMEOUT, StartFailure, StderrTail, StreamEnd, is_database_locked, mcp_config,
+    model_window, net, read_frames, retry_locked_start, split_model, unruled_child_notice,
 };
 use crate::{
     AgentSession, DriverError, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, NativeToolBridge, Result, SessionConfig,
@@ -787,23 +787,44 @@ impl OpencodeSession {
     async fn event_loop_with(self: Arc<Self>, mut first: Option<reqwest::Response>, silence: std::time::Duration) {
         let mut backoff = 200u64;
         let mut reconnect = false;
+        let mut notice = DisconnectNotice::default();
         loop {
+            let mut detail = None;
             let response = match first.take() {
                 Some(response) => Some(response),
-                None => tokio::time::timeout(SUBSCRIBE_TIMEOUT, self.server.request(Method::GET, "/api/event").send())
-                    .await
-                    .ok()
-                    .and_then(|response| response.ok()),
+                None => match tokio::time::timeout(SUBSCRIBE_TIMEOUT, self.server.request(Method::GET, "/api/event").send()).await {
+                    Ok(Ok(response)) => Some(response),
+                    Ok(Err(error)) => {
+                        detail = Some(error.to_string());
+                        None
+                    }
+                    Err(_) => {
+                        detail = Some("event endpoint did not answer".into());
+                        None
+                    }
+                },
             };
-            if let Some(response) = response.filter(|response| response.status().is_success()) {
-                backoff = 200;
-                if reconnect {
-                    self.resync_requests().await;
-                    self.settle_after_reconnect().await;
+            match response {
+                Some(response) if response.status().is_success() => {
+                    backoff = 200;
+                    if reconnect {
+                        self.resync_requests().await;
+                        self.settle_after_reconnect().await;
+                    }
+                    reconnect = true;
+                    let this = &*self;
+                    let (end, delivered) =
+                        read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                    if delivered > 0 {
+                        notice.delivered();
+                    }
+                    detail = match end {
+                        StreamEnd::Closed(detail) => detail,
+                        StreamEnd::Silent => Some(format!("no events for {silence:?}")),
+                    };
                 }
-                reconnect = true;
-                let this = &*self;
-                read_frames(response.bytes_stream(), silence, |event| async move { this.handle_event(&event).await }).await;
+                Some(response) => detail = Some(format!("event endpoint answered {}", response.status())),
+                None => {}
             }
             if let Ok(Some(status)) = self.child.lock().await.try_wait() {
                 let code = status.code();
@@ -813,6 +834,9 @@ impl OpencodeSession {
                 })
                 .await;
                 return;
+            }
+            if let Some(event) = notice.disconnected(detail) {
+                self.emit(event).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
             backoff = (backoff * 2).min(5000);
