@@ -69,6 +69,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const t = useTheme()
   const c = useControls()
   const { renderer } = useGpuix()
+  const window = useWindowSize({ intervalMs: 250 })
   const exit = useDialogClose()
   const local = activeEnvironment().local
   const status = useMemberStatus(project.id)
@@ -179,7 +180,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               onOwnProject={() => void addProjectToCurrentSpace(absolute(member.path)).catch((e) => setError(problemLine(e, { action: 'add this project' })))}
             />
           ))}
-          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} />)}
+          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} />)}
         </div>
         {pending.filter((m) => m.problem).map((member) => {
           const view = describe({ data: { problem: member.problem } }, { action: `add ${member.name}` })
@@ -262,7 +263,7 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
 }
 
 /** A repository another machine added to this group: cloning here, or waiting for Try again. Never first in the list. */
-function PendingRow({ member, cancelling, onCancel }: { member: PendingMember; cancelling: boolean; onCancel: () => void }) {
+function PendingRow({ member, compact, cancelling, onCancel }: { member: PendingMember; compact: boolean; cancelling: boolean; onCancel: () => void }) {
   const t = useTheme()
   return (
     <div testId={`repositories-pending-${member.path}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 50, paddingLeft: 12, paddingRight: 12, paddingTop: 7, paddingBottom: 7, borderTopWidth: 1, borderColor: t.borderLight }}>
@@ -274,7 +275,7 @@ function PendingRow({ member, cancelling, onCancel }: { member: PendingMember; c
       {!member.problem && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Spinner size={12} color={t.textTertiary} />
-          <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress)}</Label>
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress, compact)}</Label>
           <Button testId={`repositories-pending-cancel-${member.path}`} variant="ghost" size="sm" busy={cancelling} onClick={onCancel}>{GROUP_COPY.cancelClone}</Button>
         </div>
       )}

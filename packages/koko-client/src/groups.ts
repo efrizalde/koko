@@ -434,12 +434,12 @@ export const GROUP_COPY = {
   outsideChangeOpen: "Open",
 } as const;
 
-/** A background clone's progress as one short line: phase, percent, size and rate when git reports them. */
-export function cloneProgressLabel(progress: CloneProgress | null | undefined): string {
+/** A background clone's progress as one short line: phase, percent, size and rate when git reports them. Compact keeps phase and percent only, so a narrow row still leaves room for the repository name. */
+export function cloneProgressLabel(progress: CloneProgress | null | undefined, compact = false): string {
   if (!progress) return GROUP_COPY.addingHere;
   const phase = progress.phase === "checking-out" ? "Checking out" : "Cloning";
   const parts = [`${phase} ${progress.percent}%`];
-  if (progress.bytes_done != null) parts.push(formatBytes(progress.bytes_done));
-  if (progress.bytes_per_sec != null) parts.push(`${formatBytes(progress.bytes_per_sec)}/s`);
+  if (!compact && progress.bytes_done != null) parts.push(formatBytes(progress.bytes_done));
+  if (!compact && progress.bytes_per_sec != null) parts.push(`${formatBytes(progress.bytes_per_sec)}/s`);
   return parts.join(" · ");
 }

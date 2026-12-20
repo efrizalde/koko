@@ -41,4 +41,5 @@ test("clone progress label shows phase, percent, size, and rate", () => {
     "Cloning 42% · 1.5 MB · 4 MB/s",
   );
   expect(cloneProgressLabel({ phase: "checking-out", percent: 90 })).toBe("Checking out 90%");
+  expect(cloneProgressLabel({ phase: "fetching", percent: 42, bytes_done: 1572864, bytes_per_sec: 4194304 }, true)).toBe("Cloning 42%");
 });
