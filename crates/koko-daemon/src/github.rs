@@ -754,7 +754,7 @@ fn marker_counts(content: &[u8], size: usize) -> [usize; 3] {
     let mut counts = [0; 3];
     for line in content.split(|byte| *byte == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        for (index, mark) in [b'<', b'|', b'>'].into_iter().enumerate() {
+        for (index, mark) in (*b"<|>").into_iter().enumerate() {
             // Exactly `size` marks, then a space or the end of the line.
             // A longer run is a different size, not this file's marker.
             if line.len() >= size && line[..size].iter().all(|byte| *byte == mark) && line.get(size).is_none_or(|byte| *byte == b' ') {
@@ -905,10 +905,10 @@ pub async fn write_blocker(cwd: &Path) -> Option<String> {
         return Some("This folder is not a git repository.".to_string());
     }
     // Name the file still holding conflict markers, not just a count.
-    if status.conflicted_files > 0 || status.operation.is_some() {
-        if let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::AnyDirty, &[]).await {
-            return Some(blocker);
-        }
+    if (status.conflicted_files > 0 || status.operation.is_some())
+        && let Some(blocker) = conflict_marker_blocker(cwd, CommitScope::AnyDirty, &[]).await
+    {
+        return Some(blocker);
     }
     if status.conflicted_files > 0 {
         return Some(format!(
