@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use koko_drivers::ProbeContext;
 use koko_drivers::cursor;
-use koko_protocol::ProviderKind;
 use koko_protocol::methods::{CursorAccount, CursorSetupAction, CursorSetupStatus};
+use koko_protocol::{ProviderInstance, ProviderKind};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::oneshot;
@@ -237,17 +237,26 @@ async fn run_sign_in(state: AppState, generation: u64, mut child: tokio::process
         }
     };
     let finished = async { tokio::join!(read_stdout, read_stderr, child.wait()) };
-    let error = tokio::select! {
+    let (error, succeeded) = tokio::select! {
         (signed_in, stderr, exit) = finished => {
             if signed_in && exit.as_ref().is_ok_and(|exit| exit.success()) {
-                None
+                (None, true)
             } else {
-                Some(cursor::setup_error(&stderr))
+                (Some(cursor::setup_error(&stderr)), false)
             }
         }
-        _ = canceled => None,
-        _ = tokio::time::sleep(SIGN_IN_TIMEOUT) => Some("Cursor sign-in timed out. Sign in again when you’re ready.".into()),
+        _ = canceled => (None, false),
+        _ = tokio::time::sleep(SIGN_IN_TIMEOUT) => (Some("Cursor sign-in timed out. Sign in again when you’re ready.".into()), false),
     };
+    if succeeded {
+        // The sign-in ran in its own process and wrote new credentials: the
+        // next chat starts a fresh agent process, live chats keep the old one.
+        let settings = state.settings.get();
+        let provider = settings.providers.get(&ProviderKind::Cursor).cloned().unwrap_or_default();
+        let instance = ProviderInstance { kind: ProviderKind::Cursor, instance: crate::provider_accounts::resolve(&provider, None, None) };
+        state.orchestrator.note_terminal_sign_in(&instance);
+        state.account_identities.invalidate(&instance);
+    }
     // Dropping the child (kill_on_drop) ends a canceled or timed-out sign-in.
     drop(child);
     {

@@ -304,7 +304,9 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
     if instance.kind == ProviderKind::Pi {
         terminal.write(b"/login\r")?;
     }
-    if instance.kind == ProviderKind::Acp {
+    // Pi signs in inside its interactive session, which stays open: its exit
+    // says nothing about the sign-in, so there is nothing to watch.
+    if instance.kind != ProviderKind::Pi {
         watch_terminal_sign_in(state, instance, terminal.clone());
     }
     Ok(terminal.info())
