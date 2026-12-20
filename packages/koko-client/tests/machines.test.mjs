@@ -853,6 +853,33 @@ test("foreground gives every live machine the short resume check", async () => {
   set.dispose();
 });
 
+test("a short foreground absence probes live machines without restarting a drop's grace", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b" }), rec("c", [tailnet("https://100.64.0.9:4173")], { signingKey: "key-c" })],
+    credentials: { b: "tok-b", c: "tok-c" },
+  });
+  const hostB = world.host(T, "b");
+  world.host("https://100.64.0.9:4173", "c");
+  world.lists("b", [], []);
+  world.lists("c", [], []);
+  await set.ensureAll();
+  // b drops and stays down past the reconnect window, so it reads offline.
+  hostB.online = false;
+  world.clients.filter((entry) => entry.machineId === "b").at(-1).client.setStatus("reconnecting", "Connection interrupted");
+  await clock.advance(15_000);
+  assert.equal(set.connection("b").phase, "offline");
+  // A brief switch away and back only probes what is live: b keeps reading
+  // offline instead of settling again, and c gets the short resume check.
+  await set.foreground("probe");
+  assert.equal(set.connection("b").phase, "offline", "a probe does not restart the grace");
+  const clientC = world.clients.filter((entry) => entry.machineId === "c").at(-1).client;
+  assert.deepEqual(clientC.checks, ["resume"]);
+  // The full recheck after a long absence still restarts the grace.
+  await set.foreground("full");
+  assert.equal(set.connection("b").phase, "settling");
+  set.dispose();
+});
+
 test("a machine that stays unreachable is retried with backoff and is back when it answers", async () => {
   const { world, set, clock } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.lists("b", [], []);
@@ -1839,5 +1866,123 @@ test("thread_archived removes the cached row, and a newer restore event puts it 
   assert.equal(set.patchThread("b", { ...active, status: "idle", last_seq: 11 }), true, "restore event past the archive");
   await cache.flush();
   assert.deepEqual(cache.get("b").threads.map((t) => t.id), ["t"], "restore receipt updates the cache the same way");
+  set.dispose();
+});
+
+test("a version refusal pauses background sync until the bounded fallback, manual refresh still attempts", async () => {
+  const { world, set, clock } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  const host = world.host(T, "b", { failure: "version" });
+  world.lists("b", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "offline");
+  assert.equal(set.connection("b").error.code, "version_mismatch");
+  const clients = world.clients.length;
+  const probes = probesTo(world, T).length;
+  await clock.advance(10 * 60_000);
+  await set.networkChanged();
+  await set.foreground();
+  await set.refresh();
+  assert.equal(world.clients.length, clients, "no background attempt while paused");
+  assert.equal(probesTo(world, T).length, probes, "no background probe while paused");
+  // Manual refresh attempts now, and the fresh refusal pauses it again.
+  await set.refresh("b", { manual: true });
+  assert.equal(world.clients.length, clients + 1, "manual refresh attempts during the pause");
+  await clock.advance(10 * 60_000);
+  assert.equal(world.clients.length, clients + 1, "the manual refusal re-paused background sync");
+  // The machine gets updated: the bounded fallback recovers it on its own.
+  host.failure = undefined;
+  await clock.advance(6 * 60_000);
+  assert.equal(set.connection("b").status, "online", "the fallback attempt reconnects a fixed machine");
+  set.dispose();
+});
+
+test("a channel refusal pauses like a version refusal, not like a revoked token", async () => {
+  const { world, set, clock, creds } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b", { failure: "refused" });
+  world.lists("b", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").error.code, "channel_refused");
+  assert.equal(creds.tokens.get("b"), "tok-b", "the token is kept: the channel was refused, not the credential");
+  const clients = world.clients.length;
+  await clock.advance(10 * 60_000);
+  assert.equal(world.clients.length, clients);
+  await set.retry("b");
+  assert.equal(world.clients.length, clients + 1, "explicit retry attempts during the pause");
+  set.dispose();
+});
+
+test("one permanent route and one unreachable route keep the ordinary backoff", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("b", [tailnet(T), advertised(A)], { signingKey: "key-b" })],
+    credentials: { b: "tok-b" },
+  });
+  world.host(T, "b", { answerAs: { machineId: "x", key: "key-x" } });
+  const advertisedHost = world.host(A, "b", { online: false });
+  world.lists("b", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "offline");
+  advertisedHost.online = true;
+  await clock.advance(10_000);
+  assert.equal(set.connection("b").status, "online", "a recoverable route is not paused by a permanent sibling");
+  set.dispose();
+});
+
+test("every address answering as someone else pauses background probes", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("b", [tailnet(T), advertised(A)], { signingKey: "key-b" })],
+    credentials: { b: "tok-b" },
+  });
+  world.host(T, "b", { answerAs: { machineId: "x", key: "key-x" } });
+  world.host(A, "b", { answerAs: { machineId: "y", key: "key-y" } });
+  await set.ensureAll();
+  assert.equal(set.connection("b").error.code, "identity_mismatch");
+  const probes = world.probes.length;
+  await clock.advance(10 * 60_000);
+  await set.networkChanged();
+  await set.refresh();
+  assert.equal(world.probes.length, probes, "no background identity probes while paused");
+  assert.equal(world.clients.length, 0, "no credential was sent");
+  set.dispose();
+});
+
+test("a list read refused as a version problem pauses background refresh, manual success clears it", async () => {
+  const { world, set } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b");
+  let listCalls = 0;
+  let refused = true;
+  world.on("b", "projects.list", () => ({ projects: [] }));
+  world.on("b", "threads.list", () => {
+    listCalls++;
+    if (refused) throw Object.assign(new Error("method not found: threads.list"), { code: -32601 });
+    return { threads: [] };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.connection("b").error.code, "version_mismatch");
+  const calls = listCalls;
+  await set.refresh();
+  await set.refresh("b");
+  assert.equal(listCalls, calls, "background and delayed refreshes pause behind the same state");
+  await set.refresh("b", { manual: true });
+  assert.equal(listCalls, calls + 1, "manual refresh attempts during the pause");
+  refused = false;
+  await set.refresh("b", { manual: true });
+  assert.equal(listCalls, calls + 2);
+  await set.refresh();
+  assert.equal(listCalls, calls + 3, "manual success cleared the pause for background refresh");
+  set.dispose();
+});
+
+test("a late failure from before a resume does not re-pause", async () => {
+  const { world, set } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b", { failure: "version" });
+  world.lists("b", [], []);
+  await set.ensureAll();
+  const slot = set["slots"].get("b");
+  assert.ok(slot.refusal, "paused after the version refusal");
+  const staleSeq = slot.refusalSeq;
+  set["clearRefusal"](slot);
+  set["pauseRefusal"](slot, "version_mismatch", staleSeq);
+  assert.equal(slot.refusal, undefined, "the pre-resume failure is ignored");
   set.dispose();
 });

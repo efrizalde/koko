@@ -76,8 +76,9 @@ export interface NavState {
   hideEmptyProjects: boolean
   /** Projects an archive just emptied (#722): held in place so rows below do
    *  not jump under the pointer during cleanup. Intentional navigation
-   *  (opening or creating a thread, switching space, sort, or filter) clears
-   *  the hold in `setNav` and `nav/history.ts`; repeated archives add to it. */
+   *  (opening or creating a thread, switching project, page, or space, back
+   *  or forward, sort, or filter) clears the hold in `setNav` and in the
+   *  history recorder (`nav/history.ts`); repeated archives add to it. */
   heldProjects: string[]
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>

@@ -1486,7 +1486,8 @@ mod schedule_tests {
         let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
         let mut draft = t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
         draft.pre_run_check = Some(if cfg!(windows) {
-            "for /L %%i in (1,1,600) do @if exist accept-gate goto done & ping -n 1 127.0.0.1 >nul\r\n:done\r\necho changed".into()
+            // The scheduler passes a single command to cmd /C. Batch-file variables and labels are unavailable.
+            "for /L %i in (1,1,30) do @if exist accept-gate (echo changed& exit /b 0) else (ping -n 2 127.0.0.1 >nul)".into()
         } else {
             "while [ ! -f accept-gate ]; do sleep 0.05; done; echo changed".into()
         });

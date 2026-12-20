@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { emptyThreadState, seedFromGet, type ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
 import type { EventsSubscribeParams, ThreadEvent, ThreadsGetResult } from '../../../../packages/koko-client/src/types.ts'
-import { keepRowIdentity, openThreadStream } from './openFlow.ts'
+import { DRAIN_BATCH, keepRowIdentity, openThreadStream } from './openFlow.ts'
 
 const AT = '2026-11-01T00:00:00Z'
 const thread = (last_seq: number) => ({ id: 'th', title: 'T', status: 'idle', last_seq, project_id: 'p', updated_at: AT, provider: { kind: 'claude-code', instance: 'default' } })
@@ -181,6 +181,175 @@ describe('opening from a cached copy', () => {
     await stream.live
     expect(h.state().blocks[0]).toBe(shown[0]!)
     expect(texts(h.state())).toEqual(['m0', 'm1', 'm2'])
+  })
+})
+
+describe('draining a large buffered burst', () => {
+  const BURST = 3500
+  const FIRST = 13
+  const LAST = FIRST + BURST - 1
+  const openBurst = (f: { client: KokoClient; subs: Sub[] }, onFold?: (folded: number) => void) => {
+    let state = emptyThreadState()
+    const folded: number[] = []
+    const stream = openThreadStream(f.client, { threadId: 'th' }, {
+      get: () => state,
+      set: (next, source, event) => {
+        state = next
+        if (source === 'event' && event) {
+          onFold?.(folded.length)
+          folded.push(event.seq)
+        }
+      },
+    })
+    f.subs[0]!.onSubscribed!(12, { resumed: false, supported: true })
+    f.subs[0]!.onReady!(12, false)
+    for (let seq = FIRST; seq <= LAST; seq++) f.subs[0]!.handler(prompt(seq))
+    return { stream, folded, state: () => state }
+  }
+
+  test('drains 3500 events in bounded turns and lets a macrotask run', async () => {
+    const f = fakeClient()
+    const { stream, folded, state } = openBurst(f)
+    const { promise: probe, resolve: probeDone } = Promise.withResolvers<number>()
+    setTimeout(() => probeDone(folded.length), 0)
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    let readyAt = -1, liveAt = -1
+    void stream.ready.then(() => { readyAt = folded.length })
+    void stream.live.then(() => { liveAt = folded.length })
+    const atProbe = await probe
+    await stream.live
+    expect(stream.fresh).toBe(true)
+    expect(readyAt).toBe(0)
+    expect(liveAt).toBe(BURST)
+    expect(atProbe).toBeGreaterThan(0)
+    expect(atProbe).toBeLessThanOrEqual(DRAIN_BATCH)
+    expect(folded).toEqual(Array.from({ length: BURST }, (_, i) => FIRST + i))
+    expect(state().lastSeq).toBe(LAST)
+  })
+
+  test('gap pages yield before live events and never advance past a missing row', async () => {
+    const f = fakeClient(), h = harness()
+    const stream = openThreadStream(f.client, { threadId: 'th' }, h)
+    const sub = f.subs[0]!
+    sub.onSubscribed!(500, { resumed: false, supported: true })
+    sub.onReady!(500, false)
+    sub.handler(prompt(501))
+    f.answer('threads.get', page(0, [], { as_of_seq: 0 }))
+    await stream.ready
+    await flush()
+    const probe = flush().then(() => h.state().lastSeq)
+    f.answer('events.range', { events: Array.from({ length: 500 }, (_, i) => prompt(i + 1)), has_more: false })
+    const atProbe = await probe
+    expect(atProbe).toBeGreaterThan(0)
+    expect(atProbe).toBeLessThanOrEqual(DRAIN_BATCH)
+    sub.handler(prompt(502))
+    await stream.live
+    expect(texts(h.state())).toEqual(Array.from({ length: 502 }, (_, i) => 'e' + (i + 1)))
+  })
+
+  test('a small buffered batch still folds in the open pass without a timer turn', async () => {
+    const f = fakeClient()
+    let state = emptyThreadState()
+    const folded: number[] = []
+    const stream = openThreadStream(f.client, { threadId: 'th' }, {
+      get: () => state,
+      set: (next, source, event) => {
+        state = next
+        if (source === 'event' && event) folded.push(event.seq)
+      },
+    })
+    f.subs[0]!.onSubscribed!(12, { resumed: false, supported: true })
+    f.subs[0]!.onReady!(12, false)
+    for (let seq = FIRST; seq < FIRST + 20; seq++) f.subs[0]!.handler(prompt(seq))
+    const { promise: probe, resolve: probeDone } = Promise.withResolvers<number>()
+    setTimeout(() => probeDone(folded.length), 0)
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    await stream.live
+    expect(await probe).toBe(20)
+    expect(folded).toEqual(Array.from({ length: 20 }, (_, i) => FIRST + i))
+  })
+
+  test('repeated arrivals while a burst yields let timers run and fold once in order', async () => {
+    const f = fakeClient()
+    const { stream, folded, state } = openBurst(f)
+    const EXTRA = 5
+    const seenAtPump: number[] = []
+    const { promise: arrivals, resolve: arrivalsDone } = Promise.withResolvers<void>()
+    let tick = 0
+    const pump = () => {
+      const before = folded.length
+      f.subs[0]!.handler(prompt(LAST + 1 + tick))
+      if (tick === 0) {
+        f.subs[0]!.handler(prompt(FIRST))
+        f.subs[0]!.handler(prompt(LAST - 100))
+      }
+      if (folded.length !== before) throw new Error('arrival folded synchronously while backlog drained')
+      seenAtPump.push(before)
+      if (++tick < EXTRA) setTimeout(pump, 0)
+      else arrivalsDone()
+    }
+    setTimeout(pump, 0)
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    await Promise.all([stream.live, arrivals])
+    expect(seenAtPump.length).toBe(EXTRA)
+    expect(seenAtPump[0]).toBeGreaterThan(0)
+    expect(seenAtPump[0]).toBeLessThan(BURST)
+    expect(seenAtPump.at(-1)!).toBeGreaterThan(seenAtPump[0]!)
+    expect(seenAtPump.at(-1)!).toBeLessThan(BURST)
+    expect(folded).toEqual([
+      ...Array.from({ length: BURST }, (_, i) => FIRST + i),
+      ...Array.from({ length: EXTRA }, (_, i) => LAST + 1 + i),
+    ])
+    expect(state().lastSeq).toBe(LAST + EXTRA)
+  })
+
+  test('stopping while a burst yields cancels the rest and settles the open', async () => {
+    const f = fakeClient()
+    const { stream, folded } = openBurst(f)
+    let atStop = -1, afterTurn = -1
+    const { promise: cancelled, resolve: cancelledDone } = Promise.withResolvers<void>()
+    setTimeout(() => {
+      atStop = folded.length
+      stream.stop()
+      setTimeout(() => { afterTurn = folded.length; cancelledDone() }, 0)
+    }, 0)
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    await Promise.all([stream.ready, stream.live, cancelled])
+    expect(stream.fresh).toBe(true)
+    expect(atStop).toBeGreaterThan(0)
+    expect(atStop).toBeLessThan(BURST)
+    expect(afterTurn).toBe(atStop)
+    expect(f.subs[0]!.stopped).toBe(true)
+    f.subs[0]!.handler(prompt(4000))
+    expect(folded.length).toBe(atStop)
+  })
+
+  test('stopping inside a fold ends the burst at once', async () => {
+    const f = fakeClient()
+    let stop: (() => void) | undefined
+    const { stream, folded } = openBurst(f, count => { if (count === 100) stop?.() })
+    stop = stream.stop
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    await Promise.all([stream.ready, stream.live])
+    expect(folded.length).toBeGreaterThan(100)
+    expect(folded.length).toBeLessThanOrEqual(DRAIN_BATCH)
+    expect(folded).toEqual(Array.from({ length: folded.length }, (_, i) => FIRST + i))
+    expect(f.subs[0]!.stopped).toBe(true)
+  })
+
+  test('an error while draining rejects live, unsubscribes, and stops further folds', async () => {
+    const f = fakeClient()
+    const { stream, folded } = openBurst(f, count => { if (count === 300) throw new Error('fold failed') })
+    f.answer('threads.get', page(12, [5], { as_of_seq: 12 }))
+    await expect(stream.live).rejects.toThrow('fold failed')
+    expect(f.subs[0]!.stopped).toBe(true)
+    expect(folded.length).toBe(300)
+    const { promise: tick, resolve: tickDone } = Promise.withResolvers<void>()
+    setTimeout(tickDone, 0)
+    await tick
+    expect(folded.length).toBe(300)
+    f.subs[0]!.handler(prompt(4000))
+    expect(folded.length).toBe(300)
   })
 })
 

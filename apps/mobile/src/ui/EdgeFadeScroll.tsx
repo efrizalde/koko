@@ -1,12 +1,16 @@
 // A height-capped scroller whose cut edges dissolve instead of hard-cutting,
 // matching the desktop edge fade: each edge fades only while more content lies
 // beyond it. The gradients never intercept touches, and there is no motion to
-// reduce: the fade is a static ramp that follows the scroll position.
+// reduce: the fade is a static ramp that follows the scroll position. A solid
+// material (Reduce Transparency or Increase Contrast) swaps the ramp for a
+// defined hairline at the cut, the same trade ChromeBar makes, so veiled text
+// never loses contrast for a reader who asked for more of it.
 import { useState, type ReactNode, type Ref } from "react";
-import { ScrollView, View, type ScrollViewProps, type ViewStyle } from "react-native";
+import { ScrollView, StyleSheet, View, type ScrollViewProps, type ViewStyle } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useTheme, type ColorToken } from "./theme";
-import { edgeFadeState } from "./edgeFadeModel";
+import { useMaterial } from "./useMaterial";
+import { edgeFadeState, edgeFadeTreatment } from "./edgeFadeModel";
 
 const FADE = 24;
 
@@ -31,24 +35,52 @@ export function EdgeFadeScroll({
   scrollRef?: Ref<ScrollView>;
 }) {
   const { colors } = useTheme();
+  const material = useMaterial();
   const [metrics, setMetrics] = useState({ offsetY: 0, viewport: 0, content: 0 });
   const edges = edgeFadeState(metrics.offsetY, metrics.viewport, metrics.content);
   const fill = fadeColor in colors ? colors[fadeColor as ColorToken] : fadeColor;
   const base = fill.slice(0, 7);
   const alpha = fill.length === 9 ? fill.slice(7) : "FF";
-  const ramp = (top: boolean): ViewStyle => ({
+  // The wrapper carries the caller's box (cap, flex, radius); the scroller
+  // inside must obey the same height rules or it outgrows the cap the fade
+  // is drawn on. The wrapper clips, so the ramp follows the corner radius.
+  const box = StyleSheet.flatten(style) as ViewStyle | undefined;
+  const cut = (top: boolean): ViewStyle => ({
     position: "absolute",
     start: 0,
     end: 0,
-    height: FADE,
     ...(top ? { top: 0 } : { bottom: 0 }),
   });
+  const edge = (top: boolean) =>
+    edgeFadeTreatment(material.solid) === "edge" ? (
+      <View
+        pointerEvents="none"
+        style={[cut(top), { height: 1, backgroundColor: colors.line }]}
+      />
+    ) : (
+      <LinearGradient
+        pointerEvents="none"
+        colors={
+          (top
+            ? [`${base}${alpha}`, `${base}00`]
+            : [`${base}00`, `${base}${alpha}`]) as [string, string]
+        }
+        style={[cut(top), { height: FADE }]}
+      />
+    );
   return (
-    <View style={[{ position: "relative" }, style]}>
+    <View style={[{ position: "relative", overflow: "hidden" }, style]}>
       <ScrollView
         {...rest}
         ref={scrollRef}
-        style={{ maxHeight: (style as ViewStyle | undefined)?.maxHeight }}
+        style={{
+          flex: box?.flex,
+          flexGrow: box?.flexGrow,
+          flexShrink: box?.flexShrink,
+          height: box?.height,
+          minHeight: box?.minHeight,
+          maxHeight: box?.maxHeight,
+        }}
         scrollEventThrottle={16}
         onScroll={(event) => {
           const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
@@ -67,20 +99,8 @@ export function EdgeFadeScroll({
       >
         {children}
       </ScrollView>
-      {edges.top ? (
-        <LinearGradient
-          pointerEvents="none"
-          colors={[`${base}${alpha}`, `${base}00`] as [string, string]}
-          style={ramp(true)}
-        />
-      ) : null}
-      {edges.bottom ? (
-        <LinearGradient
-          pointerEvents="none"
-          colors={[`${base}00`, `${base}${alpha}`] as [string, string]}
-          style={ramp(false)}
-        />
-      ) : null}
+      {edges.top ? edge(true) : null}
+      {edges.bottom ? edge(false) : null}
     </View>
   );
 }

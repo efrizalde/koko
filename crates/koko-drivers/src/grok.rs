@@ -736,8 +736,9 @@ fn prompt_blocks(message: &UserMessage) -> Vec<ContentBlock> {
 /// One tick of `costUsdTicks` is 1e-10 USD.
 const USD_PER_TICK: f64 = 1e-10;
 
-/// A turn's tokens and cost from the prompt response's `_meta`. Grok's input already counts the
-/// cached reads (as Codex's does), so `input_tokens` is taken as reported.
+/// A turn's tokens and cost from the prompt response's `_meta`. Basis: input
+/// includes cache reads and writes, so `input_tokens` is taken as reported
+/// and the store reduces it to fresh input, for old rows too.
 fn turn_usage(meta: Option<&Meta>) -> (Usage, Option<f64>) {
     let Some(meta) = meta else { return (Usage::default(), None) };
     let usage = meta.get("usage").and_then(Value::as_object);
@@ -751,7 +752,7 @@ fn turn_usage(meta: Option<&Meta>) -> (Usage, Option<f64>) {
             input_tokens: tokens(&["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]),
             output_tokens: tokens(&["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]),
             cache_read_tokens: tokens(&["cachedReadTokens", "cachedInputTokens", "cache_read_tokens", "cachedTokens", "cached_tokens"]),
-            cache_write_tokens: tokens(&["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens"]),
+            cache_write_tokens: tokens(&["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens"]),
         },
         ticks.map(|ticks| ticks * USD_PER_TICK),
     )
@@ -790,7 +791,7 @@ mod grok_meta_tests {
         assert_eq!(
             usage,
             Usage { input_tokens: 36893, output_tokens: 267, cache_read_tokens: 30000, cache_write_tokens: 0 },
-            "input is kept as reported: it already includes the cached reads"
+            "input is kept as reported: it already includes the cached reads and writes"
         );
         assert!((cost.unwrap() - 0.0155).abs() < 1e-12, "{cost:?}");
 

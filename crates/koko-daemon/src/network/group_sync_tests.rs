@@ -291,7 +291,7 @@ async fn a_large_copy_waits_for_the_person_and_then_goes() {
     assert_eq!(tried(), first, "a lasting failure waits for Try again");
     assert!(offer().is_some());
     assert!(!t.fedora.join("notes").exists());
-    retry(&t.p.b.state, t.on_b, true).await.unwrap();
+    retry(&t.p.b.state, t.on_b, true, false).await.unwrap();
     rounds_until(&t.p, "fedora's group has notes", || member_paths(&t.p.b, t.on_b).contains(&"notes".to_string())).await;
 }
 

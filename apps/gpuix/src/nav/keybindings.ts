@@ -401,17 +401,58 @@ export function chordOwners(chord: Chord): ChordOwners {
   }
 }
 
+/**
+ * The words a chord answers to in search: its stored spelling and its
+ * platform label, with modifier names and symbols interchangeable. `mod`
+ * answers to cmd, command and its symbol everywhere, and off macOS also to
+ * ctrl, since Control is the primary key there and the label reads Ctrl.
+ * A literal-Control chord answers to its `mod` spelling too, the way it
+ * records off macOS.
+ */
+function chordSearchWords(chord: Chord): Set<string> {
+  const words = new Set<string>([chord.key])
+  if (chord.mod) {
+    for (const word of ['mod', 'cmd', 'command', '⌘']) words.add(word)
+    if (!isMacKeys()) for (const word of ['ctrl', 'control', '⌃']) words.add(word)
+  }
+  if (chord.ctrl) for (const word of ['mod', 'ctrl', 'control', '⌃']) words.add(word)
+  if (chord.alt) for (const word of ['alt', 'option', 'opt', '⌥']) words.add(word)
+  if (chord.shift) for (const word of ['shift', '⇧']) words.add(word)
+  const keyWords: Record<string, string[]> = {
+    enter: ['return', '↵', '↩'], escape: ['esc', '⎋'], tab: ['⇥'],
+    backspace: ['⌫'], delete: ['⌦'], ',': ['comma'], '.': ['period'],
+    up: ['↑'], down: ['↓'], left: ['←'], right: ['→'],
+  }
+  for (const word of keyWords[chord.key] ?? []) words.add(word)
+  return words
+}
+
+/** Search words from a query: modifiers and keys in any order, joined by `+` or spaces, symbols included. */
+function searchWords(query: string): string[] {
+  return query.toLowerCase()
+    .replace(/[⌘⌃⌥⇧↵↩⎋⇥⌫⌦↑↓←→]/g, (glyph) => ` ${glyph} `)
+    .split(/[\s+]+/)
+    .filter(Boolean)
+}
+
+/**
+ * Whether a shortcut row matches a settings search: every word must name
+ * part of the label or context, a modifier or key of the chord in force
+ * (any order, names and symbols interchangeable), or "unassigned" when
+ * the command has no chord.
+ */
+export function matchesShortcutSearch(label: string, context: string, chord: Chord | null, query: string): boolean {
+  const words = searchWords(query)
+  if (!words.length) return true
+  const text = `${label} ${context}`.toLowerCase()
+  const chordWords = chord ? chordSearchWords(chord) : new Set(['unassigned'])
+  return words.every((word) => chordWords.has(word) || (word.length > 1 && text.includes(word)))
+}
+
 export function searchCommands(query: string): BindableCommand[] {
-  const needle = query.trim().toLowerCase()
-  if (!needle) return [...BINDABLE_COMMANDS]
-  return BINDABLE_COMMANDS.filter((command) => {
-    const chord = commandChord(command.id)
-    // A literal-Control chord also answers to its `mod` spelling, the way it
-    // records off macOS.
-    const spellings = chord ? [formatChord(chord), formatChord(chord).replace('ctrl+', 'mod+')] : ['unassigned']
-    const haystack = [command.label, command.context, ...spellings].join(' ').toLowerCase()
-    return needle.split(/\s+/).every((word) => haystack.includes(word))
-  })
+  if (!query.trim()) return [...BINDABLE_COMMANDS]
+  return BINDABLE_COMMANDS.filter((command) =>
+    matchesShortcutSearch(command.label, command.context, commandChord(command.id), query))
 }
 
 /** Re-render when any binding changes (the settings page lists them all). */

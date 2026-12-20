@@ -146,10 +146,38 @@ export function captureEnvironment() {
   }
 }
 
-// RSS and CPU time for one pid. Linux reads /proc (PSS from smaps_rollup
-// when readable); elsewhere `ps` gives RSS and cumulative CPU time. An
-// unavailable gauge stays null instead of being estimated.
+// Windows has no Unix ps. Read all agents in one invocation so the sampling
+// overhead does not grow by one PowerShell startup for every simulated agent.
+function sampleWindows(pids) {
+  const rows = new Map()
+  const ids = pids.filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+  if (ids.length) {
+    const command = `Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue |
+      ForEach-Object { "$($_.Id) $($_.WorkingSet64) $($_.TotalProcessorTime.Ticks)" }`
+    try {
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10000,
+      })
+      for (const line of output.trim().split(/\r?\n/)) {
+        const [id, rss, ticks] = line.trim().split(/\s+/).map(Number)
+        if (Number.isFinite(rss)) {
+          rows.set(id, { rss_bytes: rss, pss_bytes: null, cpu_ms: Number.isFinite(ticks) ? round(ticks / 10000) : null })
+        }
+      }
+    } catch {
+      // Missing counters stay unavailable, as on Linux and macOS.
+    }
+  }
+  return pids.map(pid => rows.get(pid) ?? { rss_bytes: null, pss_bytes: null, cpu_ms: null })
+}
+
+function sampleAgents(children) {
+  const pids = children.map(child => child.pid)
+  return process.platform === 'win32' ? sampleWindows(pids) : pids.map(sampleProcess)
+}
+
 export function sampleProcess(pid) {
+  if (process.platform === 'win32') return sampleWindows([pid])[0]
   if (process.platform === 'linux') {
     try {
       const status = readFileSync(`/proc/${pid}/status`, 'utf8')
@@ -273,7 +301,8 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
     const sampleEveryMs = Math.max(250, Math.min(60_000, (windowSeconds * 1000) / 10))
     while (performance.now() - windowStart < windowSeconds * 1000 && child.exitCode == null) {
       await sleep(Math.min(sampleEveryMs, windowSeconds * 1000 - (performance.now() - windowStart)))
-      samples.push({ at_ms: round(performance.now() - windowStart), ...sampleProcess(child.pid) })
+      const sample = sampleProcess(child.pid)
+      samples.push({ at_ms: round(performance.now() - windowStart), ...sample })
     }
     const last = samples[samples.length - 1] ?? first
     const wallMs = performance.now() - windowStart
@@ -329,10 +358,10 @@ export async function measureSimulatedAgents(count, seconds) {
       ),
     )
     const startupMs = round(performance.now() - started)
-    const before = children.map(child => sampleProcess(child.pid))
+    const before = sampleAgents(children)
     const windowStart = performance.now()
     await sleep(seconds * 1000)
-    const after = children.map(child => sampleProcess(child.pid))
+    const after = sampleAgents(children)
     const wallMs = performance.now() - windowStart
     const sum = (rows, field) =>
       rows.every(row => row[field] != null)
@@ -416,6 +445,9 @@ export async function buildReport(options) {
     'Synthetic transcript pages measure the in-process data path, not a rendered UI.',
     'Frame, mobile, tailnet, packaged-app, and long-duration numbers require runs under those conditions; the condition label records where a report was taken, it does not upgrade a local run into one.',
   ]
+  if (process.platform === 'win32') {
+    limitations.push('Windows reports working set and process CPU time. PowerShell sampling adds time to the measured window, especially on short runs. PSS is unavailable.')
+  }
   if (options.exec) {
     const runs = []
     for (let index = 0; index < options.runs; index++) {

@@ -1657,14 +1657,16 @@ impl Orchestrator {
             TurnOutcome::Completed { stop_reason: StopReason::Error, terminal_message_id } => {
                 // The generic line stays, but the classification is read
                 // from the turn's own failure so it is not lost with it.
-                let reason = self
-                    .turn_failure_text(child.id, turn_id)
-                    .and_then(|text| koko_drivers::failure::terminal_reason(child.provider.kind, &text))
-                    .or_else(|| self.quota_reason(child));
+                let reason = self.turn_terminal_reason(child, turn_id).or_else(|| self.quota_reason(child));
                 (DelegationStatus::Failed, Some("The agent stopped with an error.".to_string()), terminal_message_id, reason)
             }
             TurnOutcome::Failed(error) => {
-                let reason = koko_drivers::failure::terminal_reason(child.provider.kind, &error).or_else(|| self.quota_reason(child));
+                // The turn's recorded problem first: it can name a quota or
+                // model ending the generic failure text never says.
+                let reason = self
+                    .turn_terminal_reason(child, turn_id)
+                    .or_else(|| koko_drivers::failure::terminal_reason(child.provider.kind, &error))
+                    .or_else(|| self.quota_reason(child));
                 (DelegationStatus::Failed, Some(cap_error(error)), None, reason)
             }
         };
@@ -1715,13 +1717,19 @@ impl Orchestrator {
         self.thread_quota_limited(child).ok().filter(|limited| *limited).map(|_| DelegationTerminalReason::QuotaExhausted)
     }
 
-    /// The failure text the turn itself recorded, for classification.
-    fn turn_failure_text(&self, thread_id: ThreadId, turn_id: TurnId) -> Option<String> {
-        let events = self.inner.store.events_for_thread_recent(thread_id, 600).ok()?;
-        events.into_iter().rev().find_map(|event| match event.payload {
-            EventPayload::TurnFailed { error, .. } if event.turn_id == Some(turn_id) => Some(error),
+    /// The terminal reason the turn itself recorded: its classified problem
+    /// first (structured harness codes can name what the text does not),
+    /// then its failure text.
+    fn turn_terminal_reason(&self, child: &Thread, turn_id: TurnId) -> Option<DelegationTerminalReason> {
+        let events = self.inner.store.events_for_thread_recent(child.id, 600).ok()?;
+        let (error, problem) = events.into_iter().rev().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, problem } if event.turn_id == Some(turn_id) => Some((error, problem)),
             _ => None,
-        })
+        })?;
+        problem
+            .as_ref()
+            .and_then(koko_drivers::failure::terminal_reason_for_problem)
+            .or_else(|| koko_drivers::failure::terminal_reason(child.provider.kind, &error))
     }
 
     /// Deliver a receipt a quota recovery wait was holding, exactly once:

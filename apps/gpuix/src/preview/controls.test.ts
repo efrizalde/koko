@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { appearanceScript, findCountLabel, installPreviewFind, stepZoom, wrapMatch, zoomLabel, zoomScript } from './controls.ts'
+import { appearanceDescription, appearanceScript, findCountLabel, installPreviewFind, stepZoom, wrapMatch, zoomLabel, zoomScript } from './controls.ts'
 
 test('zoom steps through browser sizes, resets at 100 and stops at both ends', () => {
   expect(stepZoom(100, 1)).toBe(110)
@@ -16,6 +16,14 @@ test('appearance applies to the page root only and System clears it', () => {
   expect(appearanceScript('dark')).toContain('colorScheme="dark"')
   expect(appearanceScript('light')).toContain('colorScheme="light"')
   expect(appearanceScript('system')).toContain("colorScheme=''")
+})
+
+test('appearance rows name the Linux limit and stay plain elsewhere', () => {
+  expect(appearanceDescription('linux', 'dark')).toBe('Form controls and scrollbars only')
+  expect(appearanceDescription('linux', 'light')).toBe('Form controls and scrollbars only')
+  expect(appearanceDescription('linux', 'system')).toBeUndefined()
+  expect(appearanceDescription('darwin', 'dark')).toBeUndefined()
+  expect(appearanceDescription('win32', 'dark')).toBeUndefined()
 })
 
 test('find count reads active over total, with a no-results state', () => {

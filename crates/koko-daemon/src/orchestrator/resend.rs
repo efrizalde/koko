@@ -100,6 +100,12 @@ impl Resends {
         self.lock().get(&thread_id).cloned()
     }
 
+    /// Every thread whose turn is between two sessions, for a revocation
+    /// that must stop retries as well as running turns (#720).
+    pub(super) fn thread_ids(&self) -> Vec<ThreadId> {
+        self.lock().keys().copied().collect()
+    }
+
     /// Remove `entry` if it is still the thread's.
     fn remove(&self, thread_id: ThreadId, entry: &Arc<ResendEntry>) {
         let mut entries = self.lock();

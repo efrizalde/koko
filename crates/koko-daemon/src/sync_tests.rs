@@ -307,6 +307,7 @@ async fn a_large_gap_answers_with_a_snapshot_through_head_and_live_events_contin
             after_seq: Some(first.seq),
             include_tool_output: Some(false),
             gap_snapshot: Some(ThreadsGetParams { thread_id: thread.id, include_tool_output: Some(false), ..Default::default() }),
+            shared_live_tool_output_deltas: None,
         })
         .await
         .unwrap();
