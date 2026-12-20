@@ -48,7 +48,7 @@ pub use notes::{
 };
 pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
-pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
+pub use pricing::{CostEstimate, decode_cursor_selection, estimate_cost as estimate_model_cost};
 pub use roots::RootsApplyRefused;
 pub use schedules::{ScheduleClaim, ScheduleRunBlockEffect, ScheduleRunFinish};
 pub use secrets::{SecretMeta, SecretRow};
@@ -3078,8 +3078,17 @@ impl Store {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
                 let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
+                // An encoded Cursor selection groups under the model it
+                // names, marked fast when it chose fast mode, so it merges
+                // with plain rows for the same model. Stored rows stay as
+                // recorded; only this read decodes.
+                let key = match (group, r.get_ref(2)?.as_str_or_null()?.and_then(pricing::decode_cursor_selection)) {
+                    (methods::UsageGroup::Model, Some((id, true))) => format!("{id} (fast)"),
+                    (methods::UsageGroup::Model, Some((id, false))) => id,
+                    _ => r.get::<_, String>(0)?,
+                };
                 Ok(methods::UsageRow {
-                    key: r.get::<_, String>(0)?,
+                    key,
                     provider: None,
                     turns: n(3)?,
                     unmeasured_turns: n(13)?,
@@ -3103,8 +3112,10 @@ impl Store {
             let mut rows: Vec<methods::UsageRow> = Vec::new();
             for part in parts {
                 let part = part?;
-                match rows.last_mut() {
-                    Some(row) if row.key == part.key => {
+                // Decoded labels need not sort next to the plain rows they
+                // merge with, so match any earlier row, not only the last.
+                match rows.iter_mut().find(|row| row.key == part.key) {
+                    Some(row) => {
                         row.turns += part.turns;
                         row.unmeasured_turns += part.unmeasured_turns;
                         row.partial_turns += part.partial_turns;
