@@ -7,8 +7,8 @@ export type ChatLink =
   | { kind: "file"; path: string; line?: number }
   | { kind: "anchor"; id: string }
   | { kind: "koko"; target: KokoRefTarget; id: string }
-  /** `koko://thread/<machine>/<thread>`: a thread, on the machine that holds it (absent: the one the reader is on). */
-  | { kind: "thread"; threadId: string; machineId?: string }
+  /** `koko://thread/<machine>/<thread>`: a thread, on the machine that holds it (absent: the one the reader is on). `text` prefills its draft, never sends. */
+  | { kind: "thread"; threadId: string; machineId?: string; text?: string; removedInvisible?: number }
   /** `koko://prompt?text=...`: a prefilled new-thread draft, never auto-sent (#45). */
   | ({ kind: "prompt" } & PromptLink)
   | { kind: "unsupported" };
@@ -101,7 +101,7 @@ export function chatLink(href: string, basePath?: string): ChatLink {
   const prompt = parsePromptLink(value);
   if (prompt) return { kind: "prompt", ...prompt };
   const thread = parseThreadLink(value);
-  if (thread) return { kind: "thread", threadId: thread.threadId, ...(thread.machineId ? { machineId: thread.machineId } : {}) };
+  if (thread) return { kind: "thread", threadId: thread.threadId, ...(thread.machineId ? { machineId: thread.machineId } : {}), ...(thread.text ? { text: thread.text, removedInvisible: thread.removedInvisible ?? 0 } : {}) };
   if (value.startsWith("#")) {
     try { return { kind: "anchor", id: decodeURIComponent(value.slice(1)) }; }
     catch { return { kind: "unsupported" }; }
