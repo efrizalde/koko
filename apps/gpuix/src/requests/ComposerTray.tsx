@@ -1,5 +1,4 @@
 import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
-import { Kbd } from '../kit/Kbd.tsx'
 // The composer tray: one surface above the composer for everything running beside the turn — the turn's subagents,
 // background tasks, helper threads and queued follow-ups — with one summary line that opens and closes it. It replaces the
 // separate subagent strip, runtime activity strip, helper panel and queued card, so they no longer stack card on card.
@@ -17,11 +16,11 @@ import { Kbd } from '../kit/Kbd.tsx'
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useGpuix, type PublicInstance } from '@gpuix/react'
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { AttentionDot, Icon } from '../icons.tsx'
+import { AttentionDot, glyph, Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
@@ -29,7 +28,7 @@ import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
 import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsQueuePause, useComposer } from '../composer/store.ts'
 import { queueHoldLabel, queuedPausedCount } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
-import { Dialog, DialogHeader } from '../nav/overlay.tsx'
+import { Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -47,7 +46,7 @@ import { controlSubagent, showDock, stopRuntimeTask, stoppableTasks } from './Ac
 import { isActiveTask } from '../dock/Activity.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** Row height. The body scrolls once its rows and the labels after the first pass `MAX_ROWS` rows of height; a half row peeks
@@ -591,16 +590,43 @@ function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canP
   const focus = useRowFocus()
   return <>
     {(canMoveUp || canMoveDown) && <>
-      <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-      <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+      <QueueButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+      <QueueButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
     </>}
-    {!canMoveDown && !canMoveUp && <Kbd keys={['⌘', '⇧', 'E']} />}
-    <IconButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} glyph={14} size="sm" onClick={edit} {...focus} />
-    {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
-    {canPause && <Button testId={`queued-pause-${item.id}`} variant="ghost" size="sm" onClick={togglePaused} {...focus}>{item.paused ? 'Resume' : 'Pause'}</Button>}
-    {steerable && <IconButton testId={`queued-steer-${item.id}`} icon={A.steerQueued} label="Steer now" glyph={14} size="sm" onClick={steer} {...focus} />}
-    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} size="sm" onClick={remove} {...focus} />
+    <QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown ? ['⌘', '⇧', 'E'] : undefined} onClick={edit} {...focus} />
+    {canMerge && <QueueButton testId={`queued-merge-${item.id}`} label="Merge with previous follow-up" icon={glyph('git-merge')} onClick={merge} {...focus} />}
+    {canPause && <QueueButton testId={`queued-pause-${item.id}`} label={item.paused ? 'Resume follow-up' : 'Pause follow-up'} icon={item.paused ? glyph('play') : glyph('pause')} onClick={togglePaused} {...focus} />}
+    {steerable && <SteerButton id={item.id} steer={steer} />}
+    <QueueButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} onClick={remove} {...focus} />
   </>
+}
+
+function QueueButton({ shortcut, tip, ...props }: IconButtonProps & { shortcut?: string[]; tip?: string }) {
+  return <Tip label={tip ?? props.label} shortcut={shortcut}><IconButton size="sm" {...props} /></Tip>
+}
+
+function SteerButton({ id, steer }: { id: string; steer: () => void }) {
+  const t = useTheme()
+  const focus = useRowFocus()
+  const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const expanded = hover || focused
+  return (
+    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" onClick={steer}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      onFocus={() => { setFocused(true); focus.onFocus?.() }} onBlur={() => { setFocused(false); focus.onBlur?.() }}
+      motion={false} style={{ width: undefined }}>
+      {/* Grow toward the message so the pointer and the adjacent remove target stay put. */}
+      <motion.div initial={false} animate={{ width: expanded ? 38 : 0, opacity: expanded ? 1 : 0 }}
+        transition={{ duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, overflow: 'hidden' }}>
+        <Label size={12} weight={500} color={t.text} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Steer</Label>
+      </motion.div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24 }}>
+        <Icon source={A.steerQueued} size={14} color={expanded ? t.text : t.iconSecondary} />
+      </div>
+    </QueueButton>
+  )
 }
 
 function ImageCount({ count, thumb }: { count: number; thumb?: string }) {
