@@ -200,6 +200,14 @@ impl UnixProtector {
         }
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    fn delete_secret(account: &str) -> Result<()> {
+        match keyring::Entry::new(OS_STORE_SERVICE, account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn secret_service() -> Result<dbus_secret_service::SecretService> {
         use dbus_secret_service::{EncryptionType, SecretService};
@@ -652,6 +660,62 @@ mod tests {
         let marker = UnixProtector::marker(b"original key");
         UnixProtector::check_marker(&marker, b"original key").unwrap();
         assert!(UnixProtector::check_marker(&marker, b"other key").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_key_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp();
+        let net = dir.path().join(NETWORK_DIR);
+        write_private_file(&net, KEY_FILE, b"first").unwrap();
+        assert_eq!(std::fs::metadata(&net).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(key_path(&net)).unwrap().permissions().mode() & 0o777, 0o600);
+        // A file left readable by an older build is tightened again on rewrite.
+        std::fs::set_permissions(key_path(&net), std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&net, KEY_FILE, b"second").unwrap();
+        assert_eq!(std::fs::metadata(key_path(&net)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(key_path(&net)).unwrap(), b"second");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_wraps_the_key_and_private_file_acl_is_owner_only() {
+        let plain = b"synthetic machine key material";
+        let protected = platform_protector().protect(plain).unwrap();
+        assert_ne!(protected, plain.to_vec());
+        assert!(!protected.windows(plain.len()).any(|window| window == plain));
+        assert_eq!(platform_protector().unprotect(&protected).unwrap(), plain.to_vec());
+        let mut tampered = protected.clone();
+        *tampered.last_mut().unwrap() ^= 0xff;
+        assert!(platform_protector().unprotect(&tampered).is_err(), "a tampered DPAPI blob must not open");
+
+        let dir = temp();
+        let net = dir.path().join(NETWORK_DIR);
+        write_private_file(&net, KEY_FILE, &protected).unwrap();
+        let output = std::process::Command::new("icacls").arg(key_path(&net)).output().unwrap();
+        assert!(output.status.success(), "icacls failed: {}", String::from_utf8_lossy(&output.stderr));
+        let acl = String::from_utf8_lossy(&output.stdout);
+        for broad in ["Everyone", "BUILTIN\\Users", "Authenticated Users"] {
+            assert!(!acl.contains(broad), "private key file admits {broad}: {acl}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_round_trips_a_protected_key() {
+        // Unique key material, so the Keychain account cannot collide with a real key or a parallel run.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let plain = format!("synthetic key {} {nanos}", std::process::id());
+        let marker = UnixProtector::marker(plain.as_bytes());
+        let account = UnixProtector::account(&marker).unwrap();
+        UnixProtector::save_secret(&account, plain.as_bytes()).unwrap();
+        let opened = UnixProtector.unprotect(&marker);
+        let deleted = UnixProtector::delete_secret(&account);
+        assert_eq!(opened.unwrap(), plain.as_bytes());
+        deleted.unwrap();
+        assert_eq!(UnixProtector::read_secret(&account).unwrap(), None);
     }
 
     #[cfg(target_os = "linux")]
