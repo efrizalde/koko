@@ -112,6 +112,7 @@ import {
 import { versionAtLeast } from "./groups";
 import { shouldTryOtherAddresses } from "./addressFailover";
 import { createForegroundResumeTracker } from "./foregroundResume";
+import { createRemoteApprovalReads } from "./remoteApprovalReads";
 
 export type Environment = Endpoint & { id: string; name: string };
 interface State {
@@ -1825,8 +1826,8 @@ function syncRemoteEvents() {
 
 /** Each other machine's waiting approvals, with the waiting threads (`key`) they were read for. */
 const remoteApprovals = new Map<MachineId, { key: string; approvals: ApprovalRequest[] }>();
-/** The waiting threads a read in flight is for, by machine. */
-const approvalReads = new Map<MachineId, string>();
+/** Which approval read may land per machine: only the newest, and only while it is followed (#434). */
+const approvalReads = createRemoteApprovalReads();
 
 function remoteApprovalList(): ApprovalRequest[] {
   return [...remoteApprovals.values()].flatMap((entry) => entry.approvals);
@@ -1838,34 +1839,37 @@ function publishApprovals() {
   publish({ approvals: [...own.filter((a) => !ids.has(a.id)), ...remote] });
 }
 function readRemoteApprovals(machineId: MachineId, key: string, force = false) {
-  const known = remoteApprovals.get(machineId);
-  if (!force && (known?.key === key || approvalReads.get(machineId) === key)) return;
   if (!key && !force) {
+    // Nothing waits there. The empty list stands, and a read started before
+    // the last question was withdrawn cannot bring it back (#434).
+    const known = remoteApprovals.get(machineId);
+    if (!approvalReads.noteEmpty(machineId)) return;
     remoteApprovals.set(machineId, { key, approvals: [] });
     if (known?.approvals.length) publishApprovals();
     return;
   }
   const h = hub;
   if (!h) return;
-  approvalReads.set(machineId, key);
+  const read = approvalReads.begin(machineId, key, force);
+  if (read === undefined) return;
   const epoch = generation;
   let client: KokoClient;
   try {
     client = h.clientFor(machineId);
   } catch {
-    approvalReads.delete(machineId);
+    approvalReads.fail(machineId, read);
     return;
   }
   client.call("approvals.list", {}).then(
     (result) => {
-      if (epoch !== generation || approvalReads.get(machineId) !== key) return;
-      approvalReads.delete(machineId);
+      // Source, caller and read generation all still hold: this machine is
+      // still followed, this connection is still the current one, and no
+      // newer read has superseded this one (#434).
+      if (epoch !== generation || !approvalReads.commit(machineId, read, key)) return;
       remoteApprovals.set(machineId, { key, approvals: result.approvals });
       publishApprovals();
     },
-    () => {
-      if (approvalReads.get(machineId) === key) approvalReads.delete(machineId);
-    },
+    () => approvalReads.fail(machineId, read),
   );
 }
 /** Read the approvals of every other live machine whose waiting threads changed; drop those of machines that went away. */
@@ -1890,6 +1894,9 @@ function syncRemoteApprovals() {
       remoteApprovals.delete(id);
       gone = true;
     }
+  // A machine that left also retires any approval read still in flight for
+  // it, so its answer cannot put unanswerable approvals back (#434).
+  approvalReads.retain(live);
   if (gone) publishApprovals();
 }
 /** The machine a listed thread lives on, when it is not the one the phone is at. */
