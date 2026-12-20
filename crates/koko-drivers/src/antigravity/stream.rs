@@ -207,6 +207,7 @@ impl TurnMapper {
         self.usage.input_tokens += number("input_tokens");
         // `agy`'s `output_tokens` already includes `thinking_tokens` (`input + output = total`).
         self.usage.output_tokens += number("output_tokens");
+        self.usage.reasoning_tokens += number("thinking_tokens").min(number("output_tokens"));
         self.usage.cache_read_tokens += number("cache_read_tokens");
     }
 
@@ -292,6 +293,7 @@ impl TurnMapper {
             cost_usd: None,
             duration_ms,
             anchors: Default::default(),
+            partial: false,
         };
         let outcome = self.outcome.take();
         match outcome {

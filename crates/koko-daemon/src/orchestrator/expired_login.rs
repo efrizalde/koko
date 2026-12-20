@@ -111,9 +111,15 @@ impl Orchestrator {
                 cost_usd: accounting.cost_usd.filter(|cost| *cost >= 0.0),
                 duration_ms: accounting.duration_ms,
                 anchors: TurnAnchors::default(),
+                partial: true,
+                recorded_usage: Usage::default(),
+                recorded_cost_usd: None,
+                recorded_duration_ms: 0,
             };
             match turn.pending_completion.as_mut() {
-                Some(pending) => pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors),
+                Some(pending) => {
+                    pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors, true)
+                }
                 None => turn.pending_completion = Some(carried),
             }
         }
@@ -242,6 +248,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
                 false,
             )
@@ -282,9 +289,12 @@ impl Orchestrator {
         let mut duration_ms = 0;
         let mut reported = false;
         if let Some(carried) = carried {
-            usage.add(&carried.usage);
-            cost_usd = carried.cost_usd;
-            duration_ms = carried.duration_ms;
+            // Only what the row does not already hold: a settled segment
+            // recorded its delta when it landed.
+            let (delta_usage, delta_cost, delta_duration) = carried.unrecorded();
+            usage.add(&delta_usage);
+            cost_usd = delta_cost;
+            duration_ms = delta_duration;
             reported = true;
         }
         if let Some(accounting) = accounting {
@@ -300,7 +310,7 @@ impl Orchestrator {
             return;
         }
         let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return };
-        if let Err(error) = self.inner.store.usage_insert(&TurnUsageRow {
+        if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
             turn_id,
             thread_id,
             provider: thread.provider.kind,
@@ -309,6 +319,7 @@ impl Orchestrator {
             cost_usd,
             duration_ms,
             at: Utc::now(),
+            partial: true,
         }) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not record a failed attempt's usage");
         }

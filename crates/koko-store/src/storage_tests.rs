@@ -880,10 +880,11 @@ fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() 
                 cost_usd,
                 duration_ms: 1,
                 at: at(hour),
+                partial: false,
             })
             .unwrap();
     };
-    let some = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 };
+    let some = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() };
     turn(9, some.clone(), Some(0.1));
     turn(9, Usage::default(), None);
     turn(21, Usage::default(), None);
@@ -903,4 +904,42 @@ fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() 
     assert_eq!((projects[0].key.as_str(), projects[0].turns, projects[0].unmeasured_turns), ("demo", 4, 2));
     let hours = store.usage_summary(None, methods::UsageGroup::Hour).unwrap();
     assert_eq!(hours.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["09", "21"]);
+}
+
+#[test]
+fn late_usage_adds_onto_the_settled_turn_row_and_keeps_the_partial_marker() {
+    let store = Store::open_in_memory().unwrap();
+    let thread = fixture(&store);
+    let turn_id = Uuid::now_v7();
+    let row = |usage: Usage, partial: bool| crate::TurnUsageRow {
+        turn_id,
+        thread_id: thread.id,
+        provider: ProviderKind::ClaudeCode,
+        model: None,
+        usage,
+        cost_usd: Some(0.1),
+        duration_ms: 5,
+        at: chrono::Utc::now(),
+        partial,
+    };
+    // The settled turn, then a late subagent report for that same turn.
+    store.usage_add(&row(Usage { input_tokens: 100, output_tokens: 50, ..Usage::default() }, false)).unwrap();
+    store
+        .usage_add(&row(
+            Usage {
+                input_tokens: 900,
+                output_tokens: 400,
+                other_input_tokens: 900,
+                other_output_tokens: 400,
+                reasoning_tokens: 30,
+                ..Usage::default()
+            },
+            true,
+        ))
+        .unwrap();
+    let rows = store.usage_summary(None, methods::UsageGroup::Provider).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].turns, rows[0].partial_turns), (1, 1));
+    assert_eq!((rows[0].usage.input_tokens, rows[0].usage.other_input_tokens), (1000, 900));
+    assert_eq!((rows[0].usage.output_tokens, rows[0].usage.reasoning_tokens), (450, 30));
 }

@@ -704,6 +704,7 @@ pub(crate) fn prompt_usage(usage: Option<&Value>) -> Usage {
         output_tokens: number("outputTokens"),
         cache_read_tokens: number("cachedReadTokens"),
         cache_write_tokens: write,
+        ..Usage::default()
     }
 }
 

@@ -922,6 +922,33 @@ expression: schema_for!(EventsSubscribeResult)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [

@@ -1192,6 +1192,20 @@ const MIGRATIONS: &[&str] = &[
       ELSE NULL END;
     COMMIT;
     ",
+    // A turn record keeps the split between the main agent loop and the work
+    // around it (subagents, compaction, side requests), the reasoning part of
+    // output, and whether the figures are partial because the turn ended
+    // early or was refused. The other counts are subsets of the totals.
+    "
+    BEGIN;
+    ALTER TABLE turn_usage ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_input_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_output_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_cache_read_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_cache_write_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN partial INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

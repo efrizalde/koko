@@ -1866,8 +1866,15 @@ impl OpencodeSession {
         match overflow {
             Some(text) => self.emit(DriverEvent::turn_failed(ProviderKind::Opencode, text)).await,
             None => {
-                self.emit(DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: cost, duration_ms, anchors })
-                    .await
+                self.emit(DriverEvent::TurnCompleted {
+                    stop_reason: StopReason::Completed,
+                    usage,
+                    cost_usd: cost,
+                    duration_ms,
+                    anchors,
+                    partial: false,
+                })
+                .await
             }
         }
     }
@@ -1910,6 +1917,7 @@ impl OpencodeSession {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: crate::TurnAnchors::default(),
+                    partial: false,
                 })
                 .await;
             }
@@ -2405,6 +2413,8 @@ impl OpencodeSession {
                     st.turn_usage.input_tokens += t.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.output_tokens +=
                         t.get("output").and_then(|v| v.as_u64()).unwrap_or(0) + t.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0);
+                    // Reasoning is reported apart but counted in output above.
+                    st.turn_usage.reasoning_tokens += t.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_read_tokens += t.pointer("/cache/read").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_write_tokens += t.pointer("/cache/write").and_then(|v| v.as_u64()).unwrap_or(0);
                 }
@@ -2587,6 +2597,7 @@ impl AgentSession for Handle {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: crate::TurnAnchors::default(),
+                    partial: false,
                 })
                 .await;
         }

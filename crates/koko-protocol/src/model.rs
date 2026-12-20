@@ -2018,14 +2018,43 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// Reasoning tokens, already counted inside `output_tokens`. Stored apart
+    /// so the split stays visible without changing the output total.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reasoning_tokens: u64,
+    /// The part of each total spent beyond the main agent loop: subagents,
+    /// compaction, and side requests such as a refused model retry. Each
+    /// `other_` count is a subset of its total, never an addition to it, so
+    /// totals count that work once and the main part is total minus other.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_output_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_write_tokens: u64,
 }
 
 impl Usage {
     pub fn add(&mut self, other: &Usage) {
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.cache_write_tokens += other.cache_write_tokens;
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+        self.other_input_tokens = self.other_input_tokens.saturating_add(other.other_input_tokens);
+        self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
+        self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
+        self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+    }
+
+    /// Tokens spent beyond the main agent loop, all kinds together.
+    pub fn other_tokens(&self) -> u64 {
+        self.other_input_tokens
+            .saturating_add(self.other_output_tokens)
+            .saturating_add(self.other_cache_read_tokens)
+            .saturating_add(self.other_cache_write_tokens)
     }
 }
 

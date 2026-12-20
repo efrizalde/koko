@@ -1053,6 +1053,13 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** Reasoning tokens, already counted inside output_tokens. */
+  reasoning_tokens?: number;
+  /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
+  other_input_tokens?: number;
+  other_output_tokens?: number;
+  other_cache_read_tokens?: number;
+  other_cache_write_tokens?: number;
 }
 
 export type RuntimeTaskKind = "agent" | "process" | "monitor";
@@ -4622,6 +4629,8 @@ export interface UsageRow {
   turns: number;
   /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
   unmeasured_turns?: number;
+  /** Turns that ended early or were refused: recorded tokens are partial. */
+  partial_turns?: number;
   usage: Usage;
   cost_usd: number;
   /** Some cost was estimated from custom or built-in rates rather than reported by an agent. */

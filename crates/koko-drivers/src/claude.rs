@@ -403,6 +403,7 @@ impl AgentDriver for ClaudeDriver {
                 cli_version: version,
                 ultracode,
                 selected_model: config.model.clone(),
+                model_usage_baseline: config.resume_session_id.is_none().then(Usage::default),
                 // A resumed session's first total already includes earlier
                 // turns, so it has no known baseline. A fresh one starts at zero.
                 last_total_cost: config.resume_session_id.is_none().then_some(0.0),
@@ -1168,6 +1169,17 @@ struct TurnState {
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
+    queued_partial: bool,
+    /// A model refused this turn and Claude Code retried on a fallback: the
+    /// refused attempt's tokens ride in the result ledger, and the turn is
+    /// marked partial.
+    refused_this_turn: bool,
+    /// The cumulative per-model ledger at the last result, so the next
+    /// result's growth is this turn's whole-tree spend. `None` when the
+    /// baseline is unknown (a resumed session before its first result):
+    /// the ledger then already holds earlier turns and must not be charged
+    /// again, so only a per-result segment can widen the main figures.
+    model_usage_baseline: Option<Usage>,
     queued_cost: Option<f64>,
     /// A queued notification result had no known cost, so the merged turn
     /// cost stays unknown instead of silently dropping that part.
@@ -2060,7 +2072,8 @@ impl ClaudeSession {
                     if let Some((_, used)) = st.last_context.as_mut() {
                         *used = 0;
                     }
-                    // The running cost total starts over with the conversation.
+                    // The running ledger and cost total start over with the conversation.
+                    st.model_usage_baseline = Some(Usage::default());
                     st.last_total_cost = Some(0.0);
                     st.context_window
                 };
@@ -2383,6 +2396,7 @@ impl ClaudeSession {
                 let mut corrective = None;
                 if !local {
                     let mut st = self.state.lock().await;
+                    st.refused_this_turn = true;
                     // The person's selector is what goes back; without one, the model the frame
                     // says was refused. A person-initiated switch clears this before it lands.
                     st.pending_model_restore = st.selected_model.clone().or_else(|| original.clone());
@@ -2742,7 +2756,7 @@ impl ClaudeSession {
         }
 
         let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
-        let mut usage = v.get("usage").map(parse_usage).unwrap_or_default();
+        let main_usage = v.get("usage").map(parse_usage).unwrap_or_default();
         let mut duration_ms = v.get("duration_ms").and_then(|d| d.as_u64()).unwrap_or(0);
         // `total_cost_usd` is a running session total, restored on resume.
         // `cost_usd`, when a version reports it, is this result's own cost.
@@ -2751,8 +2765,16 @@ impl ClaudeSession {
         let reported = |key: &str| v.get(key).and_then(Value::as_f64).filter(|cost| cost.is_finite() && *cost >= 0.0);
         let total_cost = reported("total_cost_usd");
         let result_cost = reported("cost_usd");
-        let (cost_usd, anchors) = {
+        let (usage, cost_usd, anchors, partial) = {
             let mut st = self.state.lock().await;
+            // `usage` counts only the main loop. The per-model ledger counts
+            // subagents, compaction, and side requests too: widen the main
+            // figures by that segment and keep the excess apart as other.
+            let (mut usage, baseline) = result_usage(v, main_usage, st.model_usage_baseline.as_ref());
+            if baseline.is_some() {
+                st.model_usage_baseline = baseline;
+            }
+            let partial = std::mem::take(&mut st.refused_this_turn) || subtype != "success";
             let growth = match (total_cost, st.last_total_cost) {
                 (Some(total), Some(baseline)) if total >= baseline => Some(total - baseline),
                 // A reported zero total holds no earlier spend to recount.
@@ -2773,6 +2795,7 @@ impl ClaudeSession {
                 && st.current_user_uuid.is_some()
             {
                 st.queued_usage.add(&usage);
+                st.queued_partial |= partial;
                 match delta {
                     Some(delta) => *st.queued_cost.get_or_insert(0.0) += delta,
                     None => st.queued_cost_unknown = true,
@@ -2784,6 +2807,7 @@ impl ClaudeSession {
                 return;
             }
             usage.add(&std::mem::take(&mut st.queued_usage));
+            let partial = partial || std::mem::take(&mut st.queued_partial);
             duration_ms = duration_ms.saturating_add(std::mem::take(&mut st.queued_duration_ms));
             let queued_cost = st.queued_cost.take();
             let queued_unknown = std::mem::take(&mut st.queued_cost_unknown);
@@ -2793,7 +2817,7 @@ impl ClaudeSession {
                 _ => None,
             };
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
-            (cost, anchors)
+            (usage, cost, anchors, partial)
         };
         let terminal = v.get("terminal_reason").and_then(|t| t.as_str()).unwrap_or("");
         let errors = v
@@ -2825,17 +2849,19 @@ impl ClaudeSession {
             _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
                 failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
-            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
-            "error_max_turns" => DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors },
+            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors, partial },
+            "error_max_turns" => {
+                DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors, partial: true }
+            }
             _ if terminal == "aborted_streaming" || terminal == "aborted" => {
-                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors }
+                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors, partial: true }
             }
             _ => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
                 if errors.is_empty() { format!("claude: {subtype}") } else { errors },
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
         };
         self.restore_selected_model().await;
@@ -2916,7 +2942,83 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("output_tokens"),
         cache_read_tokens: g("cache_read_input_tokens"),
         cache_write_tokens: g("cache_creation_input_tokens"),
+        // Reasoning reported apart stays a subset of output, never added.
+        reasoning_tokens: g("thinking_tokens").max(g("reasoning_tokens")).min(g("output_tokens")),
+        ..Usage::default()
     }
+}
+
+/// Sum a per-model ledger (`modelUsage` cumulative, or
+/// `model_usage_since_last_result` for one result) across models. The shape
+/// varies by agent version, so anything unreadable reads as no ledger and
+/// the caller keeps the main-only figures rather than dropping the turn.
+fn parse_model_ledger(value: Option<&Value>) -> Option<Usage> {
+    let models = value?.as_object()?;
+    if models.is_empty() {
+        return None;
+    }
+    let mut total = Usage::default();
+    let mut saw_tokens = false;
+    for entry in models.values() {
+        let entry = entry.as_object()?;
+        let get = |keys: &[&str]| keys.iter().find_map(|key| entry.get(*key).and_then(Value::as_u64));
+        let fields = [
+            get(&["inputTokens", "input_tokens"]),
+            get(&["outputTokens", "output_tokens"]),
+            get(&["cacheReadInputTokens", "cache_read_input_tokens"]),
+            get(&["cacheCreationInputTokens", "cache_creation_input_tokens"]),
+        ];
+        if fields.iter().all(Option::is_none) {
+            continue;
+        }
+        saw_tokens = true;
+        total.input_tokens = total.input_tokens.saturating_add(fields[0].unwrap_or(0));
+        total.output_tokens = total.output_tokens.saturating_add(fields[1].unwrap_or(0));
+        total.cache_read_tokens = total.cache_read_tokens.saturating_add(fields[2].unwrap_or(0));
+        total.cache_write_tokens = total.cache_write_tokens.saturating_add(fields[3].unwrap_or(0));
+        total.reasoning_tokens = total
+            .reasoning_tokens
+            .saturating_add(get(&["thinkingTokens", "thinking_tokens", "reasoningTokens", "reasoning_tokens"]).unwrap_or(0));
+    }
+    saw_tokens.then_some(total)
+}
+
+/// This result's whole-tree usage: the main loop figures widened by the
+/// per-model ledger segment, with the excess kept apart as other tokens.
+/// Returns the usage and the cumulative ledger to baseline the next result
+/// on, when the result carried one.
+fn result_usage(v: &Value, main: Usage, baseline: Option<&Usage>) -> (Usage, Option<Usage>) {
+    let cumulative = parse_model_ledger(v.get("modelUsage"));
+    let segment = parse_model_ledger(v.get("model_usage_since_last_result")).or_else(|| {
+        let (cumulative, baseline) = (cumulative.as_ref()?, baseline?);
+        // Growth since the last result. A ledger that shrank (a reset the
+        // driver did not see) cannot be differenced: fail soft to main only.
+        let grown = |now: u64, before: u64| now.checked_sub(before);
+        Some(Usage {
+            input_tokens: grown(cumulative.input_tokens, baseline.input_tokens)?,
+            output_tokens: grown(cumulative.output_tokens, baseline.output_tokens)?,
+            cache_read_tokens: grown(cumulative.cache_read_tokens, baseline.cache_read_tokens)?,
+            cache_write_tokens: grown(cumulative.cache_write_tokens, baseline.cache_write_tokens)?,
+            reasoning_tokens: grown(cumulative.reasoning_tokens, baseline.reasoning_tokens).unwrap_or(0),
+            ..Usage::default()
+        })
+    });
+    let Some(segment) = segment else {
+        return (main, cumulative);
+    };
+    let mut usage = Usage {
+        input_tokens: main.input_tokens.max(segment.input_tokens),
+        output_tokens: main.output_tokens.max(segment.output_tokens),
+        cache_read_tokens: main.cache_read_tokens.max(segment.cache_read_tokens),
+        cache_write_tokens: main.cache_write_tokens.max(segment.cache_write_tokens),
+        ..Usage::default()
+    };
+    usage.other_input_tokens = usage.input_tokens - main.input_tokens;
+    usage.other_output_tokens = usage.output_tokens - main.output_tokens;
+    usage.other_cache_read_tokens = usage.cache_read_tokens - main.cache_read_tokens;
+    usage.other_cache_write_tokens = usage.cache_write_tokens - main.cache_write_tokens;
+    usage.reasoning_tokens = segment.reasoning_tokens.max(main.reasoning_tokens).min(usage.output_tokens);
+    (usage, cumulative)
 }
 
 fn claude_task_started(value: &Value) -> Option<DriverRuntimeTask> {
@@ -3393,6 +3495,56 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn result_usage_counts_subagents_apart_from_the_main_loop() {
+        // Recorded shape: main usage counts the main loop, the cumulative
+        // per-model ledger also counts the subagent it launched.
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5},
+            "modelUsage": {
+                "main-model": {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 10, "cacheCreationInputTokens": 5},
+                "sub-model": {"inputTokens": 900, "outputTokens": 400, "cacheReadInputTokens": 90, "cacheCreationInputTokens": 45}
+            }
+        });
+        let main = super::parse_usage(&result["usage"]);
+        let (usage, baseline) = super::result_usage(&result, main, Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens), (1000, 450));
+        assert_eq!((usage.other_input_tokens, usage.other_output_tokens), (900, 400));
+        assert_eq!((usage.other_cache_read_tokens, usage.other_cache_write_tokens), (90, 45));
+        assert!(baseline.is_some());
+        // The next result only charges its own growth, not the subagent again.
+        let next = serde_json::json!({
+            "usage": {"input_tokens": 20, "output_tokens": 10},
+            "modelUsage": {"main-model": {"inputTokens": 1020, "outputTokens": 460, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 50}}
+        });
+        let (usage, _) = super::result_usage(&next, super::parse_usage(&next["usage"]), baseline.as_ref());
+        assert_eq!((usage.input_tokens, usage.other_input_tokens), (20, 0));
+    }
+
+    #[test]
+    fn compaction_result_records_ledger_tokens_instead_of_zero() {
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "modelUsage": {"main-model": {"inputTokens": 8000, "outputTokens": 600, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+        });
+        let (usage, _) = super::result_usage(&result, super::parse_usage(&result["usage"]), Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.other_input_tokens), (8000, 600, 8000));
+    }
+
+    #[test]
+    fn unreadable_or_resumed_ledger_fails_soft_to_main_figures() {
+        let main = koko_protocol::Usage { input_tokens: 7, output_tokens: 3, ..Default::default() };
+        let odd = serde_json::json!({"modelUsage": {"main-model": {"contextWindow": 200000}}});
+        let (usage, _) = super::result_usage(&odd, main.clone(), Some(&koko_protocol::Usage::default()));
+        assert_eq!(usage, main);
+        // A resumed session has no baseline: its first ledger already holds
+        // earlier turns and must not be charged to this one.
+        let resumed = serde_json::json!({"modelUsage": {"main-model": {"inputTokens": 9999, "outputTokens": 9999}}});
+        let (usage, baseline) = super::result_usage(&resumed, main.clone(), None);
+        assert_eq!(usage, main);
+        assert!(baseline.is_some());
+    }
     #[test]
     fn additional_folders_are_added_and_read_only_ones_refuse_edits() {
         use crate::AdditionalDir;

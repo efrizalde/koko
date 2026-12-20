@@ -618,7 +618,14 @@ fn completion_event(complete: &PromptComplete, duration_ms: u64) -> DriverEvent 
         Some("max_tokens" | "max_turn_requests") => StopReason::MaxTurns,
         _ => StopReason::Completed,
     };
-    DriverEvent::TurnCompleted { stop_reason: stop, usage: Usage::default(), cost_usd: None, duration_ms, anchors: Default::default() }
+    DriverEvent::TurnCompleted {
+        stop_reason: stop,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms,
+        anchors: Default::default(),
+        partial: false,
+    }
 }
 
 fn usage_limit_failure(error: String) -> DriverEvent {
@@ -753,6 +760,7 @@ fn turn_usage(meta: Option<&Meta>) -> (Usage, Option<f64>) {
             output_tokens: tokens(&["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]),
             cache_read_tokens: tokens(&["cachedReadTokens", "cachedInputTokens", "cache_read_tokens", "cachedTokens", "cached_tokens"]),
             cache_write_tokens: tokens(&["cachedWriteTokens", "cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens"]),
+            ..Usage::default()
         },
         ticks.map(|ticks| ticks * USD_PER_TICK),
     )
@@ -790,7 +798,7 @@ mod grok_meta_tests {
         let (usage, cost) = turn_usage(Some(&reported));
         assert_eq!(
             usage,
-            Usage { input_tokens: 36893, output_tokens: 267, cache_read_tokens: 30000, cache_write_tokens: 0 },
+            Usage { input_tokens: 36893, output_tokens: 267, cache_read_tokens: 30000, cache_write_tokens: 0, ..Usage::default() },
             "input is kept as reported: it already includes the cached reads and writes"
         );
         assert!((cost.unwrap() - 0.0155).abs() < 1e-12, "{cost:?}");

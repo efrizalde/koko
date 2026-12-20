@@ -101,6 +101,7 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
         for bucket in [entry, &mut total] {
             bucket.turns += row.turns;
             bucket.unmeasured_turns += row.unmeasured_turns.min(row.turns);
+            bucket.partial_turns += row.partial_turns.min(row.turns);
             bucket.usage.add(&row.usage);
             bucket.cost_usd += cost;
             bucket.cost_estimated |= estimated;
@@ -328,7 +329,8 @@ mod tests {
             project: None,
             turns: 1,
             unmeasured_turns: 0,
-            usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0 },
+            partial_turns: 0,
+            usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() },
             reported_cost_usd: cost.unwrap_or(0.0),
             has_reported_cost: cost.is_some(),
         }

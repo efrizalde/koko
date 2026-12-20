@@ -187,7 +187,7 @@ mod tests {
     use super::*;
 
     fn usage(input: u64, output: u64, cache_read: u64) -> Usage {
-        Usage { input_tokens: input, output_tokens: output, cache_read_tokens: cache_read, cache_write_tokens: 0 }
+        Usage { input_tokens: input, output_tokens: output, cache_read_tokens: cache_read, cache_write_tokens: 0, ..Usage::default() }
     }
 
     #[test]
@@ -246,6 +246,7 @@ mod summary_tests {
                 cost_usd,
                 duration_ms: 1,
                 at: chrono::Utc::now(),
+                partial: false,
             })
             .unwrap();
     }
@@ -266,6 +267,7 @@ mod summary_tests {
                     cost_usd,
                     duration_ms: 1,
                     at,
+                    partial: false,
                 })
                 .unwrap();
         }
@@ -297,7 +299,13 @@ mod summary_tests {
     #[test]
     fn turns_without_a_reported_cost_are_priced_from_their_model() {
         let store = Store::open_in_memory().unwrap();
-        let usage = Usage { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_tokens: 900_000, cache_write_tokens: 0 };
+        let usage = Usage {
+            input_tokens: 1_000_000,
+            output_tokens: 100_000,
+            cache_read_tokens: 900_000,
+            cache_write_tokens: 0,
+            ..Usage::default()
+        };
         turn(&store, ProviderKind::Codex, "gpt-6.2-sol", usage.clone(), None);
         turn(&store, ProviderKind::Codex, "gpt-6-luna", usage.clone(), None);
         turn(&store, ProviderKind::Codex, "gpt-9-unknown", usage.clone(), None);
@@ -333,7 +341,7 @@ mod summary_tests {
         // includes cache reads and writes are stored raw (1000 = 50 fresh +
         // 800 read + 150 write); the rest store fresh input apart, or are
         // split at parse time, so their stored input is already 50.
-        let raw = Usage { input_tokens: 1_000, output_tokens: 10, cache_read_tokens: 800, cache_write_tokens: 150 };
+        let raw = Usage { input_tokens: 1_000, output_tokens: 10, cache_read_tokens: 800, cache_write_tokens: 150, ..Usage::default() };
         let fresh = Usage { input_tokens: 50, ..raw.clone() };
         for provider in [ProviderKind::Codex, ProviderKind::Cursor, ProviderKind::GrokBuild] {
             turn(&store, provider, "gpt-6.2-sol", raw.clone(), None);

@@ -113,6 +113,7 @@ impl ExpiredLoginFixture {
                         usage: Usage { input_tokens, ..Default::default() },
                         cost_usd: Some(cost_usd),
                         duration_ms: 10,
+                        partial: true,
                     })),
                 },
             )
@@ -196,6 +197,7 @@ async fn an_expired_login_refreshes_and_the_same_turn_continues_once() {
                 cost_usd: Some(0.25),
                 duration_ms: 20,
                 anchors: TurnAnchors::default(),
+                partial: false,
             },
         )
         .await
