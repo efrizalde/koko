@@ -227,5 +227,12 @@ export function disarmPreviewSelectAll(owner?: object) {
 
 /** The whole-file copy for an armed Select All, or null to let the native copy run. */
 export function armedPreviewCopy(selection: string | null): string | null {
-  return armed ? wholePreviewCopy(selection, armed.source()) : null
+  if (!armed) return null
+  const source = armed.source()
+  // The painted chunk may hold no selectable text at all (diagrams, images),
+  // so Select All leaves an empty native selection. Arming ends when the
+  // selection collapses, so an armed empty selection still means the whole
+  // preview was selected, and copying nothing would lose the file silently.
+  if (!selection?.trim()) return source.trim() ? source : null
+  return wholePreviewCopy(selection, source)
 }

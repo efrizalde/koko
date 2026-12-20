@@ -80,6 +80,22 @@ describe('copying a whole Markdown preview', () => {
     expect(armedPreviewCopy(painted(0, 8))).toBeNull()
   })
 
+  test('an armed Select All with no selectable painted text copies the whole file', () => {
+    // A painted chunk of diagrams or images leaves an empty native selection;
+    // copying nothing would lose the file just as silently as a part of it.
+    disarmPreviewSelectAll()
+    expect(armedPreviewCopy(null)).toBeNull()
+    expect(armedPreviewCopy('')).toBeNull()
+    armPreviewSelectAll(() => source)
+    expect(armedPreviewCopy(null)).toBe(source)
+    expect(armedPreviewCopy('')).toBe(source)
+    expect(armedPreviewCopy('  \n ')).toBe(source)
+    disarmPreviewSelectAll()
+    armPreviewSelectAll(() => '')
+    expect(armedPreviewCopy(null)).toBeNull()
+    disarmPreviewSelectAll()
+  })
+
   test("one preview unmounting does not disarm another preview's Select All", () => {
     const owner = {}
     armPreviewSelectAll(() => source, owner)
