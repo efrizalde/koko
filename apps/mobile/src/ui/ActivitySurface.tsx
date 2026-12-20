@@ -85,8 +85,8 @@ function GlassActivitySurface({
       {!solid && (
         <LinearGradient
           pointerEvents="none"
-          colors={dark ? ["#E4F8FF54", "#49617755", "#16243770", "#ACDEF840"] : ["#FFFFFFEF", "#EDF6FF82", "#CCE1F678", "#FFFFFFDC"]}
-          locations={[0, 0.12, 0.92, 1]}
+          colors={dark ? ["#E4F8FF42", "#49617755", "#16243770", "#ACDEF840"] : ["#FFFFFFDE", "#EDF6FF82", "#CCE1F678", "#FFFFFFDC"]}
+          locations={[0, 0.07, 0.96, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
           style={StyleSheet.absoluteFill}
