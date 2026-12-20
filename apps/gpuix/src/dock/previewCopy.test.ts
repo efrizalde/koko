@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { armedPreviewCopy, armPreviewSelectAll, disarmPreviewSelectAll, wholePreviewCopy } from './previewCopy.ts'
+import { armedPreviewCopy, armPreviewSelectAll, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection, wholePreviewCopy } from './previewCopy.ts'
 
 const sections = Array.from({ length: 300 }, (_, i) => `## Section ${i}\n\nBody of section ${i}, with enough words to anchor a line.`)
 const source = sections.join('\n\n')
@@ -73,7 +73,9 @@ describe('copying a whole Markdown preview', () => {
     disarmPreviewSelectAll()
     expect(armedPreviewCopy(painted(0, 8))).toBeNull()
     let current = source
-    armPreviewSelectAll(() => current)
+    const owner = {}
+    claimPreviewSelection(owner, () => current)
+    expect(armPreviewSelectAll(owner)).toBe(true)
     current = `${source}\n\n## Unsaved tail\n\nEdited in the buffer, not yet on disk.`
     expect(armedPreviewCopy(painted(0, 8))).toBe(current)
     disarmPreviewSelectAll()
@@ -86,22 +88,58 @@ describe('copying a whole Markdown preview', () => {
     disarmPreviewSelectAll()
     expect(armedPreviewCopy(null)).toBeNull()
     expect(armedPreviewCopy('')).toBeNull()
-    armPreviewSelectAll(() => source)
+    const owner = {}
+    claimPreviewSelection(owner, () => source)
+    expect(armPreviewSelectAll(owner)).toBe(true)
     expect(armedPreviewCopy(null)).toBe(source)
     expect(armedPreviewCopy('')).toBe(source)
     expect(armedPreviewCopy('  \n ')).toBe(source)
     disarmPreviewSelectAll()
-    armPreviewSelectAll(() => '')
+    const empty = {}
+    claimPreviewSelection(empty, () => '')
+    expect(armPreviewSelectAll(empty)).toBe(true)
     expect(armedPreviewCopy(null)).toBeNull()
     disarmPreviewSelectAll()
   })
 
   test("one preview unmounting does not disarm another preview's Select All", () => {
     const owner = {}
-    armPreviewSelectAll(() => source, owner)
-    disarmPreviewSelectAll({})
+    claimPreviewSelection(owner, () => source)
+    expect(armPreviewSelectAll(owner)).toBe(true)
+    releasePreviewSelection({})
     expect(armedPreviewCopy(painted(0, 8))).toBe(source)
-    disarmPreviewSelectAll(owner)
+    releasePreviewSelection(owner)
+    expect(armedPreviewCopy(painted(0, 8))).toBeNull()
+    expect(previewSelectionClaimed(owner)).toBe(false)
+  })
+
+  test('Select All arms only the preview last pressed in, never an earlier one', () => {
+    // The dock, a file tab, and a skill page can each hold a preview. A press
+    // in each used to leave every one ready to arm, and the last key handler
+    // to run copied its file whole, whichever preview Select All was in.
+    const dock = {}
+    const tab = {}
+    const dockSource = source.replaceAll('Section', 'Dock section')
+    claimPreviewSelection(dock, () => dockSource)
+    claimPreviewSelection(tab, () => source)
+    expect(previewSelectionClaimed(dock)).toBe(false)
+    expect(previewSelectionClaimed(tab)).toBe(true)
+    expect(armPreviewSelectAll(dock)).toBe(false)
+    expect(armedPreviewCopy(painted(0, 8))).toBeNull()
+    expect(armPreviewSelectAll(tab)).toBe(true)
+    expect(armedPreviewCopy(painted(0, 8))).toBe(source)
+    // A new press ends the armed copy and moves the claim.
+    claimPreviewSelection(dock, () => dockSource)
+    expect(armedPreviewCopy(painted(0, 8))).toBeNull()
+    expect(armPreviewSelectAll(dock)).toBe(true)
+    expect(armedPreviewCopy(painted(0, 8).replaceAll('Section', 'Dock section'))).toBe(dockSource)
+    releasePreviewSelection(dock)
+  })
+
+  test('Select All with no press in any preview arms nothing', () => {
+    const owner = {}
+    releasePreviewSelection(owner)
+    expect(armPreviewSelectAll(owner)).toBe(false)
     expect(armedPreviewCopy(painted(0, 8))).toBeNull()
   })
 })
