@@ -89,6 +89,9 @@ fn merge(state: &AppState, mut all: Registers, incoming: &[OpEnvelope]) -> anyho
     anyhow::ensure!(incoming.len() <= 65, "Too many preference files");
     let m = state.network.membership().ok_or_else(|| anyhow::anyhow!("No network"))?;
     let projection = m.projection();
+    // Only a winning remote field may change disk. A local file can be
+    // edited between observe and merge, even while the sync lock is held.
+    let mut replaced = BTreeMap::new();
     for e in incoming {
         anyhow::ensure!(e.body.len() <= 65536 && e.id == ops::op_id(&e.body), "Invalid preference hash or size");
         let f = parse(e)?;
@@ -103,14 +106,28 @@ fn merge(state: &AppState, mut all: Registers, incoming: &[OpEnvelope]) -> anyho
             continue;
         }
         if all.get(&f.entity).is_none_or(|old| stamp(old).ok() < stamp(e).ok()) {
+            if !replaced.contains_key(&f.entity) {
+                let before = all.get(&f.entity).map(parse).transpose()?.map_or(Value::Null, |old| old.value);
+                replaced.insert(f.entity.clone(), before);
+            }
             all.insert(f.entity, e.clone());
         }
     }
     anyhow::ensure!(all.len() <= 65, "Too many preference files");
+    if replaced.is_empty() {
+        return Ok(all);
+    }
     let mut baseline = BTreeMap::new();
     for (name, e) in &all {
         let f = parse(e)?;
-        if disk(state, name)? != f.value {
+        if let Some(before) = replaced.get(name) {
+            let current = disk(state, name)?;
+            // If the file changed locally, retain the remote clock and baseline.
+            // The next observation signs the local edit above that clock.
+            if &current != before || current == f.value {
+                baseline.insert(name.clone(), f.value);
+                continue;
+            }
             let path = state.settings.dir().join(name);
             if f.value.is_null() {
                 if path.exists() {
@@ -179,6 +196,36 @@ pub async fn sync(state: &AppState, link: &Arc<PeerLink>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unchanged_exchange_preserves_a_local_edit_between_observation_and_merge() {
+        let Some(cluster) = super::super::harness::Cluster::new(&[super::super::harness::NodeSpec::owner("prefs")]) else { return };
+        let node = cluster.start("prefs", false).await;
+        cluster.form(&node, &[], JoinVia::Auto).await;
+        let path = node.state.settings.dir().join("keybindings.json");
+        std::fs::write(&path, r#"{"send":"ctrl+enter"}"#).unwrap();
+        let observed = observe(&node.state).unwrap();
+        let old = observed["keybindings.json"].clone();
+        std::fs::write(&path, r#"{"send":"enter"}"#).unwrap();
+        merge(&node.state, observed, &[old]).unwrap();
+        let updated = observe(&node.state).unwrap();
+        assert_eq!(parse(&updated["keybindings.json"]).unwrap().value, serde_json::json!({"send":"enter"}));
+    }
+
+    #[tokio::test]
+    async fn a_winning_incoming_field_does_not_erase_an_unobserved_edit() {
+        let Some(cluster) = super::super::harness::Cluster::new(&[super::super::harness::NodeSpec::owner("prefs")]) else { return };
+        let node = cluster.start("prefs", false).await;
+        cluster.form(&node, &[], JoinVia::Auto).await;
+        let observed = observe(&node.state).unwrap();
+        let name = "keybindings.json";
+        let incoming = spaces::seal(node.membership(), 5, name.to_string(), "preference", serde_json::json!({"send":"tab"})).unwrap();
+        std::fs::write(node.state.settings.dir().join(name), r#"{"send":"enter"}"#).unwrap();
+        merge(&node.state, observed, &[incoming]).unwrap();
+        let updated = parse(&observe(&node.state).unwrap()[name]).unwrap();
+        assert!(updated.lamport > 5);
+        assert_eq!(updated.value, serde_json::json!({"send":"enter"}));
+    }
+
     #[tokio::test]
     async fn create_delete_cycles_remain_bounded() {
         let Some(cluster) = super::super::harness::Cluster::new(&[super::super::harness::NodeSpec::owner("prefs")]) else { return };

@@ -134,6 +134,8 @@ expression: scopes
   - "orchestration:operate"
 - - projects.members.retry
   - "orchestration:operate"
+- - projects.members.cancel
+  - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"
 - - projects.scan_repos
@@ -441,6 +443,8 @@ expression: scopes
 - - git.commit_draft
   - "orchestration:operate"
 - - git.push
+  - "orchestration:operate"
+- - git.push_cancel
   - "orchestration:operate"
 - - git.stage
   - "orchestration:operate"

@@ -48,7 +48,7 @@ export const SETTINGS_SECTIONS = [
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
   section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
-  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
+  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader finishes fails input alerts sound'),
   section('terminal-activity', 'notifications', 'Terminal', 'show terminal notifications command finishes fails program exits output stops alerts'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
@@ -170,6 +170,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
   control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
+  control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),

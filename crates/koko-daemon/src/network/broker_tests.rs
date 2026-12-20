@@ -1476,9 +1476,12 @@ async fn a_restart_renews_the_same_loan_and_a_removed_account_lets_its_loan_go()
     crate::provider_accounts::remove(&l.b.state, ProviderInstance { kind: ProviderKind::Codex, instance: l.local_account.clone() })
         .await
         .unwrap();
-    eventually("the loan is let go on both machines", WAIT, || {
+    // The binding meta clears in the same prune pass, after the loans: wait for
+    // all three, or the assert below can run between the two steps.
+    eventually("the loan and its binding are let go on both machines", WAIT, || {
         l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty()
             && l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap().is_empty()
+            && l.b.state.store.meta_get(&format!("login_broker:bind:codex:{}", l.local_account)).unwrap().unwrap_or_default().is_empty()
     })
     .await;
     assert!(l.b.state.store.meta_get(&format!("login_broker:bind:codex:{}", l.local_account)).unwrap().unwrap_or_default().is_empty());

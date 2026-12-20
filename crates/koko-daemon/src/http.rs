@@ -1,12 +1,12 @@
 //! Plain HTTP routes beside the WebSocket: health, pairing, and assets.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
-    routing::{any, get, post},
+    routing::{MethodRouter, any, get, post},
 };
 use chrono::Utc;
 use koko_protocol::methods::{AssetInfo, PairAwaitingApproval, PairClaimRequest, PairRequest, PairResponse};
@@ -16,6 +16,19 @@ use uuid::Uuid;
 use crate::auth::authenticate;
 use crate::state::AppState;
 use crate::thread_image::{ImageError, Loaded};
+
+/// Body budget for the small JSON routes below. The daemon-wide limit is sized for asset
+/// uploads, and extractors buffer the whole body before a handler can authenticate, so a
+/// pairing or snapshot request must not inherit it: past this the transport answers 413
+/// without the daemon holding the bytes. Real bodies are a code, a claim, or a handful of
+/// scalar paging fields, well under a kilobyte.
+const MAX_SMALL_JSON_BYTES: usize = 16 * 1024;
+
+/// One route under its own body budget, tighter than the daemon-wide limit it would
+/// otherwise inherit.
+fn budgeted<S: Clone + Send + Sync + 'static>(route: MethodRouter<S>, bytes: usize) -> MethodRouter<S> {
+    route.layer(DefaultBodyLimit::max(bytes))
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -31,10 +44,10 @@ pub fn routes() -> Router<AppState> {
         .route("/preview-proxy/{ticket}/{*path}", any(crate::previews::proxy::serve))
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
-        .route("/pair", post(pair).options(asset_preflight))
-        .route("/pair/claim", post(pair_claim).options(asset_preflight))
+        .route("/pair", budgeted(post(pair).options(asset_preflight), MAX_SMALL_JSON_BYTES))
+        .route("/pair/claim", budgeted(post(pair_claim).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/session", post(session).options(asset_preflight))
-        .route("/assets", post(upload_asset).options(asset_preflight))
+        .route("/assets", budgeted(post(upload_asset).options(asset_preflight), MAX_ASSET_BYTES))
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
         .route("/exports/{id}", get(get_export).options(asset_preflight))
         .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
@@ -43,7 +56,7 @@ pub fn routes() -> Router<AppState> {
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
         .route("/threads/{id}/diff-blob", get(get_thread_diff_blob).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
-        .route("/threads/{id}/snapshot", post(post_thread_snapshot).options(asset_preflight))
+        .route("/threads/{id}/snapshot", budgeted(post(post_thread_snapshot).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/threads/{id}/visuals/{visual}/snapshot/{file}", get(get_visual_snapshot).options(asset_preflight))
 }
 
@@ -750,7 +763,7 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name};
+    use super::{ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, parse_byte_range, png_name};
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
     #[test]
@@ -799,6 +812,27 @@ mod tests {
         for origin in ["https://example.com", "http://localhost:evil", "null"] {
             assert!(allowed_asset_origin(&headers(origin)).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn small_json_routes_refuse_oversized_bodies_before_the_handler() {
+        use std::future::IntoFuture as _;
+        // The daemon-wide limit is asset-sized; a budgeted route under it must still
+        // refuse a body past its own budget, and only that.
+        let app = axum::Router::new()
+            .route(
+                "/pair",
+                budgeted(axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }), MAX_SMALL_JSON_BYTES),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let client = reqwest::Client::new();
+        let small = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES]).send().await.unwrap();
+        assert_eq!(small.status(), StatusCode::OK);
+        let over = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES + 1]).send().await.unwrap();
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

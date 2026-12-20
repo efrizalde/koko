@@ -277,6 +277,35 @@ async fn post_session(from: &Node, to: &Node, request: &SessionRequest) -> reqwe
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_refuses_new_sessions_and_a_queued_pass_cannot_reenable_them() {
+    let Some(cluster) = Cluster::new(&[NodeSpec::owner("a"), NodeSpec::owner("b")]) else { return };
+    let a = cluster.start("a", false).await;
+    let b = cluster.start("b", false).await;
+    cluster.form(&a, &[&b], JoinVia::Auto).await;
+    listen(&a).await;
+    let request = || signed_request(&b, &a, &Scope::MACHINE_DEFAULT);
+    let response = post_session(&b, &a, &request()).await;
+    assert_eq!(response.status(), 200);
+    let grant = response.json::<session::SessionResponse>().await.unwrap().grant.unwrap();
+
+    // Keep the listener up to exercise the interval between cancellation and listener cleanup.
+    a.state.shutdown.cancel();
+    assert_eq!(post_session(&b, &a, &request()).await.status(), 404);
+    let mut upgrade = format!("ws://{}:4173/ws", a.listen_ip).into_client_request().unwrap();
+    upgrade.headers_mut().insert(WS, format!("Bearer {grant}").parse().unwrap());
+    let stream = peers::tcp_connect(&b.state.network, (a.listen_ip, 4173).into()).await.unwrap();
+    let error = tokio_tungstenite::client_async(upgrade, stream).await.unwrap_err();
+    assert!(matches!(&error, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 401), "{error}");
+
+    a.state.network.set_enabled(false);
+    a.state.exposure.close_all().await;
+    a.pass().await;
+    assert!(!a.state.network.is_enabled());
+    assert!(a.state.exposure.extra_addrs().await.is_empty());
+    assert!(a.state.settings.get().network.enabled, "shutdown keeps the preference for the next launch");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_handshake_refuses_replays_forgeries_strangers_and_stale_requests() {
     let Some(cluster) = Cluster::new(&[NodeSpec::owner("a"), NodeSpec::owner("b"), NodeSpec::owner("c")]) else { return };
     let a = cluster.start("a", false).await;

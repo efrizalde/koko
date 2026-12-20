@@ -1,7 +1,7 @@
 // Archive search filters compose into one daemon call; hits say why they matched.
 import { expect, test } from 'bun:test'
 import type { ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
-import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, updatedAfterFor } from './archiveSearch.ts'
+import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, updatedAfterFor, withoutRestoredHits } from './archiveSearch.ts'
 
 const now = new Date('2026-12-08T12:00:00Z')
 
@@ -51,4 +51,13 @@ test('children archived with a parent fold into its row; a child-title match kee
   ])
   const orphan = foldArchivedHits([hit('c1', 'Child one', 'p')])
   expect(orphan.map((row) => row.hit.thread.id)).toEqual(['c1'])
+})
+
+test('restoring a parent drops its cascaded children from the hits, separately archived threads stay', () => {
+  const hit = (id: string, archived_with?: string) =>
+    ({ thread: { id, title: id, ...(archived_with ? { archived_with } : {}) } }) as unknown as ThreadSearchHit
+  const hits = [hit('p'), hit('c1', 'p'), hit('c2', 'p'), hit('separate'), hit('other-child', 'q')]
+  expect(withoutRestoredHits(hits, 'p').map((h) => h.thread.id)).toEqual(['separate', 'other-child'])
+  // Restoring a cascaded child on its own drops only that child.
+  expect(withoutRestoredHits(hits, 'c1').map((h) => h.thread.id)).toEqual(['p', 'c2', 'separate', 'other-child'])
 })

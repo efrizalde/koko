@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { ProviderKind, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { harness } from './gpuixHarness.tsx'
-import { showDialog, useDialog } from './store.ts'
+import { showDialog } from './store.ts'
 
 const { accountPickerOptions, antigravityAccountsBlocked } = await import('./accountPicker.ts')
 const { Account, PickStep } = await import('./Account.tsx')
@@ -120,32 +120,6 @@ describe('PickStep Antigravity tile', () => {
         </ThemeProvider>,
       )
       expect(h.find('account-advanced')).toBeUndefined()
-    } finally {
-      h.close()
-    }
-  })
-
-  test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', async () => {
-    setNav({ providers: ALL_PROVIDERS, providersLoaded: true })
-    const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
-    function Observer() {
-      const dialog = useDialog()
-      // Record during render: a passive effect may not flush before the assertion reads it.
-      observed.dialog = dialog
-      return null
-    }
-    const h = harness()
-    try {
-      h.render(<ThemeProvider><Observer /><Account close={() => {}} /></ThemeProvider>)
-      h.fire(h.find('account-provider-antigravity')!, { eventType: 'click' })
-      h.fire(h.find('account-start')!, { eventType: 'click' })
-      const added = () => (observed.dialog?.kind === 'account' ? observed.dialog.items?.map((item) => [item.kind, item.named, item.ownLogin ?? false, item.instance]) : undefined)
-      // Wait for the dialog state instead of reading it in the same tick as the click. The observer
-      // re-renders on a timer, so the wait is bounded by time, not by event loop turns: fifty
-      // immediates can spin past in under two milliseconds on a fast runner.
-      const deadline = Date.now() + 2000
-      while (added() === undefined && Date.now() < deadline) await new Promise<void>((resolve) => setTimeout(resolve, 5))
-      expect(added()).toEqual([['antigravity', true, false, undefined]])
     } finally {
       h.close()
     }

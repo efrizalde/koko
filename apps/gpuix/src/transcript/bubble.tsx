@@ -264,7 +264,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             testId="user-bubble"
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT }}
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1 }}
           >
             {inline.cards.length > 0 && <AttachmentStrip sent items={inline.cards.map(({ label, imagePart, filePart, attachment, open }) => ({
               label, name: filePart?.name ?? attachment?.name ?? (imagePart?.type === 'attachment' ? imagePart.name : label),
@@ -361,7 +361,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               </div>
             )}
 
-            {/* Reserve the footer inside the hover area so it never covers the next row. */}
+            {/* Keep the footer in flow so short bubbles still cover all actions on hover. */}
             <div
               testId="user-footer"
               onFocus={handleFocusIn}
@@ -369,13 +369,12 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
               paintTransform={revealTransform(hover || focused, false)}
               style={{
-                position: 'absolute',
-                right: 2,
-                bottom: 0,
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
+                minHeight: FOOTER_HEIGHT,
                 paddingTop: 4,
+                paddingRight: 2,
                 ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
                 ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}

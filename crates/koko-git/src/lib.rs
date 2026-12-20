@@ -174,7 +174,43 @@ impl Drop for TemporaryIndex {
 /// helper is left running behind a creation that already gave up.
 struct TreeGuard {
     pid: u32,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     armed: bool,
+}
+
+// Git for Windows can leave a filter running behind an exited shell. A job
+// retains these descendants even after their parent PID disappears. On normal
+// completion close the handle without killing any long-lived credential helpers.
+#[cfg(windows)]
+fn git_job(child: &tokio::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    let process = child.raw_handle()?;
+    // SAFETY: child owns the live process handle. The unnamed job is owned
+    // exactly once, including when a parent job disallows nested jobs.
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(handle);
+        (AssignProcessToJobObject(handle, process) != 0).then_some(job)
+    }
+}
+
+impl TreeGuard {
+    fn terminate(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: the guard holds the job handle for the duration of this call.
+            if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1) } != 0 {
+                return;
+            }
+        }
+        terminate_tree(self.pid);
+    }
 }
 
 impl Drop for TreeGuard {
@@ -182,7 +218,7 @@ impl Drop for TreeGuard {
         if !self.armed {
             return;
         }
-        terminate_tree(self.pid);
+        self.terminate();
         // Drop cannot wait, so a detached thread finishes the job on Unix.
         // It stops polling as soon as the group is gone, so it never
         // signals a recycled id. On Windows `terminate_tree` is already a
@@ -215,6 +251,8 @@ pub struct CheckoutProgress {
     pub items_done: u64,
     pub items_total: u64,
     pub bytes_done: Option<u64>,
+    /// Transfer rate git reports after the byte count, when it reports one.
+    pub bytes_per_sec: Option<u64>,
 }
 
 /// Receives [`CheckoutProgress`] as git reports it, from the pipe task.
@@ -237,18 +275,24 @@ fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
     let counts = rest.trim().strip_prefix('(')?;
     let (counts, after) = counts.split_once(')')?;
     let (done, total) = counts.split_once('/')?;
-    let bytes_done = after.trim().strip_prefix(',').and_then(|tail| {
-        let mut parts = tail.split_whitespace();
-        let value: f64 = parts.next()?.parse().ok()?;
-        let unit = parts.next()?;
-        let scale = match unit {
+    let size = |value: &str, unit: &str| -> Option<u64> {
+        let scale = match unit.trim_end_matches("/s") {
             "B" => 1.0,
             "KiB" | "KB" => 1024.0,
             "MiB" | "MB" => 1024.0 * 1024.0,
             "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
             _ => return None,
         };
-        Some((value * scale) as u64)
+        Some((value.parse::<f64>().ok()? * scale) as u64)
+    };
+    let tail = after.trim().strip_prefix(',').map(str::trim);
+    let bytes_done = tail.and_then(|tail| {
+        let mut parts = tail.split_whitespace();
+        size(parts.next()?, parts.next()?)
+    });
+    let bytes_per_sec = tail.and_then(|tail| tail.split_once('|')).and_then(|(_, rate)| {
+        let mut parts = rate.split_whitespace();
+        size(parts.next()?, parts.next()?)
     });
     Some(CheckoutProgress {
         phase,
@@ -256,6 +300,7 @@ fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
         items_done: done.trim().parse().ok()?,
         items_total: total.trim().parse().ok()?,
         bytes_done,
+        bytes_per_sec,
     })
 }
 
@@ -283,7 +328,12 @@ async fn run_tree(
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(RunFailure::Spawn)?;
     let pid = child.id().expect("spawned git command");
-    let mut guard = TreeGuard { pid, armed: true };
+    let mut guard = TreeGuard {
+        pid,
+        armed: true,
+        #[cfg(windows)]
+        job: git_job(&child),
+    };
     fn pump<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         pipe: Option<R>,
     ) -> (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
@@ -349,7 +399,7 @@ async fn run_tree(
         Some(limit) => match tokio::time::timeout(limit, work).await {
             Ok(status) => status,
             Err(_) => {
-                terminate_tree(pid);
+                guard.terminate();
                 if tokio::time::timeout(TERMINATE_GRACE, child.wait()).await.is_err() {
                     force_kill_tree(pid);
                     let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
@@ -1592,11 +1642,15 @@ impl Repo {
     // ---- state queries used by delegated-worktree cleanup ----
 
     /// Whether the working tree has no changes, counting untracked files
-    /// (ignored files do not count). Bounded like the other probes around
-    /// creation: a hung status (a stuck file-system monitor, say) must not
-    /// hold a checkout failure path, or the queue behind it, forever.
+    /// (ignored files do not count). Display settings that hide untracked
+    /// files or submodule changes never make a dirty tree read as clean:
+    /// this decides whether a checkout may move, so it looks at the real
+    /// state. Bounded like the other probes around creation: a hung status
+    /// (a stuck file-system monitor, say) must not hold a checkout failure
+    /// path, or the queue behind it, forever.
     pub async fn is_clean(&self) -> Result<bool> {
-        Ok(self.git_checked(&["status", "--porcelain"], std::time::Duration::from_secs(120)).await?.stdout.is_empty())
+        let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+        Ok(self.git_checked(&args, std::time::Duration::from_secs(120)).await?.stdout.is_empty())
     }
 
     /// Branch tips, the current branch and `origin/HEAD` in one git call that
@@ -1644,10 +1698,12 @@ impl Repo {
     }
 
     /// `git status --porcelain` lines, leaving out `exclude` (paths relative to
-    /// the workdir, such as the nested repositories of a group folder).
+    /// the workdir, such as the nested repositories of a group folder). Like
+    /// `is_clean`, settings that hide untracked files or submodule changes
+    /// do not apply: callers decide whether a checkout is clean or changed.
     pub async fn status_porcelain(&self, exclude: &[String]) -> Result<Vec<String>> {
         let excludes = exclude_pathspecs(exclude);
-        let mut args = vec!["status", "--porcelain", "--", "."];
+        let mut args = vec!["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", "."];
         args.extend(excludes.iter().map(String::as_str));
         Ok(self.git(&args).await?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
     }
@@ -1846,6 +1902,12 @@ impl Repo {
         self.output_with(args, env, timeout).await
     }
 
+    /// Like [`Repo::output_env`], forwarding git progress lines to `progress` as they arrive.
+    /// Dropping this future stops the whole git process tree.
+    pub async fn output_env_progress(&self, args: &[&str], env: &[(&str, &str)], progress: CheckoutProgressCallback) -> Result<GitOutput> {
+        self.output_with_progress(args, env, None, Some(progress)).await
+    }
+
     async fn output_with(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
         self.output_with_progress(args, env, timeout, None).await
     }
@@ -1926,9 +1988,9 @@ impl Repo {
                 } else {
                     format!("{} seconds", limit.as_secs())
                 };
-                return Err(anyhow!(
-                    "The checkout timed out after {waited} and was stopped, so other chats can start.                      Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
-                ));
+                return Err(error.context(format!(
+                    "The checkout timed out after {waited} and was stopped, so other chats can start. Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
+                )));
             }
             Err(error) => return Err(error),
         };
@@ -2008,7 +2070,7 @@ impl Repo {
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
     pub async fn status_entries(&self) -> Result<Vec<StatusEntry>> {
-        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]).await?;
         let mut entries = Vec::new();
         let mut parts = out.split('\0').filter(|part| !part.is_empty());
         while let Some(part) = parts.next() {
@@ -2300,17 +2362,69 @@ impl Repo {
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<()> {
         let p = path.to_string_lossy().to_string();
-        // A remote-tracking start must not become the new branch's tracked branch.
-        let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
-        if let Some(start) = start {
-            args.push(start);
-        }
         // The source commit the new branch will point at, so a stall retry
         // can tell its own branch from one somebody else moved. Unresolvable
-        // here means the add fails plainly and no branch is touched.
+        // here means the add fails plainly and no branch is touched, unless
+        // git confirms HEAD is unborn: a fresh repository with no commit
+        // yet has no paths to check out, so the worktree starts orphaned
+        // on the new branch instead of bouncing the first message. The
+        // ordinary form cannot say that: `--no-track` conflicts with the
+        // orphan git would infer. A HEAD ref that exists but does not
+        // resolve to a commit is corruption, not an empty repository, and
+        // keeps the ordinary form and its real git error.
         let source = self.rev_parse(start.unwrap_or("HEAD")).await.ok();
+        let orphan = start.is_none() && source.is_none() && self.head_is_unborn().await;
+        let args = if orphan {
+            vec!["worktree", "add", "--orphan", "-b", branch, &p]
+        } else {
+            // A remote-tracking start must not become the new branch's tracked branch.
+            let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
+            if let Some(start) = start {
+                args.push(start);
+            }
+            args
+        };
         let created = source.as_deref().map(|expected| (branch, expected, path));
-        self.checkout_stall_retry(&args, limit, created, progress).await
+        let target = self.workdir.join(path);
+        let new_path = matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let result = self.checkout_stall_retry(&args, limit, created, progress).await;
+        if new_path && result.as_ref().is_err_and(|e| e.is::<GitTimedOut>()) {
+            self.unlock_interrupted_add(&target, branch).await;
+        }
+        result
+    }
+
+    // A killed git can leave its temporary "initializing" lock behind.
+    // Ordinary cleanup cannot remove or prune that registration. Only release
+    // the exact new checkout's initialization lock, never force-remove a tree.
+    async fn unlock_interrupted_add(&self, path: &Path, branch: &str) {
+        let Ok(target) = path.canonicalize() else { return };
+        let Ok(list) = self.git_checked(&["worktree", "list", "--porcelain", "-z"], PROBE_TIMEOUT).await else { return };
+        let expected = format!("branch refs/heads/{branch}");
+        for entry in list.stdout.split("\0\0") {
+            let mut fields = entry.split('\0');
+            let Some(dir) = fields.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
+            if fields.clone().any(|line| line == expected)
+                && fields.any(|line| line == "locked initializing")
+                && Path::new(dir).canonicalize().is_ok_and(|p| p == target)
+            {
+                let _ = self.git_checked(&["worktree", "unlock", dir], PROBE_TIMEOUT).await;
+                break;
+            }
+        }
+    }
+
+    /// Whether HEAD names a branch that does not exist yet, as in a fresh
+    /// `git init`: git confirms the symbolic target, and the target ref
+    /// itself does not resolve. A ref that resolves to a missing or
+    /// non-commit object answers `false`, so corruption is never treated
+    /// as an empty repository.
+    async fn head_is_unborn(&self) -> bool {
+        let Ok(head_ref) = self.git_checked(&["symbolic-ref", "-q", "HEAD"], PLUMBING_TIMEOUT).await else {
+            return false;
+        };
+        let head_ref = head_ref.stdout.trim();
+        !head_ref.is_empty() && self.git_checked(&["rev-parse", "--verify", "-q", head_ref], PLUMBING_TIMEOUT).await.is_err()
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
@@ -2923,6 +3037,43 @@ mod tests {
         assert!(repo.is_ancestor("does-not-exist", &head).await.is_err());
         assert_eq!(repo.diffstat(&base, &head).await.unwrap(), DiffStat { files: 2, additions: 3, deletions: 0 });
         assert_eq!(repo.diffstat(&head, &head).await.unwrap(), DiffStat::default());
+    }
+
+    #[tokio::test]
+    async fn clean_checks_ignore_settings_that_hide_changes() {
+        let (sub_dir, sub) = init_repo().await;
+        std::fs::write(sub_dir.path().join("f.txt"), "one\n").unwrap();
+        sub.git(&["add", "."]).await.unwrap();
+        sub.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let sub_path = sub_dir.path().to_str().unwrap().to_owned();
+        repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "add sub"]).await.unwrap();
+        // Hide untracked files and submodule changes, as a person may for a
+        // readable status. Guards must still see the real state.
+        repo.git(&["config", "status.showUntrackedFiles", "no"]).await.unwrap();
+        repo.git(&["config", "diff.ignoreSubmodules", "all"]).await.unwrap();
+        repo.git(&["config", "submodule.sub.ignore", "all"]).await.unwrap();
+
+        std::fs::write(dir.path().join("ignored.log"), "x\n").unwrap();
+        assert!(repo.is_clean().await.unwrap(), "ignored files do not block a clean checkout");
+        assert!(repo.status_porcelain(&[]).await.unwrap().is_empty());
+
+        std::fs::write(dir.path().join("new.txt"), "hi\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "hidden untracked file is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), ["?? new.txt"]);
+        std::fs::remove_file(dir.path().join("new.txt")).unwrap();
+
+        std::fs::write(dir.path().join("sub/f.txt"), "edited\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "ignored submodule edit is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), [" M sub"]);
+        let entries = repo.status_entries().await.unwrap();
+        assert!(entries.iter().any(|entry| entry.path == "sub"), "{entries:?}");
     }
 
     #[tokio::test]
@@ -3615,6 +3766,32 @@ mod group_tests {
         assert!(!wt.join("a.txt").exists());
     }
 
+    /// A fresh repository with no commit yet is the emptiest starting
+    /// point: its worktree is created orphaned on the new branch, the
+    /// first checkpoint snapshot succeeds, and restoring that snapshot
+    /// through pathspecs completes. Cancelling creation leaves no branch
+    /// behind, because an orphan branch has no ref until its first commit.
+    #[tokio::test]
+    async fn unborn_head_worktree_snapshots_and_restores() {
+        let (dir, repo) = init_repo().await;
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/unborn", None).await.unwrap();
+        let tree = Repo::new(&wt);
+        assert_eq!(tree.current_branch().await.as_deref(), Some("koko/unborn"));
+        let snapshot = tree.snapshot("first").await.unwrap();
+        std::fs::create_dir(wt.join("api")).unwrap();
+        std::fs::write(wt.join("api/x.rs"), "fn x() {}\n").unwrap();
+        std::fs::write(wt.join("notes.txt"), "new\n").unwrap();
+        tree.restore_excluding(&snapshot, &["api".to_string()]).await.unwrap();
+        assert!(!wt.join("notes.txt").exists(), "untracked files outside the member are cleaned");
+        assert_eq!(std::fs::read_to_string(wt.join("api/x.rs")).unwrap(), "fn x() {}\n", "the member is left alone");
+
+        let cancelled = dir.path().join("cancelled");
+        repo.worktree_add(&cancelled, "koko/cancelled", None).await.unwrap();
+        repo.worktree_remove(&cancelled, true).await.unwrap();
+        assert!(repo.rev_parse("refs/heads/koko/cancelled").await.is_err(), "no branch ref survives a cancelled creation");
+    }
+
     /// Partial sparse checkout: an untracked file outside the sparse scope
     /// still snapshots, alongside in-scope changes and the excluded file.
     #[tokio::test]
@@ -3633,6 +3810,22 @@ mod group_tests {
         let snapshot = repo.snapshot("first").await.unwrap();
         let paths = repo.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
         assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "root-new.txt", "sub/in.txt"]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_add_preserves_user_locks_and_other_branches() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["commit", "--allow-empty", "-qm", "init"]).await.unwrap();
+        let wt = dir.path().join("locked tree");
+        let path = wt.to_str().unwrap();
+        repo.worktree_add(&wt, "keep", None).await.unwrap();
+        for (reason, branch) in [("user lock", "keep"), ("initializing", "different")] {
+            repo.git(&["worktree", "lock", "--reason", reason, path]).await.unwrap();
+            repo.unlock_interrupted_add(&wt, branch).await;
+            let list = repo.git(&["worktree", "list", "--porcelain", "-z"]).await.unwrap();
+            assert!(list.split('\0').any(|field| field == format!("locked {reason}")));
+            repo.git(&["worktree", "unlock", path]).await.unwrap();
+        }
     }
 
     /// A checkout that hangs (here a smudge filter that sleeps, with a
@@ -3771,12 +3964,23 @@ mod group_tests {
     #[test]
     fn checkout_progress_parses_git_report_lines() {
         let files = parse_checkout_progress("Updating files:  42% (123/456)\r").unwrap();
-        assert_eq!(files, CheckoutProgress { phase: "checking-out", percent: 42, items_done: 123, items_total: 456, bytes_done: None });
+        assert_eq!(
+            files,
+            CheckoutProgress {
+                phase: "checking-out",
+                percent: 42,
+                items_done: 123,
+                items_total: 456,
+                bytes_done: None,
+                bytes_per_sec: None
+            }
+        );
         let done = parse_checkout_progress("Updating files: 100% (456/456), done.\n").unwrap();
         assert_eq!(done.percent, 100);
         let receiving = parse_checkout_progress("Receiving objects:  42% (123/456), 1.50 MiB | 4.00 MiB/s\r").unwrap();
         assert_eq!(receiving.phase, "fetching");
         assert_eq!(receiving.bytes_done, Some(1_572_864));
+        assert_eq!(receiving.bytes_per_sec, Some(4_194_304));
         let remote = parse_checkout_progress("remote: Compressing objects:  10% (5/50)   \r").unwrap();
         assert_eq!((remote.phase, remote.percent, remote.items_done), ("fetching", 10, 5));
         assert!(parse_checkout_progress("Preparing worktree (new branch 'koko/x')\n").is_none());

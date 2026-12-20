@@ -1,0 +1,118 @@
+// A thread that finishes moving to another machine keeps its unsent draft:
+// the snapshot carries once per move to the continued thread and merges
+// beside a draft already there, quote chips carry from their store, and a
+// staged upload detaches whole for the continued thread's queue.
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  carryMovedDraft,
+  hasMovedDraft,
+  holdStaleMovedAttachments,
+  mergeMovedDraft,
+  takeMovedDraft,
+} from "../src/state/movedDraftModel.ts";
+import {
+  addQuoteToDraft,
+  carryQuoteChips,
+  makeQuoteChip,
+  quoteChipsFor,
+} from "../src/state/quoteChipsModel.ts";
+import { AttachmentUploadQueue } from "../src/state/attachmentUploadsModel.ts";
+
+const attachment = (asset_id, name = `${asset_id}.png`) => ({
+  part: { type: "attachment", asset_id, name, media_type: "image/png", size: 3 },
+  label: "image1",
+});
+const paste = (id, at) => ({ id, name: "pasted-text.txt", text: "long", bytes: 4, lines: 1, at });
+const draft = (over = {}) => ({
+  fromThreadId: "thread-1",
+  text: "half a thought",
+  attachments: [],
+  foldedPastes: [],
+  selectedParts: [],
+  staleAttachments: [],
+  ...over,
+});
+
+test("a moved draft is held for the continued thread and taken once", () => {
+  assert.equal(carryMovedDraft("thread-2", "op-1", draft()), true);
+  // A replayed list or a remounted composer cannot carry the same move twice.
+  assert.equal(carryMovedDraft("thread-2", "op-1", draft({ text: "again" })), false);
+  assert.equal(hasMovedDraft("thread-2"), true);
+  assert.equal(takeMovedDraft("thread-2")?.text, "half a thought");
+  assert.equal(takeMovedDraft("thread-2"), undefined);
+});
+
+test("merging beside a draft already there keeps both", () => {
+  const held = {
+    text: "already typing here",
+    attachments: [attachment("asset-2")],
+    foldedPastes: [paste("paste-1", 0)],
+    selectedParts: [],
+  };
+  const merged = mergeMovedDraft(
+    held,
+    draft({
+      text: "typed before the move",
+      attachments: [attachment("asset-1"), attachment("asset-2")],
+      foldedPastes: [paste("paste-2", 5)],
+    }),
+  );
+  assert.equal(merged.text, "already typing here\n\ntyped before the move");
+  assert.deepEqual(
+    merged.attachments.map((entry) => entry.part.asset_id),
+    ["asset-2", "asset-1"],
+  );
+  // The carried paste re-anchors after the held text and the blank line.
+  assert.deepEqual(
+    merged.foldedPastes.map((entry) => [entry.id, entry.at]),
+    [["paste-1", 0], ["paste-2", "already typing here".length + 2 + 5]],
+  );
+});
+
+test("an attachment that could not move machines is held to be named", () => {
+  holdStaleMovedAttachments("thread-3", "thread-1", [attachment("asset-9", "notes.pdf")]);
+  const held = takeMovedDraft("thread-3");
+  assert.equal(held?.text, "");
+  assert.deepEqual(
+    held?.staleAttachments.map((entry) => entry.part.name),
+    ["notes.pdf"],
+  );
+});
+
+test("quote chips carry to the continued thread, merged beside chips already there", () => {
+  const chip = (messageId) =>
+    makeQuoteChip(`words ${messageId}`, {
+      threadId: "thread-1",
+      seq: 1,
+      messageId,
+      turnId: "turn-1",
+      role: "assistant",
+    });
+  addQuoteToDraft("thread-1", chip("m1"));
+  addQuoteToDraft("thread-2", chip("m2"));
+  assert.equal(carryQuoteChips("thread-1", "thread-2"), true);
+  assert.deepEqual(quoteChipsFor("thread-1"), []);
+  assert.deepEqual(
+    quoteChipsFor("thread-2").map((entry) => entry.id),
+    ["thread-1:m2", "thread-1:m1"],
+  );
+  // A replay finds nothing under the old id.
+  assert.equal(carryQuoteChips("thread-1", "thread-2"), false);
+});
+
+test("a staged upload detaches whole, staged copy kept for the receiving queue", async () => {
+  const cleaned = [];
+  const queue = new AttachmentUploadQueue({
+    concurrency: 1,
+    run: () => new Promise(() => {}),
+    cleanup: (entry, reason) => cleaned.push(`${entry.id}:${reason}`),
+  });
+  queue.add("a", { name: "a.png" });
+  queue.add("b", { name: "b.png" });
+  const detached = queue.detach("a");
+  assert.equal(detached?.meta.name, "a.png");
+  assert.deepEqual(queue.entries().map((entry) => entry.id), ["b"]);
+  assert.deepEqual(cleaned, []);
+  assert.equal(queue.detach("missing"), undefined);
+});

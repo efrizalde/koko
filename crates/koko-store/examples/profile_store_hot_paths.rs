@@ -180,6 +180,15 @@ fn main() {
             std::hint::black_box(koko_store::project_thread_activity(th.id, &tasks));
         }
     });
+    let measure_activity = || {
+        for th in &listed {
+            std::hint::black_box(store.thread_activity(th.id).unwrap());
+        }
+    };
+    let cold = Instant::now();
+    measure_activity();
+    println!("threads.list activity cold: {:?}", cold.elapsed());
+    time("threads.list activity warm", 20, measure_activity);
     time("fill_reply_previews", 5, || {
         let mut l = listed.clone();
         store.fill_reply_previews(&mut l).unwrap();

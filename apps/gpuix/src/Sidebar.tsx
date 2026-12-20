@@ -13,7 +13,8 @@ import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row } from './sidebar/model.ts'
+import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
@@ -98,6 +99,7 @@ export function Sidebar() {
   const selectedId = useApp((s) => s.selectedId)
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
+  const paletteOpen = useNav((s) => s.paletteOpen)
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
@@ -130,25 +132,25 @@ export function Sidebar() {
   const expanded = useNav((s) => s.sidebarExpanded)
 
   const onHome = page === 'home'
-  const rows = useMemo(
-    () =>
-      buildRows({
-        projects,
-        threads,
-        selectedId: onHome ? selectedId : null,
-        draft: onHome && !selectedId ? draft : null,
-        collapsed,
-        showAll,
-        omitted,
-        expanded,
-        nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
-        archivedCounts,
-        goneCopies: goneCopiesOf,
-        now: Date.now(),
-        space: { id: space?.id ?? null, count: spaceCount },
-      }),
+  const rowInput = useMemo<SidebarInput>(
+    () => ({
+      projects,
+      threads,
+      selectedId: onHome ? selectedId : null,
+      draft: onHome && !selectedId ? draft : null,
+      collapsed,
+      showAll,
+      omitted,
+      expanded,
+      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
+      archivedCounts,
+      goneCopies: goneCopiesOf,
+      now: Date.now(),
+      space: { id: space?.id ?? null, count: spaceCount },
+    }),
     [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
   )
+  const rows = useMemo(() => buildRows(rowInput), [rowInput])
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -205,6 +207,13 @@ export function Sidebar() {
     if (arrivals.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...arrivals]))
   }
   const effectiveSelectedId = onHome ? selectedId : null
+  // Show current thread: hidden with no current thread, while searching
+  // (the palette), or when the thread is outside the sidebar's current
+  // scope. The plan names only the disclosures on its own path.
+  const currentPlan = useMemo(
+    () => (effectiveSelectedId && !paletteOpen ? revealPlan(rowInput, rows, effectiveSelectedId) : null),
+    [rowInput, rows, effectiveSelectedId, paletteOpen],
+  )
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
   const [stickyKey, setStickyKey] = useState<string | null>(null)
@@ -285,7 +294,58 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
+  // A pending reveal waits for the opened groups to list the row, then
+  // scrolls only this list (never the transcript, never focus or selection)
+  // and outlines the row briefly. Switching threads or searching cancels it.
+  // The scroll is the list's instant jump and the outline is a static ring,
+  // so Reduce Motion needs no separate path.
+  const [revealedId, setRevealedId] = useState<string | null>(null)
+  const [pendingReveal, setPendingReveal] = useState<{ id: string; scroll: boolean; nonce: number } | null>(null)
+  const revealTimers = useRef<{ outline?: ReturnType<typeof setTimeout>; pending?: ReturnType<typeof setTimeout> }>({})
+  const cancelReveal = useCallback(() => {
+    clearTimeout(revealTimers.current.outline)
+    clearTimeout(revealTimers.current.pending)
+    setPendingReveal(null)
+    setRevealedId(null)
+  }, [])
+  useEffect(() => { cancelReveal() }, [effectiveSelectedId, paletteOpen, cancelReveal])
+  useEffect(() => () => {
+    clearTimeout(revealTimers.current.outline)
+    clearTimeout(revealTimers.current.pending)
+  }, [])
+  const revealCurrent = useCallback(() => {
+    const id = effectiveSelectedId
+    const plan = currentPlan
+    if (!id || !plan) return
+    if (planOpens(plan)) {
+      markDisclosure()
+      if (plan.projectId && getState().collapsed[plan.projectId]) toggleProjectState(plan.projectId)
+      setNav((s) => ({
+        ...(plan.group?.kind === 'older' ? { olderOpen: { ...s.olderOpen, [plan.group.projectId]: true } } : {}),
+        ...(plan.group?.kind === 'snoozed' ? { snoozedOpen: { ...s.snoozedOpen, [plan.group.projectId]: true } } : {}),
+        ...(plan.showAllProjectId ? { sidebarShowAll: { ...s.sidebarShowAll, [plan.showAllProjectId]: true } } : {}),
+        ...(plan.activitySection ? { activityCollapsed: { ...s.activityCollapsed, [plan.activitySection]: false } } : {}),
+        ...(plan.ancestors.length ? { sidebarExpanded: { ...s.sidebarExpanded, ...Object.fromEntries(plan.ancestors.map((ancestor) => [ancestor, true])) } } : {}),
+      }))
+    }
+    clearTimeout(revealTimers.current.pending)
+    revealTimers.current.pending = setTimeout(() => setPendingReveal(null), 2000)
+    setPendingReveal((prev) => ({ id, scroll: planOpens(plan) || !visibleKeys.includes(id), nonce: (prev?.nonce ?? 0) + 1 }))
+  }, [effectiveSelectedId, currentPlan, visibleKeys])
+  useEffect(() => {
+    if (!pendingReveal) return
+    if (pendingReveal.id !== effectiveSelectedId) { setPendingReveal(null); return }
+    const index = rows.findIndex((row) => (row.kind === 'thread' || row.kind === 'child') && row.thread.id === pendingReveal.id)
+    if (index < 0 || !listNode) return
+    // Two rows of context above it; an already visible row only outlines.
+    if (pendingReveal.scroll) renderer?.scrollToItem?.(listNode.id, Math.max(0, index - 2))
+    clearTimeout(revealTimers.current.pending)
+    setPendingReveal(null)
+    setRevealedId(pendingReveal.id)
+    clearTimeout(revealTimers.current.outline)
+    revealTimers.current.outline = setTimeout(() => setRevealedId(null), 1600)
+  }, [pendingReveal, rows, listNode, renderer, effectiveSelectedId])
+  const ctx: RowContext = { selectedId: effectiveSelectedId, revealedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
     const keep = new Set<string>()
@@ -302,6 +362,7 @@ export function Sidebar() {
       const rowSelected = row.kind === 'thread' || row.kind === 'child' ? effectiveSelectedId === row.thread.id : false
       const rowUnread = row.kind === 'thread' ? isUnread(row.thread, { unread, manualUnread: manualRecord }) : false
       const rowDraft = row.kind === 'thread' ? !!composerDrafts[`thread:${row.thread.id}`] : row.kind === 'project' ? row.hasDraft : false
+      const rowRevealed = (row.kind === 'thread' || row.kind === 'child') && revealedId === row.thread.id
       const cached = entryCache.current.get(key)
       if (
         cached &&
@@ -313,6 +374,7 @@ export function Sidebar() {
         cached.selected === rowSelected &&
         cached.unread === rowUnread &&
         cached.hasDraft === rowDraft &&
+        cached.revealed === rowRevealed &&
         cached.kb === kb &&
         cached.toggleChildren === toggleChildren &&
         cached.toggleMore === toggleMore &&
@@ -324,6 +386,7 @@ export function Sidebar() {
       }
       const rowCtx: RowContext = {
         selectedId: rowSelected ? effectiveSelectedId : null,
+        revealedId: rowRevealed ? revealedId : null,
         cursorKey: focused ? key : null,
         unread: rowUnread && row.kind === 'thread' ? { [row.thread.id]: true } : EMPTY_UNREAD,
         composerDrafts: rowDraft && row.kind === 'thread' ? { [`thread:${row.thread.id}`]: true } : EMPTY_DRAFTS,
@@ -352,6 +415,7 @@ export function Sidebar() {
         selected: rowSelected,
         unread: rowUnread,
         hasDraft: rowDraft,
+        revealed: rowRevealed,
         kb,
         toggleChildren,
         toggleMore,
@@ -365,7 +429,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, effectiveSelectedId, cursorKey, unread, manualRecord, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
+  }, [rows, effectiveSelectedId, revealedId, cursorKey, unread, manualRecord, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -395,6 +459,19 @@ export function Sidebar() {
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <div style={{ display: 'flex', alignItems: 'center', paddingTop: 8, paddingBottom: 4, paddingLeft: 6, paddingRight: 8 }}>
         <MachineFilter />
+        {currentPlan && (
+          <SidebarIconButton
+            icon={N.revealCurrent}
+            motion="revealCurrent"
+            size="sm"
+            glyph={15}
+            label="Show current thread"
+            tooltip="Show current thread"
+            tooltipSide="bottom"
+            onClick={revealCurrent}
+            testId="sidebar-reveal-current"
+          />
+        )}
         <SidebarIconButton
           icon={N.search}
           motion="search"
@@ -464,6 +541,7 @@ const ARRIVE: TreeMotionState = { mode: 'enter', index: 0, count: 1, lead: ARRIV
 /** Project rows slide as a block while a project is dragged (`sidebar/reorder.tsx`). */
 type RowContext = {
   selectedId: string | null
+  revealedId: string | null
   cursorKey?: string | null
   unread: NavState['unread']
   composerDrafts: NavState['composerDrafts']
@@ -484,6 +562,7 @@ type CachedRowEntry = {
   selected: boolean
   unread: boolean
   hasDraft: boolean
+  revealed: boolean
   kb: RowKeyboard
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
@@ -585,6 +664,7 @@ function renderRow(row: Row, ctx: RowContext) {
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
+          revealed={ctx.revealedId === row.thread.id}
           unread={!!ctx.unread[row.thread.id]}
           hasDraft={!!ctx.composerDrafts[`thread:${row.thread.id}`]}
           onToggleChildren={ctx.toggleChildren}
@@ -604,6 +684,7 @@ function renderRow(row: Row, ctx: RowContext) {
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
+          revealed={ctx.revealedId === row.thread.id}
           onToggleChildren={ctx.toggleChildren}
           kb={ctx.kb}
           cursorFocused={focused}

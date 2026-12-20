@@ -13,7 +13,7 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import {
   BINDABLE_COMMANDS, BUILTIN_CHORDS, builtinCollision, chordCaps, chordFromEvent, chordOwners,
-  commandChord, conflictingCommand, formatChord, isCustomized, moveBinding,
+  commandChord, conflictingCommand, formatChord, isCustomized, matchesShortcutSearch, moveBinding,
   parseChord, resetAllBindings, resetCommandBinding, sameChord, searchCommands,
   setCommandBinding, useKeybindings, validateChord, type Chord,
 } from '../nav/keybindings.ts'
@@ -97,11 +97,9 @@ export function Keyboard() {
 
   const owners = found ? chordOwners(found) : null
   const commands = owners ? owners.commands.map((owner) => owner.command) : searchCommands(query)
-  const needle = query.trim().toLowerCase()
   const builtins = owners
     ? BUILTIN_CHORDS.filter((builtin) => sameChord(parseChord(builtin.chord)!, found!))
-    : BUILTIN_CHORDS.filter((builtin) => !needle
-      || builtin.label.toLowerCase().includes(needle) || builtin.chord.includes(needle))
+    : BUILTIN_CHORDS.filter((builtin) => matchesShortcutSearch(builtin.label, 'Everywhere', parseChord(builtin.chord), query))
   const anyCustom = BINDABLE_COMMANDS.some((command) => isCustomized(command.id))
 
   return <>

@@ -21,6 +21,7 @@ import { SignInChip } from './SignInChip.tsx'
 import { ForkOpen } from './ForkNotice.tsx'
 import { HookNotice } from './HookNotice.tsx'
 import { AccountNoticeRow } from './AccountNotice.tsx'
+import { HarnessCompactionRow, noticeCompaction } from './Compaction.tsx'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
 import { harnessSwitchDetails, harnessSwitchNotice, type HarnessSwitchNotice } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import { HistoryRow } from './HistoryBlock.tsx'
@@ -318,7 +319,8 @@ function treePlace(chunk: WorkChunk): { joint: Joint; anchor: number; tickEnd?: 
     case 'user':
       return { joint: 'pass', anchor: 16 }
     case 'notice':
-      return { joint: 'node', anchor: 14, tickEnd: 2 - TICK_GAP }
+      // A compaction row centres its icon on its 24px line (`Compaction.tsx`); other notices top-align theirs.
+      return { joint: 'node', anchor: noticeCompaction(block) ? 16 : 14, tickEnd: 2 - TICK_GAP }
     case 'approval':
       return { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP }
     case 'tool':
@@ -509,6 +511,8 @@ export const WorkRow = memo(function WorkRow({
       if (switched) return <HarnessSwitchRow blockId={block.id} text={block.text} notice={switched} rise={tree.rise} lines={tree.lines} />
       const account = accountNotice(block.data)
       if (account) return <AccountNoticeRow threadId={ctx.threadId} text={block.text} notice={account} />
+      const compaction = noticeCompaction(block)
+      if (compaction) return <HarnessCompactionRow block={block} compaction={compaction} running={ctx.running} />
       // A fork notice ("Forked to satyamas") offers the new thread beside its words.
       const fork = block.data ? forkNotice(block.data) : null
       const open = fork?.threadId ? fork : null

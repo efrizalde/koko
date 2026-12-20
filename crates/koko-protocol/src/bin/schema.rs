@@ -175,6 +175,7 @@ fn main() {
     method::<ProjectsScanRepos>(&mut methods);
     method::<ProjectsMembersStatus>(&mut methods);
     method::<ProjectsMembersRetry>(&mut methods);
+    method::<ProjectsMembersCancel>(&mut methods);
     method::<ProjectsMap>(&mut methods);
     method::<ProjectsInstructionsCreate>(&mut methods);
     method::<ProjectsRootsPreview>(&mut methods);
@@ -321,6 +322,7 @@ fn main() {
     method::<GitCommit>(&mut methods);
     method::<GitCommitDraft>(&mut methods);
     method::<GitPush>(&mut methods);
+    method::<GitPushCancel>(&mut methods);
     method::<GitStage>(&mut methods);
     method::<GitUnstage>(&mut methods);
     method::<GitDiscard>(&mut methods);
