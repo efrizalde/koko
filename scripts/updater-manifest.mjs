@@ -45,18 +45,17 @@ const gpuixAssets = [
   ["windows-x86_64-gpuix", `koko-gpuix_${version}_x64-setup.exe`],
   ["linux-x86_64-gpuix", `koko-gpuix_${version}_x86_64.AppImage`],
 ]
-for (const [platform, gpuixAsset] of gpuixAssets) {
-  if (existsSync(join(dist, gpuixAsset)) && existsSync(join(dist, `${gpuixAsset}.sig`))) {
-    platforms[platform] = {
-      signature: readFileSync(join(dist, `${gpuixAsset}.sig`), "utf8").trim(),
-      url: `https://github.com/${repo}/releases/download/${tag}/${gpuixAsset}`,
-    }
-  }
-}
-
-if (Object.keys(platforms).length === 0) {
-  console.error(`no signed koko-gpuix_${version}_* assets in ${dist}; run the scripts/bundle-gpuix*.sh scripts first`)
+const missing = gpuixAssets.flatMap(([, gpuixAsset]) =>
+  [gpuixAsset, `${gpuixAsset}.sig`].filter(name => !existsSync(join(dist, name))))
+if (missing.length) {
+  console.error(`refusing to publish a partial release: missing ${missing.join(", ")} in ${dist}`)
   process.exit(1)
+}
+for (const [platform, gpuixAsset] of gpuixAssets) {
+  platforms[platform] = {
+    signature: readFileSync(join(dist, `${gpuixAsset}.sig`), "utf8").trim(),
+    url: `https://github.com/${repo}/releases/download/${tag}/${gpuixAsset}`,
+  }
 }
 
 const feed = release?.channel === 'release' ? 'latest.json' : 'latest-nightly.json'
