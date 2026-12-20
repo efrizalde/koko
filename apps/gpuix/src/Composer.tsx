@@ -1144,8 +1144,8 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  const steering = !!running && !props.chatOnly && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
+  const previewSteer = running && !props.chatOnly && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
   useEffect(() => {
     if (!previewSteer) { setSteerHeld(false); return }
     return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
@@ -1756,7 +1756,7 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
+      const sendId = await props.onSend({ parts }, running ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       // Only the sent draft is cleared. A draft typed while the send ran (this
@@ -2473,7 +2473,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
-  const submitControl = <ComposerSubmit stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
     advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
 
@@ -2688,7 +2688,7 @@ export function ComposerView(input: ComposerViewProps) {
                     // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
                     if (isAdvanceKey(e.key, e.modifiers)) {
                       e.preventDefault()
-                      void submit(running ? 'steer' : 'queue', !running)
+                      void submit(running && !props.chatOnly ? 'steer' : 'queue', !running)
                       return
                     }
                     if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -2869,7 +2869,8 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+  chatOnly?: boolean
   running: boolean
   starting: boolean
   sending: boolean
@@ -2886,8 +2887,9 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
+  const showPalDualSend = !!chatOnly && running && !starting && canSend
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-    {running && canSteer !== undefined && (
+    {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
         showLabel={showLabel}
         sending={sending}
@@ -2906,7 +2908,33 @@ const ComposerSubmit = memo(function ComposerSubmit({ stopping, showLabel, runni
         </div>
       </Tip>
     )}
-    <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    {showPalDualSend ? (
+      <>
+        <SendButton
+          running={false}
+          stopping={false}
+          sending={sending}
+          canSend={canSend}
+          steering={false}
+          disabledReason={disabledReason}
+          onSubmit={() => actionsRef.current.submit('queue')}
+        />
+        {hasStop && (
+          <SendButton
+            running
+            stopping={stopping}
+            sending={false}
+            canSend={false}
+            steering={false}
+            disabledReason={null}
+            onSubmit={() => {}}
+            onStop={() => actionsRef.current.stop()}
+          />
+        )}
+      </>
+    ) : (
+      <SendButton running={running && !starting} stopping={stopping} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+    )}
   </div>
 })
 

@@ -14,6 +14,7 @@ import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
 import { PalFloatingHeader } from './pals/PalChatHero.tsx'
+import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { GUTTER, Transcript } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
@@ -59,6 +60,7 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
               <SettledWork thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} />
             </ErrorBoundary>
           )}
+          {pal && !blocking && <PalDeskStrip pal={pal} />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
               {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : shown?.read_only ? <ReadOnlyBar /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}

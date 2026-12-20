@@ -12,6 +12,8 @@ const STATES: Record<string, { mode: string; page?: string }> = {
   sidebar: { mode: 'sidebar' },
   floating: { mode: 'floating' },
   'floating-working': { mode: 'floating-working' },
+  'pal-chat': { mode: 'pal-chat' },
+  'pal-detail': { mode: 'pal-detail' },
   empty: { mode: 'empty' },
   create: { mode: 'create' },
   memory: { mode: 'drawer', page: 'memory' },

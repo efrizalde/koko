@@ -20,9 +20,11 @@ import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
 import { Sheet } from '../kit/Sheet.tsx'
 import { Switch, withAlpha } from '../kit/Switch.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 import { N } from '../nav/glyphs.ts'
 import { osLabels, revealPath } from '../platform/os.ts'
 import { raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
@@ -83,8 +85,8 @@ export function PalSettingsDrawer() {
   const open = !!target && !!pal
   const current = pal ?? shown
   return (
-    <Sheet open={open} onOpenChange={(next) => { if (!next) closePalSettings() }} variant="inset" width={880} testId="pal-settings">
-      {current && <PalSettingsView key={current.id} pal={current} page={target?.page} />}
+    <Sheet open={open} onOpenChange={(next) => { if (!next) closePalSettings() }} variant="inset" width={880} showCloseButton={false} testId="pal-settings">
+      {current && <PalSettingsView key={current.id} pal={current} page={target?.page} onClose={closePalSettings} />}
     </Sheet>
   )
 }
@@ -276,7 +278,7 @@ function SettingsCard({ children, danger = false }: { children: ReactNode; dange
   )
 }
 
-export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPage }) {
+export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSettingsPage; onClose?: () => void }) {
   const t = useTheme()
   const g = useGlass()
   const dark = t.variant === 'dark'
@@ -331,8 +333,8 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      {/* Header: Pal identity + autosave on left, clickable Status Pills tray on right (cleared for Sheet close button) */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 16, paddingLeft: 20, paddingRight: 52, paddingTop: 14, paddingBottom: 14, flexShrink: 0, borderBottomWidth: 1, borderColor: ink(t, 0.08) }}>
+      {/* Header: Pal identity + autosave on left, clickable Status Pills tray and centered close button on right */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 20, paddingRight: 16, paddingTop: 14, paddingBottom: 14, flexShrink: 0, borderBottomWidth: 1, borderColor: ink(t, 0.08) }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flexShrink: 1 }}>
           <PalAvatar pal={pal} size={36} ring={ring} />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
@@ -373,6 +375,9 @@ export function PalSettingsView({ pal, page }: { pal: Pal; page?: PalSettingsPag
           <HeaderStatusPill testId="pal-pill-memory" label={form.capabilities.memory ? 'Memory on' : 'Memory off'} dotColor={form.capabilities.memory ? (dark ? '#40c977' : '#16a34a') : ink(t, 0.3)} tone={form.capabilities.memory ? 'positive' : 'neutral'} active={active === 'memory'} onClick={() => setActive('memory')} />
           <HeaderStatusPill testId="pal-pill-apps" label={connectedLabel} tone="neutral" active={active === 'chat-apps'} onClick={() => setActive('chat-apps')} />
         </div>
+        {onClose && (
+          <IconButton icon={A.closeDialog} label="Close" size="md" testId="pal-settings-close" onClick={onClose} />
+        )}
       </div>
 
       {autosave.state === 'error' && autosave.error && (

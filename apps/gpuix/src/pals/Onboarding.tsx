@@ -15,7 +15,7 @@ import { Dialog } from '../nav/overlay.tsx'
 import { raisedFill, raisedRim, settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { PalAvatar, PalAvatarView } from './PalAvatar.tsx'
+import { PalAvatar, PalAvatarView, readPresetPortrait } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
 import { closePalOnboarding, createPal, openCreatePal, openPal, openPalSettings, updatePal, usePals, usePalsUi } from './store.ts'
 
@@ -167,7 +167,7 @@ function PalOnboardingView({ pals, presets, onClose }: { pals: Pal[]; presets: P
               user_context: aboutYou,
               capabilities,
             },
-            null,
+            selected.preset.id !== 'riri' ? await readPresetPortrait(selected.preset.id) : null,
           )
       writeDone()
       closePalOnboarding()
@@ -239,7 +239,7 @@ function PalOnboardingView({ pals, presets, onClose }: { pals: Pal[]; presets: P
                   {g.on && <GlassEdge radius={16} color={g.highlight} />}
                   {choice.kind === 'pal'
                     ? <PalAvatar pal={choice.pal} size={56} ring={active ? 'working' : 'idle'} />
-                    : <PalAvatarView avatar={choice.preset.avatar} name={choice.preset.name} seed={choice.preset.id} hue={choice.preset.hue} size={56} ring={active ? 'working' : 'idle'} />}
+                    : <PalAvatarView avatar={choice.preset.avatar} name={choice.preset.name} seed={choice.preset.id} hue={choice.preset.hue} presetId={choice.preset.id} size={56} ring={active ? 'working' : 'idle'} />}
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
                     <Label color={t.text} size={15} lineHeight={20} weight={600}>{labelName}</Label>
                     <Label color={active ? t.link : t.textTertiary} size={11.5} lineHeight={15} weight={500}>{subtitle}</Label>

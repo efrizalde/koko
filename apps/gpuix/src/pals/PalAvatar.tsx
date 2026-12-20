@@ -1,5 +1,6 @@
-// A Pal's picture: an emoji on a quiet disc, an uploaded image, or a bundled preset portrait (Riri), else its initial.
-// Optionally framed by a subtle state ring matching the Pal's live state (idle / working / paused / waiting / error).
+// A Pal's picture: an emoji on a quiet disc, an uploaded image, or a bundled preset portrait (Riri, Reviewer, Researcher,
+// Writing partner, Planner), else its initial. Optionally framed by a subtle state ring matching the Pal's live state.
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { Pal, PalAvatar as Avatar } from '../../../../packages/koko-client/src/types.ts'
 import { palHue, palInitial, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
@@ -8,9 +9,31 @@ import { usePalAvatarFile } from './store.ts'
 
 export const RIRI_PORTRAIT = fileURLToPath(new URL('../assets/pals/riri.webp', import.meta.url))
 
-function presetPortrait(avatar: Avatar | null): string | null {
-  if (avatar?.kind === 'preset' && avatar.id === 'riri') return RIRI_PORTRAIT
+export const PRESET_PORTRAITS: Readonly<Record<string, { path: string; mime: string }>> = {
+  riri: { path: RIRI_PORTRAIT, mime: 'image/webp' },
+  reviewer: { path: fileURLToPath(new URL('../assets/pals/reviewer.jpg', import.meta.url)), mime: 'image/jpeg' },
+  researcher: { path: fileURLToPath(new URL('../assets/pals/researcher.jpg', import.meta.url)), mime: 'image/jpeg' },
+  writer: { path: fileURLToPath(new URL('../assets/pals/writer.jpg', import.meta.url)), mime: 'image/jpeg' },
+  planner: { path: fileURLToPath(new URL('../assets/pals/planner.jpg', import.meta.url)), mime: 'image/jpeg' },
+}
+
+export function presetPortraitPath(avatar: Avatar | null, presetId?: string | null): string | null {
+  if (avatar?.kind === 'preset' && PRESET_PORTRAITS[avatar.id]) return PRESET_PORTRAITS[avatar.id]!.path
+  if (presetId && PRESET_PORTRAITS[presetId]) return PRESET_PORTRAITS[presetId]!.path
   return null
+}
+
+/** Read a bundled preset portrait so creating a Pal from that preset uploads its portrait as its saved avatar. */
+export async function readPresetPortrait(presetId: string | null | undefined): Promise<{ mime: string; data_base64: string } | null> {
+  if (!presetId) return null
+  const entry = PRESET_PORTRAITS[presetId]
+  if (!entry) return null
+  try {
+    const bytes = await readFile(entry.path)
+    return { mime: entry.mime, data_base64: Buffer.from(bytes).toString('base64') }
+  } catch {
+    return null
+  }
 }
 
 export type PalRingState = PalMark | 'idle'
@@ -27,13 +50,15 @@ export function palStateColor(t: ReturnType<typeof useTheme>, state: PalRingStat
 }
 
 /** The avatar from its parts; `image` is the picture file for an uploaded avatar (or a fresh upload not saved yet). */
-export function PalAvatarView({ avatar, name, seed, hue, image, size = 20, ring, testId }: {
+export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size = 20, ring, testId }: {
   avatar: Avatar | null
   name: string
   /** Keeps the fallback hue stable (the Pal's id, or a preset's). */
   seed: string
   hue?: number | null
   image?: string | null
+  /** Optional preset id so bundled starter portraits render for emoji-backed presets before creation. */
+  presetId?: string | null
   size?: number
   /** Optional subtle state ring rendered around the avatar. */
   ring?: PalRingState
@@ -41,7 +66,7 @@ export function PalAvatarView({ avatar, name, seed, hue, image, size = 20, ring,
 }) {
   const t = useTheme()
   const round = { width: size, height: size, borderRadius: size / 2, flexShrink: 0 }
-  const src = avatar?.kind === 'image' && image ? image : presetPortrait(avatar)
+  const src = avatar?.kind === 'image' && image ? image : presetPortraitPath(avatar, presetId)
   const core = src ? (
     <img
       testId={ring ? undefined : testId}

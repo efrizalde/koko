@@ -46,11 +46,13 @@ export interface PalsUi {
   deleting: PalId | null
   /** A saved memory opened in place from a receipt. */
   entry: { scope: MemoryScope; name: string; title?: string } | null
+  /** Whether Pal chat shows raw technical tool/work steps instead of calm companion cards (off by default). */
+  showTechnicalSteps: boolean
 }
 
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 let state: PalsState = { supported: null, pals: [], presets: [], threadIds: EMPTY_IDS }
-let ui: PalsUi = { creating: false, onboarding: false, settings: null, deleting: null, entry: null }
+let ui: PalsUi = { creating: false, onboarding: false, settings: null, deleting: null, entry: null, showTechnicalSteps: false }
 const listeners = new Set<() => void>()
 const uiListeners = new Set<() => void>()
 
@@ -283,6 +285,7 @@ export const askDeletePal = (palId: PalId) => setPalsUi({ deleting: palId })
 export const closeDeletePal = () => setPalsUi({ deleting: null })
 export const openMemoryEntry = (entry: PalsUi['entry']) => setPalsUi({ entry })
 export const closeMemoryEntry = () => setPalsUi({ entry: null })
+export const togglePalTechnicalSteps = () => setPalsUi({ showTechnicalSteps: !ui.showTechnicalSteps })
 
 // ---- the avatar image ----
 

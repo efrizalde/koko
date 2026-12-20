@@ -50,13 +50,15 @@ export async function readAvatarImage(path: string): Promise<PickedImage> {
   return { mime: type, data_base64: Buffer.from(bytes).toString('base64'), preview }
 }
 
-export function AvatarPicker({ avatar, name, seed, hue, image, onEmoji, onImage, testId = 'pal-avatar' }: {
+export function AvatarPicker({ avatar, name, seed, hue, image, presetId, onEmoji, onImage, testId = 'pal-avatar' }: {
   avatar: PalAvatar | null
   name: string
   seed: string
   hue?: number | null
   /** The picture file of an image avatar (saved or just picked). */
   image: string | null
+  /** Optional bundled preset portrait shown until the user picks a custom emoji or image. */
+  presetId?: string | null
   onEmoji: (emoji: string) => void
   onImage: (image: PickedImage) => void
   testId?: string
@@ -86,7 +88,7 @@ export function AvatarPicker({ avatar, name, seed, hue, image, onEmoji, onImage,
         onFileDrop={(e) => { const path = e.paths?.[0]; if (path) { setBusy(true); setError(''); void readAvatarImage(path).then(onImage, (failure) => setError(avatarProblem(failure))).finally(() => setBusy(false)) } }}
         style={{ display: 'flex', flexShrink: 0, borderRadius: 30, cursor: 'pointer' }}
       >
-        <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} size={56} testId={`${testId}-preview`} />
+        <PalAvatarView avatar={avatar} name={name || 'Pal'} seed={seed} hue={hue} image={image} presetId={presetId} size={56} testId={`${testId}-preview`} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexGrow: 1, minWidth: 0 }}>
         <div role="radiogroup" aria-label="Emoji" style={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>

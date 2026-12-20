@@ -62,6 +62,7 @@ import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { usePalForThread } from '../pals/store.ts'
+import { PalTitleActions } from '../pals/PalTitleActions.tsx'
 
 export const TITLEBAR = 46
 export const RAIL = 52
@@ -483,92 +484,98 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
       </div>
       <div windowDrag style={{ flexGrow: 1, minWidth: 8, height: '100%' }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: size === 'md' ? 8 : 4, flexShrink: 0 }}>
-        {!thread.subagent && !pal && others.length > 0 && (
-          <Menu
-            align="end"
-            minWidth={192}
-            testId={paneId ? `handoff-menu-${paneId}` : 'handoff-menu'}
-            trigger={() => (
-              // No `pointerEvents: 'auto'`: it would occlude the menu's own trigger, so the press never opened it (ADE-67).
-              <Tip label="Hand off" side="bottom" disabled={!compactHandoff}>
-                <Button variant="ghost" icon="handoff" motion="handoff" label="Hand off" size={size}>
-                  {compactHandoff ? undefined : 'Hand off'}
-                </Button>
-              </Tip>
+        {pal && !thread.subagent ? (
+          <PalTitleActions pal={pal} threadId={thread.id} paneId={paneId} size={box} inSplit={inSplit} />
+        ) : (
+          <>
+            {!thread.subagent && others.length > 0 && (
+              <Menu
+                align="end"
+                minWidth={192}
+                testId={paneId ? `handoff-menu-${paneId}` : 'handoff-menu'}
+                trigger={() => (
+                  // No `pointerEvents: 'auto'`: it would occlude the menu's own trigger, so the press never opened it (ADE-67).
+                  <Tip label="Hand off" side="bottom" disabled={!compactHandoff}>
+                    <Button variant="ghost" icon="handoff" motion="handoff" label="Hand off" size={size}>
+                      {compactHandoff ? undefined : 'Hand off'}
+                    </Button>
+                  </Tip>
+                )}
+              >
+                {others.map((p) => (
+                  <MenuItem
+                    key={p.kind}
+                    id={p.kind}
+                    iconNode={<ProviderMark kind={p.kind} size={14} />}
+                    label={`Hand off to ${providerLabel(p.kind) ?? p.display_name}`}
+                    onSelect={() => setNav({ handoff: { threadId: thread.id, target: p.kind } })}
+                  />
+                ))}
+              </Menu>
             )}
-          >
-            {others.map((p) => (
-              <MenuItem
-                key={p.kind}
-                id={p.kind}
-                iconNode={<ProviderMark kind={p.kind} size={14} />}
-                label={`Hand off to ${providerLabel(p.kind) ?? p.display_name}`}
-                onSelect={() => setNav({ handoff: { threadId: thread.id, target: p.kind } })}
-              />
-            ))}
-          </Menu>
-        )}
-        <Menu
-          align="end"
-          minWidth={208}
-          testId={paneId ? `pane-actions-${paneId}` : "thread-actions"}
-          trigger={(open) => <ChromeIcon decorative icon={A.threadActions} motion="threadActions" label="Thread actions" pressed={open} size={box} />}
-        >
+            <Menu
+              align="end"
+              minWidth={208}
+              testId={paneId ? `pane-actions-${paneId}` : "thread-actions"}
+              trigger={(open) => <ChromeIcon decorative icon={A.threadActions} motion="threadActions" label="Thread actions" pressed={open} size={box} />}
+            >
 
-          <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} motion="splitRight" label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
-          <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} motion="splitDown" label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
-          {paneId && <><MenuItem id="expand-pane" icon={A.openDiagram} motion="openDiagram" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={A.closePane} motion="closePane" shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
-          <MenuSeparator />
-          <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
-          <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
-          <EventJumpMenu paneId={paneId ?? getFocusedPaneId() ?? 'main'} threadId={thread.id} />
-          {thread.subagent && (
-            <>
+              <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} motion="splitRight" label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
+              <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} motion="splitDown" label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
+              {paneId && <><MenuItem id="expand-pane" icon={A.openDiagram} motion="openDiagram" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={A.closePane} motion="closePane" shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
               <MenuSeparator />
-              <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
-              {subagentPhase(thread.subagent.status) === 'working' && thread.subagent.capabilities?.stop !== false && (
-                <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+              <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.recap} motion="recap" label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
+              <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.find} motion="findInThread" label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
+              <EventJumpMenu paneId={paneId ?? getFocusedPaneId() ?? 'main'} threadId={thread.id} />
+              {thread.subagent && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
+                  {subagentPhase(thread.subagent.status) === 'working' && thread.subagent.capabilities?.stop !== false && (
+                    <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+                  )}
+                </>
               )}
-            </>
-          )}
-          {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
-          {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
-          {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={A.forkThreadEnv} motion="forkThread" label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
-          {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
-          {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
-          <MenuItem id="export" testId="header-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />
-          {/* A subagent thread is read-only: it cannot be renamed, pinned or archived. */}
-          {!thread.subagent && (
-            <>
-              <MenuSeparator />
-              <MenuItem
-                id="rename"
-                icon={A.rename}
-                motion="rename"
-                label="Rename thread"
-                onSelect={rename.begin}
-              />
-              <MenuItem
-                id="pin"
-                icon={thread.pinned ? N.pinFilled : N.pin}
-                motion="pin"
-                label={thread.pinned ? 'Unpin' : 'Pin'}
-                onSelect={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
-              />
-              <SnoozeMenuItems thread={thread} />
-              <MenuItem
-                id="archive"
-                icon={N.archive}
-                motion="archive"
-                label="Archive"
-                destructive
-                testId="header-archive"
-                onSelect={() => void archiveThread(thread.id).catch((e) => toastProblem(e, { action: 'archive the thread', projectId: thread.project_id }))}
-              />
-            </>
-          )}
-        </Menu>
-        {!inSplit && <PanelToggles />}
+              {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+              {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
+              {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={A.forkThreadEnv} motion="forkThread" label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
+              {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+              {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+              <MenuItem id="export" testId="header-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />
+              {/* A subagent thread is read-only: it cannot be renamed, pinned or archived. */}
+              {!thread.subagent && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    id="rename"
+                    icon={A.rename}
+                    motion="rename"
+                    label="Rename thread"
+                    onSelect={rename.begin}
+                  />
+                  <MenuItem
+                    id="pin"
+                    icon={thread.pinned ? N.pinFilled : N.pin}
+                    motion="pin"
+                    label={thread.pinned ? 'Unpin' : 'Pin'}
+                    onSelect={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
+                  />
+                  <SnoozeMenuItems thread={thread} />
+                  <MenuItem
+                    id="archive"
+                    icon={N.archive}
+                    motion="archive"
+                    label="Archive"
+                    destructive
+                    testId="header-archive"
+                    onSelect={() => void archiveThread(thread.id).catch((e) => toastProblem(e, { action: 'archive the thread', projectId: thread.project_id }))}
+                  />
+                </>
+              )}
+            </Menu>
+            {!inSplit && <PanelToggles />}
+          </>
+        )}
       </div>
     </>
   )

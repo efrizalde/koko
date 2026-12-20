@@ -28,7 +28,7 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import { AvatarPicker, type PickedImage } from './AvatarPicker.tsx'
 import { PalField } from './Field.tsx'
 import { DescribePal } from './learning/DescribePal.tsx'
-import { PalAvatarView } from './PalAvatar.tsx'
+import { PalAvatarView, readPresetPortrait } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
 import { closeCreatePal, createPal, usePals, usePalsUi } from './store.ts'
 import { useSelectedComputer } from './transfer/remote.ts'
@@ -101,6 +101,11 @@ export function CreatePalForm() {
     setBusy(true); setError('')
     try {
       const baseParams = palCreateParamsWithDraft(draft, generated)
+      const uploadedImage = image
+        ? { mime: image.mime, data_base64: image.data_base64 }
+        : (!touched.has('avatar') && selectedPresetId && selectedPresetId !== 'riri')
+          ? await readPresetPortrait(selectedPresetId)
+          : null
       const pal = await createPal(
         {
           ...baseParams,
@@ -112,7 +117,7 @@ export function CreatePalForm() {
             model,
           },
         },
-        image ? { mime: image.mime, data_base64: image.data_base64 } : null,
+        uploadedImage,
       )
       closeCreatePal()
       openPalOn(computer?.machineId ?? null, pal)
@@ -237,7 +242,7 @@ export function CreatePalForm() {
                       >
                         {g.on && <GlassEdge radius={12} color={g.highlight} />}
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                          <PalAvatarView avatar={preset.avatar} name={preset.name} seed={preset.id} hue={preset.hue} size={34} />
+                          <PalAvatarView avatar={preset.avatar} name={preset.name} seed={preset.id} hue={preset.hue} presetId={preset.id} size={34} />
                           <Label color={t.text} size={13} lineHeight={17} weight={600} truncate style={{ flexGrow: 1 }}>
                             {preset.name}
                           </Label>
@@ -284,6 +289,7 @@ export function CreatePalForm() {
               seed={seed}
               hue={draft.hue}
               image={image?.preview ?? null}
+              presetId={!image && !touched.has('avatar') ? selectedPresetId : null}
               testId="create-pal-avatar"
               onEmoji={(emoji) => { setImage(null); edit('avatar', { kind: 'emoji', emoji }) }}
               onImage={(picked) => { setImage(picked); edit('avatar', { kind: 'image', revision: 0 }) }}
