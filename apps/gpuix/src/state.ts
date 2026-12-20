@@ -1098,9 +1098,9 @@ export async function sendFromPane(paneId: string, text: string) {
 }
 
 /** Show the home screen for a project's new thread (or a free chat without one). */
-export function selectDraft(projectId?: string, purpose?: 'thread' | 'coordinator') {
+export function selectDraft(projectId?: string, purpose?: 'thread' | 'coordinator'): Promise<void> {
   set({ draft: { ...(projectId ? { projectId } : {}), ...(purpose ? { purpose } : {}) } })
-  void selectThread(null)
+  return selectThread(null)
 }
 
 export function toggleProject(id: string) {

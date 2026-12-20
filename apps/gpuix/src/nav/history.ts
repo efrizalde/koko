@@ -401,7 +401,7 @@ export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator'
   // Creating a thread is intentional navigation: an archive hold (#722) ends.
   // The draft itself keeps its project visible under hide-empty.
   setNav({ page: 'home', heldProjects: [] })
-  if (projectId) return selectDraft(projectId, purpose)
+  if (projectId) { void selectDraft(projectId, purpose); return }
   const s = getState()
   const spaceId = activeSpaceId()
   const machineFilter = activeMachineFilter()
@@ -432,19 +432,23 @@ export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator'
 
 /**
  * Put a chat view (a thread or a project's draft, else a free chat) behind the
- * current page without changing the page. Spaces keep their chat this way.
+ * current page without changing the page. Spaces keep their chat this way. The
+ * promise settles when its record has loaded, so a switch can wait on it.
  */
-export function selectChat(entry: NavEntry | undefined) {
+export function selectChat(entry: NavEntry | undefined): Promise<void> {
   if (entry?.kind === 'thread') {
-    if (getState().selectedId !== entry.id) void selectThread(entry.id)
-  } else if (entry?.kind === 'draft' && entry.draft.projectId) selectDraft(entry.draft.projectId, entry.draft.purpose)
-  else selectFreeDraft()
+    if (getState().selectedId !== entry.id) return selectThread(entry.id)
+    return Promise.resolve()
+  }
+  if (entry?.kind === 'draft' && entry.draft.projectId) return selectDraft(entry.draft.projectId, entry.draft.purpose)
+  return selectFreeDraft()
 }
 
 /** `selectFreeDraft`: without a project the composer would fall back to the most recent one. */
-function selectFreeDraft() {
-  selectDraft()
+function selectFreeDraft(): Promise<void> {
+  const done = selectDraft()
   patchDraft({ projectId: null, worktree: null, baseBranch: null })
+  return done
 }
 
 /**
@@ -457,7 +461,7 @@ export function goPage(page: Page) {
   setNav({ settingsOpen: false })
   if (page !== 'home') return setNav({ page })
   if (nav.settingsOpen && nav.page === 'home') return
-  if (nav.page === 'home') return selectFreeDraft()
+  if (nav.page === 'home') { void selectFreeDraft(); return }
   const s = getState()
   if (s.selectedId && !s.threads.some((t) => t.id === s.selectedId) && !getNav().children[s.selectedId]) selectDraft()
   setNav({ page: 'home' })
