@@ -470,7 +470,7 @@ impl AgentDriver for OpencodeDriver {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: false,
                 pending: HashMap::new(),
@@ -1308,7 +1308,7 @@ struct State {
     message_roles: HashMap<String, String>,
     pending_images: HashMap<String, Value>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     active: bool,
     /// permission id -> session id
@@ -1793,7 +1793,7 @@ impl OpencodeSession {
             st.active = false;
             let d = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let anchors = crate::TurnAnchors { turn_id: st.current_message_id.take(), previous_end: None };
-            (std::mem::take(&mut st.turn_usage), st.turn_cost, d, active, anchors, st.context_overflow.take())
+            (std::mem::take(&mut st.turn_usage), st.turn_cost.take(), d, active, anchors, st.context_overflow.take())
         };
         if !active {
             return;
@@ -1801,14 +1801,8 @@ impl OpencodeSession {
         match overflow {
             Some(text) => self.emit(DriverEvent::turn_failed(ProviderKind::Opencode, text)).await,
             None => {
-                self.emit(DriverEvent::TurnCompleted {
-                    stop_reason: StopReason::Completed,
-                    usage,
-                    cost_usd: Some(cost),
-                    duration_ms,
-                    anchors,
-                })
-                .await
+                self.emit(DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: cost, duration_ms, anchors })
+                    .await
             }
         }
     }
@@ -2031,7 +2025,7 @@ impl OpencodeSession {
                         st.active = true;
                         st.turn_started = Some(std::time::Instant::now());
                         st.turn_usage = Usage::default();
-                        st.turn_cost = 0.0;
+                        st.turn_cost = None;
                     }
                     "retry" => {
                         let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying").to_string();
@@ -2341,6 +2335,7 @@ impl OpencodeSession {
             // `started` marks the step as counted: one read back after a
             // reconnect must not be counted again.
             "step-finish" if !std::mem::replace(&mut info.started, true) => {
+                // Basis: `tokens.input` is fresh input; cache reads and writes are apart.
                 if let Some(t) = part.get("tokens") {
                     st.turn_usage.input_tokens += t.get("input").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.output_tokens +=
@@ -2348,7 +2343,10 @@ impl OpencodeSession {
                     st.turn_usage.cache_read_tokens += t.pointer("/cache/read").and_then(|v| v.as_u64()).unwrap_or(0);
                     st.turn_usage.cache_write_tokens += t.pointer("/cache/write").and_then(|v| v.as_u64()).unwrap_or(0);
                 }
-                st.turn_cost += part.get("cost").and_then(|c| c.as_f64()).unwrap_or(0.0);
+                // No cost on any step is no reported cost, not a reported zero.
+                if let Some(cost) = part.get("cost").and_then(|c| c.as_f64()) {
+                    *st.turn_cost.get_or_insert(0.0) += cost;
+                }
             }
             _ => {}
         }
@@ -2498,7 +2496,7 @@ impl AgentSession for Handle {
             state.active = true;
             state.turn_started = Some(std::time::Instant::now());
             state.turn_usage = Usage::default();
-            state.turn_cost = 0.0;
+            state.turn_cost = None;
             state.current_message_id = None;
             state.context_overflow = None;
             state.compact_operation = Some(operation.clone());
@@ -2586,7 +2584,7 @@ impl AgentSession for Handle {
             st.active = true;
             st.turn_started = Some(std::time::Instant::now());
             st.turn_usage = Usage::default();
-            st.turn_cost = 0.0;
+            st.turn_cost = None;
             st.current_message_id = Some(oc_message_id.clone());
             st.context_overflow = None;
         }
@@ -2726,7 +2724,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2855,7 +2853,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -2957,7 +2955,7 @@ mod tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),
@@ -3524,7 +3522,7 @@ pub(crate) mod compaction_tests {
                 message_roles: HashMap::new(),
                 pending_images: HashMap::new(),
                 turn_usage: Usage::default(),
-                turn_cost: 0.0,
+                turn_cost: None,
                 turn_started: None,
                 active: true,
                 pending: HashMap::new(),

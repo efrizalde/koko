@@ -387,7 +387,7 @@ fn v1_session(base: &str, mode: PermissionMode) -> (Arc<OpencodeSession>, mpsc::
             message_roles: HashMap::new(),
             pending_images: HashMap::new(),
             turn_usage: Usage::default(),
-            turn_cost: 0.0,
+            turn_cost: None,
             turn_started: None,
             active: false,
             pending: HashMap::new(),

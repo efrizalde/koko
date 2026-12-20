@@ -1157,7 +1157,7 @@ struct TurnState {
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
-    queued_cost: f64,
+    queued_cost: Option<f64>,
     queued_duration_ms: u64,
     /// Claude Code never answered `initialize` and Koko stopped it; its exit is no fault of its own.
     startup_stalled: bool,
@@ -2728,11 +2728,16 @@ impl ClaudeSession {
         let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
         let mut usage = v.get("usage").map(parse_usage).unwrap_or_default();
         let mut duration_ms = v.get("duration_ms").and_then(|d| d.as_u64()).unwrap_or(0);
-        let total_cost = v.get("total_cost_usd").and_then(|c| c.as_f64()).unwrap_or(0.0);
+        // No `total_cost_usd` is no reported cost, not a reported zero: the
+        // turn stores no cost so its tokens can price from the model rate.
+        let total_cost = v.get("total_cost_usd").and_then(|c| c.as_f64());
         let (cost_usd, anchors) = {
             let mut st = self.state.lock().await;
-            let delta = (total_cost - st.last_total_cost).max(0.0);
-            st.last_total_cost = total_cost;
+            let delta = total_cost.map(|total| {
+                let delta = (total - st.last_total_cost).max(0.0);
+                st.last_total_cost = total;
+                delta
+            });
             st.announced_limits.clear();
             st.text.clear();
             st.thinking.clear();
@@ -2743,7 +2748,9 @@ impl ClaudeSession {
                 && st.current_user_uuid.is_some()
             {
                 st.queued_usage.add(&usage);
-                st.queued_cost += delta;
+                if let Some(delta) = delta {
+                    *st.queued_cost.get_or_insert(0.0) += delta;
+                }
                 st.queued_duration_ms = st.queued_duration_ms.saturating_add(duration_ms);
                 drop(st);
                 self.restore_selected_model().await;
@@ -2752,9 +2759,12 @@ impl ClaudeSession {
             }
             usage.add(&std::mem::take(&mut st.queued_usage));
             duration_ms = duration_ms.saturating_add(std::mem::take(&mut st.queued_duration_ms));
-            let cost = delta + std::mem::take(&mut st.queued_cost);
+            let cost = match (delta, st.queued_cost.take()) {
+                (Some(delta), Some(queued)) => Some(delta + queued),
+                (delta, queued) => delta.or(queued),
+            };
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
-            (Some(cost), anchors)
+            (cost, anchors)
         };
         let terminal = v.get("terminal_reason").and_then(|t| t.as_str()).unwrap_or("");
         let errors = v
@@ -2869,6 +2879,7 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
     }
 }
 
+/// Basis: `input_tokens` is fresh input; cache reads and writes are apart.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -3579,6 +3590,41 @@ mod tests {
         // A bare 403 and a real sign-out keep their current readings.
         assert_eq!(super::native_usage_unread(Some("403 Forbidden")).reason, LimitsStale::Unavailable);
         assert_eq!(super::native_usage_unread(Some("Please sign in")).reason, LimitsStale::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn missing_total_cost_is_no_cost_and_reported_zero_stays_zero() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "duration_ms":1,
+            "usage":{"input_tokens":10, "cache_read_input_tokens":900}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens), (10, 900));
+        assert_eq!(cost_usd, None, "no reported cost is not a reported zero");
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "total_cost_usd":0, "duration_ms":1,
+            "usage":{"input_tokens":10}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!(cost_usd, Some(0.0), "a reported zero stays zero");
     }
 
     #[tokio::test]
