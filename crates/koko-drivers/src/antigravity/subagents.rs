@@ -42,6 +42,24 @@ fn result_id(output: &Value) -> Option<String> {
     Some(id.into())
 }
 
+// Antigravity elides the middle of long prompts in transcript.jsonl.
+fn matches_prompt(full: &str, logged: &str) -> bool {
+    if logged.is_empty() {
+        return false;
+    }
+    if full == logged {
+        return true;
+    }
+    let Some((prefix, rest)) = logged.split_once("\n<truncated ") else { return false };
+    let Some((count, suffix)) = rest.split_once(" bytes>\n") else { return false };
+    !prefix.is_empty()
+        && !suffix.is_empty()
+        && full
+            .strip_prefix(prefix)
+            .and_then(|tail| tail.strip_suffix(suffix))
+            .is_some_and(|middle| !middle.is_empty() && count.parse::<usize>() == Ok(middle.len()))
+}
+
 impl Router {
     fn event(&mut self, event: DriverEvent) -> DriverEvent {
         let id = match &event {
@@ -81,7 +99,10 @@ impl Router {
         if !self.seen.contains(&child) {
             // Siblings can start in any order. Never assign a launch by arrival order.
             let direct = self.launches.iter().find(|(_, l)| l.child.as_ref() == Some(&child));
-            let mut matches = self.launches.iter().filter(|(_, l)| l.child.is_none() && !prompt.is_empty() && l.input["prompt"] == prompt);
+            let mut matches = self
+                .launches
+                .iter()
+                .filter(|(_, l)| l.child.is_none() && l.input["prompt"].as_str().is_some_and(|full| matches_prompt(full, &prompt)));
             let unique = matches.next().filter(|_| matches.next().is_none());
             let Some((call, launch)) = direct.or(unique) else { return events };
             let call = call.clone();
@@ -220,4 +241,27 @@ pub(super) fn route(session: SpawnedSession, home: Option<PathBuf>) -> SpawnedSe
         }
     });
     SpawnedSession { session, events }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_siblings_require_unique_matching_edges_and_byte_count() {
+        let mut router = Router::default();
+        for (id, prompt) in [("one", "start\u{732b}end"), ("two", "startabcend"), ("three", "otherabcend")] {
+            router.launches.insert(id.into(), Launch { input: serde_json::json!({"prompt": prompt}), at: Instant::now(), child: None });
+        }
+        let snapshot =
+            || Snapshot { child: "child".into(), prompt: "start\n<truncated 3 bytes>\nend".into(), status: None, text: String::new() };
+        assert!(router.observe(snapshot()).is_empty());
+        router.launches.remove("two");
+        let events = router.observe(snapshot());
+        assert!(matches!(&events[0], DriverEvent::RuntimeTaskStarted(task) if task.tool_call_id.as_deref() == Some("one")));
+        assert!(matches!(&events[1], DriverEvent::SubagentPrompt { prompt, .. } if prompt == "start\u{732b}end"));
+        assert!(router.observe(snapshot()).is_empty());
+        assert!(!matches_prompt("start\u{732b}end", "start\n<truncated 1 bytes>\nend"));
+        assert!(!matches_prompt("start\u{732b}end", "start\n<truncated 3 bytes>\nwrong"));
+    }
 }

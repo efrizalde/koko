@@ -182,7 +182,7 @@ test("the sidebar lists working subagents, the viewed one and any that just sett
   const archived = child("gone", "running", {}, { status: "archived" });
   const list = [longDone, viewed, justDone, working, archived];
   const ids = (selectedId, dismissed = none) => visibleSubagentThreads(list, { selectedId, dismissed, now }).map((t) => t.id);
-  assert.deepEqual(ids("root").sort(), ["just-done", "long-done", "viewed", "working"]);
+  assert.deepEqual(ids("root").sort(), ["just-done", "working"], "selecting the parent does not pin finished children");
   assert.deepEqual(ids(null), ["just-done", "working"].sort());
   assert.deepEqual(ids("viewed").sort(), ["just-done", "viewed", "working"]);
   assert.deepEqual(ids("viewed", new Set(["viewed", "working"])).sort(), ["just-done"], "a dismissed row stays gone, even while selected");
