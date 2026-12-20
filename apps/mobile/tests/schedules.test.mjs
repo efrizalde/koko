@@ -201,6 +201,13 @@ test("#732: validation, approval hash, past runs and the always-on move offer", 
   assert.equal(editor.approvalHash(schedule({ repo: { key: "k", content_hash: "b", approved_hash: "a" } })), "b");
   assert.equal(editor.approvalHash(schedule({ proposal: { thread_id: "t", proposed_at: "x", revision: 1, content_hash: "c", approved_hash: null } })), "c");
   assert.equal(editor.approvalHash(schedule()), null);
+  // #770: the card approves only the reviewed revision; a revision that
+  // lands while it is open must be reviewed again first.
+  const waiting = schedule({ proposal: { thread_id: "t", proposed_at: "x", revision: 2, content_hash: "new", approved_hash: null } });
+  assert.equal(editor.proposalChangedSinceReview("new", waiting), false);
+  assert.equal(editor.proposalChangedSinceReview("old", waiting), true);
+  assert.equal(editor.proposalChangedSinceReview("", waiting), false, "nothing reviewed yet is not a change");
+  assert.equal(editor.proposalChangedSinceReview("old", schedule()), false);
   assert.equal(editor.runOutcomeLabel({ outcome: "failed", thread_id: null }), "Didn’t start");
   assert.equal(editor.runOutcomeLabel({ outcome: "succeeded", thread_id: "t1" }), "Ran");
   const candidates = [

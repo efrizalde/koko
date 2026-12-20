@@ -5,6 +5,9 @@
 // discarding, an outside change is followed only while untouched, a deleted schedule shows an
 // empty state, and an away keeper (or a repository-kept schedule) is read-only. Save sits in a
 // bottom bar, enabled only when dirty. Past runs list outcome, reason and the thread each started.
+// An agent proposal waiting for approval (#770) opens as a review card instead: name, timing,
+// the prompt as a quote, computer and model chips, the rest behind Details, and Approve, Edit
+// and Decline together. Edit swaps in this form; saving returns to the card, never approving.
 import { router, Stack, useFocusEffect, useLocalSearchParams, usePreventRemove } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
@@ -29,6 +32,7 @@ import {
   scheduleMachines,
   setScheduleEnabled,
   useScheduleList,
+  watchSchedules,
   type ScheduleMachine,
 } from "../src/state/schedules";
 import {
@@ -52,6 +56,7 @@ import {
   onceParts,
   PERMISSION_LABELS,
   previewState,
+  proposalChangedSinceReview,
   projectCopyOn,
   runOutcomeLabel,
   THREAD_POLICY_LABELS,
@@ -95,7 +100,11 @@ export default function ScheduleEditScreen() {
   const reachable = machines.map((m) => `${m.machineId}:${m.offline ? 0 : 1}`).join();
   useFocusEffect(
     useCallback(() => {
-      void loadSchedules(scheduleMachines());
+      const machinesNow = scheduleMachines();
+      void loadSchedules(machinesNow);
+      // A proposal revised while its card is open (#770) updates the card in
+      // place, so the old text is never approved unseen.
+      return watchSchedules(machinesNow);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [reachable]),
   );
@@ -212,6 +221,13 @@ function EditorForm({
   // never Run now or Pause, until a person approves exactly what is shown.
   const proposalWaiting = schedule ? waitingProposal(schedule) : false;
   const proposalRevised = proposalWaiting && !!schedule?.proposal?.approved_hash;
+  // The review card comes first (#770); Edit swaps in this form, and saving
+  // returns to the card with the edited draft, still waiting for approval.
+  const [editingProposal, setEditingProposal] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [reviewedHash, setReviewedHash] = useState(() => schedule?.proposal?.content_hash ?? "");
+  const showProposalCard = proposalWaiting && !editingProposal;
+  const changedSinceReview = schedule ? proposalChangedSinceReview(reviewedHash, schedule) : false;
 
   // The machine that will keep the timer once saved, and the one that runs it.
   const keeperTarget =
@@ -436,18 +452,32 @@ function EditorForm({
         : false;
       const stored: ScheduleDraft =
         schedule && sameMachine ? { ...body, machine: schedule.machine } : body;
+      let savedProposalHash = "";
       if (!schedule) {
         await createSchedule(stored, keeperTarget);
         showToast("Schedule created");
       } else if (keeperTarget !== schedule.holder && body.machine.kind === "fixed") {
-        await moveSchedule(schedule, keeperTarget, stored);
+        const moved = await moveSchedule(schedule, keeperTarget, stored);
+        savedProposalHash = moved.proposal?.content_hash ?? "";
+        if (proposalWaiting) router.setParams({ holder: keeperTarget });
         showToast(`Moved to ${machines.find((m) => m.machineId === keeperTarget)?.name ?? "the other computer"}`);
       } else {
-        await saveSchedule(schedule, stored);
-        showToast("Schedule saved");
+        const saved = await saveSchedule(schedule, stored);
+        savedProposalHash = saved.proposal?.content_hash ?? "";
+        showToast(proposalWaiting ? "Changes saved. Review the proposal, then approve it." : "Schedule saved");
       }
       haptics.success();
-      leave();
+      if (proposalWaiting) {
+        // Back to the card with the edited draft (#770): saving never approves.
+        setDraft(body);
+        setBaseline(body);
+        setReviewedHash(savedProposalHash);
+        setNotice("");
+        setEditingProposal(false);
+        setSaving(false);
+      } else {
+        leave();
+      }
     } catch (e) {
       fail(schedule ? "save the schedule" : "create the schedule", e);
       setSaving(false);
@@ -496,6 +526,45 @@ function EditorForm({
         { text: "Delete its sessions", style: "destructive", onPress: () => remove("delete") },
       ],
     );
+  };
+
+  // Approve exactly the reviewed revision (#770). A stale hash is refused by
+  // the keeper; the list reloads so the card shows the latest to review.
+  const approveProposal = () => {
+    if (!schedule || !hash || changedSinceReview) return;
+    void act("approve the schedule", "approve", async () => {
+      try {
+        await approveSchedule(schedule, reviewedHash || hash);
+      } catch (e) {
+        void loadSchedules(scheduleMachines());
+        throw e;
+      }
+      showToast("Schedule approved");
+      leave();
+    });
+  };
+
+  const backToProposal = () => {
+    if (!dirty) {
+      setEditingProposal(false);
+      return;
+    }
+    Alert.alert("Discard your changes?", "The proposal stays as it was.", [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => {
+          if (schedule) {
+            const restored = draftOfSchedule(schedule, keeperName);
+            setDraft(restored);
+            setBaseline(restored);
+            setChoice(choiceOf(restored.timing));
+          }
+          setEditingProposal(false);
+        },
+      },
+    ]);
   };
 
   const chooseTiming = (next: TimingChoice) => {
@@ -568,6 +637,109 @@ function EditorForm({
         keyboardDismissMode="interactive"
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["2xl"], gap: space.md }}
       >
+        {showProposalCard && schedule ? (
+          <>
+            {unavailable && (
+              <Banner
+                title={`${keeperName} is offline`}
+                body={`This is its last known copy. You can approve it when ${keeperName} is back.`}
+              />
+            )}
+            <View
+              style={{
+                backgroundColor: colors.surface,
+                borderRadius: radius.lg,
+                padding: space.lg,
+                gap: space.md,
+              }}
+            >
+              <View style={{ gap: 2 }}>
+                <T variant="footnote" tone="secondary">
+                  {proposalRevised ? "Schedule proposal · changed since approval" : "Schedule proposal"}
+                </T>
+                <T variant="title">{schedule.name}</T>
+                <T variant="subhead" tone="secondary">
+                  {timingLine(schedule, PHONE_ZONE)}
+                </T>
+              </View>
+              {changedSinceReview && (
+                <View style={{ gap: space.sm }}>
+                  <Banner
+                    title="It changed while you were reading"
+                    body="The latest proposal is below. Read it, then approve that one."
+                  />
+                  <Button
+                    onPress={() => setReviewedHash(schedule.proposal?.content_hash ?? "")}
+                  >
+                    Review latest
+                  </Button>
+                </View>
+              )}
+              <View style={{ backgroundColor: colors.raised, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
+                <T variant="footnote" tone="muted">
+                  {schedule.script?.trim() ? "Script" : "Prompt"}
+                </T>
+                <T variant="subhead">{schedule.script?.trim() ? schedule.script : schedule.prompt}</T>
+              </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+                <FactChip icon="laptopcomputer" label={computerValue} />
+                <FactChip icon="cpu" label={draft.model ? modelValue : agentValue} />
+              </View>
+              <Tap
+                label={detailsOpen ? "Hide details" : "Show details"}
+                expanded={detailsOpen}
+                feedback="highlight"
+                onPress={() => setDetailsOpen((open) => !open)}
+                style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.xs }}
+              >
+                <T variant="label" tone="accent">
+                  Details
+                </T>
+                <Icon name={detailsOpen ? "chevron.up" : "chevron.down"} size={13} color={colors.accent} />
+              </Tap>
+              {detailsOpen && (
+                <View style={{ gap: space.sm }}>
+                  <DetailRow label="Project" value={projectValue} />
+                  <DetailRow
+                    label="Permissions"
+                    value={PERMISSION_LABELS[permission]}
+                    tone={permission === "full-access" ? "negative" : permission === "supervised" ? undefined : "warning"}
+                  />
+                  <DetailRow label="Each run" value={THREAD_POLICY_LABELS[draft.thread_policy]} />
+                  <DetailRow label="If it can't run" value={MISSED_LABELS[draft.missed]} />
+                  <DetailRow label="Time zone" value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)} />
+                </View>
+              )}
+              <T variant="footnote" tone="secondary">
+                {proposalRevised
+                  ? "It changed since you approved it, so it is paused. It runs again only after you approve exactly what it does and when now."
+                  : "It runs only after you approve exactly what it does and when."}
+              </T>
+            </View>
+            <View style={{ flexDirection: "row", gap: space.md }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  role="prominent"
+                  busy={busy === "approve"}
+                  disabled={!!busy || unavailable || changedSinceReview}
+                  onPress={approveProposal}
+                >
+                  Approve
+                </Button>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button disabled={!!busy || unavailable} onPress={() => setEditingProposal(true)}>
+                  Edit
+                </Button>
+              </View>
+            </View>
+            <Button role="destructive" busy={busy === "delete"} disabled={!!busy || unavailable} onPress={confirmDelete}>
+              Decline proposal
+            </Button>
+            <ErrorBanner error={error} />
+          </>
+        ) : (
+          <>
         {creating && machines.length === 0 && (
           <Banner title="No computer connected" body="Connect a computer first; schedules are kept and run there." />
         )}
@@ -584,16 +756,19 @@ function EditorForm({
           />
         )}
         {notice ? <Banner title="Changed elsewhere" body={notice} /> : null}
-        {schedule && hash && !unavailable && (
+        {editingProposal && (
+          <Button role="plain" disabled={!!busy || saving} onPress={backToProposal}>
+            Back to proposal
+          </Button>
+        )}
+        {schedule && hash && !unavailable && !proposalWaiting && (
           <View style={{ gap: space.sm }}>
             <Banner
-              title={schedule.repo ? "Shared schedule needs approval" : proposalRevised ? "Proposed schedule changed" : "Proposed schedule needs approval"}
+              title="Shared schedule needs approval"
               body={
                 dirty
                   ? "Save or discard your changes first, so what you approve is what is shown."
-                  : proposalRevised
-                    ? "It changed since you approved it, so it is paused. It runs again only after you approve exactly what it does and when now."
-                    : "It runs only after you approve exactly what it does and when."
+                  : "It runs only after you approve exactly what it does and when."
               }
             />
             <Button
@@ -971,14 +1146,17 @@ function EditorForm({
           </View>
         )}
 
-        {schedule && !unavailable && (
+        {schedule && !unavailable && !proposalWaiting && (
           <Button role="destructive" busy={busy === "delete"} disabled={!!busy} onPress={confirmDelete}>
-            {proposalWaiting ? "Decline proposal" : "Delete schedule"}
+            Delete schedule
           </Button>
         )}
         <ErrorBanner error={error} />
+          </>
+        )}
       </ScrollView>
 
+      {!showProposalCard && (
       <View
         style={{
           paddingHorizontal: space.lg,
@@ -1004,12 +1182,49 @@ function EditorForm({
           {creating ? "Create schedule" : "Save changes"}
         </Button>
       </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
 
 function reachableKey(machines: ScheduleMachine[]): string {
   return machines.map((m) => `${m.machineId}:${m.offline ? 0 : 1}`).join();
+}
+
+/** One quiet fact on the proposal card: the computer, the model. Not a control. */
+function FactChip({ icon, label }: { icon: "laptopcomputer" | "cpu"; label: string }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.xs,
+        minHeight: 32,
+        paddingHorizontal: space.md,
+        borderRadius: radius.full,
+        backgroundColor: colors.raised,
+      }}
+    >
+      <Icon name={icon} size={15} color={colors.secondary} />
+      <T variant="subhead" tone="secondary">
+        {label}
+      </T>
+    </View>
+  );
+}
+
+function DetailRow({ label, value, tone }: { label: string; value: string; tone?: "negative" | "warning" }) {
+  return (
+    <View style={{ flexDirection: "row", gap: space.md }}>
+      <T variant="subhead" tone="muted" style={{ width: 112 }}>
+        {label}
+      </T>
+      <T variant="subhead" tone={tone} style={{ flex: 1 }}>
+        {value}
+      </T>
+    </View>
+  );
 }
 
 function Banner({ title, body }: { title: string; body: string }) {
