@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.3.8",
+    "channel": "Stable",
+    "date": "2026-12-20",
+    "summary": "Hotfix restoring the Windows setup installer: a rotated WebView2 bootstrapper is now fetched fresh and accepted after its Microsoft signature verifies, and a partial release can no longer publish. Plus preview, mobile reconnect, account, delegation, machine refresh, and diff updates.\n\n- [[desktop] feat(preview): drag a region into the composer](https://github.com/efrizalde/koko/pull/1335)\n\n- [[desktop] fix(preview): copy the whole file when Select All paints no text](https://github.com/efrizalde/koko/pull/1336)\n\n- [[daemon] fix(delegation): a cancel while starting must not deliver the brief](https://github.com/efrizalde/koko/pull/1337)\n\n- [[daemon] test(security): add native platform credential checks to the security set](https://github.com/efrizalde/koko/pull/1339)\n\n- [[desktop] fix(accounts): a sign-in nobody cancelled is a failure](https://github.com/efrizalde/koko/pull/1340)\n\n- [[desktop] fix(preview): announce find count and zoom changes](https://github.com/efrizalde/koko/pull/1341)\n\n- [[mobile] fix(reconnect): stale approval reads cannot overwrite newer questions](https://github.com/efrizalde/koko/pull/1343)\n\n- [[client] fix(machines): manual refresh attempts a refusing machine, automatic opens do not](https://github.com/efrizalde/koko/pull/1344)\n\n- [[desktop] fix(windows): update the WebView2 bootstrapper pin](https://github.com/efrizalde/koko/pull/1345)\n\n- [[desktop] feat(preview): sync page title and audible state](https://github.com/efrizalde/koko/pull/1347)\n\n- [[release] fix(windows): accept a rotated WebView2 bootstrapper and gate partial releases](https://github.com/efrizalde/koko/pull/1348)",
+    "links": [
+      {
+        "label": "Diff whitespace ignore covers mixed hunks",
+        "url": "https://github.com/efrizalde/koko/pull/1332"
+      },
+      {
+        "label": "fix(mobile): skip the dead full detent on short question cards",
+        "url": "https://github.com/efrizalde/koko/pull/1342"
+      }
+    ]
+  },
+  {
     "version": "0.3.7",
     "channel": "Stable",
     "date": "2026-12-20",
