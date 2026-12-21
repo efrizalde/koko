@@ -42,6 +42,7 @@ pub const REPO_LOCATION_ENV: &[&str] = &[
 /// Clear inherited repository-location variables from a git command.
 /// Call before setting any deliberate per-command environment.
 pub fn scrub_git_env(cmd: &mut Command) {
+    koko_protocol::process::strip_spawn_env(cmd);
     for name in REPO_LOCATION_ENV {
         cmd.env_remove(name);
     }
@@ -49,6 +50,7 @@ pub fn scrub_git_env(cmd: &mut Command) {
 
 /// [`scrub_git_env`] for a blocking command.
 pub fn scrub_git_env_std(cmd: &mut std::process::Command) {
+    koko_protocol::process::strip_spawn_env_std(cmd);
     for name in REPO_LOCATION_ENV {
         cmd.env_remove(name);
     }

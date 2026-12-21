@@ -327,11 +327,11 @@ async fn account_default_model(context: &ProbeContext, binary: &Path) -> Option<
         return account_default_from_status(&oauth);
     }
     let mut command = crate::binary::command(binary).no_window();
-    command.args(["auth", "status", "--json"]).env_remove("NODE_OPTIONS");
+    command.args(["auth", "status", "--json"]);
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let output = tokio::time::timeout(Duration::from_secs(2), crate::process_tree::output(&mut command)).await.ok()?.ok()?;
     if !output.status.success() {
         return None;

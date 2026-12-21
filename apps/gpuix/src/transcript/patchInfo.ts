@@ -37,6 +37,63 @@ export function patchLines(text: string, start?: HunkCursor) {
   return { rows, cursor }
 }
 
+/** OMP numbers context and removals on the old side, additions on the new side.
+ * One gutter mixing both repeats and goes backwards after insertions, so rows
+ * carry both columns like a standard diff: context shows its old and new
+ * numbers, a removal only the old, an addition only the new. The new-side
+ * offset is anchored by addition numbers inside each excerpt; a gap starts a
+ * new excerpt whose offset is unknown until its first anchored addition.
+ * Gaps between excerpts are meaningful. Never infer the missing side. */
+export function numberedToolRows(text: string) {
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
+  type Row = { kind: 'add' | 'del' | 'plain' | 'hunk'; text: string; before: number | null; after: number | null; gap: boolean; sign: string }
+  const rows: Row[] = []
+  // Segment state between gaps: net change so far, the old cursor, and the
+  // excerpt base offset (new minus old at its start) once an addition anchors it.
+  let net = 0, lastOld: number | undefined, base: number | undefined
+  const segment: Row[] = []
+  const flush = () => {
+    // Unanchored excerpts read as if nothing before them changed the count.
+    const offset = base ?? 0
+    let running = 0
+    for (const row of segment) {
+      if (row.kind === 'plain') row.after = row.before! + offset + running
+      else if (row.kind === 'add') running++
+      else if (row.kind === 'del') running--
+    }
+    segment.length = 0
+    net = 0; lastOld = undefined; base = undefined
+  }
+  for (const line of lines) {
+    if (line.startsWith('diff ')) {
+      flush()
+      rows.push({ kind: 'hunk', text: line, before: null, after: null, gap: false, sign: '' })
+      continue
+    }
+    const match = /^([ +-])(\d+)\|/.exec(line)
+    if (!match) return null
+    const sign = match[1]!
+    const n = Number(match[2])
+    const kind: Row['kind'] = sign === '+' ? 'add' : sign === '-' ? 'del' : 'plain'
+    const gap = sign !== '+' && lastOld !== undefined && n > lastOld + 1
+    if (gap) flush()
+    if (sign === '+') {
+      // The addition sits before old line lastOld + 1 at new line n, which
+      // pins the excerpt base offset for every context row around it.
+      if (base === undefined && lastOld !== undefined) base = n - (lastOld + 1) - net
+      net++
+    } else {
+      if (sign === '-') net--
+      lastOld = n
+    }
+    const row: Row = { kind, text: line.slice(match[0].length), before: sign === '+' ? null : n, after: sign === '+' ? n : null, gap, sign }
+    rows.push(row)
+    segment.push(row)
+  }
+  flush()
+  return rows
+}
+
 export function patchOffsets(chunks: string[]) {
   let next: HunkCursor | undefined
   return chunks.map((chunk, i) => {

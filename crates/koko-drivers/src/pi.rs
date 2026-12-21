@@ -180,9 +180,7 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => Some(output.stdout),
         _ => None,
@@ -408,9 +406,7 @@ impl AgentDriver for PiDriver {
         if let Some(effort) = &config.effort {
             cmd.args(["--thinking", effort]);
         }
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         if self.flavor == Flavor::Omp {
             let env = config.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             cmd.env("OMP_PROFILE", crate::omp_profile::resolve(&env)?);

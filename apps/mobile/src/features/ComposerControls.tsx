@@ -57,7 +57,7 @@ import {
 import { useFavoriteModels } from "../state/favoriteModels";
 import { useSettings } from "../state/settings";
 import { autoCompactMark, canCompactThread } from "../../../../packages/koko-client/src/compaction";
-import { favoriteEntries, favoriteRowsInOrder, type FavoriteEntry } from "../state/favoriteModelsModel";
+import { favoriteEntries, favoriteRowsInOrder, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
 const selectCommands = (state: ThreadState) => state.providerCommands;
@@ -315,13 +315,7 @@ export function ComposerOptions({
   const crossFavorites = favoriteEntries(favorites, providers).filter(
     (entry) => entry.favorite.kind !== kind || (entry.favorite.instance ?? "default") !== instance,
   );
-  const shownCrossFavorites = searching
-    ? crossFavorites.filter((entry) =>
-        `${entry.row?.display_name ?? entry.favorite.id} ${entry.agent?.display_name ?? entry.favorite.kind}`
-          .toLowerCase()
-          .includes(modelQuery.trim().toLowerCase()),
-      )
-    : crossFavorites;
+  const shownCrossFavorites = searchFavoriteEntries(crossFavorites, modelQuery);
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
   const catalogEfforts =

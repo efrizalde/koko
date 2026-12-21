@@ -1,6 +1,6 @@
 //! Locate provider executables. Never installs anything.
 
-use koko_protocol::process::NoWindow;
+use koko_protocol::process::{NoWindow, strip_spawn_env};
 use std::path::{Path, PathBuf};
 
 use koko_protocol::ProviderKind;
@@ -142,9 +142,14 @@ pub fn command(bin: impl AsRef<Path>) -> tokio::process::Command {
     if let Some(target) = unwrap_cmd_shim(bin) {
         let mut command = tokio::process::Command::new(target.program).no_window();
         command.args(target.args);
+        strip_spawn_env(&mut command);
         return command;
     }
-    tokio::process::Command::new(bin).no_window()
+    let mut command = tokio::process::Command::new(bin).no_window();
+    // A provider child never inherits Koko's control-plane variables or injection hooks, in
+    // any casing. Deliberate per-child variables are set after this and still apply.
+    strip_spawn_env(&mut command);
+    command
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

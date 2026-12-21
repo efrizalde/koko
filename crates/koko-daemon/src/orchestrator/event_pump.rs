@@ -101,11 +101,11 @@ impl PumpHealthSnapshot {
 
     /// Diagnostics order: a pump losing output first, then one still
     /// proving recovery, then pumps with forensic quarantine history.
-    pub(super) fn diagnostic_rank(&self) -> u8 {
+    pub(super) fn diagnostic_rank(&self, ingress_lost: u64) -> u8 {
         match self.state {
             PumpState::Degraded => 0,
             PumpState::Recovering => 1,
-            PumpState::Starting | PumpState::Healthy if self.quarantined > 0 => 2,
+            PumpState::Starting | PumpState::Healthy if self.quarantined > 0 || ingress_lost > 0 => 2,
             PumpState::Starting | PumpState::Healthy => 3,
         }
     }
@@ -114,7 +114,9 @@ impl PumpHealthSnapshot {
         self,
         thread_id: koko_protocol::ThreadId,
         thread_title: Option<String>,
+        ingress: Option<koko_drivers::EventIngressSnapshot>,
     ) -> koko_protocol::methods::ProviderPumpHealth {
+        let ingress = ingress.unwrap_or_default();
         koko_protocol::methods::ProviderPumpHealth {
             thread_id,
             thread_title,
@@ -128,6 +130,13 @@ impl PumpHealthSnapshot {
             accepted: self.accepted,
             quarantined: self.quarantined,
             unrecovered_quarantined: self.unrecovered_quarantined,
+            ingress_queued: ingress.queued as u64,
+            ingress_queued_bytes: ingress.queued_bytes as u64,
+            ingress_accepted: ingress.accepted,
+            ingress_coalesced: ingress.coalesced,
+            ingress_dropped: ingress.dropped,
+            ingress_evicted: ingress.evicted,
+            ingress_terminal_overflow: ingress.terminal_overflow,
             last_event_at: self.last_event_at,
             last_error_at: self.last_error_at,
             last_error: self.last_error,
@@ -569,21 +578,37 @@ mod tests {
             health.record_failure(&format!("tool_completed:c{index}"), &anyhow::anyhow!("disk full"), now, 1);
         }
         let snapshot = health.snapshot();
-        assert_eq!(snapshot.diagnostic_rank(), 0, "a pump losing output sorts first");
+        assert_eq!(snapshot.diagnostic_rank(0), 0, "a pump losing output sorts first");
         let thread_id = uuid::Uuid::new_v4();
-        let wire = snapshot.into_protocol(thread_id, Some("Fix the pump".into()));
+        let wire = snapshot.into_protocol(
+            thread_id,
+            Some("Fix the pump".into()),
+            Some(koko_drivers::EventIngressSnapshot {
+                queued: 5,
+                queued_bytes: 4096,
+                accepted: 40,
+                coalesced: 6,
+                dropped: 2,
+                evicted: 1,
+                terminal_overflow: 1,
+            }),
+        );
         assert_eq!(wire.thread_id, thread_id);
         assert_eq!(wire.thread_title.as_deref(), Some("Fix the pump"));
         assert_eq!(wire.state, koko_protocol::methods::ProviderPumpState::Degraded);
         assert_eq!((wire.accepted, wire.quarantined, wire.consecutive_failures), (2, 3, 3));
         assert_eq!(wire.last_quarantined_id.as_deref(), Some("tool_completed:c2"));
         assert_eq!(wire.last_error.as_deref(), Some("disk full"));
+        assert_eq!((wire.ingress_queued, wire.ingress_queued_bytes, wire.ingress_accepted, wire.ingress_coalesced), (5, 4096, 40, 6));
+        assert_eq!((wire.ingress_dropped, wire.ingress_evicted, wire.ingress_terminal_overflow), (2, 1, 1));
+        // Ingress loss alone keeps a healthy pump in the forensic ranks.
+        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(1), 2);
         // A recovered pump keeps its forensic history and outranks a clean one.
         health.record_success(now, 1);
-        assert_eq!(health.snapshot().diagnostic_rank(), 1, "recovering sorts after degraded");
+        assert_eq!(health.snapshot().diagnostic_rank(0), 1, "recovering sorts after degraded");
         health.record_success(now, RECOVER_AFTER);
-        assert_eq!(health.snapshot().diagnostic_rank(), 2);
-        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(), 3);
+        assert_eq!(health.snapshot().diagnostic_rank(0), 2);
+        assert_eq!(PumpHealth::default().snapshot().diagnostic_rank(0), 3);
     }
 
     #[test]

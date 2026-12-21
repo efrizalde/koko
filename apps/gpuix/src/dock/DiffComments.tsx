@@ -14,6 +14,8 @@ import { alpha } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import {
   diffCommentLabel,
+  diffCommentTruncated,
+  MAX_QUOTED_LINES,
   quoteRange,
   serializeDiffComments,
   type DiffComment,
@@ -90,7 +92,10 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
 }) {
   const t = useTheme()
   const [text, setText] = useState('')
-  const quoted = quoteRange(patch, draft.path, draft.side, draft.startLine, draft.endLine)
+  // One line past the cap tells a full quote from a truncated one.
+  const quotedAll = quoteRange(patch, draft.path, draft.side, draft.startLine, draft.endLine, MAX_QUOTED_LINES + 1)
+  const truncated = quotedAll.length > MAX_QUOTED_LINES
+  const quoted = truncated ? quotedAll.slice(0, MAX_QUOTED_LINES) : quotedAll
   const label = diffCommentLabel(draft)
   const queue = () => {
     if (!text.trim() || !quoted.length) return
@@ -102,6 +107,7 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
       startLine,
       endLine,
       quoted,
+      ...(truncated ? { truncated: true } : {}),
       text: text.trim(),
       stale: false,
       source,
@@ -134,6 +140,7 @@ export function DiffCommentEditor({ threadId, source, patch, draft, palette = 'd
         {lineField('endLine', 'End line')}
       </div>
       {quoted.length ? <QuotedLines quoted={quoted} palette={palette} /> : <Label color={t.warning} size={11}>No diff lines in that range. Pick lines the diff shows.</Label>}
+      {truncated && <Label color={t.textTertiary} size={11}>{`Quote shows the first ${MAX_QUOTED_LINES} lines.`}</Label>}
       <TextArea
         label={`Comment on ${label}`}
         testId="diff-comment-text"
@@ -182,6 +189,7 @@ function DiffCommentCard({ threadId, comment, palette }: { threadId: string; com
         <Button variant="ghost" size="sm" danger testId={`diff-comment-remove-${comment.id}`} label={`Remove comment on ${label}`} onClick={() => removeDiffComment(threadId, comment.id)}>Remove</Button>
       </div>
       <QuotedLines quoted={comment.quoted} palette={palette} />
+      {diffCommentTruncated(comment) && <Label color={t.textTertiary} size={11}>{`Quote shows the first ${MAX_QUOTED_LINES} lines.`}</Label>}
       {editing ? (
         <>
           <TextArea label={`Comment on ${label}`} testId={`diff-comment-edit-text-${comment.id}`} autoFocus minRows={2} maxRows={5} value={text} onChange={setText} />

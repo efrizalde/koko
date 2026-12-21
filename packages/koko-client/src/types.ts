@@ -2316,6 +2316,14 @@ export interface ProviderPumpHealth {
   quarantined: number;
   /** Quarantined events not yet cleared by a clean pass. Older daemons leave it out. */
   unrecovered_quarantined?: number;
+  /** Bounded-ingress admission counters. Zero without such a queue, absent from older daemons. */
+  ingress_queued?: number;
+  ingress_queued_bytes?: number;
+  ingress_accepted?: number;
+  ingress_coalesced?: number;
+  ingress_dropped?: number;
+  ingress_evicted?: number;
+  ingress_terminal_overflow?: number;
   last_event_at?: DateTime | null;
   last_error_at?: DateTime | null;
   last_error?: string | null;
@@ -2852,6 +2860,35 @@ export interface ThreadsCreateParams {
   fresh_base?: boolean;
 }
 
+export interface ThreadsPrewarmParams {
+  /** The client-chosen id the later `threads.create` will carry. */
+  thread_id: ThreadId;
+  pin_account?: boolean;
+  /** Omit for a free chat, as in `threads.create`. */
+  project_id?: ProjectId;
+  provider: ProviderInstance;
+  model?: string;
+  effort?: string;
+  permission_mode?: PermissionMode;
+  use_worktree?: boolean;
+  base_branch?: string;
+}
+
+export interface ThreadsPrewarmResult {
+  /** A session is starting (or already warm) for this draft. */
+  prewarmed: boolean;
+  /** Why nothing was started. For logs; the composer shows nothing either way. */
+  reason?: string;
+}
+
+export interface ThreadsPrewarmCancelParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsPrewarmCancelResult {
+  released: boolean;
+}
+
 export interface ThreadsGetParams {
   thread_id: ThreadId;
   /** Newest entries, 1..500. Omit for the complete transcript. */
@@ -3098,6 +3135,8 @@ export interface PreviewProbeResult {
   error?: PreviewProbeError;
   blocked_by?: PreviewFrameBlock;
   title?: string;
+  /** The page's site icon as a bounded data URL, fetched by the daemon from the same host. */
+  favicon?: string;
   location?: string;
 }
 export interface PreviewServer {
@@ -4150,6 +4189,8 @@ export interface BackgroundSettings {
   save_power_on_battery: boolean;
   /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
   keep_awake_while_working: boolean;
+  /** Start a new local chat's provider session while its first message is written; adopted only when the first turn starts exactly as predicted. */
+  prewarm_first_turn: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */
@@ -4264,6 +4305,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Skip finished-turn alerts, keep approvals, questions, and failures. Absent from an older daemon (off). */
+  notifications_needs_you_only?: boolean;
   /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
   terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
@@ -4518,6 +4561,8 @@ export interface CursorSetupStatus {
   installing: boolean;
   /** A browser sign-in is waiting for the user. */
   signing_in: boolean;
+  /** What the pending sign-in is doing, in plain words. Absent when none runs. */
+  progress_message?: string | null;
   /** The page that completes the pending sign-in. */
   login_url?: string | null;
   /** Why the last install or sign-in failed. */
@@ -5260,6 +5305,8 @@ export interface GitPathsParams {
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
   paths: string[];
+  /** One hunk patch for the single named path. Stage applies it to the index, unstage in reverse. */
+  patch?: string;
 }
 
 export interface GitStashCreateParams {
@@ -5312,6 +5359,15 @@ export interface GitPushCancelResult {
 }
 
 export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
+
+/** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
+export interface GitSwitchBranchParams {
+  thread_id: ThreadId;
+  branch: string;
+  create?: boolean;
+}
+
+export const GIT_SWITCH_BRANCH_FEATURE = "git.switch_branch.v1";
 
 export interface GitCommitResult {
   /** The primary's commit, or the first member committed in a group thread. */
@@ -7580,6 +7636,8 @@ export interface Methods {
   "threads.search": [ThreadsSearchParams, ThreadsSearchResult];
   "threads.read": [{ thread_id: ThreadId; before_seq?: EventSeq | null; through_seq?: EventSeq | null; limit?: number; message_seq?: EventSeq | null; text_offset?: number | null }, ThreadsReadResult];
   "threads.create": [ThreadsCreateParams, Thread];
+  "threads.prewarm": [ThreadsPrewarmParams, ThreadsPrewarmResult];
+  "threads.prewarm_cancel": [ThreadsPrewarmCancelParams, ThreadsPrewarmCancelResult];
   "threads.workspace_skip": [ThreadsWorkspaceSkipParams, ThreadsWorkspaceSkipResult];
   "threads.get": [ThreadsGetParams, ThreadsGetResult];
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
@@ -7665,6 +7723,7 @@ export interface Methods {
   "git.status": [GitStatusParams, GitStatus];
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
+  "git.switch_branch": [GitSwitchBranchParams, GitStatus];
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];

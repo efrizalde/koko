@@ -83,9 +83,7 @@ async fn cursor_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Pro
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => parse_cursor_models(&output.stdout),
         _ => Vec::new(),
@@ -325,9 +323,7 @@ impl AcpFlavor for Cursor {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let mut cmd = crate::binary::command(bin).no_window();
         cmd.arg("acp");
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd
     }
 
