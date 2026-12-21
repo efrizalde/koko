@@ -124,6 +124,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
+                    features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
@@ -2633,6 +2634,20 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     if project.kind == ProjectKind::Group { RpcError::invalid_params(error) } else { internal(error) }
                 },
             )?)
+        }
+        GitSwitchBranch::NAME => {
+            let p: GitSwitchBranchParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Switching branches works per repository and is not available here yet.",
+                ));
+            }
+            // Every thread on this machine, so a switch is refused while any
+            // of them is running in the same checkout, not just this one.
+            let threads = state.store.threads_list(None, false).map_err(internal)?;
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::switch_branch(&cwd, &p.branch, p.create, &threads).await.map_err(bad)?)
         }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
