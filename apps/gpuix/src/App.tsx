@@ -71,7 +71,7 @@ import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
-import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
+import { ConnectionShield, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
 import { MemoryBanner } from './shell/MemoryBanner.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
@@ -298,7 +298,6 @@ function Workspace() {
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
             <PageArea page={page} settingsOpen={settingsOpen} welcome={welcome} />
             <MemoryBanner />
-            <ConnectionBanner />
             </div>
             {/* Settings covers the workspace, dock included, as on the desktop. */}
             {!settingsOpen && <Dock sidebarOpen={panelOpen} />}
@@ -329,6 +328,8 @@ function Workspace() {
       <GhSetupSheet />
       <Toaster />
       <ZoomPill />
+      {/* While the daemon connection is lost, nothing in the window takes a click (`shell/Connection.tsx`). */}
+      <ConnectionShield paused={onboarding && !releasing} />
       <AppUpdateSurface />
       <WhatsNewSurface />
       <HarnessUpdatesFollower />
