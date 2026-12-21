@@ -7,7 +7,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, RefreshControl, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming, withSpring } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming, withSpring, useReducedMotion, FadeIn } from "react-native-reanimated";
 import { beginFreeChat } from "../src/state/draft";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { useSpaceMenuItems } from "../src/features/Spaces";
@@ -82,7 +82,8 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
 });
 
 // Keyboard and dock changes should update only the floating controls.
-function FeedComposer({ empty }: { empty: boolean }) {
+function FeedComposer({ empty, minima }: { empty: boolean; minima: boolean }) {
+  const { regular } = useLayout();
   const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
@@ -103,40 +104,53 @@ function FeedComposer({ empty }: { empty: boolean }) {
       pointerEvents={hidden ? "none" : "box-none"}
       accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
-      style={[motion, { position: "absolute", bottom: COMPOSER_BOTTOM + insets.bottom, left: 18, right: 18 }]}
+      style={[motion, { position: "absolute", bottom: (regular ? space.md : COMPOSER_BOTTOM) + insets.bottom, left: 18, right: 18 }]}
     >
-      <Animated.View {...create.events} style={create.style}>
-        <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
-          <Tap
-            label="New thread in Free chat"
-            onPress={() => {
-              if (!allowEntry("new-thread")) return;
-              beginFreeChat();
-              router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
-            }}
-            style={{
-              minHeight: COMPOSER_HEIGHT,
-              // Protect the placeholder from moving text under clear glass.
-              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
-              paddingHorizontal: 16,
-              flexDirection: "row",
-              gap: 10,
-              alignItems: "center",
-            }}
-          >
-            <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
-            <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
-              {empty ? "Start your first thread" : "Ask Koko to build something…"}
-            </T>
-            <Icon name="chevron.right" size={14} color={colors.secondary} />
-          </Tap>
-        </ActivitySurface>
-      </Animated.View>
+      {minima ? (
+        <Button capsule role="prominent" icon="square.and.pencil" onPress={() => {
+          if (!allowEntry("new-thread")) return;
+          beginFreeChat();
+          router.push({ pathname: "/new-thread", params: { fromFeed: "1", minima: "1" } });
+        }}>New thread</Button>
+      ) : (
+        <Animated.View {...create.events} style={create.style}>
+          <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+            <Tap
+              label="New thread in Free chat"
+              onPress={() => {
+                if (!allowEntry("new-thread")) return;
+                beginFreeChat();
+                router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
+              }}
+              style={{
+                minHeight: COMPOSER_HEIGHT,
+                // Protect the placeholder from moving text under clear glass.
+                backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
+                paddingHorizontal: 16,
+                flexDirection: "row",
+                gap: 10,
+                alignItems: "center",
+              }}
+            >
+              <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
+              <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
+                {empty ? "Start your first thread" : "Ask Koko to build something…"}
+              </T>
+              <Icon name="chevron.right" size={14} color={colors.secondary} />
+            </Tap>
+          </ActivitySurface>
+        </Animated.View>
+      )}
     </Animated.View>
   );
 }
 
-function Feed({ live }: { live: boolean }) {
+function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
+  const { regular, sidebarOpen, toggleSidebar } = useLayout();
+  const reduced = useReducedMotion();
+  const [height, setHeight] = useState(0);
+  const [browsing, setBrowsing] = useState(false);
+  const landing = minima ? height : 0;
   const app = useApp();
   const machines = useMachineView();
   const { answering, connected, reconnecting, reachable } = homeReach(app.status, machines.machines);
@@ -215,14 +229,20 @@ function Feed({ live }: { live: boolean }) {
     }
     return retained.concat([...byId.values()]);
   }, [ordered, held, scope]);
-  const reset = useCallback(() => {
+  const reset = useCallback((offset = 0) => {
     scrolled.current = false;
     setHeld(null);
     setActivityDockCollapsed(false);
-    anchor.current = 0;
-    feed.current?.scrollToOffset({ offset: 0, animated: false });
+    anchor.current = offset;
+    setBrowsing(offset > 0);
+    feed.current?.scrollToOffset({ offset, animated: false });
   }, []);
-  useEffect(reset, [scope, reset]);
+  // Changing a section keeps the cards in view. Home returns to the greeting.
+  useEffect(() => reset(), [app.activeId, machine, spaceId, reset]);
+  function selectFilter(key: Filter) {
+    setFilter(key);
+    reset(landing);
+  }
   useFocusEffect(useCallback(() => subscribeActivityHome(reset), [reset]));
   function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
     const y = Math.max(
@@ -232,11 +252,12 @@ function Feed({ live }: { live: boolean }) {
         nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height,
       ),
     );
-    if (y > 20) scrolled.current = true;
-    if (y <= 2 && held) setHeld(null);
-    if (y > 8 && !held) setHeld({ scope, ids: ordered.map((e) => e.thread.id) });
+    if (landing && browsing !== (y >= landing * 0.7)) setBrowsing(y >= landing * 0.7);
+    if (y > landing + 20) scrolled.current = true;
+    if (y <= landing + 2 && held) setHeld(null);
+    if (y > landing + 8 && !held) setHeld({ scope, ids: ordered.map((e) => e.thread.id) });
     if (y <= 4 || Math.abs(y - anchor.current) > 24) {
-      setActivityDockCollapsed(y > 40 && y > anchor.current);
+      setActivityDockCollapsed(y > landing + 40 && y > anchor.current);
       anchor.current = y;
     }
   }
@@ -272,7 +293,9 @@ function Feed({ live }: { live: boolean }) {
     <View style={{ flex: 1, backgroundColor: colors.page, paddingTop: insets.top }}>
 
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 10 }}>
-        <Brand size={36} />
+        {regular && !sidebarOpen
+          ? <IconButton name="sidebar.left" label="Show sidebar" onPress={toggleSidebar} />
+          : <Brand size={36} />}
         {app.activeId && (
           <View style={{ flexShrink: 1, minWidth: 0 }}>
             <MachineTitle />
@@ -289,7 +312,7 @@ function Feed({ live }: { live: boolean }) {
                 title: labels[s] + "  " + sections[s].count,
                 icon: sectionIcons[s],
                 checked: s === filter,
-                onPress: () => setFilter(s),
+                onPress: () => selectFilter(s),
               })),
             },
             ...(!switchable ? spaceItems : []),
@@ -339,7 +362,7 @@ function Feed({ live }: { live: boolean }) {
           </MenuButton>
         ) : <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />}
       </View>
-      {empty ? (
+      {empty && !minima ? (
         <View style={{ flex: 1, paddingBottom: insets.bottom + COMPOSER_BOTTOM }}>
           <ScrollView
             refreshControl={<RefreshControl enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
@@ -370,9 +393,19 @@ function Feed({ live }: { live: boolean }) {
               </T>
             </Tap>
           )}
-          <View style={{ flex: 1 }}>
-            <FlatList
+          <View style={{ flex: 1 }} onLayout={minima ? e => setHeight(e.nativeEvent.layout.height) : undefined}>
+            {(!minima || height > 0) && <FlatList
               progressViewOffset={50}
+              snapToOffsets={minima ? [0, landing] : undefined}
+              snapToEnd={!minima}
+              decelerationRate={minima ? "fast" : "normal"}
+              ListHeaderComponent={minima ? (
+                <MinimaHome
+                  height={landing}
+                  clearance={insets.bottom + (regular ? space.md : COMPOSER_BOTTOM) + COMPOSER_HEIGHT}
+                  onShowThreads={() => feed.current?.scrollToOffset({ offset: landing, animated: !reduced })}
+                />
+              ) : null}
               automaticallyAdjustKeyboardInsets
               ref={feed}
               viewabilityConfig={viewability}
@@ -381,7 +414,8 @@ function Feed({ live }: { live: boolean }) {
               keyExtractor={(e) => e.thread.id}
               initialNumToRender={4}
               windowSize={5}
-              contentContainerStyle={{ padding: 14, paddingTop: 56, gap: 12,
+              contentContainerStyle={{ padding: 14, paddingTop: minima ? 0 : 56, gap: 12,
+                minHeight: minima ? landing * 2 : undefined,
                 paddingBottom: insets.bottom + COMPOSER_BOTTOM + COMPOSER_HEIGHT + space.xl }}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
@@ -440,8 +474,8 @@ function Feed({ live }: { live: boolean }) {
                   )}
                 </>
               }
-            />
-            <View pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0 }}>
+            />}
+            {!empty && (!minima || browsing) && <Animated.View entering={minima && !reduced ? FadeIn.duration(120) : undefined} pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0 }}>
               <LinearGradient
                 pointerEvents="none"
                 colors={[colors.background, colors.background + "FA", colors.background + "00"]}
@@ -458,15 +492,15 @@ function Feed({ live }: { live: boolean }) {
                       count: key === "all" ? undefined : sections[key].count,
                     }))}
                     value={filter}
-                    onChange={key => key === filter ? reset() : setFilter(key)}
+                    onChange={selectFilter}
                   />
                 </View>
               </ScrollView>
-            </View>
+            </Animated.View>}
           </View>
         </>
       )}
-      {live && <FeedComposer empty={empty} />}
+      {live && <FeedComposer empty={empty} minima={minima} />}
     </View>
   );
 }
@@ -485,7 +519,7 @@ export default function Home() {
   const live = useMachineAccess();
   const { homeStyle } = useTheme();
   if (!app.ready) return null;
-  if (live && homeStyle === "minima") return <MinimaHome />;
+  if (live && homeStyle === "minima") return <Feed key="minima" live={live} minima />;
   // Split Home embeds the composer directly, bypassing the stack gate.
   if (regular && live) return <NewThread />;
   return <Feed live={live} />;
