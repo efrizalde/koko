@@ -3,7 +3,7 @@
     "version": "0.3.10",
     "channel": "Stable",
     "date": "2026-12-21",
-    "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 33 frozen updates.",
+    "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 36 frozen updates.",
     "links": [
       {
         "label": "Give each thread a persistent goal",
@@ -136,6 +136,18 @@
       {
         "label": "Agents list schedules read-only before proposing",
         "url": "https://github.com/efrizalde/koko/pull/1475"
+      },
+      {
+        "label": "Keep inline HTML aligned during fast scrolling",
+        "url": "https://github.com/efrizalde/koko/pull/1485"
+      },
+      {
+        "label": "Show tooltips for fork and regenerate",
+        "url": "https://github.com/efrizalde/koko/pull/1487"
+      },
+      {
+        "label": "Show “Show more” immediately after sending long messages",
+        "url": "https://github.com/efrizalde/koko/pull/1492"
       }
     ]
   },
@@ -795,7 +807,7 @@
     "version": "0.3.4",
     "channel": "Stable",
     "date": "2026-12-19",
-    "summary": "Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.",
+    "summary": "Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 36 frozen updates.",
     "links": [
       {
         "label": "Copy a reply while it is still streaming",
