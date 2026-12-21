@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { ApprovalPanel, AsyncQuestions } from "../Approvals";
 import { secretRequestInput } from "../../../../../packages/koko-client/src/secretRequest";
 import { recordReplyStyleText } from "../../state/replySuggestions";
@@ -1130,9 +1131,10 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       {replyCard ? (
         <>
           {!online && (kind === "working" || kind === "settled" || kind === "failed") ? (
-            <T variant="footnote" tone="secondary">
-              Reconnect to reply.
-            </T>
+            <Tap label="Reconnect to reply" onPress={() => router.push("/machines")}
+              style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
+              <T variant="footnote" tone="accent">Reconnect to reply</T>
+            </Tap>
           ) : null}
           {showSuggestions ? (
             <SuggestionBlock

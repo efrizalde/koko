@@ -357,9 +357,11 @@ function NewThreadScreen() {
               </T>
             )}
             {reconnecting && (
-              <T variant="subhead" tone="secondary" accessibilityLiveRegion="polite" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
-                {reconnectingName ? `Reconnecting to ${reconnectingName}…` : "Reconnecting…"}
-              </T>
+              <Tap label="Open machines" onPress={() => router.push("/machines")} style={{ minHeight: 44, justifyContent: "center" }}>
+                <T variant="subhead" tone="secondary" accessibilityLiveRegion="polite" style={{ maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
+                  {reconnectingName ? `Reconnecting to ${reconnectingName}…` : "Reconnecting…"}
+                </T>
+              </Tap>
             )}
             {!reachable && (
               <View style={{ marginTop: space.xl, alignSelf: "center" }}>
@@ -427,7 +429,7 @@ function NewThreadScreen() {
                   label={project ? "Change project, " + project.name : "Free chat, choose a project"}
                   value={project?.name ?? (reachable ? "Free chat" : "No computer connected")}
                   chevron={reachable}
-                  onPress={() => router.push(reachable ? "/project-picker" : "/connect")}
+                  onPress={() => router.push(reachable ? "/project-picker" : app.activeId ? "/machines" : "/connect")}
                 />
                 {reachable ? <MachineChip target={target} /> : null}
                 {reachable && supportsWorktree(project) && (

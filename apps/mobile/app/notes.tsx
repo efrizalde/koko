@@ -665,7 +665,7 @@ export default function Notes() {
                 title="Connect your computer"
                 detail="Notes live on your computer and sync with this phone."
                 action={
-                  <Button onPress={() => router.push(app.activeId ? "/settings" : "/connect")}>
+                  <Button onPress={() => router.push(app.activeId ? "/machines" : "/connect")}>
                     {app.activeId ? "Open connections" : "Connect your computer"}
                   </Button>
                 }

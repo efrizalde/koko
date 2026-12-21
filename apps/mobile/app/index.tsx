@@ -307,19 +307,14 @@ function Feed() {
           </MenuButton>
         ) : <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />}
       </View>
-      {reconnecting && (
-        <T tone="secondary" style={{ textAlign: "center" }}>
-          Reconnecting…
-        </T>
-      )}
-      {!reachable && (
+      {(reconnecting || !reachable) && (
         <Tap
           label="Open connections"
           onPress={() => router.push(app.activeId ? "/machines" : "/connect")}
           style={{ minHeight: 44, justifyContent: "center" }}
         >
           <T tone="accent" style={{ textAlign: "center" }}>
-            Offline · Open connections
+            {reconnecting ? "Reconnecting…" : "Offline · Open connections"}
           </T>
         </Tap>
       )}
