@@ -5357,10 +5357,22 @@ impl Orchestrator {
             }
         }
         if self.inner.store.thread_get(thread.id)?.is_some_and(|current| current.status == ThreadStatus::Archived) {
-            live.mark_released();
+            // Remove only this exact session: a replacement a racing start
+            // installed must not be evicted. Register the barrier under the
+            // sessions lock and close in the background, so a close that
+            // never finishes cannot hang this send.
+            let barrier = {
+                let mut sessions = self.inner.sessions.lock().await;
+                let barrier = self.begin_release(thread.id);
+                if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                    sessions.remove(&thread.id);
+                }
+                live.mark_released();
+                self.revoke_native_session(&live);
+                barrier
+            };
             live.turn_ready.notify_one();
-            let _ = live.session.close().await;
-            self.inner.sessions.lock().await.remove(&thread.id);
+            self.spawn_released_close(thread.id, vec![live], barrier, "session archived during startup did not close cleanly", None);
             return Err(anyhow!("thread was archived during session startup"));
         }
         tracing::info!(
@@ -7762,27 +7774,33 @@ impl Orchestrator {
                 if let Err(error) = recorded {
                     // Do not leave a half-recorded session installed: the next
                     // send starts clean instead of reusing it under a stale
-                    // identity.
-                    let mut sessions = self.inner.sessions.lock().await;
-                    if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                        sessions.remove(&thread.id);
-                    }
-                    drop(sessions);
-                    live.mark_released();
-                    self.revoke_native_session(&live);
-                    let _ = live.session.close().await;
+                    // identity. Claim it and register the barrier under the
+                    // sessions lock, close in the background, and return the
+                    // store error at once instead of hanging on the close.
+                    let barrier = {
+                        let mut sessions = self.inner.sessions.lock().await;
+                        let barrier = self.begin_release(thread.id);
+                        if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                            sessions.remove(&thread.id);
+                        }
+                        live.mark_released();
+                        self.revoke_native_session(&live);
+                        barrier
+                    };
+                    self.spawn_released_close(thread.id, vec![live], barrier, "half-recorded retained session did not close cleanly", None);
                     return Err(error);
                 }
                 return Ok((live, true, prewarm_outcome));
             }
+            // A retained process that will not close must not hang this
+            // send forever: it is already out of the map, so register the
+            // barrier and close in the background. The spawn below waits
+            // on the barrier, bounded by `RELEASE_WAIT`, and fails with a
+            // clear reason instead of starting beside the hung process.
+            let barrier = self.begin_release(thread.id);
             live.mark_released();
             self.revoke_native_session(&live);
-            // A retained process that will not close must not fail this send
-            // forever: it is already out of the map, and a spawn that then
-            // hits its writer lock retries with backoff.
-            if let Err(error) = live.session.close().await {
-                tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
-            }
+            self.spawn_released_close(thread.id, vec![live], barrier, "retained session did not close cleanly", None);
         }
         let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
         if !waiting.is_empty() {
@@ -8184,16 +8202,6 @@ impl Orchestrator {
                 return Err(error.into());
             }
         };
-        // A failed executable launch must not pin a profile before a session exists.
-        if let Some((key, profile)) = profile_binding
-            && let Err(error) = self.inner.store.meta_set(&key, &profile)
-        {
-            if let Some(gateway) = &self.inner.native_tools {
-                gateway.revoke(session_instance_id);
-            }
-            let _ = session.close().await;
-            return Err(error);
-        }
         let live = Arc::new(LiveSession {
             session_instance_id,
             native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
@@ -8224,6 +8232,22 @@ impl Orchestrator {
             steers: SteerTracker::default(),
             pump_health: Default::default(),
         });
+        // A failed executable launch must not pin a profile before a session
+        // exists. If pinning fails, close in the background under a barrier
+        // and return the store error at once instead of hanging on a close
+        // that never finishes.
+        if let Some((key, profile)) = profile_binding
+            && let Err(error) = self.inner.store.meta_set(&key, &profile)
+        {
+            if let Some(gateway) = &self.inner.native_tools {
+                gateway.revoke(session_instance_id);
+            }
+            let barrier = self.begin_release(thread.id);
+            live.mark_released();
+            self.revoke_native_session(&live);
+            self.spawn_released_close(thread.id, vec![live], barrier, "unpinned session did not close cleanly", None);
+            return Err(error);
+        }
         Ok(DetachedSession { live, events, brief_revision, lead_settings, instructions_carry_identity })
     }
 
@@ -8255,10 +8279,13 @@ impl Orchestrator {
         if let Err(error) = recorded {
             // The process exists but was never installed: close it instead of
             // leaking an orphan that holds the conversation's writer lock and
-            // quarantines every later send.
+            // quarantines every later send. Close in the background under a
+            // barrier and return the store error at once, so a close that
+            // never finishes cannot hang this send.
+            let barrier = self.begin_release(thread.id);
             live.mark_released();
             self.revoke_native_session(&live);
-            let _ = live.session.close().await;
+            self.spawn_released_close(thread.id, vec![live], barrier, "unrecorded session did not close cleanly", None);
             return Err(error);
         }
         *live.brief_revision.lock().await = brief_revision;
@@ -16598,6 +16625,41 @@ mod tests {
         .await
         .expect("the barrier clears once the close lands");
         assert_eq!(fixture.release_events(&thread), vec![SessionReleaseReason::Manual]);
+    }
+
+    #[tokio::test]
+    async fn retiring_a_session_with_a_hanging_close_returns_promptly() {
+        // The non-reusable retire path claims the session, registers the
+        // barrier, and closes in the background: a close that never
+        // finishes must not hang the retire with the session still
+        // installed, and the barrier holds the next spawn (bounded)
+        // until the close lands.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let close_release = Arc::new(tokio::sync::Notify::new());
+        let close_entered = Arc::new(tokio::sync::Notify::new());
+        let session =
+            TestSession { close_release: Some(close_release.clone()), close_entered: Some(close_entered.clone()), ..Default::default() };
+        let (live, closes, _) = fixture.park_recording_session(&thread, Instant::now(), session).await;
+        tokio::time::timeout(Duration::from_secs(1), fixture.orchestrator.retire_or_close_session(thread.id, live, "old-identity".into()))
+            .await
+            .expect("retire returns without waiting for the hanging close")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), close_entered.notified()).await.expect("the hanging close started");
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(!fixture.has_session(&thread).await, "the retired session is out of the map");
+        let waiting = fixture.orchestrator.releasing().get(&thread.id).cloned().unwrap_or_default();
+        assert_eq!(waiting.len(), 1, "one barrier holds the next spawn");
+        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.to_string().contains("still closing"), "{error}");
+        close_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !fixture.orchestrator.releasing().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the barrier clears once the close lands");
     }
 
     #[tokio::test]
