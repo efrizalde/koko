@@ -69,7 +69,19 @@ function Actions({ agent, isDefault }: { agent: Agent; isDefault: boolean }) {
       : row(<Button testId="agent-install" block onClick={() => void cursorSetup('install')}>Install</Button>)
   }
   if (state === 'update') return cli ? row(<Button testId="agent-update" block onClick={() => void openSheet(kind, 'update')}>Update in terminal</Button>) : row(<Button block onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>)
-  if (state === 'waiting') return cli ? row(<Button block variant="secondary" onClick={() => signInWithBrowser(kind)}>Open sign-in again</Button>) : row(<Button block variant="ghost" onClick={() => void cursorSetup('cancel_sign_in')}>Cancel</Button>)
+  if (state === 'waiting') return (
+    <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8, alignSelf: 'stretch' }}>
+      {cli
+        ? <>
+            <Button testId="agent-recheck" variant="ghost" onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>
+            <Button variant="primary" onClick={() => signInWithBrowser(kind)}>Open sign-in again</Button>
+          </>
+        : <>
+            <Button variant="ghost" onClick={() => void cursorSetup('cancel_sign_in')}>Cancel</Button>
+            <Button testId="agent-recheck" variant="primary" onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>
+          </>}
+    </div>
+  )
   return null
 }
 
@@ -139,7 +151,7 @@ export function AgentPopover({ agent, isDefault, x, y, bounds }: { agent: Agent 
               }} />
             </div>
           )}
-          {agent.state !== 'disabled' && agent.state !== 'installing' && agent.state !== 'checking' && (
+          {agent.state !== 'disabled' && agent.state !== 'installing' && agent.state !== 'checking' && agent.state !== 'waiting' && (
             <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-start' }}>
               <Button testId="agent-recheck" size="sm" variant="ghost" onClick={() => { closePopover(); void recheck(agent.kind) }}>Check again</Button>
             </div>
