@@ -147,8 +147,8 @@ test('external URL never starts or shuts down a daemon, including incompatible v
   }
 }))
 const quiet = { running_threads: 0, queued_messages: 0, live_sessions: 1, idle_sessions: 1, terminals: 0 }
-const proof = { version: '0.9.2', protocol_version: 1, verified_versions: ['0.9.1'], min_daemon_version: '0.9.1', requires_coordinated_restart: false }
-test('an unverified update cannot attach to a busy daemon even on the same protocol', () => fixture(async (root, binary) => {
+const proof = { version: '0.9.2', protocol_version: 1, verified_versions: [], min_daemon_version: '0.9.2', requires_coordinated_restart: false }
+test('a desktop without a release policy cannot assume a busy daemon is compatible', () => fixture(async (root, binary) => {
   await writeFile(path.join(root, 'daemon.port'), '4321')
   await writeFile(path.join(root, 'daemon.token'), 'fixture')
   const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.2', allowRestart: true }, {
@@ -156,7 +156,38 @@ test('an unverified update cannot attach to a busy daemon even on the same proto
   })
   await expect(resolver()).rejects.toThrow('Reconnect once running work finishes')
 }))
-test('reopening after an update preserves work, including a turn admitted during the probe', () => fixture(async (root, binary) => {
+test('a busy daemon on another protocol cannot be reused even with a matching release policy', () => fixture(async (root, binary) => {
+  await writeFile(path.join(root, 'daemon.port'), '4321')
+  await writeFile(path.join(root, 'daemon.token'), 'fixture')
+  const resolver = createLocalDaemonResolver({ root, binary, version: proof.version, allowRestart: true, compatibility: proof }, {
+    rpc: (async (_endpoint, method) => method === 'daemon.info' ? { ...info, protocol_version: 0 } : { ...quiet, running_threads: 1 }) as typeof daemonRpc,
+  })
+  await expect(resolver()).rejects.toThrow('Reconnect once running work finishes')
+}))
+test('an older daemon without an atomic drain stays alive even after an idle snapshot', () => fixture(async (root, binary) => {
+  const methods: string[] = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request, server) { if (!server.upgrade(request)) return new Response(null, { status: 400 }) },
+    websocket: {
+      message(ws, message) {
+        const { id, method } = JSON.parse(String(message))
+        methods.push(method)
+        const reply = method === 'daemon.info' ? { result: info } : method === 'daemon.activity' ? { result: quiet }
+          : { error: { code: -32601, message: 'Method not found' } }
+        ws.send(JSON.stringify({ jsonrpc: '2.0', id, ...reply }))
+      },
+    },
+  })
+  try {
+    await writeFile(path.join(root, 'daemon.port'), String(server.port))
+    await writeFile(path.join(root, 'daemon.token'), 'fixture')
+    const resolver = createLocalDaemonResolver({ root, binary, version: proof.version, allowRestart: true, compatibility: proof })
+    expect((await resolver()).url).toBe(`ws://127.0.0.1:${server.port}/ws`)
+    expect(methods).toEqual(['daemon.info', 'daemon.activity', 'daemon.drain'])
+  } finally { await server.stop(true) }
+}))
+test('reopening attaches to an unlisted daemon, including a turn admitted during the probe', () => fixture(async (root, binary) => {
   await writeFile(path.join(root, 'daemon.port'), '4321')
   await writeFile(path.join(root, 'daemon.token'), 'fixture')
   for (const activity of [{ running_threads: 1 }, { queued_messages: 1 }, { idle_sessions: 0 }, { terminals: 1 }, { sign_ins: 1 }, null, quiet]) {
@@ -174,7 +205,7 @@ test('reopening after an update preserves work, including a turn admitted during
     expect(methods).toEqual(['daemon.info', 'daemon.activity', ...(activity === quiet ? ['daemon.drain'] : []), 'daemon.activity'])
   }
 }))
-test('a verified daemon is replaced automatically after its work finishes', () => fixture(async (root, binary) => {
+test('a same-protocol daemon outside the probe list is replaced only after its work finishes', () => fixture(async (root, binary) => {
   await writeFile(path.join(root, 'daemon.port'), '4321')
   await writeFile(path.join(root, 'daemon.token'), 'fixture')
   let running = true, stopped = false, clock = 0

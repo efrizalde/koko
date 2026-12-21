@@ -91,3 +91,17 @@ test("a fetch is Fetched, a web search Searched", () => {
   assert.equal(basename("/a/b/c.ts"), "c.ts");
   assert.equal(basename("C:\\a\\b\\"), "b");
 });
+
+test("OMP retries and read windows count distinct files, with failed attempts separate", () => {
+  const edit = tag => ({ input: "*** Begin Patch\n[docs/plan.md#" + tag + "]\nPUT >49:\n+new\n*** End Patch" });
+  const blocks = [
+    tool("read", { path: "book.xlsx" }),
+    tool("read", { path: "docs/plan.md:38-48" }),
+    tool("edit", edit("123a"), { isError: true }),
+    tool("read", { path: "docs/plan.md:45:raw" }),
+    tool("edit", edit("123b")),
+    tool("edit", edit("123c")),
+  ];
+  assert.deepEqual(runSummary(blocks), { label: "Edited 1 file · read 2 files", live: null, failed: "1 failed" });
+  assert.equal(liveAction(blocks[2].call), "Editing plan.md");
+});

@@ -64,6 +64,7 @@ async fn run(state: &AppState, ctx: &Context, provider: ProviderKind, args: Vec<
         )
     };
     let mut command = tokio::process::Command::new(binary).no_window();
+    koko_protocol::process::strip_spawn_env(&mut command);
     command.args(&args).current_dir(&ctx.home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // Never inherit the test runner's HOME, credentials, or executable search path.
     if cfg!(test) {
