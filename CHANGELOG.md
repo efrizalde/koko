@@ -2,7 +2,7 @@
 
 ### Stable 0.3.10 · 2026-12-21
 
-Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 31 frozen updates.
+Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 32 frozen updates.
 
 - [[daemon] feat(goal): give each thread a persistent goal](https://github.com/efrizalde/koko/pull/1000)
 - [[desktop] feat(kit): add the edit menu to combobox and rename fields](https://github.com/efrizalde/koko/pull/1399)
@@ -35,6 +35,7 @@ Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate l
 - [Usage: count unreadable turns apart, never credit another agent](https://github.com/efrizalde/koko/pull/1463)
 - [[daemon] Bound pre-delivery session closes behind the release barrier](https://github.com/efrizalde/koko/pull/1465)
 - [[desktop] fix(release): parse bracketed changelog titles as links](https://github.com/efrizalde/koko/pull/1477)
+- [[drivers] fix(antigravity): say why an empty model list is empty](https://github.com/efrizalde/koko/pull/1474)
 
 ### Stable 0.3.9 · 2026-12-20
 
