@@ -37,6 +37,7 @@ import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableF
 import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
+import { useEditMenu } from './EditMenu.tsx'
 
 const UNFOLD = glyph('unfold-more')
 const CHECK = glyph('tick-02')
@@ -122,6 +123,7 @@ export function Combobox({
     setOpenState(next)
   }
   const focusInput = () => { if (inputRef.current) renderer?.focusElement?.(inputRef.current.id) }
+  const editMenu = useEditMenu({ value: input, disabled, testId, elementId: () => inputRef.current?.id ?? null, focus: focusInput })
   const pick = (item: string) => {
     if (multiple) {
       setValue(selectedList.includes(item) ? selectedList.filter((v) => v !== item) : [...selectedList, item])
@@ -277,6 +279,7 @@ export function Combobox({
       <div
         ref={(el) => { fieldRef.current = el }}
         testId={testId ? `${testId}-chips` : undefined}
+        onAuxClick={editMenu.onAuxClick}
         onClick={() => { if (!disabled) { focusInput(); if (!open) setOpen(true) } }}
         style={{
           display: 'flex',
@@ -300,6 +303,7 @@ export function Combobox({
         ))}
         {inputField(true)}
         {popup}
+        {editMenu.menu}
       </div>
     )
   }
@@ -307,6 +311,7 @@ export function Combobox({
   return (
     <div
       ref={(el) => { fieldRef.current = el }}
+      onAuxClick={editMenu.onAuxClick}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -323,6 +328,7 @@ export function Combobox({
       {inputField(false)}
       {showClear ? button('clear') : showTrigger ? button('trigger') : null}
       {popup}
+      {editMenu.menu}
     </div>
   )
 }

@@ -203,10 +203,32 @@ impl Watch<'_> {
     }
 }
 
-/// `event` with `extra` added to its usage, when it is a turn's completion.
-fn with_usage(mut event: DriverEvent, extra: &Usage) -> DriverEvent {
-    if let DriverEvent::TurnCompleted { usage, .. } = &mut event {
+/// Whether a prompt reported usage: any counter, or a cost. All zero reads as not reported, so a
+/// turn no prompt reported on stays unavailable instead of reading as a measured zero.
+fn reported(usage: &Usage, cost_usd: Option<f64>) -> bool {
+    *usage != Usage::default() || cost_usd.is_some()
+}
+
+/// Note one replaced prompt's coverage beside the turn's running `extra`.
+fn note_prompt(usage: &Usage, cost_usd: Option<f64>, missing: &mut bool, seen: &mut bool) {
+    if reported(usage, cost_usd) {
+        *seen = true;
+    } else {
+        *missing = true;
+    }
+}
+
+/// `event` with the replaced prompts' `extra` added to its usage, when it is a turn's completion.
+/// A steered turn only some prompts reported usage for is partial: the figures cover part of it.
+/// No prompt reporting at all leaves the turn unavailable, not partial.
+fn with_usage(mut event: DriverEvent, extra: &Usage, extra_missing: bool, extra_seen: bool) -> DriverEvent {
+    if let DriverEvent::TurnCompleted { usage, cost_usd, partial, .. } = &mut event {
+        let missing = extra_missing || !reported(usage, *cost_usd);
+        let seen = extra_seen || reported(usage, *cost_usd);
         usage.add(extra);
+        if missing && seen {
+            *partial = true;
+        }
     }
     event
 }
@@ -337,6 +359,8 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
     // Answers of prompts a steer replaced: they still cost tokens.
     let mut superseded = futures::stream::FuturesUnordered::<PromptAnswer<'a>>::new();
     let mut extra = Usage::default();
+    let mut extra_missing = false;
+    let mut extra_seen = false;
     let watching = watch.as_ref().is_some_and(|watch| watch.holds || watch.inactivity.is_some());
     let mut tick = tokio::time::interval(WATCH_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -355,17 +379,18 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     answer = Box::pin(std::future::pending());
                     continue;
                 }
-                return Settled { event: with_usage(event, &extra), close, next: None };
+                return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
             }
             Some(event) = superseded.next(), if !superseded.is_empty() => {
-                if let DriverEvent::TurnCompleted { usage, .. } = &event {
+                if let DriverEvent::TurnCompleted { usage, cost_usd, .. } = &event {
+                    note_prompt(usage, *cost_usd, &mut extra_missing, &mut extra_seen);
                     extra.add(usage);
                 }
             }
             Some(complete) = completions.recv() => {
                 if held.is_none() && complete.prompt_id() == Some(prompt_id.as_str()) {
                     let event = complete.event(started.elapsed().as_millis() as u64);
-                    return Settled { event: with_usage(event, &extra), close, next: None };
+                    return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
                 }
             }
             now = tick.tick(), if watching && !cancelled => {
@@ -383,7 +408,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                 if let Some(event) = held.as_ref() {
                     if activity.released(now) {
                         drop(activity);
-                        let mut event = with_usage(event.clone(), &extra);
+                        let mut event = with_usage(event.clone(), &extra, extra_missing, extra_seen);
                         if let DriverEvent::TurnCompleted { duration_ms, .. } = &mut event {
                             *duration_ms = started.elapsed().as_millis() as u64;
                         }
@@ -424,7 +449,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     }
                     // The agent's own reply ends here; the prompt goes next as a turn of its own.
                     Some(SessionCommand::Prompt { blocks, idle_limit }) if background && held.is_some() && !cancelled => {
-                        let event = held.take().map(|event| with_usage(event, &extra)).expect("held");
+                        let event = held.take().map(|event| with_usage(event, &extra, extra_missing, extra_seen)).expect("held");
                         return Settled { event, close, next: Some((blocks, idle_limit)) };
                     }
                     Some(SessionCommand::Prompt { .. }) => continue,
@@ -437,7 +462,10 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                                 let replaced = std::mem::replace(&mut answer, next);
                                 match held.take() {
                                     // The held prompt already answered: its usage is in hand.
-                                    Some(DriverEvent::TurnCompleted { usage, .. }) => extra.add(&usage),
+                                    Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) => {
+                                        note_prompt(&usage, cost_usd, &mut extra_missing, &mut extra_seen);
+                                        extra.add(&usage);
+                                    }
                                     Some(_) => {}
                                     None => superseded.push(replaced),
                                 }
@@ -531,6 +559,7 @@ mod tests {
     struct Steering<'s> {
         steered: &'s std::cell::Cell<u32>,
         next: Option<oneshot::Receiver<()>>,
+        next_usage: u64,
     }
 
     impl<'a> PromptControl<'a> for Steering<'_> {
@@ -538,11 +567,16 @@ mod tests {
         fn steer(&mut self, _blocks: Vec<ContentBlock>) -> Option<(String, PromptAnswer<'a>)> {
             self.steered.set(self.steered.get() + 1);
             let next = self.next.take()?;
+            let next_usage = self.next_usage;
             Some((
                 "koko-steer".into(),
                 Box::pin(async move {
                     let _ = next.await;
-                    turn_end(9)
+                    let mut event = turn_end(9);
+                    if let DriverEvent::TurnCompleted { usage, .. } = &mut event {
+                        usage.input_tokens = next_usage;
+                    }
+                    event
                 }),
             ))
         }
@@ -556,7 +590,7 @@ mod tests {
         let (done_tx, done_rx) = oneshot::channel();
         commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
         let steered = std::cell::Cell::new(0);
-        let control = Steering { steered: &steered, next: Some(done_rx) };
+        let control = Steering { steered: &steered, next: Some(done_rx), next_usage: 0 };
         let started = std::time::Instant::now();
         // The first prompt would answer at once, but the steer replaced it.
         let first = async {
@@ -571,6 +605,40 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { duration_ms: 9, .. }), "{:?}", settled.event);
         assert_eq!(steered.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steered_turn_reads_partial_only_when_some_prompts_reported_usage() {
+        // (first prompt, steered prompt, recorded, partial): mixed coverage is partial, no
+        // coverage stays unavailable (zero, not partial), full coverage sums and is complete.
+        for (first_usage, next_usage, recorded, partial) in [(5, 0, 5, true), (0, 7, 7, true), (0, 0, 0, false), (5, 7, 12, false)] {
+            let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+            let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+            let (steer_tx, steer_rx) = oneshot::channel();
+            let (done_tx, done_rx) = oneshot::channel();
+            commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
+            let steered = std::cell::Cell::new(0);
+            let control = Steering { steered: &steered, next: Some(done_rx), next_usage };
+            let started = std::time::Instant::now();
+            let first = async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                completed(first_usage)
+            };
+            let wait = settle_prompt(first, "koko-first", started, &mut completions, &mut commands, CANCEL_GRACE, control);
+            let mut wait = std::pin::pin!(wait);
+            assert!(tokio::time::timeout(Duration::from_secs(10), &mut wait).await.is_err(), "the steered prompt ends the turn");
+            assert!(matches!(steer_rx.await, Ok(Ok(()))));
+            done_tx.send(()).unwrap();
+            let settled = wait.await;
+            assert!(
+                matches!(
+                    &settled.event,
+                    DriverEvent::TurnCompleted { usage, partial: got, .. } if usage.input_tokens == recorded && *got == partial
+                ),
+                "first {first_usage}, next {next_usage}: {:?}",
+                settled.event
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -590,7 +658,7 @@ mod tests {
         commands_tx.send(SessionCommand::Cancel).await.unwrap();
         commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
         let steered = std::cell::Cell::new(0);
-        let control = Steering { steered: &steered, next: None };
+        let control = Steering { steered: &steered, next: None, next_usage: 0 };
         let settled =
             settle_prompt(std::future::pending(), "koko-now", started, &mut completions, &mut commands, CANCEL_GRACE, control).await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. }));

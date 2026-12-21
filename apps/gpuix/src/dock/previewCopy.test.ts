@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { armedPreviewCopy, armPreviewSelectAll, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection, wholePreviewCopy } from './previewCopy.ts'
+import { armedPreviewCopy, armPreviewSelectAll, claimPreviewFocus, claimPreviewSelection, disarmPreviewSelectAll, previewSelectionClaimed, releasePreviewSelection, wholePreviewCopy } from './previewCopy.ts'
 
 const sections = Array.from({ length: 300 }, (_, i) => `## Section ${i}\n\nBody of section ${i}, with enough words to anchor a line.`)
 const source = sections.join('\n\n')
@@ -141,5 +141,22 @@ describe('copying a whole Markdown preview', () => {
     releasePreviewSelection(owner)
     expect(armPreviewSelectAll(owner)).toBe(false)
     expect(armedPreviewCopy(painted(0, 8))).toBeNull()
+  })
+
+  test('keyboard focus claims a preview never pressed in, so Select All arms it', () => {
+    const owner = {}
+    claimPreviewFocus(owner, () => source)
+    expect(previewSelectionClaimed(owner)).toBe(true)
+    expect(armPreviewSelectAll(owner)).toBe(true)
+    expect(armedPreviewCopy(painted(140, 148))).toBe(source)
+    // Focus moving inside the same preview, to its outline say, keeps the arm.
+    claimPreviewFocus(owner, () => source)
+    expect(armedPreviewCopy(painted(140, 148))).toBe(source)
+    // Focus moving to another preview ends the first preview's arm.
+    const other = {}
+    claimPreviewFocus(other, () => source)
+    expect(armedPreviewCopy(painted(140, 148))).toBeNull()
+    expect(armPreviewSelectAll(owner)).toBe(false)
+    releasePreviewSelection(other)
   })
 })

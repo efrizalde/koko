@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use crate::{LogEntry, Repo, spawn_error};
+use crate::{LogEntry, Repo, scrub_git_env, spawn_error};
 use koko_protocol::process::NoWindow;
 
 /// One history row: the commit plus where it sits in the branch graph.
@@ -223,6 +223,7 @@ impl Repo {
             }
         }
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(["log", "--topo-order", "--format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%B"]);
         if all_branches {
             cmd.args(["--branches", "--remotes", "--tags"]);

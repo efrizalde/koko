@@ -96,6 +96,11 @@ pub struct PeerForkParams {
     /// can then edit independently. Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The source thread's persistent goal (#114); the fork inherits a copy
+    /// it can then edit independently. Absent from an older daemon, and
+    /// ignored by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::methods::ThreadGoal>,
     /// The hand-off note, which becomes the new thread's first message together with the link back.
     pub handoff_note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
