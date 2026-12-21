@@ -6,12 +6,25 @@
  * file), where the same relative layout is copied. It also gives the packaged build its app name and,
  * on Linux, the app id (Wayland app_id / X11 WM_CLASS) that matches its desktop entry, so docks group and pin it.
  */
-import { readFileSync } from 'node:fs'
+import { cpSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
-// Bun only embeds workers listed as additional compile entrypoints.
+// Bun only embeds workers listed as additional compile entrypoints; each loads from
+// `./src/transcript/<name>.js` inside the executable (`mermaid.ts`, `math.ts`).
+const WORKERS = ['src/transcript/mermaidWorker.ts', 'src/transcript/mathWorker.ts']
+
 export function appEntrypoints(root: string, entry: string) {
-  return [path.join(root, entry), path.join(root, 'src/transcript/mermaidWorker.ts')]
+  return [path.join(root, entry), ...WORKERS.map(worker => path.join(root, worker))]
+}
+
+// The MathJax components the packaged math worker loads at startup (`src/transcript/mathWorker.ts`):
+// TeX input with every extension, SVG output, and the SVG fonts. The rest of `es5` stays behind.
+const MATHJAX_COMPONENTS = ['input/tex-full.js', 'output/svg.js', 'output/svg']
+
+export function copyMathJax(root: string, resources: string) {
+  for (const part of MATHJAX_COMPONENTS) {
+    cpSync(path.join(root, 'node_modules/mathjax/es5', part), path.join(resources, 'mathjax', part), { recursive: true })
+  }
 }
 
 export function resourceUrlPlugin(root: string, options: { appId?: string } = {}): import('bun').BunPlugin {
