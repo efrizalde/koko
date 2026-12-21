@@ -302,7 +302,7 @@ export function Sidebar() {
       ? lists.threads.find((t) => t.id === activeId) ?? Object.values(list.children).find((t) => t.id === activeId)
       : undefined;
     if (viewed && !isFreeChatProject(viewed.project_id)) setDraft({ projectId: viewed.project_id });
-    if (homeStyle === "minima") router.navigate({ pathname: "/new-thread", params: { minima: "1" } });
+    if (homeStyle === "minima") router.navigate("/new-thread");
     else router.navigate("/");
   }, [homeStyle, pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);

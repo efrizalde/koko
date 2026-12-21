@@ -23,7 +23,6 @@ import { isGroupProject } from "../../../packages/koko-client/src/groups";
 import { optimisticThread } from "../../../packages/koko-client/src/newChat";
 import { useLayout } from "../src/state/layout";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../src/ui/ChromeBar";
-import { HomePal } from "../src/features/HomePal";
 import { Brand } from "../src/ui/Brand";
 import { Button, Icon, IconButton, T, Tap, type IconName } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
@@ -112,8 +111,7 @@ function RollingHeading({ focused, reachable }: { focused: boolean; reachable: b
 
 function NewThreadScreen() {
   const root = usePathname() === "/";
-  const { fromFeed, minima } = useLocalSearchParams<{ fromFeed?: string; minima?: string }>();
-  const compact = !root && minima === "1";
+  const { fromFeed } = useLocalSearchParams<{ fromFeed?: string }>();
   const reduced = useReducedMotion();
   const hero = !root && fromFeed === "1";
   const app = useApp();
@@ -141,14 +139,13 @@ function NewThreadScreen() {
     // The transcript may arrive after Back. Keep the pending bubble on the
     // destination, but never replay this navigation when the draft regains focus.
     sendMotion.opened(outgoing.id);
-    const open = compact ? router.replace : regular ? router.navigate : hero ? router.replace : router.push;
+    const open = regular ? router.navigate : hero ? router.replace : router.push;
     open({
       pathname: "/thread/[id]",
       params: { id: outgoing.receipt.threadId, created: "1" },
     });
   }, [
     focused,
-    compact,
     regular,
     hero,
     sendMotion.opened,
@@ -300,7 +297,7 @@ function NewThreadScreen() {
   }
   return (
     <View style={{ flex: 1, backgroundColor: colors.page }}>
-      {regular && !compact ? (
+      {regular && root ? (
         // The sidebar already carries the brand, threads, and settings, so the
         // split-view home is a clean canvas — just a way back to the rail when
         // it is collapsed.
@@ -356,17 +353,8 @@ function NewThreadScreen() {
             entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
             style={{ alignItems: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
           >
-            {compact ? (
-              <>
-                <HomePal size={72} />
-                <T variant="title" style={{ textAlign: "center", marginTop: space.md }}>What’s on your mind?</T>
-              </>
-            ) : (
-              <>
-                {!regular && <Brand size={48} />}
-                <RollingHeading focused={focused} reachable={reachable} />
-              </>
-            )}
+            {!regular && <Brand size={48} />}
+            <RollingHeading focused={focused} reachable={reachable} />
             {!reachable && (
               <T variant="subhead" tone="secondary" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
                 Work with your coding agents from anywhere.
@@ -411,7 +399,7 @@ function NewThreadScreen() {
               gap: space.xs,
             }}
           >
-            {!compact && reachable && !outgoing && (
+            {reachable && !outgoing && (
               <ScrollView
                 horizontal
                 keyboardShouldPersistTaps="always"

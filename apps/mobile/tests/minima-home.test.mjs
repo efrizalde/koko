@@ -14,6 +14,8 @@ test("Minima is opt-in and never replaces the disconnected Home", () => {
 
 test("Minima enters the guarded free-chat composer and respects the current space", () => {
   const minima = source("app/index.tsx");
+  assert.match(minima, /<FeedComposer empty=\{empty\} \/>/);
+  assert.doesNotMatch(source("app/new-thread.tsx"), /\bminima\b/);
   assert.match(minima, /currentSpaceId\(spaces\)/);
   assert.match(minima, /if \(!allowEntry\("new-thread"\)\) return;\s+beginFreeChat\(\);\s+router.push\(\{ pathname: "\/new-thread"/);
   assert.match(minima, /if \(!allowEntry\("thread\/\[id\]"\)\) return;/);

@@ -44,7 +44,7 @@ function Preview({ minimal }: { minimal: boolean }) {
           ))}
         </View>
       )}
-      <View style={{ height: 10, borderRadius: 5, backgroundColor: minimal ? colors.prominent : colors.raised }} />
+      <View style={{ height: 10, borderRadius: 5, backgroundColor: colors.raised }} />
     </View>
   );
 }

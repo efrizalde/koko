@@ -82,7 +82,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
 });
 
 // Keyboard and dock changes should update only the floating controls.
-function FeedComposer({ empty, minima }: { empty: boolean; minima: boolean }) {
+function FeedComposer({ empty }: { empty: boolean }) {
   const { regular } = useLayout();
   const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
@@ -106,41 +106,33 @@ function FeedComposer({ empty, minima }: { empty: boolean; minima: boolean }) {
       importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
       style={[motion, { position: "absolute", bottom: (regular ? space.md : COMPOSER_BOTTOM) + insets.bottom, left: 18, right: 18 }]}
     >
-      {minima ? (
-        <Button capsule role="prominent" icon="square.and.pencil" onPress={() => {
-          if (!allowEntry("new-thread")) return;
-          beginFreeChat();
-          router.push({ pathname: "/new-thread", params: { fromFeed: "1", minima: "1" } });
-        }}>New thread</Button>
-      ) : (
-        <Animated.View {...create.events} style={create.style}>
-          <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
-            <Tap
-              label="New thread in Free chat"
-              onPress={() => {
-                if (!allowEntry("new-thread")) return;
-                beginFreeChat();
-                router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
-              }}
-              style={{
-                minHeight: COMPOSER_HEIGHT,
-                // Protect the placeholder from moving text under clear glass.
-                backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
-                paddingHorizontal: 16,
-                flexDirection: "row",
-                gap: 10,
-                alignItems: "center",
-              }}
-            >
-              <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
-              <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
-                {empty ? "Start your first thread" : "Ask Koko to build something…"}
-              </T>
-              <Icon name="chevron.right" size={14} color={colors.secondary} />
-            </Tap>
-          </ActivitySurface>
-        </Animated.View>
-      )}
+      <Animated.View {...create.events} style={create.style}>
+        <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+          <Tap
+            label="New thread in Free chat"
+            onPress={() => {
+              if (!allowEntry("new-thread")) return;
+              beginFreeChat();
+              router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
+            }}
+            style={{
+              minHeight: COMPOSER_HEIGHT,
+              // Protect the placeholder from moving text under clear glass.
+              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
+              paddingHorizontal: 16,
+              flexDirection: "row",
+              gap: 10,
+              alignItems: "center",
+            }}
+          >
+            <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
+            <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
+              {empty ? "Start your first thread" : "Ask Koko to build something…"}
+            </T>
+            <Icon name="chevron.right" size={14} color={colors.secondary} />
+          </Tap>
+        </ActivitySurface>
+      </Animated.View>
     </Animated.View>
   );
 }
@@ -500,7 +492,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
           </View>
         </>
       )}
-      {live && <FeedComposer empty={empty} minima={minima} />}
+      {live && <FeedComposer empty={empty} />}
     </View>
   );
 }
