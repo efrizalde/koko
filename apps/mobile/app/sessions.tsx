@@ -116,9 +116,14 @@ export default function Sessions() {
           detail={agent.unavailable_reason ?? `Install ${agent.display_name} on your computer to resume its sessions.`}
         />
       ) : busy && !sessions.length ? (
-        <View style={{ marginVertical: space.xl }}>
-          <Working label="Loading sessions" />
-        </View>
+        <Section title="Sessions">
+          {[0, 1, 2].map((key) => (
+            <View key={key} style={{ paddingHorizontal: space.md, paddingVertical: space.md, gap: 8 }}>
+              <View style={{ width: `${62 - key * 10}%`, height: 16, borderRadius: 8, backgroundColor: colors.raised }} />
+              <View style={{ width: `${42 + key * 8}%`, height: 12, borderRadius: 6, backgroundColor: colors.muted + "55" }} />
+            </View>
+          ))}
+        </Section>
       ) : !sessions.length ? (
         <Empty
           icon="clock"
