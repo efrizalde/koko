@@ -7,7 +7,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, RefreshControl, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming, withSpring, useReducedMotion, FadeIn } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming, useReducedMotion, FadeIn } from "react-native-reanimated";
 import { beginFreeChat } from "../src/state/draft";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { useSpaceMenuItems } from "../src/features/Spaces";
@@ -40,7 +40,7 @@ import {
 import { currentSpaceId, loadSpacesThroughNetwork, useSpaces } from "../src/state/spaces";
 import { useLists } from "../src/state/useLists";
 import { MenuButton } from "../src/ui/ActionMenu";
-import { useGlassTouch } from "../src/ui/LiquidLens";
+import { DURATION, EASE_OUT } from "../src/components/liquid/motion";
 import { ActivitySurface } from "../src/ui/ActivitySurface";
 import { Brand } from "../src/ui/Brand";
 import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "../src/ui/dockLayout";
@@ -88,16 +88,18 @@ function FeedComposer({ empty }: { empty: boolean }) {
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
   const collapsed = useActivityDockCollapsed();
-  const create = useGlassTouch();
+  const reduced = useReducedMotion();
   const hidden = collapsed || typing;
   const show = useSharedValue(hidden ? 0 : 1);
   useEffect(() => {
-    show.value = hidden ? withTiming(0, { duration: 145 })
-      : withSpring(1, { stiffness: 360, damping: 32 });
+    show.value = withTiming(hidden ? 0 : 1, {
+      duration: hidden ? DURATION.press : DURATION.state,
+      easing: EASE_OUT,
+    });
   }, [hidden, show]);
   const motion = useAnimatedStyle(() => ({
     opacity: show.value,
-    transform: [{ translateY: (1 - show.value) * 22 }, { scale: 0.96 + show.value * 0.04 }],
+    transform: [{ translateY: reduced ? 0 : (1 - show.value) * 8 }],
   }));
   return (
     <Animated.View
@@ -106,33 +108,32 @@ function FeedComposer({ empty }: { empty: boolean }) {
       importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
       style={[motion, { position: "absolute", bottom: (regular ? space.md : COMPOSER_BOTTOM) + insets.bottom, left: 18, right: 18 }]}
     >
-      <Animated.View {...create.events} style={create.style}>
-        <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
-          <Tap
-            label="New thread in Free chat"
-            onPress={() => {
-              if (!allowEntry("new-thread")) return;
-              beginFreeChat();
-              router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
-            }}
-            style={{
-              minHeight: COMPOSER_HEIGHT,
-              // Protect the placeholder from moving text under clear glass.
-              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
-              paddingHorizontal: 16,
-              flexDirection: "row",
-              gap: 10,
-              alignItems: "center",
-            }}
-          >
-            <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
-            <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
-              {empty ? "Start your first thread" : "Ask Koko to build something…"}
-            </T>
-            <Icon name="chevron.right" size={14} color={colors.secondary} />
-          </Tap>
-        </ActivitySurface>
-      </Animated.View>
+      <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+        <Tap
+          label="New thread in Free chat"
+          feedback="opacity"
+          onPress={() => {
+            if (!allowEntry("new-thread")) return;
+            beginFreeChat();
+            router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
+          }}
+          style={{
+            minHeight: COMPOSER_HEIGHT,
+            // Protect the placeholder from moving text under clear glass.
+            backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
+            paddingHorizontal: 16,
+            flexDirection: "row",
+            gap: 10,
+            alignItems: "center",
+          }}
+        >
+          <Icon name="square.and.pencil" size={19} color={empty ? colors.prominent : colors.secondary} />
+          <T numberOfLines={1} tone={empty ? "ink" : "secondary"} style={{ flex: 1 }}>
+            {empty ? "Start your first thread" : "Ask Koko to build something…"}
+          </T>
+          <Icon name="chevron.right" size={14} color={colors.secondary} />
+        </Tap>
+      </ActivitySurface>
     </Animated.View>
   );
 }

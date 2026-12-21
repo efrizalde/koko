@@ -4,7 +4,7 @@ import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-
 import { useCallback, useEffect, useState } from "react";
 import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
+import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion, FadeInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
@@ -23,6 +23,7 @@ import { isGroupProject } from "../../../packages/koko-client/src/groups";
 import { optimisticThread } from "../../../packages/koko-client/src/newChat";
 import { useLayout } from "../src/state/layout";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../src/ui/ChromeBar";
+import { DURATION, EASE_OUT } from "../src/components/liquid/motion";
 import { Brand } from "../src/ui/Brand";
 import { Button, Icon, IconButton, T, Tap, type IconName } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
@@ -389,7 +390,8 @@ function NewThreadScreen() {
         style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}
       >
         <ChromeBar edge="bottom" style={{ position: "relative", backgroundColor: colors.background }}>
-          <View
+          <Animated.View
+            entering={hero && !reduced ? composerEntry : undefined}
             style={{
               width: "100%",
               maxWidth: CONTENT_MAX_WIDTH,
@@ -452,34 +454,24 @@ function NewThreadScreen() {
                 )}
               </View>
             </View>
-            <Animated.View
-              entering={hero && !reduced ? composerEntry : undefined}
-            >
-              <Composer
-                autoFocus={hero}
-                onSend={send}
-                disabled={!answering}
-                prompt={prompt}
-                onPromptConsumed={() => setPrompt("")}
-              />
-            </Animated.View>
-          </View>
+            <Composer
+              autoFocus={hero}
+              onSend={send}
+              disabled={!answering}
+              prompt={prompt}
+              onPromptConsumed={() => setPrompt("")}
+            />
+          </Animated.View>
         </ChromeBar>
       </KeyboardStickyView>
     </View>
   );
 }
 
-// The feed field sits 90pt above the safe area. Match its center and
-// height before expanding the real editor into its keyboard-sticky position.
-function composerEntry({ targetHeight }: { targetHeight: number }) {
-  "worklet";
-  const spring = { damping: 23, stiffness: 230 };
-  return {
-    initialValues: { transform: [{ translateY: targetHeight / 2 - 108 }, { scaleY: 54 / Math.max(54, targetHeight) }, { scaleX: 0.96 }] },
-    animations: { transform: [{ translateY: withSpring(0, spring) }, { scaleY: withSpring(1, spring) }, { scaleX: withSpring(1, spring) }] },
-  };
-}
+// The keyboard handles the main movement. Keep the text and controls at full size.
+const composerEntry = FadeInDown.duration(DURATION.enter)
+  .easing(EASE_OUT)
+  .withInitialValues({ opacity: 0, transform: [{ translateY: 8 }] });
 
 export default function NewThread() {
   return (
