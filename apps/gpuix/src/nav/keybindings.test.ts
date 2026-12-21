@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -160,6 +160,21 @@ test('malformed saved bindings are dropped, valid and future ones kept', () => {
     'save-selection-to-note': null,
     'future-command': 'alt+f9',
   })
+})
+
+test('dropped saved bindings are named for the warning, valid ones are not', () => {
+  expect(droppedBindingIds({})).toEqual([])
+  expect(droppedBindingIds({
+    'cite-selection': 'mod+shift+q',
+    'save-selection-to-note': null,
+    'future-command': 'alt+f9',
+    'start-side-chat-from-selection': 'hyper+q',
+    broken: 42,
+    alsoBroken: ['mod+q'],
+  })).toEqual(['start-side-chat-from-selection', 'broken', 'alsoBroken'])
+  expect(droppedBindingIds('nope')).toEqual(['koko.keybindings'])
+  expect(droppedBindingIds(null)).toEqual(['koko.keybindings'])
+  expect(droppedBindingIds(['mod+q'])).toEqual(['koko.keybindings'])
 })
 
 test('conflicts are named, a replace moves the chord, and reset restores defaults', () => {
