@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
+import { Segmented } from "../../ui/Segmented";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
 import { Toggle } from "../../ui/Toggle";
 import { Icon, IconButton, T } from "../../ui/primitives";
@@ -252,6 +253,14 @@ export function AppearanceSettings() {
           />
         ))}
       </InsetGroup>
+      {!material.solid && (
+        <>
+          <SectionHeader title="Glass thickness" inset />
+          <Segmented compact label="Glass thickness" value={String(material.level)}
+            onChange={value => material.setLevel(Number(value))}
+            options={["Clear", "Light", "Medium", "Thick"].map((label, i) => ({ label, value: String(i) }))} />
+        </>
+      )}
       {material.edge && (
         <SectionFooter inset>Device accessibility settings keep surfaces solid.</SectionFooter>
       )}

@@ -2,9 +2,8 @@
 // a roundness envelope, and content painted separately from the silhouette.
 // https://github.com/Jakubantalik/Libraries.dev/tree/main/packages/liquid-gooey
 import MaskedView from "@react-native-masked-view/masked-view";
-import { BlurView } from "expo-blur";
-import { GlassTarget } from "../../ui/ActivitySurface";
-import { useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ActivitySurface } from "../../ui/ActivitySurface";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Modal,
   Platform,
@@ -124,9 +123,7 @@ export function MorphingMenu({
   const insets = useSafeAreaInsets();
   const { colors, dark } = useTheme();
   const material = useMaterial();
-  const backdrop = useContext(GlassTarget);
-  const canBlur = material.blur && (Platform.OS === "ios" ||
-    (Platform.OS === "android" && Number(Platform.Version) >= 31 && !!backdrop));
+
   const reduced = useReducedMotion();
   const [contentHeight, setContentHeight] = useState(0);
   const [shown, setShown] = useState(false);
@@ -415,14 +412,7 @@ export function MorphingMenu({
     opacity: reduced ? 1 : interpolate(size.get(), [0.05, 0.35], [0, 1], "clamp"),
   }));
   const scrimStyle = useAnimatedStyle(() => ({ opacity: dim.get() }));
-  // The menu material fill. The capped scroller below dissolves into this
-  // exact fill. A translucent tint needs an actual sampled backdrop.
-  const menuFill =
-    canBlur
-      ? dark
-        ? "#202B368A"
-        : "#F3FAFFAC"
-      : material.solid || material.blur ? colors.surface : dark ? "#202B36F5" : "#F3FAFFF5";
+  const menuFill = material.solid ? colors.surface : "transparent";
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
@@ -438,18 +428,8 @@ export function MorphingMenu({
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, materialStyle]}
       >
-        {canBlur && (
-          <BlurView
-            blurTarget={backdrop}
-            blurMethod="dimezisBlurViewSdk31Plus"
-            intensity={46}
-            tint={
-              dark ? "systemUltraThinMaterialDark" : "systemChromeMaterialLight"
-            }
-            style={blurRegion}
-          />
-        )}
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: menuFill }]} />
+        <ActivitySurface variant="glass" sampleBackdrop
+          style={[StyleSheet.absoluteFill, { borderRadius: 0, borderWidth: 0 }]} />
       </Animated.View>
       {sourceIcon && <Animated.View
         pointerEvents="none"

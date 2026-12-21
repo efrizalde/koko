@@ -62,10 +62,11 @@ function GlassActivitySurface({
   children, style, sampleBackdrop,
 }: ActivitySurfaceProps) {
   const { colors, dark } = useTheme();
-  const { solid, edge, blur: allowBlur } = useMaterial();
+  const { solid, edge, level, blur: allowBlur } = useMaterial();
   const target = useContext(GlassTarget);
   // Never re-sample a scrolling Android feed. Its floating controls use
   // a persistent rim and tint. Only isolated overlays request native blur.
+  const density = [0.18, 0.46, 0.73, 1][level];
   const blur = allowBlur && (Platform.OS === "ios" ||
     (sampleBackdrop && Platform.OS === "android" && Number(Platform.Version) >= 31 && !!target));
   return (
@@ -75,15 +76,16 @@ function GlassActivitySurface({
       borderColor: edge ? colors.muted : solid ? colors.line : dark ? "#C9E5FF68" : "#A2BDDE80",
       borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#FFFFFF",
       backgroundColor: solid ? colors.surface : blur ? "transparent"
-        : sampleBackdrop ? (dark ? "#192129F5" : "#F9FAFCF5")
-        : dark ? "#202C38" : "#F5FAFF",
+        : sampleBackdrop
+          ? (dark ? "#192129" : "#F9FAFC") + ["98", "B6", "D5", "F5"][level]
+          : (dark ? "#202C38" : "#F5FAFF") + ["2E", "75", "BA", "FF"][level],
     }, style]}>
       {!!blur && (
         <BlurView
           pointerEvents="none"
           blurTarget={target}
           blurMethod="dimezisBlurViewSdk31Plus"
-          intensity={48}
+          intensity={24 + level * 8}
           tint={dark ? "systemUltraThinMaterialDark" : "light"}
           style={StyleSheet.absoluteFill}
         />
@@ -97,7 +99,7 @@ function GlassActivitySurface({
           locations={[0, 0.024, 0.98, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
-          style={StyleSheet.absoluteFill}
+          style={[StyleSheet.absoluteFill, { opacity: density }]}
         />
       )}
       {children}
