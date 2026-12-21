@@ -40,6 +40,7 @@ import { MenuButton } from "../src/ui/ActionMenu";
 import { useGlassTouch } from "../src/ui/LiquidLens";
 import { ActivitySurface } from "../src/ui/ActivitySurface";
 import { Brand } from "../src/ui/Brand";
+import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "../src/ui/dockLayout";
 import { Icon, IconButton, T, Tap } from "../src/ui/primitives";
 import { radius, space, useTheme } from "../src/ui/theme";
 import NewThread from "./new-thread";
@@ -95,7 +96,7 @@ function FeedComposer() {
       pointerEvents={hidden ? "none" : "box-none"}
       accessibilityElementsHidden={hidden}
       importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
-      style={[motion, { position: "absolute", bottom: 90 + insets.bottom, left: 18, right: 18 }]}
+      style={[motion, { position: "absolute", bottom: COMPOSER_BOTTOM + insets.bottom, left: 18, right: 18 }]}
     >
       <Animated.View {...create.events} style={create.style}>
         <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
@@ -106,7 +107,7 @@ function FeedComposer() {
               router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
             }}
             style={{
-              minHeight: 52,
+              minHeight: COMPOSER_HEIGHT,
               paddingHorizontal: 16,
               flexDirection: "row",
               gap: 10,
@@ -327,7 +328,8 @@ function Feed() {
           keyExtractor={(e) => e.thread.id}
           initialNumToRender={4}
           windowSize={5}
-          contentContainerStyle={{ padding: 14, paddingTop: 56, gap: 12, paddingBottom: 190 + insets.bottom }}
+          contentContainerStyle={{ padding: 14, paddingTop: 56, gap: 12,
+            paddingBottom: insets.bottom + COMPOSER_BOTTOM + COMPOSER_HEIGHT + space.xl }}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           onScroll={onScroll}
@@ -351,7 +353,7 @@ function Feed() {
                   offline={home?.offline}
                 />
                 {index === 1 && data.length > 2 && (
-                  <T variant="footnote" tone="secondary" style={{ textAlign: "center", marginVertical: 14 }}>
+                  <T variant="caption" tone="secondary" style={{ textAlign: "center", marginTop: space.md }}>
                     ↓ Scroll to see all your threads
                   </T>
                 )}

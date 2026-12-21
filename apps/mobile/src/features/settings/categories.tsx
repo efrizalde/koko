@@ -99,7 +99,7 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       icon: "laptopcomputer",
       subtitle: machines.length > 1 ? machinesSummary(machines) : environment ? `${environment.name} · ${connection}` : "Not connected",
     },
-    { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for updates to Koko on this phone" },
+    { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for a newer version" },
   ];
   const computerUse = live && settings ? (settings.computer_use.enabled ? "On" : "Off") : null;
   const computer: Category[] = [

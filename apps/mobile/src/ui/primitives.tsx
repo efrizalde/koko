@@ -217,7 +217,7 @@ export function Tap({
   disabled?: boolean;
   selected?: boolean;
   expanded?: boolean;
-  feedback?: "scale" | "highlight" | "none";
+  feedback?: "scale" | "highlight" | "opacity" | "none";
   /** Grow the target past a small visual (keep the visual small, the target 44). */
   hitSlop?: number | { top?: number; bottom?: number; left?: number; right?: number };
   /** @deprecated Use `feedback="highlight"`. */
@@ -270,6 +270,8 @@ export function Tap({
           {
             opacity: disabled
               ? 0.38
+              : mode === "opacity" && active
+                ? 0.72
               : mode === "scale" && hovered && !pressed
                 ? 0.9
                 : 1,
@@ -639,7 +641,8 @@ export function Page({
   children,
   scroll = true,
   grouped = false,
-}: PropsWithChildren<{ scroll?: boolean; grouped?: boolean }>) {
+  bottomClearance = 0,
+}: PropsWithChildren<{ scroll?: boolean; grouped?: boolean; bottomClearance?: number }>) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -647,7 +650,7 @@ export function Page({
   const content = {
     paddingHorizontal: gutter(width),
     paddingTop: space.lg,
-    paddingBottom: insets.bottom + space["2xl"],
+    paddingBottom: insets.bottom + Math.max(space["2xl"], bottomClearance),
     width: "100%" as const,
     maxWidth: CONTENT_MAX_WIDTH,
     alignSelf: "center" as const,

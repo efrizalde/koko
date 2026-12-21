@@ -417,6 +417,8 @@ export function Swipeable({
 
 export type ListRowProps = {
   title: string;
+  /** Denser type for summary lists. Keep the 44pt touch target. */
+  compact?: boolean;
   /** Search-match ranges in the title, picked out in the accent ink. */
   titleRanges?: readonly { start: number; end: number }[];
   subtitle?: string;
@@ -466,6 +468,7 @@ export type ListRowProps = {
 export function ListRow(props: ListRowProps) {
   const {
     title,
+    compact = false,
     titleRanges,
     subtitle,
     subtitleLines = 2,
@@ -550,7 +553,7 @@ export function ListRow(props: ListRowProps) {
       <View style={{ flex: 1, gap: 2 }}>
         <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.sm }}>
           <T
-            variant="body"
+            variant={compact ? "callout" : "body"}
             tone={destructive ? "negative" : selected ? "accent" : "ink"}
             numberOfLines={titleLines}
             style={[{ flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
@@ -568,13 +571,13 @@ export function ListRow(props: ListRowProps) {
               : title}
           </T>
           {meta ? (
-            <T variant="subhead" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+            <T variant={compact ? "footnote" : "subhead"} tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
               {meta}
             </T>
           ) : null}
         </View>
         {subtitle ? (
-          <T variant="subhead" tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
+          <T variant={compact ? "footnote" : "subhead"} tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
             {subtitle}
           </T>
         ) : null}
@@ -618,7 +621,7 @@ export function ListRow(props: ListRowProps) {
             label={a11y}
             selected={checked || selected}
             disabled={disabled}
-            feedback="highlight"
+            feedback={compact ? "opacity" : "highlight"}
             onPress={onPress}
             onPressIn={onPressIn}
             onLongPress={onLongPress}
@@ -635,7 +638,7 @@ export function ListRow(props: ListRowProps) {
         label={a11y}
         selected={checked || selected}
         disabled={disabled}
-        feedback="highlight"
+        feedback={compact ? "opacity" : "highlight"}
         onPress={onPress}
         onPressIn={onPressIn}
         style={{ backgroundColor: background }}

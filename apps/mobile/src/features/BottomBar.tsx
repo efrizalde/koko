@@ -5,6 +5,7 @@
 // top-level section screens of the phone layout; detail screens, sheets and
 // the tablet sidebar keep their own chrome.
 import { ActivitySurface } from "../ui/ActivitySurface";
+import { DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect } from "react";
@@ -85,9 +86,7 @@ const BAR_PATHS = new Set([
   ...Object.keys(SECTION_PATHS),
 ]);
 
-const DOCK_HEIGHT = 60;
 const DOCK_EDGE = 18;
-const DOCK_TOP = 18;
 const DOCK_GAP = 12;
 const DOCK_TRACK_PAD = 5;
 const DOCK_GLYPH = 24;
@@ -147,7 +146,7 @@ export function BottomBar() {
   const { regular } = useLayout();
   const pathname = usePathname();
   const paired = useAppValue(state => !!state.activeId);
-  const floating = pathname === "/" && paired;
+  const floating = (pathname === "/" && paired) || pathname === "/settings" || pathname === "/pulls";
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
   const { colors, dark } = useTheme();
@@ -225,16 +224,17 @@ export function BottomBar() {
       pointerEvents="box-none"
       style={{
         ...(floating ? { position: "absolute" as const, left: 0, right: 0, bottom: 0 } : {}),
-        paddingTop: DOCK_TOP,
-        paddingBottom: insets.bottom + 18,
+        paddingTop: DOCK_MARGIN,
+        paddingBottom: insets.bottom + DOCK_MARGIN,
         paddingHorizontal: DOCK_EDGE,
         backgroundColor: floating ? "transparent" : colors.background,
       }}
     >
       <LinearGradient
         pointerEvents="none"
-        colors={[`${colors.background}00`, colors.background]}
-        style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: insets.bottom + 42 }}
+        colors={[`${colors.background}00`, `${colors.background}66`, colors.background]}
+        locations={[0, 0.55, 1]}
+        style={StyleSheet.absoluteFill}
       />
       <View
         accessibilityRole="tablist"

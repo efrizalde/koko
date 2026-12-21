@@ -3,6 +3,7 @@
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { FlatList, RefreshControl, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   PR_FILTERS,
   byUpdated,
@@ -19,6 +20,8 @@ import type { ProblemModel } from "../src/state/problems";
 import type { Project, PullRequest } from "../src/state/protocol";
 import { problemFor, rpc, useApp } from "../src/state/runtime";
 import { HeaderActions } from "../src/ui/ActionMenu";
+import { DOCK_CLEARANCE } from "../src/ui/dockLayout";
+import { useLayout } from "../src/state/layout";
 import { SectionHeader } from "../src/ui/List";
 import { ProblemState } from "../src/ui/Problem";
 import { Button, Empty, ErrorBanner, T } from "../src/ui/primitives";
@@ -49,6 +52,8 @@ export default function PullRequestsScreen() {
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
+  const { regular } = useLayout();
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [filter, setFilter] = useState<PrFilter>("open");
   const [projectId, setProjectId] = useState<string | null>(initialProject ?? null);
@@ -178,7 +183,7 @@ export default function PullRequestsScreen() {
   );
   return (
     <View style={{ flex: 1, backgroundColor: colors.page }}>
-      <Stack.Screen options={{ title: project?.name ?? "Pull requests", headerLargeTitleEnabled: true }} />
+      <Stack.Screen options={{ title: project ? `Pull requests · ${project.name}` : "Pull requests", headerLargeTitleEnabled: !project }} />
       {githubProjects.length > 1 && (
         <HeaderActions
           menu={{
@@ -198,7 +203,7 @@ export default function PullRequestsScreen() {
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ flex: 1, backgroundColor: colors.page }}
-        contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: regular ? space["3xl"] : insets.bottom + DOCK_CLEARANCE }}
         data={failure || !data ? [] : rows}
         keyExtractor={(row) => row.key}
         keyboardDismissMode="on-drag"
@@ -217,7 +222,11 @@ export default function PullRequestsScreen() {
           failure ? (
             <ProblemState problem={failure} onRetry={() => setRevision((n) => n + 1)} />
           ) : !data ? (
-            app.status === "open" ? <Working label="Loading pull requests" /> : undefined
+            app.status === "open" ? (
+              <View accessibilityLiveRegion="polite" style={{ alignItems: "center", padding: space.xl }}>
+                <Working label="Loading pull requests" />
+              </View>
+            ) : undefined
           ) : !targets.length ? (
             <Empty
               icon="arrow.triangle.pull"

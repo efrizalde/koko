@@ -19,6 +19,7 @@ import { currentClient } from "../src/state/runtime";
 import { choiceMenu, pickSettingsMachine, settingsClient, useSettingsChoice } from "../src/state/machineChoice";
 import { ListRow, SectionFooter, SectionHeader, InsetGroup } from "../src/ui/List";
 import { Page } from "../src/ui/primitives";
+import { DOCK_CLEARANCE } from "../src/ui/dockLayout";
 import { CONTENT_MAX_WIDTH, gutter, space, useTheme } from "../src/ui/theme";
 
 const RAIL_WIDTH = 320;
@@ -46,7 +47,7 @@ function Groups({
       title={item.title}
       leading={item.icon}
       subtitle={item.subtitle}
-      subtitleLines={1}
+      compact
       selected={selected === item.id}
       chevron={!selected}
       onPress={() => onSelect(item.id)}
@@ -75,12 +76,12 @@ function Groups({
 
 export default function SettingsScreen() {
   const { colors } = useTheme();
-  const { wide, width } = useLayout();
+  const { wide, width, regular } = useLayout();
   const insets = useSafeAreaInsets();
   const [selected, setSelected] = useState<CategoryId>("appearance");
   if (!wide)
     return (
-      <Page grouped>
+      <Page grouped bottomClearance={regular ? 0 : DOCK_CLEARANCE}>
         <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
         <Groups onSelect={openCategory} />
       </Page>

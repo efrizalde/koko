@@ -76,8 +76,7 @@ function GlassActivitySurface({
       borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#FFFFFF",
       backgroundColor: solid ? colors.surface : blur ? "transparent"
         : sampleBackdrop ? (dark ? "#192129F5" : "#F9FAFCF5")
-        : allowBlur ? (dark ? "#222E3AF6" : "#F5FAFFF7")
-        : (dark ? "#24303DF9" : "#F5FAFFFA"),
+        : dark ? "#202C38" : "#F5FAFF",
     }, style]}>
       {!!blur && (
         <BlurView
