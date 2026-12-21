@@ -38,7 +38,7 @@ function copy(agent: Agent, isDefault: boolean): { lead: string; sentence: strin
     case 'models': return { lead: `${name} lists no models yet`, sentence: `${name} runs on the providers you set up in it. Add one there, then check again. Koko lists every model it reports.` }
     case 'missing': return { lead: `${name} isn’t installed`, sentence: agent.kind === 'cursor' ? 'Koko installs Cursor’s SDK for you in one step.' : hasSignIn(agent.kind) ? `Install it in a terminal, then sign in. Nothing runs until you press Return.` : `Install it in a terminal, then set up a provider in it. Nothing runs until you press Return.` }
     case 'update': return { lead: `${name} needs an update`, sentence: (agent.reason && plainSentence(agent.reason.replace(/\s+/g, ' '))) || `Update ${name}, then check again.` }
-    case 'waiting': return { lead: `Signing in to ${name}`, sentence: 'Finish signing in in your browser. This page updates when you are done.' }
+    case 'waiting': return { lead: `Signing in to ${name}`, sentence: agent.progress ?? 'Finish signing in in your browser. This page updates when you are done.' }
     case 'installing': return { lead: `Installing ${name}`, sentence: 'Koko checks again when it is done.' }
     default: return { lead: name, sentence: '' }
   }

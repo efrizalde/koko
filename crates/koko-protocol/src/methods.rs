@@ -3985,6 +3985,11 @@ pub struct CursorSetupStatus {
     /// The page that completes the pending sign-in. Open it on any device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+    /// What the pending sign-in is doing, in plain words: starting up, or
+    /// waiting to finish. Shown as secondary text while `signing_in`; absent
+    /// when no sign-in runs or the provider gives no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_message: Option<String>,
     /// Why the last install or sign-in failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
