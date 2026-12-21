@@ -1827,6 +1827,14 @@ export class MachineSet {
     slot.phaseTimer = this.clock.setTimeout(() => {
       slot.phaseTimer = undefined;
       if (this.disposed || this.slots.get(slot.record.machineId) !== slot) return;
+      // A timer can fire a hair before the boundary it was armed for. Applying the
+      // transition then reads the phase before the boundary: at the offline boundary
+      // that is still reconnecting, so a live status would only drop to reconnecting
+      // and no later timer would ever land the offline change. Arm again instead.
+      if (this.monotonic() < at) {
+        this.armPhaseTimer(slot);
+        return;
+      }
       const phase = this.phaseOf(slot);
       if (phase === "reconnecting" && LIVE.has(slot.status)) slot.status = "reconnecting";
       else if (phase === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
