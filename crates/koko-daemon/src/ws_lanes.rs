@@ -146,6 +146,7 @@ const SLOW: &[&str] = &[
     "git.status",
     "git.log",
     "git.branches",
+    "git.switch_branch",
     "git.commit",
     "git.commit_draft",
     "git.push",

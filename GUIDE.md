@@ -252,6 +252,7 @@ Moving to another account or harness keeps the Koko thread, draft, files, and ta
 | :--- | :--- | :--- |
 | `session_idle_minutes` | 10 minutes | Release an idle provider process while retaining resumable history. |
 | `max_idle_sessions` | 4 | Keep the most recently used idle processes warm. |
+| `prewarm_first_turn` | on | While a new local chat's first message is being written, start its provider session early. It counts against `max_idle_sessions`, is released when the draft is abandoned, and is used only when the first turn starts exactly as predicted; worktree, group, and additional-folder chats start cold. |
 | `terminal_idle_minutes` | 60 minutes | Close unattended terminals when they have no foreground work. |
 | `daemon_idle_exit_minutes` | 0, disabled | Optional exit for desktop-started daemons. External clients cannot restart one that exits. |
 

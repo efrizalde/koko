@@ -73,7 +73,7 @@ export function CursorAccountSection({ setup }: { setup: CursorSetup }) {
   const { status, busy, error, act, check } = setup
   if (!status?.installed) return null
   const description = error
-    || (status.signing_in ? 'Finish signing in in your browser. This page updates when you’re done.'
+    || (status.signing_in ? (status.progress_message ?? 'Finish signing in in your browser. This page updates when you’re done.')
       : status.email ? `Signed in as ${status.email}`
       : status.account === 'api_key' ? 'Signed in with CURSOR_API_KEY.'
       : 'Sign in with your Cursor account to run Cursor here.')

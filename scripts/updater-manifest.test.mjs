@@ -20,7 +20,7 @@ function manifest(files) {
 }
 
 test('only publish compatibility evidence for the target release', () => {
-  const proof = { version, protocol_version: 1, verified_versions: ['0.20.0'], min_daemon_version: '0.20.0' }
+  const proof = { version, protocol_version: 1, verified_versions: [], min_daemon_version: version, requires_coordinated_restart: false }
   const files = { ...macFiles, 'daemon-compatibility.json': JSON.stringify(proof) }
   assert.deepEqual(manifest(files).daemon_compatibility, proof)
   assert.throws(() => manifest({ ...files, 'daemon-compatibility.json': '{"version":"9.0.0"}' }), /another release/)

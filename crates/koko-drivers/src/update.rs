@@ -87,7 +87,8 @@ async fn plan_in(
         return Ok(UpdateCommand { program, args });
     }
     let mut help = crate::binary::command(binary).no_window();
-    help.arg("--help").envs(env).current_dir(cwd).stdin(Stdio::null()).kill_on_drop(true);
+    help.arg("--help").current_dir(cwd).stdin(Stdio::null()).kill_on_drop(true);
+    koko_protocol::process::apply_spawn_env(&mut help, env);
     // Reading the help must not start Grok Build's own updater beside the one Koko runs.
     help.env(crate::grok::DISABLE_AUTOUPDATER.0, crate::grok::DISABLE_AUTOUPDATER.1);
     let output = tokio::time::timeout(Duration::from_secs(10), crate::process_tree::output(&mut help))
@@ -164,9 +165,9 @@ pub async fn run(plan: &UpdateCommand, env: &BTreeMap<String, String>, cwd: &Pat
 
 async fn run_with_timeout(plan: &UpdateCommand, env: &BTreeMap<String, String>, cwd: &Path, timeout: Duration) -> Result<()> {
     let mut command = Command::new(&plan.program).no_window();
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     command
         .args(&plan.args)
-        .envs(env)
         .env("CI", "1")
         .current_dir(cwd)
         .stdin(Stdio::null())

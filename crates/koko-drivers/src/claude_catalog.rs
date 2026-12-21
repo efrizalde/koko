@@ -517,12 +517,12 @@ mod tests {
     fn fake_cli_running(dir: &Path, body: &str) -> (PathBuf, ProbeContext, PathBuf) {
         let binary = dir.join("claude");
         let launches = dir.join("launches");
-        koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\necho launch >> \"$KOKO_TEST_LAUNCHES\"\n{body}")).unwrap();
+        koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\necho launch >> \"$FIXTURE_LAUNCHES\"\n{body}")).unwrap();
         let context = ProbeContext {
             binary: Some(binary.clone()),
             cwd: Some(dir.to_path_buf()),
             env: [
-                ("KOKO_TEST_LAUNCHES".to_string(), launches.to_string_lossy().into_owned()),
+                ("FIXTURE_LAUNCHES".to_string(), launches.to_string_lossy().into_owned()),
                 ("CLAUDE_CONFIG_DIR".to_string(), dir.join("config").to_string_lossy().into_owned()),
             ]
             .into(),

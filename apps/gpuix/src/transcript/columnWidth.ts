@@ -7,6 +7,14 @@ import { useSyncExternalStore } from 'react'
 import { readPref, writePref } from '../platform/prefs.ts'
 
 export const STANDARD_COLUMN = 736
+export const GUTTER = 56
+
+// Regular rows reserve the full gutter. Split rows reserve only 20px, so the
+// centred column must leave room for the rail (20px inset, 28px hit area, 8px gap).
+export function messageRailFits(compact: boolean, paneWidth: number, columnWidth: number): boolean {
+  return !compact || paneWidth >= columnWidth + 2 * GUTTER
+}
+
 export const COLUMN_PERCENT_MIN = 80
 export const COLUMN_PERCENT_MAX = 140
 export const COLUMN_PERCENT_DEFAULT = 115
