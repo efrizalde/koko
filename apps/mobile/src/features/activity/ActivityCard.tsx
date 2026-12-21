@@ -1,3 +1,4 @@
+import { ProjectMark } from "./ProjectMark";
 import { router } from "expo-router";
 import { ApprovalPanel, AsyncQuestions } from "../Approvals";
 import { secretRequestInput } from "../../../../../packages/koko-client/src/secretRequest";
@@ -962,9 +963,12 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       >
         <CardTile icon={tile.icon} color={tile.color} background={tile.background} working={tile.working} />
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <T variant="caption" tone={eyebrowTone} numberOfLines={1} style={{ fontWeight: "500" }}>
-            {eyebrow}
-          </T>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
+            {project ? <ProjectMark threadId={thread.id} projectId={thread.project_id} /> : null}
+            <T variant="caption" tone={eyebrowTone} numberOfLines={1} style={{ fontWeight: "500", flexShrink: 1 }}>
+              {eyebrow}
+            </T>
+          </View>
           <T variant="callout" style={{ fontWeight: "600" }} numberOfLines={2}>
             {title}
           </T>
