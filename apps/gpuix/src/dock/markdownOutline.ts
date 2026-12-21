@@ -181,20 +181,6 @@ export function collapsibleHeadings(headings: OutlineHeading[]): number[] {
   return headings.filter((heading) => headingHasChildren(headings, heading.index)).map((heading) => heading.index)
 }
 
-/**
- * The heading being read: the last one whose section top (`tops`, aligned with
- * `headings`, in content coordinates) sits at or above the reading line.
- * -1 while the preamble is being read.
- */
-export function activeHeadingIndex(tops: readonly (number | undefined)[], readingLine: number): number {
-  let active = -1
-  for (let i = 0; i < tops.length; i++) {
-    const top = tops[i]
-    if (top !== undefined && top <= readingLine) active = i
-  }
-  return active
-}
-
 /** Footnote labels defined in a text, outside fenced code. Sections use this to
  *  tell citations whose definition lives in another section from local ones. */
 export function footnoteDefinitionLabels(text: string): Set<string> {
