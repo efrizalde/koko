@@ -390,7 +390,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const tags = useMemo(() => allThreadTags(threads), [threads])
   const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
+    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: sticky?.open ? 0 : 4, gap: 4, ...INSET }}>
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
@@ -487,7 +487,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
             onClick={() => onReturn(sticky.key)}
             onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-            style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
+            style={{ ...cardHeader(t, sticky.open), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
               backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
             <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}</div>
             <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
