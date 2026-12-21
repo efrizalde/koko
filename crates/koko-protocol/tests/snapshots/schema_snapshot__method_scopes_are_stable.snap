@@ -726,6 +726,8 @@ expression: scopes
   - "orchestration:operate"
 - - peer.schedules.adopt
   - "machine:delegate"
+- - peer.schedules.list
+  - "machine:tools"
 - - peer.schedules.sessions
   - "machine:delegate"
 - - schedules.approve

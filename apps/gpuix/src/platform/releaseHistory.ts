@@ -25,6 +25,18 @@ export interface ReleaseEntry {
   links: ReleaseLink[]
 }
 
+/**
+ * Changelog link labels are pull request titles. Strip the commit prefix
+ * (`[daemon] fix(usage):`) so the in-app list reads as plain sentences.
+ */
+function cleanLabel(label: string): string {
+  const plain = label
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .replace(/^(?:feat|fix|perf|refactor|chore|docs|test|build|ci|style|revert)(?:\([^)]*\))?!?:\s*/i, '')
+    .trim()
+  return plain ? plain[0]!.toUpperCase() + plain.slice(1) : label
+}
+
 const HEADING = /^###\s+(.+?)\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+alpha)?(?:\s+·\s+(\d{4}-\d{2}-\d{2}))?\s*$/
 
 /** Parse `CHANGELOG.md` into release entries, newest first as written. */
@@ -50,7 +62,7 @@ export function parseReleaseHistory(markdown: string): ReleaseEntry[] {
     if (!current) continue
     const item = /^-\s+\[(.+)\]\((https?:\/\/[^)]+)\)\s*$/.exec(line.trim())
     if (item) {
-      current.entry.links.push({ label: item[1]!, url: item[2]! })
+      current.entry.links.push({ label: cleanLabel(item[1]!), url: item[2]! })
       continue
     }
     const text = line.trim()

@@ -1110,6 +1110,7 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         | PeerSchedulesStart::NAME
         | PeerSchedulesReport::NAME
         | PeerSchedulesAdopt::NAME
+        | PeerSchedulesList::NAME
         | PeerSchedulesSessions::NAME
         | PeerFork::NAME
         | PeerMovePrepare::NAME

@@ -551,6 +551,9 @@ impl Orchestrator {
             if name == schedules::SCHEDULE_PROPOSE_TOOL {
                 return self.execute_schedule_propose(thread, arguments);
             }
+            if name == schedules::SCHEDULE_LIST_TOOL {
+                return self.execute_schedule_list(thread, arguments).await;
+            }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }
@@ -10180,6 +10183,7 @@ fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
             | "koko_read_terminal"
             | "koko_request_pick"
             | "koko_runtime_tasks"
+            | "koko_schedule_list"
             | "koko_task_read"
             | "koko_tasks_list"
             | "koko_thread_context"
