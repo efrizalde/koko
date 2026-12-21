@@ -7,7 +7,7 @@ import { createContext, useContext, type ReactNode } from 'react'
 import type { StyleDesc } from '@gpuix/react'
 import { useGpuix } from '@gpuix/react'
 import { TWIN_K_PATH } from '../../../packages/koko-client/src/brand.ts'
-import { firstStrongDirectionOf } from '../../../packages/koko-client/src/textDirection.ts'
+import { firstStrongDirectionOf, majorityDirection } from '../../../packages/koko-client/src/textDirection.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { installThemeFade } from './motion/themeFade.tsx'
 import { useSyncWindowAppearance, useSystemVariant } from './shell/appearance.ts'
@@ -85,6 +85,16 @@ export function ink(t: Theme, alpha: number): string {
 export function truncatedDirectionStyle(children: unknown, singleLine = true): StyleDesc {
   if (firstStrongDirectionOf(children) !== 'rtl') return {}
   return singleLine ? { textAlign: 'right', textOverflow: 'ellipsis-start' } : { textAlign: 'right' }
+}
+
+/**
+ * A block of prose follows most of its own words: mostly Arabic or Hebrew
+ * prose aligns to the right edge of its own box, even when it opens with an
+ * English term. Left-to-right and undecided prose gets no style at all, so
+ * it renders exactly as before. The box around it never flips.
+ */
+export function proseDirectionStyle(text: string): StyleDesc {
+  return majorityDirection(text) === 'rtl' ? { textAlign: 'right' } : {}
 }
 
 export function Label({
