@@ -58,6 +58,21 @@ test("OpenCode and Cursor handle metadata, patch text and before/after snapshots
   assert.equal(preview("Read", { content: "text" }, { details: { diff: "not an edit" } }), null)
 })
 
+test("a rebuilt preview stays single file, unambiguous and untruncated", () => {
+  const multi = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** Update File: b\n@@\n-p\n+q\n*** End Patch"
+  assert.equal(preview("apply_patch", { patchText: multi }, { content: "updated" }), null)
+  const gitMulti = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-p\n+q"
+  assert.equal(preview("apply_patch", { patch: gitMulti }, { content: "updated" }), null)
+  const edits = [{ file_path: "a", old_string: "x", new_string: "y" }, { file_path: "b", old_string: "p", new_string: "q" }]
+  assert.equal(preview("MultiEdit", { edits }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y", replace_all: true }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated", truncated: true }), null)
+  // One file rebuilt from the arguments still previews, and a multi-file
+  // diff the provider reported in its result is not rebuilt, so it stays.
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated" }), "-x\n+y")
+  assert.equal(preview("apply_patch", { patchText: multi }, { diff: gitMulti }), gitMulti)
+})
+
 test("completed Codex edits render as named diff runs in the work preview", () => {
   const path = "C:\\project\\src\\Transcript.tsx"
   const output = { status: "completed", changes: [
