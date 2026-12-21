@@ -310,8 +310,9 @@ mod schedule_tests {
 
     #[tokio::test]
     async fn a_claimed_one_time_or_interval_run_that_never_started_runs_after_a_restart() {
-        // Relative, so creating the one-time schedule stays inside the missed grace.
-        let due = Utc::now() - chrono::Duration::minutes(1);
+        // Relative, so creating the one-time schedule stays inside the missed grace. Whole
+        // milliseconds, the precision a stored due time keeps.
+        let due = DateTime::from_timestamp_millis((Utc::now() - chrono::Duration::minutes(1)).timestamp_millis()).unwrap();
         // The one-time case skips missed runs: a claimed run is not a missed one, so it still runs.
         for (timing, missed, next) in [
             (ScheduleTiming::Once { at: due }, ScheduleMissed::Skip, None),
