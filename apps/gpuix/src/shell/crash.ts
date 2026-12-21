@@ -78,6 +78,7 @@ export function recordCrash(thrown: unknown, options: RecordCrashOptions = {}): 
  * therefore never re-offers the same crash; a fresh crash writes a fresh file and is offered again.
  */
 export function takeCrash(file: string = crashFilePath()): CrashRecord | null {
+  if (!writeAllowed(file)) return null
   const claimed = `${file}.consuming.${process.pid}`
   try { renameSync(file, claimed) } catch { return null }
   try {
