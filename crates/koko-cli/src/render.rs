@@ -718,6 +718,16 @@ fn usage_table(r: &UsageSummaryResult) -> String {
             partial
         );
     }
+    // Unreadable turns are in no figure above: say so once, quietly.
+    match r.unreadable_turns {
+        0 => {}
+        1 => {
+            let _ = writeln!(out, "1 turn could not be read. Totals may be low. Update Koko to include it.");
+        }
+        n => {
+            let _ = writeln!(out, "{n} turns could not be read. Totals may be low. Update Koko to include them.");
+        }
+    }
     out
 }
 
@@ -880,10 +890,20 @@ mod tests {
             cost_usd: 1.5,
             ..UsageRow::default()
         };
-        let table = usage_table(&UsageSummaryResult { rows: vec![row], total, machines: Vec::new() });
+        let table = usage_table(&UsageSummaryResult { rows: vec![row], total, unreadable_turns: 0, machines: Vec::new() });
         let lines: Vec<&str> = table.lines().collect();
         assert!(lines[0].contains("turns") && lines[0].contains("cache") && lines[0].contains("cost"), "{table}");
         assert!(lines[1].contains("— (unpriced) (1 turn without usage) (2 partial turns)"), "{table}");
         assert!(lines[2].contains("$1.50 (1 partial turn)"), "{table}");
+        assert!(!table.contains("could not be read"), "{table}");
+    }
+
+    #[test]
+    fn usage_table_names_unreadable_turns_once_with_the_right_number() {
+        let total = UsageRow { key: "total".to_string(), turns: 1, ..UsageRow::default() };
+        let one = usage_table(&UsageSummaryResult { rows: Vec::new(), total: total.clone(), unreadable_turns: 1, machines: Vec::new() });
+        assert!(one.contains("1 turn could not be read. Totals may be low. Update Koko to include it."), "{one}");
+        let many = usage_table(&UsageSummaryResult { rows: Vec::new(), total, unreadable_turns: 3, machines: Vec::new() });
+        assert!(many.contains("3 turns could not be read. Totals may be low. Update Koko to include them."), "{many}");
     }
 }

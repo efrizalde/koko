@@ -20,6 +20,7 @@ import { Section } from "./common";
 import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usageCostFooter, usageTokenLabel, usedPercent, type LimitFillMode } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
+import { unreadableTurnsLine } from "../../../../../packages/koko-client/src/usageUnreadable";
 import {
   exhaustedNote,
   FORECAST_VIEW_LABELS,
@@ -282,7 +283,7 @@ function Cost() {
       </View>
       <ErrorBanner error={error} />
       {usage ? (
-        <Section footer={usageCostFooter(usage.total)}>
+        <Section footer={[unreadableTurnsLine(usage.unreadable_turns), usageCostFooter(usage.total)].filter(Boolean).join(" ")}>
           <ListRow
             title="Total"
             subtitle={`${count(usage.total.turns, "turn")} · ${usageTokenLabel(usage.total)}${usage.total.partial_turns ? ` · ${count(usage.total.partial_turns, "partial turn")}` : ""}`}

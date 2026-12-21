@@ -311,6 +311,30 @@ test("a path typed while recording and the transcript both land, selection kept"
   assert.equal(replaced.text, "fix src/new.ts now");
 });
 
+test("dictating over a fully selected draft appends and keeps every character", () => {
+  // Selecting all to copy a backup, then dictating a follow-up, must not
+  // wipe the unsent draft.
+  const draft = "my long unsent draft";
+  const merged = mergeDictatedTranscript(draft, { start: 0, end: draft.length }, "follow up");
+  assert.equal(merged.text, "my long unsent draft follow up");
+  assert.deepEqual(merged.selection, { start: merged.text.length, end: merged.text.length });
+  // A selection clamped past the draft bounds still counts as full.
+  const clamped = mergeDictatedTranscript(draft, { start: 0, end: draft.length + 10 }, "again");
+  assert.equal(clamped.text, "my long unsent draft again");
+  // Spacing follows the same boundary rules as any other insertion.
+  const cjk = mergeDictatedTranscript("你好", { start: 0, end: 2 }, "世界");
+  assert.equal(cjk.text, "你好世界");
+  // A partial selection still replaces only that range, even at the edges.
+  const head = mergeDictatedTranscript("old draft text", { start: 0, end: 3 }, "new");
+  assert.equal(head.text, "new draft text");
+  const tail = mergeDictatedTranscript("draft old", { start: 6, end: 9 }, "new");
+  assert.equal(tail.text, "draft new");
+  // An empty draft is just an insertion, and a silent transcript over a
+  // full selection changes nothing.
+  assert.equal(mergeDictatedTranscript("", { start: 0, end: 0 }, "first words").text, "first words");
+  assert.equal(mergeDictatedTranscript(draft, { start: 0, end: draft.length }, "  ").text, draft);
+});
+
 test("silence is the same quiet self-clearing note everywhere, failure keeps retry", () => {
   const quiet = { tone: "quiet", message: "No speech heard", autoClearMs: NO_SPEECH_NOTE_MS, retry: false };
   // Composer, settings voice test, and text fields render this one

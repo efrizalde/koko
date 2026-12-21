@@ -168,3 +168,33 @@ describe('assignable toggle thread read/unread', () => {
     resetAllBindings()
   })
 })
+
+describe('assignable settle or reopen thread', () => {
+  beforeEach(() => { restore = setKeyPlatform('darwin') })
+  test('unbound by default; a bound chord reopens a settled open thread', () => {
+    resetAllBindings()
+    set({ threads: [{ id: 'settle-a', title: 'A', status: 'idle', last_seq: 1, project_id: 'p' } as never], selectedId: 'settle-a' })
+    setNav({ settled: { 'settle-a': { seq: 1, at: 1 } } })
+    press('d', { cmd: true, shift: true })
+    expect(getNav().settled['settle-a']).toBeDefined()
+    setCommandBinding('settle-thread', 'mod+shift+d')
+    press('d', { cmd: true, shift: true })
+    expect(getNav().settled['settle-a']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(true)
+    // The palette keeps its keys: the chord does not act under it.
+    setNav({ settled: { 'settle-a': { seq: 1, at: 1 } }, paletteOpen: true })
+    press('d', { cmd: true, shift: true })
+    expect(getNav().settled['settle-a']).toBeDefined()
+    resetAllBindings()
+  })
+  test('a running thread cannot settle, so the chord is not consumed', () => {
+    resetAllBindings()
+    setCommandBinding('settle-thread', 'mod+shift+d')
+    set({ threads: [{ id: 'settle-b', title: 'B', status: 'running', last_seq: 1, project_id: 'p' } as never], selectedId: 'settle-b' })
+    setNav({ settled: {}, keyboardNav: false })
+    press('d', { cmd: true, shift: true })
+    expect(getNav().settled['settle-b']).toBeUndefined()
+    expect(getNav().keyboardNav).toBe(false)
+    resetAllBindings()
+  })
+})

@@ -972,7 +972,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
-})
+            promote_side_chat: false,
+        })
         .unwrap_err();
     typed(&error);
     let error = orchestrator
@@ -991,7 +992,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
-})
+            promote_side_chat: false,
+        })
         .await
         .unwrap_err();
     typed(&error);

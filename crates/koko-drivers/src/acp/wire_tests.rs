@@ -102,11 +102,13 @@ fn a_v2_prompt_ends_when_the_session_goes_idle() {
     let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled", "usage": usage })));
     assert_eq!(end, [json!({ "jsonrpc": "2.0", "id": 5, "result": { "stopReason": "cancelled", "_meta": { PROMPT_USAGE: usage } } })]);
 
-    // `idle` before the acknowledgement: the prompt still ends once, and the late acknowledgement is dropped.
+    // `idle` before the acknowledgement: the prompt still ends once, with the idle usage, and a
+    // late acknowledgement carrying usage of its own is dropped, so usage records exactly once.
     wire.outgoing(json!({ "jsonrpc": "2.0", "id": 6, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } }));
-    let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle" })));
-    assert_eq!(end[0]["result"]["stopReason"], "end_turn");
-    assert!(wire.incoming(json!({ "jsonrpc": "2.0", "id": 6, "result": {} })).is_empty());
+    let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "usage": usage })));
+    assert_eq!(end, [json!({ "jsonrpc": "2.0", "id": 6, "result": { "stopReason": "end_turn", "_meta": { PROMPT_USAGE: usage } } })]);
+    assert!(wire.incoming(json!({ "jsonrpc": "2.0", "id": 6, "result": { "usage": usage } })).is_empty());
+    assert!(wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "usage": usage }))).is_empty());
 
     // A refused prompt fails as in V1.
     wire.outgoing(json!({ "jsonrpc": "2.0", "id": 7, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } }));
