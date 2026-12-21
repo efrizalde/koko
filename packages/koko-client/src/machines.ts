@@ -1823,7 +1823,13 @@ export class MachineSet {
       settlingMs: this.options.statusGraceMs,
       windowMs: this.options.reconnectWindowMs,
     });
-    if (at === undefined) return;
+    if (at === undefined) {
+      // No later phase change is coming. If the window already ran out while this
+      // was being armed, land the offline change now or the status stays
+      // reconnecting with no timer left to move it.
+      if (this.phaseOf(slot) === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
+      return;
+    }
     slot.phaseTimer = this.clock.setTimeout(() => {
       slot.phaseTimer = undefined;
       if (this.disposed || this.slots.get(slot.record.machineId) !== slot) return;
@@ -1832,7 +1838,9 @@ export class MachineSet {
       // that is still reconnecting, so a live status would only drop to reconnecting
       // and no later timer would ever land the offline change. Arm again instead.
       if (this.monotonic() < at) {
+        const before = slot.status;
         this.armPhaseTimer(slot);
+        if (slot.status !== before) this.touch(slot, "status");
         return;
       }
       const phase = this.phaseOf(slot);
