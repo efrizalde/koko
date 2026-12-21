@@ -487,7 +487,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
             onClick={() => onReturn(sticky.key)}
             onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-            style={{ ...cardHeader(t, sticky.open), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
+            style={{ ...cardHeader(t, sticky.open), ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
               backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
             <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}</div>
             <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
