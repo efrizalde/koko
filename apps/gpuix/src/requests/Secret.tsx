@@ -1,8 +1,10 @@
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import type { ApprovalRequest, SecretRequestInput } from '../../../../packages/koko-client/src/types.ts'
 import { SECRET_REQUEST_COPY as COPY, secretDestination } from '../../../../packages/koko-client/src/secretRequest.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell } from '../kit/Field.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { respondApproval } from '../transcript/store.ts'
@@ -20,6 +22,9 @@ export function SecretRequestPanel({ approval, input, count }: { approval: Appro
   const [hasValue, setHasValue] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const { renderer } = useGpuix()
+  const valueInput = useRef<PublicInstance | null>(null)
+  const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: !revealed, testId: 'secret-input', elementId: () => valueInput.current?.id ?? null, focus: () => { if (valueInput.current) renderer?.focusElement?.(valueInput.current.id) } })
   const respond = async (save: boolean) => {
     if (busy || (save && !value.current)) return
     setBusy(true); setError('')
@@ -35,8 +40,11 @@ export function SecretRequestPanel({ approval, input, count }: { approval: Appro
       <FieldShell size="lg" focused={focused} style={{ marginTop: 12, paddingRight: 4 }} trailing={
         <Button variant="ghost" size="sm" testId="secret-reveal" label={revealed ? 'Hide value' : 'Show value'} onClick={() => setRevealed(v => !v)}>{revealed ? 'Hide' : 'Show'}</Button>
       }>
-        <input {...{ secure: !revealed }} testId="secret-input" aria-label={input.label} readOnly={busy} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={e => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }} onSubmit={() => void respond(true)} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: FONT_UI, fontSize: 14, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+        <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
+        <input ref={valueInput} {...{ secure: !revealed }} testId="secret-input" aria-label={input.label} readOnly={busy} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={e => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }} onSubmit={() => void respond(true)} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: FONT_UI, fontSize: 14, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+        </div>
       </FieldShell>
+      {editMenu.menu}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 2, marginTop: 8, paddingLeft: 2 }}>
         {secretDestination(input).map((part, i) => (
           <Label key={i} color={k.t.textTertiary} size={11.5} lineHeight={18} font={part.code ? FONT_MONO : undefined} style={part.code ? { backgroundColor: k.chipBg, paddingLeft: 4, paddingRight: 4, borderRadius: 5, color: k.t.text } : undefined}>{part.text}</Label>

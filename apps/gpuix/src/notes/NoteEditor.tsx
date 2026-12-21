@@ -1,6 +1,7 @@
 import { needsMarkdownPreview } from './noteMarkdown.ts'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -198,6 +199,7 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
   }
   const note = summary ?? snap.note
   const deleted = !!(summary ? summary.deleted_at : snap.note?.deleted_at)
+  const titleEditMenu = useEditMenu({ value: snap.title, disabled: deleted, testId: 'note-title', elementId: () => title.current?.id ?? null, focus: () => { if (title.current) renderer?.focusElement?.(title.current.id) } })
   // The label swaps once per save, when "Saving…" settles into "Edited …"; "Unsaved changes" -> "Saving…" and the minute-by-minute age update in place.
   const [saveEra, setSaveEra] = useState(0)
   const [lastStatus, setLastStatus] = useState(snap.status)
@@ -272,11 +274,14 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
               <Label color={k.fg4} size={NOTES_META} lineHeight={19.5}>·</Label>
               <div testId="note-save-status" onClick={() => { if (snap.status === 'error') void session.flush() }}><SwapOnChange active={`save:${saveEra}`} style={{ justifyContent: 'flex-start' }}><Label color={snap.status === 'error' ? t.red : k.fg3} size={NOTES_META} lineHeight={19.5}>{status}</Label></SwapOnChange></div>
             </div>
+            <div onAuxClick={titleEditMenu.onAuxClick} style={{ display: 'flex', width: '100%' }}>
             <input ref={title} testId="note-title" autoFocus={!snap.title && !snap.body && !deleted} aria-label="Title" value={snap.title} placeholder="Untitled" readOnly={deleted} interceptKeys={['down']}
               onChange={(e) => session.edit({ title: graphemePrefix((e.value ?? '').replace(/\s*\n\s*/g, ' '), 300) })} onBlur={() => void session.flush()}
               onSubmit={() => editor.current?.focus('start')}
               onKeyDown={(e) => { if (e.key === 'down' && !e.modifiers?.shift) { e.preventDefault(); editor.current?.focus('start') } }}
               theme={{ text: k.fg, caret: k.fg }} style={{ width: '100%', height: 37, marginBottom: 24, fontSize: 30.15, lineHeight: 36.6, fontWeight: 650, color: k.fg }} />
+            </div>
+            {titleEditMenu.menu}
             <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%' }}>
               {body('page')}
               {rich && superseded.map((block) => <SupersededMark key={block.index} block={block} gutter={(room - docWidth) / 2 - 12} docWidth={docWidth} />)}
