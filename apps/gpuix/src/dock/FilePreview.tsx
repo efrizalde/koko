@@ -274,14 +274,14 @@ export function RtfPreview({ source }: { source: string }) {
   return <div testId="file-rtf-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 780, alignSelf: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
-        {parsed.paragraphs.map((runs, at) => <Label key={at} color={t.text} size={14} lineHeight={22} style={{ whiteSpace: 'normal' }}>
+        {parsed.paragraphs.map((runs, at) => <div key={at} style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', minWidth: 0 }}>
           {runs.map((run, runAt) => <text key={runAt} style={{
+            color: t.text, fontSize: run.small ? 10 : 14, lineHeight: 22, whiteSpace: 'pre-wrap', userSelect: 'text', minWidth: 0,
             fontWeight: run.bold ? 600 : 400,
             fontStyle: run.italic ? 'italic' : 'normal',
             textDecorationLine: run.underline && run.strike ? 'underline line-through' : run.underline ? 'underline' : run.strike ? 'line-through' : 'none',
-            ...(run.small ? { fontSize: 10 } : {}),
           } as never}>{run.text}</text>)}
-        </Label>)}
+        </div>)}
       </div>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
