@@ -163,37 +163,31 @@ impl AgentDriver for ClaudeDriver {
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
         let bin = resolve(ProviderKind::ClaudeCode, binary)?;
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            crate::process_tree::output(
-                crate::binary::command(&bin)
-                    .no_window()
-                    .current_dir(cwd)
-                    .args([
-                        "-p",
-                        "--output-format",
-                        "text",
-                        "--model",
-                        "haiku",
-                        "--max-turns",
-                        "1",
-                        "--no-session-persistence",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--disallowedTools",
-                        "*",
-                        // `--disallowedTools` is variadic: without the
-                        // terminator it swallows the prompt as deny rules.
-                        "--",
-                    ])
-                    .arg(prompt)
-                    .envs(env)
-                    .env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)))
-                    .env_remove("NODE_OPTIONS")
-                    .stdin(std::process::Stdio::null()),
-            ),
-        )
-        .await
+        let mut command = crate::binary::command(&bin).no_window();
+        command
+            .current_dir(cwd)
+            .args([
+                "-p",
+                "--output-format",
+                "text",
+                "--model",
+                "haiku",
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--permission-mode",
+                "dontAsk",
+                "--disallowedTools",
+                "*",
+                // `--disallowedTools` is variadic: without the
+                // terminator it swallows the prompt as deny rules.
+                "--",
+            ])
+            .arg(prompt)
+            .stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, env);
+        command.env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)));
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command)).await
         .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
         if !out.status.success() {
             return Err(DriverError::Protocol(format!(
@@ -342,7 +336,6 @@ impl AgentDriver for ClaudeDriver {
         if version.as_deref().is_some_and(|v| at_least(v, HOOK_EVENTS_MIN_VERSION)) {
             cmd.arg("--include-hook-events");
         }
-        cmd.env_remove("NODE_OPTIONS");
         // stream-json makes Claude Code an `sdk-cli` session, where the
         // Artifact tools are off unless explicitly enabled. Session env may
         // still turn them off.
@@ -353,9 +346,7 @@ impl AgentDriver for ClaudeDriver {
         if let Some(tokens) = config.compaction.auto_compact_tokens {
             cmd.env(AUTO_COMPACT_WINDOW_ENV, tokens.to_string());
         }
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(ENTRYPOINT_ENV, entrypoint(config.env.get(ENTRYPOINT_ENV)));
         // A resumed session's first request otherwise goes out before its MCP servers connect, and Claude
         // Code tells the agent they disconnected. A value the account or the daemon sets still wins.
@@ -834,7 +825,8 @@ pub(crate) fn contextual_command(binary: &std::path::Path, context: &ProbeContex
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.env_remove("NODE_OPTIONS").envs(&context.env).env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
     command
 }
 

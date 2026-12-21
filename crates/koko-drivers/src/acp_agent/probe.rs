@@ -23,6 +23,7 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Start `bin` and return what its `initialize` answer says.
 pub async fn initialize(bin: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path) -> Result<AcpAgentCapabilities> {
     let mut cmd = Command::new(bin).no_window();
+    koko_protocol::process::strip_spawn_env(&mut cmd);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::piped())
@@ -30,7 +31,7 @@ pub async fn initialize(bin: &Path, args: &[String], env: &BTreeMap<String, Stri
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     for (key, value) in env {
-        if key == super::LAUNCH_ENV {
+        if koko_protocol::process::is_stripped_spawn_env(key) {
             continue;
         }
         if value.is_empty() {

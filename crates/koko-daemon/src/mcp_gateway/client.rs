@@ -617,6 +617,7 @@ fn withheld(name: &std::ffi::OsStr) -> bool {
     let upper = name.to_ascii_uppercase();
     PROVIDER_PREFIXES.iter().chain(ACCOUNT_CONFIG_PREFIXES).any(|prefix| upper.starts_with(prefix))
         || ACCOUNT_CONFIG_NAMES.contains(&upper.as_str())
+        || koko_protocol::process::is_stripped_spawn_env(name)
 }
 
 /// A stdio server's environment: the daemon's, minus provider credentials and account
