@@ -419,6 +419,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.
@@ -814,6 +815,33 @@ async fn results_queue_for_an_idle_parent_and_late_results_merge_into_the_queued
         1,
         "the earlier message was removed"
     );
+}
+
+#[tokio::test]
+async fn a_reopened_childs_second_result_replaces_its_first_still_queued_for_the_parent() {
+    let t = Delegating::new().await;
+    let started = t.delegate(json!({"task": "check both cases"})).await;
+    let agent = t.agent("check both cases").await;
+    let child = t.delegation(&started["task_id"]);
+    t.end_parent_turn().await;
+
+    // The first outcome queues for the idle parent and stays there, undrained.
+    agent.finish("first result").await;
+    let queued = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(queued[0].result.as_deref(), Some("first result"));
+
+    // A follow-up reopens the finished child, and it finishes again under the
+    // same task id. The new outcome replaces the queued first one instead of
+    // being dropped as already landed.
+    t.fixture.orchestrator.send(child.id, UserMessage::text("continue with the second case")).await.unwrap();
+    eventually(|| async { agent.transcript().await.contains("continue with the second case").then_some(()) }).await;
+    agent.finish("second result").await;
+    let replaced = eventually(|| async {
+        t.queued_results().into_iter().next().filter(|items| items[0].result.as_deref() == Some("second result"))
+    })
+    .await;
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(t.queued_results().len(), 1, "never a second queued results message");
 }
 
 /// A dev server started with the harness's own background shell (Claude Code's

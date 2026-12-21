@@ -729,6 +729,46 @@ pub struct PeerSchedulesReportParams {
     pub queued: bool,
 }
 
+/// `peer.schedules.list` (`schedules.list.v1`): another member reads the schedules this machine keeps, for
+/// its agent's list. `repo` and `group` name the project as a hand-over names it, and this machine answers
+/// for its own copy of that project; `all_projects` answers for every project, for a thread with none of
+/// its own. Read-only: nothing is created, approved, or changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesListParams {
+    /// The project's repository identity on the asking machine. Absent with `all_projects`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoIdentity>,
+    /// The project's name on the asking machine, to choose between several checkouts.
+    #[serde(default)]
+    pub project_name: String,
+    /// Set for a group project, as `PeerSchedulesStartParams::group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupMatch>,
+    /// Every project's schedules, not one project's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_projects: bool,
+}
+
+/// One schedule a keeper holds, with its most recent runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerScheduleRow {
+    pub schedule: Schedule,
+    /// Newest first, at most three.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<ScheduleRun>,
+    /// The project's name on the keeping machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesListResult {
+    pub schedules: Vec<PeerScheduleRow>,
+    /// More schedules are kept there than this answer carries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
 /// `peer.schedules.adopt`: another machine hands this one a schedule to keep and fire (`schedules.home.v1`), new
 /// or moved with its run history. This machine finds its own checkout of the project, as `peer.schedules.start`
 /// does, and stores the schedule under the same id; a repeated request replaces the copy it stored. Machine ids in

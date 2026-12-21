@@ -105,6 +105,9 @@ expression: names
 - subagents.send_to_parent
 - threads.notes.get
 - threads.notes.set
+- threads.goal.get
+- threads.goal.set
+- threads.goal.clear
 - threads.recap.get
 - threads.recap.generate
 - threads.aside
@@ -360,6 +363,7 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- peer.schedules.list
 - peer.schedules.sessions
 - schedules.approve
 - schedules.share

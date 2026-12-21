@@ -208,6 +208,35 @@ async fn the_destination_root_is_enforced_and_nothing_is_overwritten() {
     assert_eq!(std::fs::read_to_string(project_dir.join("notes (2).txt")).unwrap(), "yours");
     assert!(done.dest_path.ends_with("notes (2).txt"));
 
+    // A name over the 255-byte limit saves shortened, and a second one that
+    // shortens to the same name lands beside it under a number.
+    let long = format!("{}.txt", "é".repeat(200));
+    let other_long = format!("{}z.txt", "é".repeat(200));
+    let mut landed = Vec::new();
+    for (name, contents) in [(&long, "one"), (&other_long, "two")] {
+        let id = Uuid::now_v7();
+        let announce = PeerFilesBeginParams {
+            transfer_id: id,
+            ..begin(
+                project(None),
+                vec![PushEntry { executable: false, path: name.clone(), size: 3, sha256: sha(contents.as_bytes()) }],
+                false,
+                name,
+            )
+        };
+        link.call::<PeerFilesBegin>(announce).await.unwrap();
+        link.call::<PeerFilesChunk>(PeerFilesChunkParams { transfer_id: id, index: 0, offset: 0, data: B64.encode(contents) })
+            .await
+            .unwrap();
+        let done = link.call::<PeerFilesFinish>(PeerFilesTransferParams { transfer_id: id }).await.unwrap();
+        let path = std::path::PathBuf::from(&done.dest_path);
+        assert!(path.file_name().unwrap().len() <= 255, "{path:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        landed.push(path);
+    }
+    assert_ne!(landed[0], landed[1]);
+    assert!(landed[1].file_name().unwrap().to_string_lossy().ends_with(" (2).txt"), "{:?}", landed[1]);
+
     // Another machine's staged send cannot be finished by a third caller: the manifest names its sender.
     // (With two machines the check is the same code path: the id belongs to the machine that began it.)
     let missing = link.call::<PeerFilesFinish>(PeerFilesTransferParams { transfer_id: Uuid::now_v7() }).await.unwrap_err();

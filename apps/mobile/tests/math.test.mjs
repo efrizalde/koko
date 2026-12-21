@@ -53,3 +53,9 @@ test("a same-line nested formula leaves no empty quote or bullet row", () => {
     ["math:x", "md:>   tail"],
   );
 });
+
+test("indented code is not a formula, as inline math already reads it", () => {
+  const source = "text\n\n    $$x$$\n\nafter";
+  assert.deepEqual(splitMath(source), [{ kind: "markdown", text: source }]);
+  assert.deepEqual(splitMath("   $$x$$").map((s) => s.kind), ["math"]);
+});

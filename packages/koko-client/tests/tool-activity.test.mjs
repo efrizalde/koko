@@ -444,6 +444,46 @@ test("image generation stays a deliverable without promoting inspection screensh
   for (const name of ["imageView", "view_image", "mcp__browser__screenshot", "exec_command"]) assert.equal(isImageGenerationTool({ name }), false, name)
 })
 
+test("reading an image says so, in either tense, and keeps the read kind", () => {
+  for (const path of ["shots/a.png", "shots/a.JPG", "shots/a.jpeg", "shots/a.gif", "shots/a.WebP", "shots/what?.png", "shots/a#b.png"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read image", detail: path, mono: true, kind: "read", image: true }, path)
+    assert.equal(toolLine(call("Read", { file_path: path }), false).verb, "Reading image", path)
+    assert.equal(toolVisualKind(call("Read", { file_path: path })), "image", path)
+    assert.deepEqual(toolTarget(call("Read", { file_path: path })), { kind: "files", paths: [path] }, path)
+  }
+  // An svg opens as text, and an image extension in a folder name names no image.
+  for (const path of ["assets/logo.svg", "shots.png/notes.ts", "src/main.ts"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read", detail: path, mono: true, kind: "read" }, path)
+  }
+})
+
+test("the image viewer tools read like an image read", () => {
+  for (const name of ["imageView", "view_image"]) {
+    assert.deepEqual(toolLine(call(name, { path: "/w/shots/a.png" })), { verb: "Read image", detail: "…/shots/a.png", mono: true, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, { path: "/w/shots/a.png" }), false).verb, "Reading image", name)
+    assert.deepEqual(toolLine(call(name, {})), { verb: "Read", detail: "an image", mono: false, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, {}), false).verb, "Reading", name)
+    assert.deepEqual(toolTarget(call(name, { path: "/w/shots/a.png" })), { kind: "files", paths: ["/w/shots/a.png"] }, name)
+  }
+  // Generation keeps its own row.
+  assert.deepEqual(toolLine(call("image_generation", { prompt: "a cat" })), { verb: "Viewed", detail: "an image", mono: false, kind: "image" })
+})
+
+test("a settled run counts distinct images apart from files", () => {
+  const settled = (name, input) => ({ call: call(name, input), complete: true, isError: false })
+  assert.equal(
+    summarizeToolCalls([
+      settled("Read", { file_path: "src/a.ts" }),
+      settled("Read", { file_path: "shots/a.png" }),
+      settled("view_image", { path: "shots/a.png" }),
+      settled("Read", { file_path: "shots/b.jpg" }),
+    ])?.label,
+    "Read 1 file · read 2 images",
+  )
+  assert.deepEqual(toolSummaryPhrases([settled("view_image", {}), settled("view_image", {})]), ["read 2 images"], "unnamed images count per call")
+  assert.deepEqual(toolSummaryPhrases([settled("image_generation", { prompt: "a cat" })]), ["used 1 tool"], "generation summary unchanged")
+})
+
 test("Koko notes and tasks tools get their own labels, icons and summary", () => {
   const call = (name, input = {}) => ({ id: name, name, input })
   assert.equal(toolVisualKind(call("mcp__koko__koko_task_create")), "task")

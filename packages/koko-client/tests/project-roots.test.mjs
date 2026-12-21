@@ -7,12 +7,14 @@ import {
   draftChanged,
   draftFromProject,
   moveRoot,
+  relocateRoot,
   removeRoot,
   saveBlocker,
   scopeSummary,
   setRootAccess,
   setRootAlias,
   supportsProjectRoots,
+  supportsProjectRootsLocate,
   withIssues,
   writableCount,
 } from "../src/projectRoots.ts";
@@ -119,4 +121,25 @@ test("the editor is offered only to daemons that list the feature", () => {
   assert.equal(supportsProjectRoots(["projects.roots.v1"]), true);
   assert.equal(supportsProjectRoots([]), false);
   assert.equal(supportsProjectRoots(undefined), false);
+});
+
+test("Locate keeps the saved id, name and access, and counts as a change", () => {
+  const saved = { id: "r1", alias: "api", path: "/old/api", is_git: true, access: "read_only", status: "missing" };
+  let draft = draftFromProject(project([saved], 3), "m1");
+  assert.equal(draft.rows[0].missing, true);
+  draft = relocateRoot(draft, "r1", candidate("/new/api", { is_git: true, branch: "main" }));
+  assert.deepEqual(
+    draft.rows.map((r) => [r.id, r.alias, r.path, r.access, r.missing, r.branch]),
+    [["r1", "api", "/new/api", "read_only", false, "main"]],
+  );
+  assert.equal(draftChanged(draft), true);
+  assert.deepEqual(applyParams(draft).roots, [{ id: "r1", path: "/new/api", alias: "api", access: "read_only" }]);
+  assert.equal(supportsProjectRootsLocate(["projects.roots.v1"]), false);
+  assert.equal(supportsProjectRootsLocate(["projects.roots.locate.v1"]), true);
+});
+
+test("a Locate target with a problem blocks Save", () => {
+  const saved = { id: "r1", alias: "api", path: "/old/api", is_git: true, access: "read_write", status: "missing" };
+  const draft = relocateRoot(draftFromProject(project([saved], 1), "m1"), "r1", candidate("/dev/web/sub", { problem: { kind: "inside_main", message: "inside" } }));
+  assert.match(saveBlocker(draft), /Remove the folder/);
 });

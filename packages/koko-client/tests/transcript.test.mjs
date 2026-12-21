@@ -1407,6 +1407,17 @@ test("a plan-approved mode change leaves Plan only from a Plan composer", () => 
   assert.equal(fold([thread("plan")]).thread.interaction_mode, "plan", "no flip without the daemon's reason")
 })
 
+test("a thread goal folds into state, never a transcript row, and clears", () => {
+  const goal = { text: "Ship it", revision: 1, updated_at: "2026-12-17T00:00:00Z" }
+  const set = fold([{ kind: "thread_goal_updated", goal }])
+  assert.deepEqual(set.goal, goal)
+  assert.deepEqual(set.blocks, [], "no row for the goal")
+  const paused = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated", goal: { ...goal, paused: true, revision: 2 } }])
+  assert.equal(paused.goal.paused, true)
+  const cleared = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated" }])
+  assert.equal(cleared.goal, null)
+})
+
 test("a retried message supersedes its old copy and intervening errors", () => {
   const shape = (state) =>
     state.blocks.map((block) =>
