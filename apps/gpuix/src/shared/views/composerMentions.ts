@@ -2,6 +2,7 @@
 // ranking for notes and tasks. Pure helpers, so ranking is testable without React.
 
 import type { NoteId, NoteSummary, ProjectId, PullRequest, TaskItem } from "@/protocol"
+import { COMPOSER_TRIGGER_BEFORE, FULLWIDTH_PUNCTUATION } from "../../../../../packages/koko-client/src/composerTokens.ts"
 
 export type MentionKind = "thread" | "note" | "task" | "file" | "folder" | "project" | "model" | "plugin"
 export type MentionFilter = "all" | MentionKind
@@ -51,17 +52,23 @@ export function parseMentionQuery(query: string): { kind: MentionKind | null; pr
   return kind ? { kind, prefixLength: match![0].length, term: query.slice(match![0].length) } : { kind: null, prefixLength: 0, term: query }
 }
 
+/** A trigger sigil begins a token at the start, after whitespace, or after the shared punctuation and bracket boundary. */
+const TRIGGER_BEFORE = new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]`)
+/** Whitespace or full-width sentence punctuation inside the query closes the picker: the sentence has moved on. */
+const QUERY_END = new RegExp(`[\\s${FULLWIDTH_PUNCTUATION}]`)
+
 /**
- * The `@` token the caret is in, or null. `@` must begin a token (start of text or
- * after whitespace), so an email like `a@b.com` never opens the picker.
+ * The `@` token the caret is in, or null. `@` must begin a token (start of
+ * text, after whitespace, or after full-width punctuation or an opening
+ * bracket), so an email like `a@b.com` never opens the picker.
  */
 export function mentionAtCaret(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret)
   const at = before.lastIndexOf("@")
   if (at === -1) return null
-  if (at > 0 && !/\s/.test(before[at - 1]!)) return null
+  if (at > 0 && !TRIGGER_BEFORE.test(before[at - 1]!)) return null
   const query = before.slice(at + 1)
-  if (/\s/.test(query)) return null
+  if (QUERY_END.test(query)) return null
   return { start: at, query }
 }
 
@@ -74,9 +81,9 @@ export function hashAtCaret(text: string, caret: number): { start: number; query
   const before = text.slice(0, caret)
   const hash = before.lastIndexOf("#")
   if (hash === -1) return null
-  if (hash > 0 && !/\s/.test(before[hash - 1]!)) return null
+  if (hash > 0 && !TRIGGER_BEFORE.test(before[hash - 1]!)) return null
   const query = before.slice(hash + 1)
-  if (/\s/.test(query)) return null
+  if (QUERY_END.test(query)) return null
   return { start: hash, query }
 }
 

@@ -1,8 +1,10 @@
 import {
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
+  COMPOSER_TRIGGER_BEFORE,
+  FULLWIDTH_PUNCTUATION,
   isSkillTriggerQuery,
   partToken,
-  SKILL_TRIGGER_BEFORE,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 /** Preserve the provider's native skill/plugin distinction on the wire. */
@@ -27,9 +29,16 @@ export interface ComposerTrigger {
   end: number;
 }
 // Groups: 1 whitespace prefix, 2 punctuation or bracket prefix, 3 marker, 4 query.
+// Full-width punctuation inside the query closes the picker: the sentence moved on.
 const COMPOSER_TRIGGER = new RegExp(
-  String.raw`(?:^|(\s)|([${SKILL_TRIGGER_BEFORE}]))([$@/#])([^\s$@#]*)$`,
+  String.raw`(?:^|(\s)|([${COMPOSER_TRIGGER_BEFORE}]))([$@/#])([^\s$@#${FULLWIDTH_PUNCTUATION}]*)$`,
 );
+/** Text ending here needs no space before an inserted chip. */
+const NO_PREFIX_SPACE = new RegExp(`[\\s${COMPOSER_TRIGGER_BEFORE}]$`);
+/** Text starting here needs no space after an inserted chip. */
+const NO_SUFFIX_SPACE = new RegExp(`^[\\s${COMPOSER_TRIGGER_AFTER}]`);
+/** Closing punctuation or a closing bracket right after the insertion point. */
+const CLOSING_AFTER = new RegExp(`^[${COMPOSER_TRIGGER_AFTER}]`);
 /** Match the token at the caret, never email addresses or a selected range. */
 export function composerTrigger(
   text: string,
@@ -38,9 +47,10 @@ export function composerTrigger(
   if (selection.start !== selection.end) return null;
   const match = COMPOSER_TRIGGER.exec(text.slice(0, selection.start));
   if (!match) return null;
-  // Full-width punctuation and opening brackets open only the skill list,
-  // as on the desktop; the other markers still need whitespace or the start.
-  if (match[2] && match[3] !== "$") return null;
+  // Full-width punctuation and opening brackets open the skill, mention and
+  // pull request pickers, as on the desktop. The slash marker still needs
+  // whitespace or the start, so a path typed mid-sentence stays prose.
+  if (match[2] && match[3] === "/") return null;
   // Prices are prose: a `$` query must be letter-led, as on the desktop.
   if (match[3] === "$" && !isSkillTriggerQuery(match[4]!)) return null;
   return {
@@ -83,9 +93,15 @@ export function insertComposerPart(
     };
   const before = text.slice(0, start);
   const after = text.slice(end);
-  const prefix = before && !/\s$/.test(before) ? " " : "";
-  const suffix = /\s$/.test(literal) || /^\s/.test(after) ? "" : " ";
-  const insertion = prefix + literal + suffix;
+  // A chip hugs the punctuation around it: no space after full-width
+  // punctuation or an opening bracket, and none before closing punctuation.
+  const prefix = before && !NO_PREFIX_SPACE.test(before) ? " " : "";
+  const trimmed =
+    CLOSING_AFTER.test(after) && literal.endsWith(" ")
+      ? literal.slice(0, -1)
+      : literal;
+  const suffix = /\s$/.test(trimmed) || NO_SUFFIX_SPACE.test(after) ? "" : " ";
+  const insertion = prefix + trimmed + suffix;
   return {
     text: before + insertion + after,
     caret:
