@@ -6,6 +6,7 @@ import {
   splitMath,
   texToUnicode,
 } from "../../../packages/koko-client/src/mathText.ts";
+import { MATHJAX_SCRIPT, MATH_SOURCE_LIMIT, mathPage } from "../src/ui/mathPage.ts";
 
 // The mobile Markdown view draws these pieces (#75): display formulas split
 // out before paragraphs, inline formulas rewritten in place, copy reading the
@@ -58,4 +59,20 @@ test("indented code is not a formula, as inline math already reads it", () => {
   const source = "text\n\n    $$x$$\n\nafter";
   assert.deepEqual(splitMath(source), [{ kind: "markdown", text: source }]);
   assert.deepEqual(splitMath("   $$x$$").map((s) => s.kind), ["math"]);
+});
+
+test("the typeset page carries the TeX as script data it cannot close", () => {
+  const page = mathPage("x </script><script>alert(1)</script> \\frac{a}{b}", "#ededf0", 17);
+  assert.equal(page.match(/<\/script>/g).length, 2);
+  assert.ok(page.includes("\\u003c/script>\\u003cscript>alert(1)"));
+  assert.ok(page.includes(JSON.stringify("\\frac{a}{b}").slice(1, -1)));
+});
+
+test("the typeset page uses the desktop's MathJax, the theme ink and the reader's size", () => {
+  const page = mathPage("x^2", "rgb(30, 30, 30)", 19.6);
+  assert.equal(MATHJAX_SCRIPT, "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js");
+  assert.ok(page.includes(`<script src="${MATHJAX_SCRIPT}" onerror="kokoFail('offline')">`));
+  assert.ok(page.includes("color:rgb(30, 30, 30);font-size:19.6px"));
+  assert.ok(page.includes(`maxBuffer:${MATH_SOURCE_LIMIT}`));
+  assert.ok(page.includes("MathJax.svgStylesheet()"), "hides the assistive copy of each formula");
 });
