@@ -16,7 +16,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   backendLabel,
@@ -121,7 +121,12 @@ export function ModelPickerSheet({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const { wide } = useLayout();
-  const maxHeight = Math.max(0, height - insets.top - 24);
+  const keyboard = useKeyboardState(state => state.height);
+  const [modalHeight, setModalHeight] = useState(height);
+  // Android may resize the modal independently. Reserve only the part
+  // still covered, and release it immediately when the IME closes.
+  const overlap = Math.max(0, keyboard - Math.max(0, height - modalHeight));
+  const maxHeight = Math.max(0, modalHeight - overlap - insets.top - 24);
   return (
     <Modal
       visible={visible}
@@ -133,9 +138,9 @@ export function ModelPickerSheet({
       onRequestClose={onClose}
     >
       <SafeAreaProvider>
-        <KeyboardAvoidingView
-          behavior="padding"
-          style={{ flex: 1, justifyContent: "flex-end", paddingTop: insets.top + 8 }}
+        <View
+          onLayout={event => setModalHeight(event.nativeEvent.layout.height)}
+          style={{ flex: 1, paddingBottom: overlap, justifyContent: "flex-end", paddingTop: insets.top + 8 }}
         >
           <Pressable
             accessible
@@ -173,7 +178,7 @@ export function ModelPickerSheet({
               bottomInset={14}
             />
           </SafeAreaView>
-        </KeyboardAvoidingView>
+        </View>
       </SafeAreaProvider>
     </Modal>
   );
@@ -322,13 +327,7 @@ export function ModelPickerPanel({
       ),
     [favorites, providers, kind, instance],
   );
-  const shownCrossFavorites = searching
-    ? crossFavorites.filter((entry) =>
-        `${entry.row?.display_name ?? entry.favorite.id} ${entry.agent?.display_name ?? entry.favorite.kind}`
-          .toLowerCase()
-          .includes(query.trim().toLowerCase()),
-      )
-    : crossFavorites;
+  const shownCrossFavorites = searching ? [] : crossFavorites;
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
 
   const selectedVariantRow = selectedVariant(selectedModel, model);
@@ -393,6 +392,15 @@ export function ModelPickerPanel({
     ran,
     canSwitch: canSwitchAgent,
   });
+  const matches = searching ? providers.flatMap(agent => {
+    if (agent.kind === kind) return [];
+    const account = providerRows.find(row => row.kind === agent.kind && !row.disabled)
+      ?? providerRows.find(row => row.kind === agent.kind);
+    if (!account) return [];
+    return modelChoices(agent.models ?? [], "", query).models
+      .filter(choice => choice.id)
+      .map(choice => ({ account, choice }));
+  }) : [];
   const accountChip = providerAccountChip(provider, accountSummaries, instance, ran);
   const providerName = provider?.display_name ?? providerDisplayName(kind as ProviderKind);
 
@@ -1021,6 +1029,7 @@ export function ModelPickerPanel({
           opacity: refused ? 0.5 : 1,
         }}
       >
+        {searching && <ProviderMark kind={kind} size={18} />}
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
@@ -1230,6 +1239,28 @@ export function ModelPickerPanel({
           >
             {favoriteChoices.map(renderModelRow)}
             {otherChoices.map(renderModelRow)}
+            {matches.map(({ account, choice }) => (
+              <Tap key={account.key + "/" + choice.id}
+                label={choice.display_name + ", " + account.providerName}
+                disabled={busy || account.disabled}
+                feedback="highlight"
+                onPress={() => {
+                  chooseProviderRow(account);
+                  setModel(choice.id);
+                  setEffort(choice.default_effort || "");
+                  Keyboard.dismiss();
+                }}
+                style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.lg,
+                  minHeight: 48, gap: space.sm, opacity: account.disabled ? 0.5 : 1 }}>
+                <ProviderMark kind={account.kind} size={18} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <T variant="callout" numberOfLines={1}>{choice.display_name}</T>
+                  <T variant="footnote" tone="secondary" numberOfLines={1}>
+                    {[account.providerName, account.accountChip].filter(Boolean).join(" · ")}
+                  </T>
+                </View>
+              </Tap>
+            ))}
             {customId && modelOffered(refusals, customId, model) ? (
               <Tap
                 label={`Use ${customId}${isRefusedModel(refusals, customId) ? ", not available for this agent" : ""}`}
@@ -1257,7 +1288,7 @@ export function ModelPickerPanel({
                 </View>
               </Tap>
             ) : null}
-            {visibleModels.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
+            {visibleModels.length === 0 && matches.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
               <T variant="footnote" tone="secondary" style={{ paddingHorizontal: space.lg, paddingVertical: 14 }}>
                 {searching ? `No models match “${query.trim()}”` : "No models listed. Search for an exact model ID."}
               </T>
@@ -1382,7 +1413,7 @@ export function ModelPickerPanel({
     const lockNote = permissionLockNote(provider ?? (kind as ProviderKind));
     return (
       <View style={bodyStyle}>
-        {renderHeader("Permissions", "Close permissions", () => setPanel("main"))}
+        {renderHeader("Permissions", "Close permissions", initialPanel === "permissions" ? onClose : () => setPanel("main"))}
         <ScrollView
           style={scrollStyle}
           contentContainerStyle={{ paddingBottom: 2 }}
