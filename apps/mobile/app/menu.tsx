@@ -1,3 +1,4 @@
+import { allowDestination } from "../src/ui/ConnectionGate";
 import { useDockInset } from "../src/ui/useDockInset";
 import { router } from "expo-router";
 import { ScrollView } from "react-native";
@@ -22,7 +23,7 @@ export default function Menu() {
                 key={id}
                 title={section.title}
                 leading={section.icon}
-                onPress={() => router.navigate(section.href as never)}
+                onPress={() => { if (allowDestination(section.href)) router.navigate(section.href as never); }}
               />
             );
           })}

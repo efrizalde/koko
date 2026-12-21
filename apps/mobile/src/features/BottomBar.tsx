@@ -4,6 +4,7 @@
 // Settings › Bottom bar (`state/bottomBar.ts`). The bar only shows on the
 // top-level section screens of the phone layout; detail screens, sheets and
 // the tablet sidebar keep their own chrome.
+import { allowDestination } from "../ui/ConnectionGate";
 import { ActivitySurface } from "../ui/ActivitySurface";
 import { DOCK_CLEARANCE, DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
 import { LinearGradient } from "expo-linear-gradient";
@@ -77,7 +78,7 @@ const SECTION_PATHS: Record<string, BottomBarSectionId> = {
 };
 
 /** Screens the bar belongs on; everywhere else it would fight the screen's own chrome. */
-const BAR_PATHS = new Set([
+export const BAR_PATHS = new Set([
   "/",
   "/menu",
   "/library",
@@ -142,6 +143,7 @@ export function BottomBar() {
   // A dock press starts a new section. Preserve the existing Home key and
   // scroll position, but discard the previous section and its detail pages.
   function open(href: BottomBarSection["href"]) {
+    if (!allowDestination(href)) return;
     setActivityDockCollapsed(false);
     const path = typeof href === "string" ? href : href.pathname;
     // Expo wraps the app stack in an internal slot navigator. Target

@@ -1,4 +1,4 @@
-import { allowEntry } from "../ui/ConnectionGate";
+import { allowDestination, allowEntry } from "../ui/ConnectionGate";
 import { attentionItems } from "../../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../../packages/koko-client/src/threadTags";
 import { BlurView } from "expo-blur";
@@ -383,8 +383,8 @@ export function Sidebar() {
     ...(attention.length
       ? [{ title: "Mark all as read", icon: "envelope.open" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
-    { title: "Schedules", icon: "calendar", onPress: () => router.navigate("/schedules") },
-    { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => router.navigate("/sessions") },
+    { title: "Schedules", icon: "calendar", onPress: () => { if (allowDestination("/schedules")) router.navigate("/schedules"); } },
+    { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => { if (allowDestination("/sessions")) router.navigate("/sessions"); } },
   ];
 
   // Settings is not a place in the list: it sits in the sidebar's footer, below the threads.
@@ -437,7 +437,7 @@ export function Sidebar() {
                 icon={item.icon}
                 meta={item.meta}
                 selected={pathname === item.path}
-                onPress={() => router.navigate(item.path as never)}
+                onPress={() => { if (allowDestination(item.path)) router.navigate(item.path as never); }}
               />
             ))}
           </View>

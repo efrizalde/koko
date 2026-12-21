@@ -47,7 +47,7 @@ import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "../src/ui/dockLayout";
 import { PalMessage } from "../src/ui/KokoPal";
 import { Button, Icon, IconButton, T, Tap } from "../src/ui/primitives";
 import { radius, space, useTheme } from "../src/ui/theme";
-import { MinimaHome } from "../src/features/MinimaHome";
+import { MinimaConnection, MinimaHome } from "../src/features/MinimaHome";
 import NewThread from "./new-thread";
 
 const labels = {
@@ -271,8 +271,10 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
       setRefreshing(false);
     }
   }
+  // The socket can retry indefinitely after the machine has gone offline.
+  const waiting = app.status === "connecting" || (reachable && !answering);
   const welcome = !app.activeId;
-  const empty = welcome || total === 0;
+  const empty = welcome || total === 0 || (minima && !live);
   useEffect(() => {
     if (empty) {
       setFilter("all");
@@ -285,12 +287,12 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
     <View style={{ flex: 1, backgroundColor: colors.page, paddingTop: insets.top }}>
 
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 10 }}>
-        {regular && !sidebarOpen
+        {regular && live && !sidebarOpen
           ? <IconButton name="sidebar.left" label="Show sidebar" onPress={toggleSidebar} />
           : <Brand size={36} />}
         {app.activeId && (
           <View style={{ flexShrink: 1, minWidth: 0 }}>
-            <MachineTitle />
+            <MachineTitle disconnected={minima && !live ? (waiting ? "reconnecting" : "closed") : undefined} />
           </View>
         )}
         <View style={{ flex: 1 }} />
@@ -354,7 +356,14 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
           </MenuButton>
         ) : <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />}
       </View>
-      {empty && !minima ? (
+      {minima && !live ? (
+        <MinimaConnection
+          paired={!welcome}
+          reconnecting={waiting}
+          bottom={insets.bottom + (regular ? space.md : COMPOSER_BOTTOM)}
+          onConnect={() => router.navigate(welcome ? "/connect" : "/machines")}
+        />
+      ) : empty && !minima ? (
         <View style={{ flex: 1, paddingBottom: insets.bottom + COMPOSER_BOTTOM }}>
           <ScrollView
             refreshControl={<RefreshControl enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
@@ -511,7 +520,7 @@ export default function Home() {
   const live = useMachineAccess();
   const { homeStyle } = useTheme();
   if (!app.ready) return null;
-  if (live && homeStyle === "minima") return <Feed key="minima" live={live} minima />;
+  if (homeStyle === "minima") return <Feed key="minima" live={live} minima />;
   // Split Home embeds the composer directly, bypassing the stack gate.
   if (regular && live) return <NewThread />;
   return <Feed live={live} />;

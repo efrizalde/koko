@@ -78,7 +78,7 @@ export function ConnectionDot({ status }: { status: string }) {
  * Home's title. One computer: its name and connection, opening Machines. Two or
  * more: the machine filter with a chevron. Before any computer is saved: the wordmark.
  */
-export function MachineTitle() {
+export function MachineTitle({ disconnected }: { disconnected?: "closed" | "reconnecting" }) {
   const { colors } = useTheme();
   const app = useApp();
   const view = useMachineView();
@@ -101,8 +101,8 @@ export function MachineTitle() {
       {chevron ? <Icon name="chevron.down" size={10} color={colors.muted} /> : null}
     </View>
   );
-  const shownStatus = displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
-  if (!items.length || shownStatus === "failed" || shownStatus === "closed" || shownStatus === "idle")
+  const shownStatus = disconnected ?? displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
+  if (disconnected || !items.length || shownStatus === "failed" || shownStatus === "closed" || shownStatus === "idle")
     return (
       <Tap
         label={`Machine: ${active.name}, ${connectionLabel(shownStatus)}. Open machines`}

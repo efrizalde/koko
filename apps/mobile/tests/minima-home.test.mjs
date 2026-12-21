@@ -4,11 +4,13 @@ import test from "node:test";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 
-test("Minima is opt-in and never replaces the disconnected Home", () => {
+test("Minima keeps its layout offline and only shows the composer when connected", () => {
   assert.match(source("src/ui/theme.tsx"), /homeStyle: choice \?\? "full"/);
   assert.match(source("src/features/settings/Appearance.tsx"), /<HomeStylePicker \/>/);
   const home = source("app/index.tsx");
-  assert.match(home, /if \(live && homeStyle === "minima"\) return <Feed key="minima" live=\{live\} minima \/>/);
+  assert.match(home, /if \(homeStyle === "minima"\) return <Feed key="minima" live=\{live\} minima \/>/);
+  assert.match(home, /minima && !live \? \(\s*<MinimaConnection/);
+  assert.match(home, /live && <FeedComposer/);
   assert.match(home, /return <Feed live=\{live\} \/>/);
 });
 

@@ -29,7 +29,7 @@ import {
   withMomentum,
 } from "../components/liquid/motion";
 import { Icon, T, Tap, type IconName } from "./primitives";
-import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "./dockLayout";
+import { DOCK_HEIGHT, DOCK_MARGIN } from "./dockLayout";
 import { radius, space, useTheme } from "./theme";
 
 export type ToastAction = { title: string; icon?: IconName; onPress: () => void };
@@ -180,7 +180,7 @@ export function dismissToast() {
 }
 
 /** Mount once at the root. */
-export function ToastHost() {
+export function ToastHost({ aboveDock = false }: { aboveDock?: boolean }) {
   const notice = useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -195,7 +195,7 @@ export function ToastHost() {
       <Toast
         key={notice.id}
         shake={notice.shake}
-        bottom={notice.shake ? COMPOSER_BOTTOM + COMPOSER_HEIGHT + space.md : 0}
+        bottom={aboveDock ? DOCK_HEIGHT + DOCK_MARGIN : 0}
         text={notice.text}
         action={
           notice.action && {

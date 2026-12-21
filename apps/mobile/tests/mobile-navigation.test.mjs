@@ -110,3 +110,11 @@ test("empty Home uses all section counts, so an empty filter keeps the other fil
   assert.match(home, /if \(regular && live\) return <NewThread/);
   assert.match(home, /if \(!allowEntry\("new-thread"\)\) return;/);
 });
+
+test("Menu and dock check machine access before navigating or changing the stack", () => {
+  const menu = source("app/menu.tsx");
+  const dock = source("src/features/BottomBar.tsx");
+  assert.match(menu, /if \(allowDestination\(section.href\)\) router.navigate/);
+  assert.match(dock, /if \(!allowDestination\(href\)\) return;\s+setActivityDockCollapsed/);
+  assert.match(source("src/ui/Toast.tsx"), /bottom=\{aboveDock \? DOCK_HEIGHT \+ DOCK_MARGIN : 0\}/);
+});

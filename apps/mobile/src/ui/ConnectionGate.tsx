@@ -30,6 +30,12 @@ export function allowEntry(name: string, params?: object) {
   return false;
 }
 
+// Check the actual route, including the settings category, before any UI or stack changes.
+export function allowDestination(href: string | { pathname: string; params?: object }) {
+  const path = typeof href === "string" ? href : href.pathname;
+  return allowEntry(path === "/" ? "index" : path.replace(/^\//, ""), typeof href === "string" ? undefined : href.params);
+}
+
 // Resolve the destination through Expo first. A blocked dock RESET must leave
 // the entire stack intact, including the current screen and scroll position.
 export const connectionRouter: NonNullable<ComponentProps<typeof Stack>["UNSTABLE_router"]> =

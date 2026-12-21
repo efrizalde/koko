@@ -1,6 +1,6 @@
 import { ConnectedEntry, connectionRouter, useMachineAccess } from "../src/ui/ConnectionGate";
 import { requiresConnection } from "../src/state/connectionGate";
-import { Stack } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
 import { Platform, useWindowDimensions, View } from "react-native";
@@ -32,7 +32,7 @@ import {
 } from "../src/state/layout";
 import { PANE } from "../src/components/liquid/motion";
 import { Sidebar } from "../src/features/Sidebar";
-import { BottomBar } from "../src/features/BottomBar";
+import { BAR_PATHS, BottomBar } from "../src/features/BottomBar";
 import { ThemeProvider, useTheme } from "../src/ui/theme";
 
 import {
@@ -228,6 +228,12 @@ function screenLayout(props: Parameters<typeof androidScreenLayout>[0]) {
   return requiresConnection(props.route.name, props.route.params)
     ? <ConnectedEntry>{content}</ConnectedEntry>
     : <>{content}</>;
+}
+
+function AppToasts() {
+  const path = usePathname();
+  const { regular } = useLayout();
+  return <ToastHost aboveDock={!regular && BAR_PATHS.has(path)} />;
 }
 
 function Navigation() {
@@ -430,7 +436,7 @@ function Navigation() {
       </GlassTarget.Provider>
       <PreviewRequests />
       <ShareImageHost />
-      <ToastHost />
+      <AppToasts />
 
     </View>
   );
