@@ -116,12 +116,16 @@ export const RELAY_AUTH_HEADER = "X-Koko-Relay-Auth";
 
 export interface Clock {
   now(): number;
+  /** Monotonic reading for durations (the reconnect phase window); defaults to `now`. */
+  monotonic?(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
 }
 
 const systemClock: Clock = {
   now: () => Date.now(),
+  // Phase windows are durations: a wall-clock step must not stretch or shrink them.
+  monotonic: () => performance.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -1043,7 +1047,7 @@ export class MachineSet {
    */
   async foreground(kind: "probe" | "full" = "full"): Promise<void> {
     if (kind === "full") {
-      const now = this.clock.now();
+      const now = this.monotonic();
       for (const slot of this.slots.values()) {
         const before = this.phaseOf(slot);
         const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
@@ -1791,13 +1795,17 @@ export class MachineSet {
     return this.owners;
   }
 
+  private monotonic(): number {
+    return this.clock.monotonic?.() ?? this.clock.now();
+  }
+
   /** How this machine's drop reads right now (`reconnectPhase.ts`). */
   private phaseOf(slot: Slot): ReconnectPhase {
     return reconnectPhase({
       live: LIVE.has(slot.status) && slot.droppedAt === undefined,
       final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
       droppedAt: slot.droppedAt,
-      now: this.clock.now(),
+      now: this.monotonic(),
       settlingMs: this.options.statusGraceMs,
       windowMs: this.options.reconnectWindowMs,
     });
@@ -1811,7 +1819,7 @@ export class MachineSet {
       live: LIVE.has(slot.status) && slot.droppedAt === undefined,
       final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
       droppedAt: slot.droppedAt,
-      now: this.clock.now(),
+      now: this.monotonic(),
       settlingMs: this.options.statusGraceMs,
       windowMs: this.options.reconnectWindowMs,
     });
@@ -1830,7 +1838,7 @@ export class MachineSet {
       }
       this.touch(slot, "status");
       this.armPhaseTimer(slot);
-    }, Math.max(0, at - this.clock.now()));
+    }, Math.max(0, at - this.monotonic()));
   }
 
   private clearPhase(slot: Slot) {
@@ -2284,7 +2292,7 @@ export class MachineSet {
         // once (the proxy rejects them while the socket is down); only the reported status waits.
         // The drop is stamped once, so repeated reports cannot stretch the grace.
         slot.lastSeenAt = this.clock.now();
-        slot.droppedAt = this.clock.now();
+        slot.droppedAt = this.monotonic();
         this.armPhaseTimer(slot);
         this.touch(slot, "status");
       }
