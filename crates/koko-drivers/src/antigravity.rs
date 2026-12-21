@@ -319,7 +319,8 @@ impl AntigravityDriver {
         }
         let mut command = Command::new(binary).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-        command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
+        command.arg("models").stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, &context.env);
         account::print_home(&mut command, &context.env);
         crate::no_browser::quiet(&mut command, &context.env);
         if let Some(cwd) = context.cwd.as_deref().filter(|cwd| cwd.is_dir()) {
@@ -441,7 +442,8 @@ impl AntigravityDriver {
 pub async fn models_auth_status(binary: &Path, context: &ProbeContext) -> AccountStatus {
     let mut command = Command::new(binary).no_window();
     command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-    command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
+    command.arg("models").stdin(std::process::Stdio::null());
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     account::print_home(&mut command, &context.env);
     crate::no_browser::quiet(&mut command, &context.env);
     match tokio::time::timeout(MODELS_TIMEOUT, crate::process_tree::output(&mut command)).await {
@@ -675,7 +677,8 @@ impl AgentDriver for AntigravityDriver {
         let (model, effort) = one_shot_model(&self.last_good(&ModelsKey::new(&bin, env)));
         let mut command = Command::new(&bin).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-        command.current_dir(&work_dir).args(one_shot_args(model.as_deref(), effort.as_deref(), &scratch.log_file())).envs(env);
+        command.current_dir(&work_dir).args(one_shot_args(model.as_deref(), effort.as_deref(), &scratch.log_file()));
+        koko_protocol::process::apply_spawn_env(&mut command, env);
         account::print_home(&mut command, env);
         let child = NdjsonChild::spawn(command)?;
         let mut mapper = TurnMapper::new(None);
@@ -1029,7 +1032,7 @@ impl AgentSession for Session {
             state.conversation.as_deref(),
             &self.run.scratch.log_file(),
         ));
-        command.envs(&self.run.env);
+        koko_protocol::process::apply_spawn_env(&mut command, &self.run.env);
         let spawned = async {
             let child = NdjsonChild::spawn(command)?;
             let sent = async {

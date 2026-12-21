@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { diagramBody, diagramImageHeight, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize } from './mermaidFallback.ts'
+import { diagramBody, diagramDisplaySize, diagramImageHeight, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize } from './mermaidFallback.ts'
 
 test('a diagram that cannot be drawn on this platform keeps its source and says why', () => {
   expect(diagramLabel('unsupported')).toBe('Mermaid diagram')
@@ -28,20 +28,22 @@ test('the placeholder reserves a capped box instead of collapsing', () => {
   expect(diagramPlaceholderHeight(40, 384)).toBe(96)
 })
 test('a known size reserves the exact picture height, tall, short, and narrow', () => {
-  // Tall: both cap at the canvas maximum. Short: below the estimate floor, still exact.
+  // Short: below the estimate floor, still exact.
   for (const [inner, size] of [[608, { width: 400, height: 1600 }], [608, { width: 2400, height: 200 }], [40, { width: 400, height: 300 }], [2000, { width: 1200, height: 900 }]] as const)
-    expect(diagramPlaceholderHeight(inner, 384, size)).toBe(diagramImageHeight(inner, 384, size))
+    expect(diagramPlaceholderHeight(inner, 384, size)).toBe(diagramImageHeight(inner, size))
   expect(diagramPlaceholderHeight(608, 384, { width: 2400, height: 200 })).toBeLessThan(96)
   // A broken size falls back to the estimate instead of reserving nothing.
   expect(diagramPlaceholderHeight(608, 384, { width: 0, height: 0 })).toBe(342)
 })
-test('the first draw of a diagram jumps by at most the reserved box', () => {
-  const reserved = diagramPlaceholderHeight(608, 384)
-  for (const height of [1, 50, 200, 608, 1600, 10000]) {
-    const picture = diagramImageHeight(608, 384, { width: 608, height })
-    expect(picture).toBeLessThanOrEqual(384)
-    expect(Math.abs(picture - reserved)).toBeLessThanOrEqual(Math.max(reserved, 384 - reserved))
-  }
+test('a narrow tall diagram stays at natural size instead of stretching to the column', () => {
+  const tall = { width: 304, height: 800 }
+  expect(diagramDisplaySize(608, tall)).toEqual({ width: 304, height: 800 })
+  expect(diagramImageHeight(608, tall)).toBe(800)
+  expect(diagramPlaceholderHeight(608, 384, tall)).toBe(800)
+  // Wider than the column still shrinks to fit it.
+  expect(diagramDisplaySize(608, { width: 1216, height: 800 })).toEqual({ width: 608, height: 400 })
+  // A column narrower than the diagram caps it too.
+  expect(diagramDisplaySize(152, tall)).toEqual({ width: 152, height: 400 })
 })
 test('a drawn size is remembered by source and the memory stays bounded', () => {
   rememberDiagramSize('flowchart TD\n  A --> B', { width: 400, height: 300 })

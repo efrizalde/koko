@@ -37,7 +37,7 @@ pub struct ProbeOutcome {
 }
 
 fn blank() -> PreviewProbeResult {
-    PreviewProbeResult { reachable: false, status: None, error: None, blocked_by: None, title: None, location: None }
+    PreviewProbeResult { reachable: false, status: None, error: None, blocked_by: None, title: None, favicon: None, location: None }
 }
 
 impl ProbeOutcome {
@@ -77,9 +77,17 @@ pub fn is_local_or_private_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Probe `raw_url` with the default 1.5 s budget.
+/// Probe `raw_url` with the default 1.5 s budget. A reachable page also
+/// carries its site icon, fetched here from the same host so the chrome
+/// never loads a page-supplied image address itself.
 pub async fn probe(raw_url: &str) -> Result<PreviewProbeResult, InvalidAddress> {
-    Ok(probe_detailed(raw_url, PROBE_TIMEOUT).await?.result)
+    let outcome = probe_detailed(raw_url, PROBE_TIMEOUT).await?;
+    let wants_icon = outcome.result.reachable && (outcome.is_html() || outcome.is_redirect());
+    let mut result = outcome.result;
+    if wants_icon && let Some(addr) = outcome.resolved {
+        result.favicon = favicon_data_url(raw_url.trim(), outcome.favicon_href.as_deref(), addr, PROBE_TIMEOUT).await;
+    }
+    Ok(result)
 }
 
 /// Probe with a caller-chosen budget, keeping headers and body hints.
@@ -566,6 +574,22 @@ pub(crate) mod tests {
         assert_eq!(result.status, Some(200));
         assert_eq!(result.title.as_deref(), Some("Hello & welcome"));
         assert!(result.error.is_none() && result.blocked_by.is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_carries_the_same_host_favicon_only() {
+        let html = r#"<html><head><title>App</title><link rel="icon" href="/f.png"></head></html>"#;
+        let addr = serve_site(vec![("/", "text/html", html.into()), ("/f.png", "image/png", png_mark([200, 30, 30]))]).await;
+        let result = probe(&format!("http://{addr}/")).await.unwrap();
+        assert!(
+            result.favicon.as_deref().is_some_and(|icon| icon.starts_with("data:image/png;base64,")),
+            "the chrome gets the page icon without fetching it"
+        );
+
+        let html = r#"<html><head><link rel="icon" href="https://example.com/i.png"></head></html>"#;
+        let addr = serve_site(vec![("/", "text/html", html.into())]).await;
+        let result = probe(&format!("http://{addr}/")).await.unwrap();
+        assert!(result.favicon.is_none(), "an icon on another host is never fetched");
     }
 
     #[tokio::test]

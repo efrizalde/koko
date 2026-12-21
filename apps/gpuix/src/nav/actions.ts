@@ -18,7 +18,7 @@ import { toast } from '../shell/toasts.tsx'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
-import { isSnoozed, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, snoozeAdvanceTarget, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
 import { undoToast } from './undo.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { openThread } from './history.ts'
@@ -258,12 +258,11 @@ function priorSnoozePatch(thread: Thread) {
   return { ...WAKE_PATCH }
 }
 
-/** The next active (not snoozed) thread after this one in visible sidebar order. */
+/** The next active (not snoozed) thread in visible sidebar order, wrapping past the last row. */
 function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
   const rows = visibleSidebarRows().filter((row) => row.kind === 'thread' && !isSnoozed(row.thread))
   const ids = rows.map((row) => (row as Extract<typeof row, { kind: 'thread' }>).thread.id)
-  const at = ids.indexOf(currentId)
-  return at >= 0 ? (ids[at + 1] ?? null) : (ids[0] ?? null)
+  return snoozeAdvanceTarget(ids, currentId)
 }
 
 /**

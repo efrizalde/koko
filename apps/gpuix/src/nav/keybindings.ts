@@ -155,7 +155,7 @@ export function chordCaps(chord: Chord): string[] {
     ...(chord.ctrl ? ['⌃'] : []),
     ...(chord.alt ? ['⌥'] : []),
     ...(chord.shift ? ['⇧'] : []),
-    chord.key.length === 1 ? chord.key.toUpperCase() : chord.key,
+    chord.key.length === 1 || /^f\d+$/.test(chord.key) ? chord.key.toUpperCase() : chord.key,
   ]
 }
 
@@ -163,7 +163,9 @@ export function chordCaps(chord: Chord): string[] {
  * The built-in chords a user binding can shadow (`nav/keys.ts`, the composer
  * chords, find, zoom). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
- * this to warn before saving.
+ * this to warn before saving. Chords whose spelling differs per platform
+ * (back and forward, focus-group arrows) stay out until a row can name
+ * both spellings, so no platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+n', label: 'New chat' },
@@ -175,6 +177,8 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+w', label: 'Close pane' },
   { chord: 'mod+shift+t', label: 'Reopen tab' },
   { chord: 'mod+shift+u', label: 'Mark unread' },
+  { chord: 'mod+z', label: 'Undo' },
+  { chord: 'mod+shift+z', label: 'Snooze thread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
   { chord: 'mod+\\', label: 'Split' },
@@ -190,6 +194,11 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
   { chord: 'mod+0', label: 'Actual size' },
+  { chord: 'ctrl+tab', label: 'Next tab' },
+  { chord: 'ctrl+shift+tab', label: 'Previous tab' },
+  { chord: 'f2', label: 'Rename thread' },
+  { chord: 'f6', label: 'Next area' },
+  { chord: 'shift+f6', label: 'Previous area' },
   ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]
 
