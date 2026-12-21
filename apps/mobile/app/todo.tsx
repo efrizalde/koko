@@ -1,3 +1,4 @@
+import { useDockInset } from "../src/ui/useDockInset";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
@@ -176,6 +177,7 @@ function Board({
 }) {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const dockInset = useDockInset();
   const column = Math.min(340, Math.round(width * 0.84));
   const groups = groupTasks(tasks);
   // The columns a person moves work through stay even when empty.
@@ -199,7 +201,7 @@ function Board({
         <ScrollView
           key={group.status}
           style={{ width: column }}
-          contentContainerStyle={{ paddingBottom: insets.bottom + space["3xl"] }}
+          contentContainerStyle={{ paddingBottom: (dockInset || insets.bottom + space["3xl"]) }}
           showsVerticalScrollIndicator={false}
         >
           <SectionHeader
@@ -241,6 +243,7 @@ export default function Tasks() {
   const { tasks: allTasks, loaded, unsupported, error, toast } = useTasks();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const dockInset = useDockInset();
   const now = useMinuteClock();
   // Tasks read and write through the network: another member answers while this computer is away.
   const connected = useNetworkLive();
@@ -452,7 +455,7 @@ export default function Tasks() {
             keyboardDismissMode="on-drag"
             contentInsetAdjustmentBehavior="automatic"
             contentContainerStyle={{
-              paddingBottom: insets.bottom + space["3xl"] + (selecting ? 72 : 0) + (toast ? 72 : 0),
+              paddingBottom: (dockInset || insets.bottom + space["3xl"]) + (selecting ? 72 : 0) + (toast ? 72 : 0),
               maxWidth: CONTENT_MAX_WIDTH,
               width: "100%",
               alignSelf: "center",
@@ -498,7 +501,7 @@ export default function Tasks() {
         </PullRefresh>
       )}
       {selecting && (
-        <ChromeBar edge="bottom">
+        <ChromeBar edge="bottom" style={{ bottom: dockInset }} safeArea={!dockInset}>
           <View
             style={{
               flexDirection: "row",
@@ -531,7 +534,7 @@ export default function Tasks() {
           </View>
         </ChromeBar>
       )}
-      <TaskToast />
+      <TaskToast bottom={Math.max(0, dockInset - insets.bottom)} />
     </View>
   );
 }

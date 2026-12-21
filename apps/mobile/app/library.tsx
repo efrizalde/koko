@@ -1,3 +1,4 @@
+import { useDockInset } from "../src/ui/useDockInset";
 import { beginFreeChat } from "../src/state/draft";
 import { attentionItems } from "../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
@@ -75,6 +76,7 @@ const ShowMoreRow = memo(function ShowMoreRow({ remaining, onPress }: { remainin
 });
 
 export default function Library() {
+  const dockInset = useDockInset();
   const app = useApp();
   const lists = useLists();
   const progressVersion = useLiveProgressVersion();
@@ -333,7 +335,7 @@ export default function Library() {
           keyboardDismissMode="on-drag"
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{
-            paddingBottom: space["2xl"],
+            paddingBottom: dockInset || space["2xl"],
             maxWidth: CONTENT_MAX_WIDTH,
             width: "100%",
             alignSelf: "center",

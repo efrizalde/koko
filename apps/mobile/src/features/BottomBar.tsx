@@ -7,7 +7,7 @@
 import { ActivitySurface } from "../ui/ActivitySurface";
 import { DOCK_CLEARANCE, DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
 import { LinearGradient } from "expo-linear-gradient";
-import { router, useGlobalSearchParams, usePathname } from "expo-router";
+import { router, useNavigationContainerRef, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect } from "react";
 import {
   I18nManager,
@@ -53,7 +53,7 @@ export const BOTTOM_BAR_SECTIONS: Record<BottomBarSectionId, BottomBarSection> =
   schedules: { title: "Schedules", short: "Schedules", icon: "calendar", href: "/schedules" },
   activity: { title: "Activity", short: "Activity", icon: "waveform.path", href: "/activity" },
   usage: {
-    title: "Usage",
+    title: "Limit & usage",
     short: "Usage",
     icon: "chart.bar",
     href: { pathname: "/settings-detail", params: { category: "usage" } },
@@ -90,11 +90,6 @@ const DOCK_EDGE = 18;
 const DOCK_GAP = 12;
 const DOCK_TRACK_PAD = 5;
 const DOCK_GLYPH = 24;
-
-function open(href: BottomBarSection["href"] | string) {
-  setActivityDockCollapsed(false);
-  router.navigate(href as never);
-}
 
 /** One dock glyph; the selected slot sits in a lighter inset pill. */
 function DockGlyph({
@@ -144,7 +139,35 @@ export function BottomBar() {
   const { regular } = useLayout();
   const pathname = usePathname();
   const paired = useAppValue(state => !!state.activeId);
-  const floating = (pathname === "/" && paired) || pathname === "/settings" || pathname === "/pulls";
+  const floating = pathname !== "/" || paired;
+  const navigation = useNavigationContainerRef();
+  // A dock press starts a new section. Preserve the existing Home key and
+  // scroll position, but discard the previous section and its detail pages.
+  function open(href: BottomBarSection["href"]) {
+    setActivityDockCollapsed(false);
+    const path = typeof href === "string" ? href : href.pathname;
+    // Expo wraps the app stack in an internal slot navigator. Target
+    // the app stack itself so a tab never replaces the Home anchor.
+    const root = navigation.getRootState();
+    const state = root.routes[root.index]?.state;
+    const home = state?.routes.find(route => route.name === "index");
+    if (!state?.key || !home) {
+      router.navigate(href as never);
+      return;
+    }
+    const name = path.slice(1);
+    if (path === pathname && typeof href === "string") return;
+    const params = typeof href === "string" ? undefined : href.params;
+    navigation.dispatch({
+      type: "RESET",
+      target: state.key,
+      payload: {
+        ...state,
+        index: name ? 1 : 0,
+        routes: name ? [home, { name, params }] : [home],
+      },
+    });
+  }
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
   const { colors, dark } = useTheme();
@@ -232,8 +255,8 @@ export function BottomBar() {
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <LinearGradient
             colors={[`${colors.background}00`, `${colors.background}B8`, colors.background]}
-            locations={[0, 0.56, 1]}
-            style={{ height: DOCK_CLEARANCE }}
+            locations={[0, 0.48, 1]}
+            style={{ height: DOCK_CLEARANCE - DOCK_MARGIN, marginTop: DOCK_MARGIN }}
           />
           {/* Finish the fade before Android's system buttons, even in three-button mode. */}
           <View style={{ flex: 1, backgroundColor: colors.background }} />

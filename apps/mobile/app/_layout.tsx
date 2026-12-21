@@ -1,4 +1,5 @@
-import { Stack } from "expo-router";
+import { IconButton } from "../src/ui/primitives";
+import { Stack, router } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
 import { Platform, useWindowDimensions, View } from "react-native";
@@ -257,6 +258,12 @@ function Navigation() {
           headerTintColor: colors.ink,
           contentStyle: { backgroundColor: colors.background },
           headerBackButtonDisplayMode: "minimal",
+          ...(Platform.OS === "android" ? {
+            headerBackVisible: false,
+            headerLeft: ({ canGoBack }) => canGoBack ? (
+              <IconButton name="chevron.left" label="Back" onPress={() => router.back()} />
+            ) : null,
+          } : {}),
           // Android pushes slide like iOS, with the covered page drifting
           // under a veil. Sheets and instant routes override this below.
           animation: pushAnimation(Platform.OS, reduced),

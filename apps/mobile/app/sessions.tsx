@@ -1,7 +1,8 @@
+import { useDockInset } from "../src/ui/useDockInset";
 // Resume a session another coding agent saved on the computer.
 import { router, Stack } from "expo-router";
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { Section } from "../src/features/settings/common";
 import { type ProviderKind, type SavedSession } from "../src/state/protocol";
 import { homeOf, shortPath } from "../src/state/projectList";
@@ -18,6 +19,7 @@ import { space, useTheme } from "../src/ui/theme";
 import { Working } from "../src/ui/Working";
 
 export default function Sessions() {
+  const dockInset = useDockInset(true);
   const { colors } = useTheme();
   // The machine whose saved sessions are listed: the computer the phone is at, or another live one while it is away.
   const { choice, pick } = useMachineChoice();
@@ -81,9 +83,15 @@ export default function Sessions() {
       .finally(() => setBusy(false));
   };
   return (
-    <Page grouped>
+    <Page grouped bottomClearance={dockInset}>
       <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
-      <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+      {Platform.OS === "ios" ? (
+        <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+      ) : (
+        <View style={{ marginBottom: space.md }}>
+          <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+        </View>
+      )}
       <Section first footer="Continue work you started in another coding agent.">
         {choice ? (
           <ListRow title="Machine" leading="laptopcomputer" value={choice.name} valueMenu={choiceMenu(choice, pick)} />

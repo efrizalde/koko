@@ -1,3 +1,4 @@
+import { useDockInset } from "../src/ui/useDockInset";
 // Schedules: every machine's schedules, grouped by the machine that keeps them, with a project filter. A tap opens the
 // editor (create, edit, approve, move, delete); a row also offers Pause or Resume, Run now and its last run's thread.
 // Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the desktop's. A
@@ -135,6 +136,7 @@ function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSche
 }
 
 export default function SchedulesScreen() {
+  const dockInset = useDockInset();
   const { colors } = useTheme();
   const view = useMachineView();
   const list = useScheduleList();
@@ -227,7 +229,7 @@ export default function SchedulesScreen() {
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ flex: 1, backgroundColor: colors.page }}
-        contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: dockInset || space["3xl"] }}
         data={rows}
         keyExtractor={(row) => row.key}
         ListHeaderComponent={

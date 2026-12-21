@@ -1,3 +1,4 @@
+import { useDockInset } from "../src/ui/useDockInset";
 import { router } from "expo-router";
 import { ScrollView } from "react-native";
 import { BOTTOM_BAR_SECTIONS } from "../src/features/BottomBar";
@@ -7,10 +8,11 @@ import { InsetGroup, ListRow } from "../src/ui/List";
 import { space } from "../src/ui/theme";
 
 export default function Menu() {
+  const dockInset = useDockInset();
   const { prefs } = useBottomBarPrefs();
   const { overflow } = bottomBarLayout(prefs);
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ padding: space.lg, paddingBottom: dockInset || space.lg, gap: space.lg }}>
       {overflow.length > 0 && (
         <InsetGroup>
           {overflow.map(id => {
