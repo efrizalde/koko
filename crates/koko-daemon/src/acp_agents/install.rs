@@ -116,10 +116,12 @@ pub async fn install_npm(data_dir: &Path, entry: &Entry, npm: Option<&Path>) -> 
         });
         std::fs::write(staging.0.join("package.json"), serde_json::to_vec_pretty(&manifest)?)?;
         let mut cmd = Command::new(&npm).no_window();
+        koko_protocol::process::strip_spawn_env(&mut cmd);
         cmd.args(npm_install_args()).current_dir(&staging.0);
         run(&mut cmd, PACKAGE_TIMEOUT, "npm install").await?;
         ensure!(installed_version(&staging.0, name).as_deref() == Some(version), "npm installed a different version of {name}");
         let mut audit = Command::new(&npm).no_window();
+        koko_protocol::process::strip_spawn_env(&mut audit);
         audit.args(["audit", "signatures"]).current_dir(&staging.0);
         run(&mut audit, PACKAGE_TIMEOUT, "npm audit signatures").await.context("the package's registry signatures didn't verify")?;
         promote(&staging.0, &root)?;
@@ -171,6 +173,7 @@ pub async fn install_uv(data_dir: &Path, entry: &Entry) -> Result<Installed> {
     let _held = lock.lock().await;
     let bin_dir = root.join("bin");
     let mut cmd = Command::new(uv).no_window();
+    koko_protocol::process::strip_spawn_env(&mut cmd);
     cmd.args(["tool", "install", "--force", &format!("{name}=={version}")])
         .env("UV_TOOL_DIR", root.join("tools"))
         .env("UV_TOOL_BIN_DIR", &bin_dir);
@@ -321,6 +324,7 @@ struct Tool {
 
 async fn run_tool(tool: Tool) -> Result<std::process::Output> {
     let mut cmd = Command::new(&tool.program).no_window();
+    koko_protocol::process::strip_spawn_env(&mut cmd);
     cmd.args(&tool.args);
     run(&mut cmd, Duration::from_secs(300), &tool.program.display().to_string()).await
 }

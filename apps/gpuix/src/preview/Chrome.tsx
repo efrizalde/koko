@@ -101,7 +101,10 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
       <Dim on={!!entry}><ReloadButton loading={s.loading} onClick={() => entry && previewCommand(threadId, s.loading ? 'stop' : 'reload')} /></Dim>
     </div>
     <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, height: 28, gap: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 8, backgroundColor: editing ? t.v('--color-background-elevated-secondary') : undefined, borderWidth: editing ? 1 : 0, borderColor: t.variant === 'dark' ? 'rgba(115, 115, 115, 0.45)' : 'rgba(163, 163, 163, 0.45)', hover: { backgroundColor: t.buttonSecondary } }}>
-      <Icon source={s.load.phase === 'blocked' ? ICONS.shield : s.load.phase === 'waiting' || s.load.phase === 'error' ? warningIcon : entry?.kind === 'file' ? ICONS.file : N.globe} size={14} color={t.textSecondary} />
+      {/* The page's own site icon when the daemon probe found one; the state glyphs still win. */}
+      {entry?.favicon && s.load.phase !== 'blocked' && s.load.phase !== 'waiting' && s.load.phase !== 'error'
+        ? <img testId="preview-favicon" src={entry.favicon} alt="" objectFit="contain" style={{ width: 14, height: 14, flexShrink: 0, pointerEvents: 'none' }} />
+        : <Icon source={s.load.phase === 'blocked' ? ICONS.shield : s.load.phase === 'waiting' || s.load.phase === 'error' ? warningIcon : entry?.kind === 'file' ? ICONS.file : N.globe} size={14} color={t.textSecondary} />}
       {!editing && entry?.kind === 'server' && !environment.local && <Label color={t.textSecondary} size={10}>{environment.name}</Label>}
       {!editing && entry?.machine && <Label color={t.textSecondary} size={10}>{[`on ${entry.machine.name}`, routeText(forwardOf(ports.forwards, entry.machine))].filter(Boolean).join(' ')}</Label>}
       {/* Fast mode (HTTP/2 over Koko's own certificate): on, it says so here and one click goes back to plain HTTP. */}

@@ -851,20 +851,23 @@ impl Orchestrator {
             );
             self.inner.retained_sessions.lock().await.insert((thread_id, identity), (owner, live));
         } else {
-            live.mark_released();
-            self.revoke_native_session(&live);
-            let closed = live.session.close().await;
-            let mut sessions = self.inner.sessions.lock().await;
-            if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                sessions.remove(&thread_id);
-            }
-            drop(sessions);
-            // A close that fails must not quarantine the thread: the session
-            // is out of the map either way, and the next start retries with
-            // backoff if the old process still holds its writer lock.
-            if let Err(error) = closed {
-                tracing::warn!(%thread_id, %error, "outgoing session did not close cleanly; starting a fresh one");
-            }
+            // Claim only this exact session and register the barrier under
+            // the sessions lock, then close in the background: a close that
+            // never finishes must not hang this pre-delivery step with the
+            // session still installed, and the next spawn waits on the
+            // barrier (bounded by `RELEASE_WAIT`) instead of starting a
+            // second writer beside the hung process.
+            let barrier = {
+                let mut sessions = self.inner.sessions.lock().await;
+                let barrier = self.begin_release(thread_id);
+                if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                    sessions.remove(&thread_id);
+                }
+                live.mark_released();
+                self.revoke_native_session(&live);
+                barrier
+            };
+            self.spawn_released_close(thread_id, vec![live], barrier, "outgoing session did not close cleanly", None);
         }
         Ok(())
     }

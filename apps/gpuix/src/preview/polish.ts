@@ -1,8 +1,8 @@
 // Pure policy for preview page polish (#309): how hidden and user mute
 // combine, how a crashed page may reload itself, which local files are
-// watched for changes, and how a page reports its title and audible state.
-// `Surface.tsx` owns the live wiring; everything here is testable without
-// a page.
+// watched for changes, how a page reports its title and audible state, and
+// which site icon the chrome may show. `Surface.tsx` owns the live wiring;
+// everything here is testable without a page.
 
 /** A page is silent while it is hidden, and stays silent on return only
  *  when the person muted it. The native hosts enforce the same rule; this
@@ -131,4 +131,19 @@ export function installPageStateObserver() {
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
   w.__kokoPageState = post
   post()
+}
+
+/** Longest site icon the chrome accepts: the daemon caps the icon at
+ *  16 KB, so its base64 data URL stays under this. */
+export const FAVICON_MAX_LENGTH = 24_000
+
+/**
+ * The site icon the chrome may show, or undefined for the plain globe.
+ * The daemon fetches the icon from the page's own host and sends a data
+ * URL; it is still bounded again here, so a wrong or oversized value from
+ * any daemon drops to the globe instead of reaching the address bar.
+ */
+export function validateFavicon(data: unknown): string | undefined {
+  if (typeof data !== 'string' || data.length > FAVICON_MAX_LENGTH) return undefined
+  return /^data:image\/(?:png|jpeg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(data) ? data : undefined
 }

@@ -2,7 +2,7 @@
 // settings, and the transcript notice an idle compaction leaves. GPUIX and mobile
 // print the same text.
 import type { IdleCompactionBlock } from "./transcript.ts"
-import type { BackgroundCompactionDiscard, IdleCompaction, ProviderKind } from "./types.ts"
+import type { BackgroundCompactionDiscard, IdleCompaction, ProviderCommand, ProviderKind } from "./types.ts"
 
 export const IDLE_COMPACTION_OPTIONS: readonly { value: IdleCompaction; label: string; description: string }[] = [
   {
@@ -37,6 +37,20 @@ export const AUTO_COMPACT_CHOICES: readonly (number | null)[] = [null, 100_000, 
 /** Harnesses whose own auto-compact limit Koko can set (`autoCompactWindow`, `model_auto_compact_token_limit`,
  * `compaction.buffer`, `compaction.thresholdTokens`). Pi, Cursor, Antigravity and Grok Build have none. */
 export const AUTO_COMPACT_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "omp"]
+
+/** Harnesses with a fixed manual compaction the daemon accepts (`is_compact_message`'s gate). */
+export const MANUAL_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "grok-build"]
+
+/**
+ * Whether the compact action is offered: a fixed harness once it has a session, or a generic ACP
+ * agent whose latest advertised commands include `compact`. The list is the thread's live
+ * `providerCommands`, so a list that changes mid-session updates the action with it.
+ */
+export function canCompactThread(kind: ProviderKind, hasSession: boolean, commands: readonly ProviderCommand[] = []): boolean {
+  if (!hasSession) return false
+  if (MANUAL_COMPACTION_HARNESSES.includes(kind)) return true
+  return kind === "acp" && commands.some((command) => command.name === "compact")
+}
 
 /** Harnesses Koko can compact before their cache expires (the daemon's `supports_idle_compaction`). */
 export const IDLE_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp"]

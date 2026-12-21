@@ -33,3 +33,19 @@ export function lastReplyFork(
     return { reason: "The last reply has no finished answer to fork from." };
   return { turnId: last.turnId };
 }
+
+/**
+ * Why a menu fork must refuse while the draft holds attachments or quotes:
+ * the fork opens a new thread without them, so they would be stranded in
+ * this draft with no sign they were left out. Null means the draft is clean
+ * and the fork may open its environment choice.
+ */
+export function forkDraftRefusal(draft: { attachments: number; quotes: number }): string | null {
+  if (draft.attachments > 0 && draft.quotes > 0)
+    return "Send or remove the attachments and quotes in this draft before forking.";
+  if (draft.attachments > 0)
+    return "Send or remove the attachments in this draft before forking.";
+  if (draft.quotes > 0)
+    return "Send or remove the quotes in this draft before forking.";
+  return null;
+}
