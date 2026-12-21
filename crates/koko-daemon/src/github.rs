@@ -1249,6 +1249,116 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     status(cwd).await
 }
 
+/// Validate one renderer-built hunk patch for `path` (#109): both file
+/// headers name that same safe relative path (or `/dev/null` on one side for
+/// an added file), exactly one hunk, and the body is bounded by the `@@`
+/// header counts rather than prefix sniffing, so a deleted line whose text
+/// starts with `--` cannot pose as a header. Rename, copy, mode and binary
+/// patches fall back to whole-file staging.
+fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
+    if patch.len() > 1024 * 1024 {
+        bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
+    }
+    let mut lines = patch.lines();
+    let first = lines.next().unwrap_or_default();
+    if first != format!("diff --git a/{path} b/{path}") {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let mut old_header: Option<&str> = None;
+    let mut new_header: Option<&str> = None;
+    let mut counts: Option<(usize, usize)> = None;
+    for line in lines.by_ref() {
+        if let Some(rest) = line.strip_prefix("--- ") {
+            old_header = Some(rest);
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            new_header = Some(rest);
+        } else if line.starts_with("@@ ") {
+            // @@ -oldStart[,oldCount] +newStart[,newCount] @@
+            let mut parts = line.split_whitespace();
+            let _ = parts.next();
+            let parse = |part: Option<&str>, sign: char| -> Option<usize> {
+                let part = part?.strip_prefix(sign)?;
+                match part.split_once(',') {
+                    Some((_, count)) => count.parse().ok(),
+                    None => Some(1),
+                }
+            };
+            let old = parse(parts.next(), '-');
+            let new = parse(parts.next(), '+');
+            counts = match (old, new) {
+                (Some(old), Some(new)) => Some((old, new)),
+                _ => None,
+            };
+            if counts.is_none() || parts.next() != Some("@@") {
+                bail!("That hunk header is not readable. Refresh the changes and try again.");
+            }
+            break;
+        } else if line.starts_with("index ") || line.starts_with("new file mode ") {
+            continue;
+        } else {
+            bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+        }
+    }
+    let named = |header: Option<&str>, prefix: &str| header == Some("/dev/null") || header == Some(format!("{prefix}{path}").as_str());
+    if !named(old_header, "a/") || !named(new_header, "b/") || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let Some((mut old_left, mut new_left)) = counts else {
+        bail!("That hunk is empty. Refresh the changes and try again.");
+    };
+    for line in lines {
+        if old_left == 0 && new_left == 0 {
+            if line.starts_with("\\") {
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            bail!("That hunk carries more than one change. Refresh the changes and try again.");
+        }
+        match line.chars().next() {
+            Some(' ') | None => {
+                old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+                new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+            }
+            Some('-') => old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('+') => new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('\\') => continue,
+            _ => bail!("That hunk does not match its header. Refresh the changes and try again."),
+        }
+    }
+    if old_left != 0 || new_left != 0 {
+        bail!("That hunk is incomplete. Refresh the changes and try again.");
+    }
+    Ok(())
+}
+
+/// Stage or unstage one hunk: apply its patch to the index only, leaving the
+/// working tree untouched. A hunk that no longer matches the index (part of
+/// it already staged, or the file moved since the diff was read) fails
+/// whole, with nothing applied.
+pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
+    let paths = safe_paths(&[path.to_string()])?;
+    let path = &paths[0];
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    validate_hunk_patch(patch, path)?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
+    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
+        anyhow!(
+            "That hunk does not match the {} version anymore. Refresh the changes and try again.",
+            if reverse { "staged" } else { "index" }
+        )
+    })?;
+    status(cwd).await
+}
+
 /// Discard whole files. A tracked file returns to HEAD, staged and unstaged
 /// changes both; a file only staged (never committed) and an untracked file
 /// are deleted. A staged rename restores the original and removes the new
@@ -2224,6 +2334,47 @@ mod commit_push_tests {
         }
         let error = discard_paths(&dir, &["a.txt".into()]).await.unwrap_err().to_string();
         assert!(error.contains("no changes to discard"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stage_and_unstage_one_hunk_leave_the_rest_unstaged() {
+        let dir = repo("hunk");
+        let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "lines"]);
+        let after = before.replace("line 2\n", "line two\n").replace("line 19\n", "line nineteen\n");
+        std::fs::write(dir.join("a.txt"), &after).unwrap();
+        let patch = git(&dir, &["diff", "--", "a.txt"]);
+        // The first hunk only, bounded by its header counts.
+        let mut fragment: Vec<&str> = Vec::new();
+        let mut hunks = 0;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                hunks += 1;
+                if hunks == 2 {
+                    break;
+                }
+            }
+            fragment.push(line);
+        }
+        let fragment = fragment.join("\n");
+        let status = stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(file.staged && file.unstaged, "one hunk staged, one left: {file:?}");
+        assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
+        assert!(!git(&dir, &["diff", "--cached"]).contains("nineteen"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), after, "working tree untouched");
+        // Applying the same hunk again fails whole and changes nothing.
+        assert!(stage_patch(&dir, "a.txt", &fragment, false).await.is_err());
+        // A patch naming another path is refused before git sees it.
+        let foreign = fragment.replace("a.txt", "b.txt");
+        let error = stage_patch(&dir, "a.txt", &foreign, false).await.unwrap_err().to_string();
+        assert!(error.contains("does not name a.txt"), "{error}");
+        // Unstage the hunk in reverse: back to fully unstaged.
+        let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(!file.staged && file.unstaged, "{file:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

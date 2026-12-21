@@ -6,7 +6,7 @@ import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../n
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, hideWhitespaceOnly, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
+import { findInPatch, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
@@ -53,6 +53,7 @@ import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft 
 import { CommitHistory } from './CommitHistory.tsx'
 import { revalidateDiffComments, staleDiffComments } from './diffCommentQueue.ts'
 import { firstChangedLine } from './diffComments.ts'
+import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -311,8 +312,23 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       refresh()
     } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
+  // Per-hunk staging (#109): the uncommitted source stages a hunk, the
+  // staged source unstages it. The daemon validates the fragment and
+  // applies it to the index only.
+  const actOnHunk = async (kind: 'stage' | 'unstage', filePath: string, patch: string, hunkIndex: number) => {
+    if (busy || fileBlocked) return
+    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage hunk' : 'Unstage hunk')
+    if (!endWrite) return
+    setBusy(kind)
+    try {
+      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : 'git.unstage', { thread_id: thread.id, paths: [filePath], patch })
+      setGit(status)
+      setNotice(kind === 'stage' ? `Staged hunk ${hunkIndex + 1} in ${filePath}` : `Unstaged hunk ${hunkIndex + 1} in ${filePath}`)
+      refresh()
+    } catch (e) { toastProblem(e, { action: `${kind} hunk ${hunkIndex + 1} in ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
+  }
   const fileActions = (file: FileChange) => staging && fileStatus.get(file.path)
-    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null) }
+    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null), hunkKind: source.kind === 'staged' ? 'unstage' as const : 'stage' as const, onActHunk: actOnHunk }
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
@@ -545,6 +561,9 @@ export interface FileGitActions {
   onAct: (kind: 'stage' | 'unstage' | 'discard', path: string) => void
   onConfirmDiscard: () => void
   onCancelDiscard: () => void
+  /** Which way hunks move in this source: stage from uncommitted, unstage from staged. */
+  hunkKind?: 'stage' | 'unstage'
+  onActHunk?: (kind: 'stage' | 'unstage', path: string, patch: string, hunkIndex: number) => void
 }
 
 /** Stage / Unstage / Discard for one file, with the discard confirmation naming what is lost. Short labels at rest; the consequence lives in the confirmation. */
@@ -566,6 +585,33 @@ export function FileGitActionRow({ file, actions }: { file: FileChange; actions:
     {(status.unstaged || status.untracked) && <Button size="sm" variant="ghost" disabled={busy} testId={`stage-${file.path}`} onClick={() => actions.onAct('stage', file.path)}>Stage</Button>}
     {status.staged && <Button size="sm" variant="ghost" disabled={busy} testId={`unstage-${file.path}`} onClick={() => actions.onAct('unstage', file.path)}>Unstage</Button>}
     <Button size="sm" variant="ghost" danger disabled={busy || !!discardBlocked} testId={`discard-${file.path}`} onClick={actions.onConfirmDiscard}>Discard</Button>
+  </div>
+}
+
+/**
+ * One row per hunk with its stage or unstage control (#109). The rows sit
+ * above the diff body so the same control works in every layout, including
+ * the native unified body. Binary, renamed, deleted and truncated patches
+ * stage by file instead, so they get no rows.
+ */
+export function HunkActionRows({ file, patch, actions }: { file: FileChange; patch: string; actions: FileGitActions }) {
+  const t = useTheme()
+  const kind = actions.hunkKind
+  if (!kind || !actions.onActHunk || file.binary || file.old_path || (file.status !== 'modified' && file.status !== 'added')) return null
+  const hunks = parseUnifiedDiff(patch)[0]?.hunks ?? []
+  if (!hunks.length) return null
+  return <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 10, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}>
+    {hunks.map((hunk, i) => {
+      const fragment = hunkPatch(patch, i)
+      const adds = hunk.lines.filter((line) => line.kind === 'add').length
+      const dels = hunk.lines.filter((line) => line.kind === 'del').length
+      return <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <Label size={11} color={t.textTertiary} style={{ flexGrow: 1 }}>{`Hunk ${i + 1} · +${adds} −${dels}`}</Label>
+        <Button size="sm" variant="ghost" disabled={actions.busy || !fragment} testId={`${kind}-hunk-${file.path}-${i}`}
+          label={`${kind === 'stage' ? 'Stage' : 'Unstage'} hunk ${i + 1} in ${file.path}`}
+          onClick={() => fragment && actions.onActHunk!(kind, file.path, fragment, i)}>{kind === 'stage' ? 'Stage hunk' : 'Unstage hunk'}</Button>
+      </div>
+    })}
   </div>
 }
 
@@ -626,6 +672,7 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
         {richMarkdown && <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
           <Segmented testId={`markdown-diff-view-${file.path}`} aria-label="Markdown diff view" size="sm" value={markdownView} onChange={(value) => setMarkdownView(value === 'source' ? 'source' : 'preview')} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />
         </div>}
+        {actions && rawPatch && !truncated && !showRichMarkdown && <HunkActionRows file={file} patch={rawPatch} actions={actions} />}
         {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && !filtered.whitespaceOnly && whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines) && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
