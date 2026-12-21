@@ -588,28 +588,37 @@ export function FileGitActionRow({ file, actions }: { file: FileChange; actions:
   </div>
 }
 
+/** The stage or unstage control for one hunk, or null when this file stages by file instead. */
+export function hunkAction(file: FileChange, patch: string, actions: FileGitActions, i: number) {
+  const kind = actions.hunkKind
+  if (!kind || !actions.onActHunk || file.binary || file.old_path || (file.status !== 'modified' && file.status !== 'added')) return null
+  const fragment = hunkPatch(patch, i)
+  return <Button size="sm" variant="ghost" disabled={actions.busy || !fragment} testId={`${kind}-hunk-${file.path}-${i}`}
+    label={`${kind === 'stage' ? 'Stage' : 'Unstage'} hunk ${i + 1} in ${file.path}`}
+    onClick={() => fragment && actions.onActHunk!(kind, file.path, fragment, i)}>{kind === 'stage' ? 'Stage hunk' : 'Unstage hunk'}</Button>
+}
+
 /**
- * One row per hunk with its stage or unstage control (#109). The rows sit
- * above the diff body so the same control works in every layout, including
- * the native unified body. Binary, renamed, deleted and truncated patches
- * stage by file instead, so they get no rows.
+ * One row per hunk with its stage or unstage control (#109), for the native
+ * unified body: its hunk header rows render inside the native diff element,
+ * so no React control can sit on them. Each row names its hunk by number and
+ * line range so it maps to the header below it. The split and word layouts
+ * render their own headers and carry the control there instead. Binary,
+ * renamed, deleted and truncated patches stage by file, so they get no rows.
  */
 export function HunkActionRows({ file, patch, actions }: { file: FileChange; patch: string; actions: FileGitActions }) {
   const t = useTheme()
-  const kind = actions.hunkKind
-  if (!kind || !actions.onActHunk || file.binary || file.old_path || (file.status !== 'modified' && file.status !== 'added')) return null
+  if (!actions.hunkKind || !actions.onActHunk || file.binary || file.old_path || (file.status !== 'modified' && file.status !== 'added')) return null
   const hunks = parseUnifiedDiff(patch)[0]?.hunks ?? []
   if (!hunks.length) return null
   return <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 10, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}>
     {hunks.map((hunk, i) => {
-      const fragment = hunkPatch(patch, i)
       const adds = hunk.lines.filter((line) => line.kind === 'add').length
       const dels = hunk.lines.filter((line) => line.kind === 'del').length
+      const end = hunk.newStart + Math.max(0, hunk.newCount - 1)
       return <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-        <Label size={11} color={t.textTertiary} style={{ flexGrow: 1 }}>{`Hunk ${i + 1} · +${adds} −${dels}`}</Label>
-        <Button size="sm" variant="ghost" disabled={actions.busy || !fragment} testId={`${kind}-hunk-${file.path}-${i}`}
-          label={`${kind === 'stage' ? 'Stage' : 'Unstage'} hunk ${i + 1} in ${file.path}`}
-          onClick={() => fragment && actions.onActHunk!(kind, file.path, fragment, i)}>{kind === 'stage' ? 'Stage hunk' : 'Unstage hunk'}</Button>
+        <Label size={12} color={t.textSecondary} style={{ flexGrow: 1 }}>{`Hunk ${i + 1} · Lines ${hunk.newStart}-${end} · +${adds} −${dels}`}</Label>
+        {hunkAction(file, patch, actions, i)}
       </div>
     })}
   </div>
@@ -659,6 +668,11 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
     const first = firstChangedLine(rawPatch, file.path)
     if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
   }
+  // Split and word layouts render React hunk headers, so the hunk control sits
+  // on its header row there. The native unified body cannot, and keeps the
+  // labelled rows above it. A whitespace-filtered patch renumbers hunks, so
+  // it keeps the rows too, indexed against the raw patch that staging uses.
+  const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff))
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
       <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
@@ -672,8 +686,8 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
         {richMarkdown && <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
           <Segmented testId={`markdown-diff-view-${file.path}`} aria-label="Markdown diff view" size="sm" value={markdownView} onChange={(value) => setMarkdownView(value === 'source' ? 'source' : 'preview')} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />
         </div>}
-        {actions && rawPatch && !truncated && !showRichMarkdown && <HunkActionRows file={file} patch={rawPatch} actions={actions} />}
-        {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {actions && rawPatch && !truncated && !showRichMarkdown && !headerHunks && <HunkActionRows file={file} patch={rawPatch} actions={actions} />}
+        {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && !filtered.whitespaceOnly && whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines) && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
         {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
