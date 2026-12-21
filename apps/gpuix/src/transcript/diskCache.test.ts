@@ -6,13 +6,13 @@ import path from 'node:path'
 import { TranscriptCache } from '../../../../packages/koko-client/src/transcriptCache.ts'
 import { emptyThreadState, type Block, type ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
-import { CACHED_ROWS, SCHEMA, cacheableState, createTranscriptCache, openSqliteStore } from './diskCache.ts'
+import { CACHED_ROWS, SCHEMA, cacheableState, createTranscriptCache, openTranscriptStore } from './diskCache.ts'
 
 const dirs: string[] = []
 const cacheFile = () => { const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-cache-')); dirs.push(dir); return path.join(dir, 'transcripts.sqlite') }
 const stores: { close(): void }[] = []
 /** Every store is closed before its folder goes (Windows keeps open files locked). */
-const openStore = (file: string) => { const store = openSqliteStore(file); stores.push(store); return store }
+const openStore = (file: string) => { const store = openTranscriptStore(file); stores.push(store); return store }
 afterEach(() => {
   for (const store of stores.splice(0)) try { store.close() } catch {}
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
@@ -30,6 +30,29 @@ function stateOf(id: string, turns: number, rowsPerTurn = 2): ThreadState {
 const immediate = { firstDelayMs: 0, intervalMs: 0 }
 
 describe('the bun:sqlite transcript cache', () => {
+  test('large snapshots use less disk, retain their eviction size and cursor, and recover from corruption', async () => {
+    const file = cacheFile()
+    const store = openStore(file)
+    const cache = createTranscriptCache(store)
+    const data = stateOf('t', 300)
+    data.thread = { ...data.thread!, title: 'こんにちは 🚀'.repeat(5000) }
+    cache.schedule('m', 't', () => ({ lastSeq: data.lastSeq, data }))
+    await cache.flush()
+    store.close()
+    const db = new Database(file)
+    try {
+      const row = db.query('SELECT body, bytes FROM transcript_cache').get() as { body: string; bytes: number }
+      expect(row.bytes).toBe(Buffer.byteLength(JSON.stringify(data), 'utf8'))
+      expect(row.body.length).toBeLessThan(row.bytes / 2)
+      const fresh = createTranscriptCache(openStore(file))
+      expect(await fresh.load('m', 't')).toEqual({ lastSeq: data.lastSeq, data })
+      db.run('UPDATE transcript_cache SET body = substr(body, 1, 20)')
+      const damaged = createTranscriptCache(openStore(file))
+      expect(await damaged.load('m', 't')).toBeUndefined()
+      expect((await damaged.stats()).entries).toBe(0)
+    } finally { db.close() }
+  })
+
   test('a saved transcript loads back with its cursor, from a new process (a new store on the same file)', async () => {
     const file = cacheFile()
     const store = openStore(file)

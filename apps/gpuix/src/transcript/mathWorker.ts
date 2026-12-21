@@ -1,3 +1,6 @@
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
 const SVG_LIMIT = 512 * 1024
 const TEX_LIMIT = 16384
 
@@ -15,9 +18,26 @@ type MathJaxApi = {
 
 let jaxPromise: Promise<MathJaxApi> | null = null
 
-async function getMathJax(): Promise<MathJaxApi> {
+/**
+ * MathJax's Node entry reads `require` and `__dirname` through `eval` and loads its TeX input, SVG
+ * output and fonts from that folder at startup. A compiled Bun worker has neither global and no
+ * `node_modules`, so the packaged app ships those components in `<resources>/mathjax`
+ * (`scripts/resource-urls.ts`) and the worker points MathJax there before loading it. The folder
+ * comes with each request: the entry file sets `KOKO_GPUIX_RESOURCES` after start, which a compiled
+ * worker's environment does not see.
+ */
+function preparePackagedMathJax(resources: string | undefined) {
+  if (!resources) return
+  const root = path.join(resources, 'mathjax')
+  const scope = globalThis as { require?: unknown; __dirname?: unknown }
+  scope.require = createRequire(path.join(root, 'loader.cjs'))
+  scope.__dirname = root
+}
+
+async function getMathJax(resources: string | undefined): Promise<MathJaxApi> {
   if (!jaxPromise) {
     jaxPromise = (async () => {
+      preparePackagedMathJax(resources)
       const mod = (await import('mathjax')) as {
         init?: (cfg: Record<string, unknown>) => Promise<MathJaxApi>
         default?: { init?: (cfg: Record<string, unknown>) => Promise<MathJaxApi> }
@@ -48,10 +68,11 @@ export async function renderMathSvg(
   tex: string,
   color: string,
   fontPx: number,
+  resources?: string,
 ): Promise<{ ok: true; svg: string; width: number; height: number } | { ok: false }> {
   if (!tex.trim() || tex.length > TEX_LIMIT) return { ok: false }
   try {
-    const MathJax = await getMathJax()
+    const MathJax = await getMathJax(resources)
     const node = MathJax.tex2svg(tex, { display: true })
     const raw = MathJax.startup.adaptor.innerHTML(node)
     if (!raw || raw.includes('data-mjx-error') || raw.includes('<merror')) return { ok: false }
@@ -86,9 +107,9 @@ export async function renderMathSvg(
 
 declare const self: Worker | undefined
 if (typeof self !== 'undefined' && (typeof Bun === 'undefined' ? typeof globalThis.window === 'undefined' : !Bun.isMainThread)) {
-  self.onmessage = async (event: MessageEvent<{ id: number; tex: string; color: string; fontPx: number }>) => {
-    const { id, tex, color, fontPx } = event.data
-    const res = await renderMathSvg(tex, color, fontPx)
+  self.onmessage = async (event: MessageEvent<{ id: number; tex: string; color: string; fontPx: number; resources?: string }>) => {
+    const { id, tex, color, fontPx, resources } = event.data
+    const res = await renderMathSvg(tex, color, fontPx, resources)
     self.postMessage({ id, ...res })
   }
 }

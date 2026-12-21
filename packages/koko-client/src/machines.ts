@@ -1822,7 +1822,12 @@ export class MachineSet {
       const phase = this.phaseOf(slot);
       if (phase === "reconnecting" && LIVE.has(slot.status)) slot.status = "reconnecting";
       else if (phase === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
-      else if (phase !== "reconnecting" && phase !== "offline") return;
+      else if (phase !== "reconnecting" && phase !== "offline") {
+        // The timer fired before the boundary it was armed for (timer granularity, a clock step):
+        // arm it again for what is left, or no later phase change would ever land.
+        this.armPhaseTimer(slot);
+        return;
+      }
       this.touch(slot, "status");
       this.armPhaseTimer(slot);
     }, Math.max(0, at - this.clock.now()));
