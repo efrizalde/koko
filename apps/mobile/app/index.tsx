@@ -1,3 +1,4 @@
+import { allowEntry } from "../src/ui/ConnectionGate";
 import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
@@ -107,6 +108,7 @@ function FeedComposer({ empty }: { empty: boolean }) {
           <Tap
             label="New thread in Free chat"
             onPress={() => {
+              if (!allowEntry("new-thread")) return;
               beginFreeChat();
               router.push({ pathname: "/new-thread", params: { fromFeed: "1" } });
             }}

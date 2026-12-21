@@ -1,3 +1,5 @@
+import { ConnectedEntry, connectionRouter } from "../src/ui/ConnectionGate";
+import { requiresConnection } from "../src/state/connectionGate";
 import { Stack } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
@@ -219,6 +221,13 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
+function screenLayout(props: Parameters<typeof androidScreenLayout>[0]) {
+  const content = Platform.OS === "android" ? androidScreenLayout(props) : props.children;
+  return requiresConnection(props.route.name, props.route.params)
+    ? <ConnectedEntry>{content}</ConnectedEntry>
+    : <>{content}</>;
+}
+
 function Navigation() {
   const backdrop = useRef<View>(null);
   const { colors, dark } = useTheme();
@@ -245,7 +254,8 @@ function Navigation() {
       <BlurTargetView ref={backdrop} style={{ flex: 1 }}>
       <Shell>
       <Stack
-        screenLayout={Platform.OS === "android" ? androidScreenLayout : undefined}
+        UNSTABLE_router={connectionRouter}
+        screenLayout={screenLayout}
         screenOptions={{
           freezeOnBlur: true,
           headerShadowVisible: false,

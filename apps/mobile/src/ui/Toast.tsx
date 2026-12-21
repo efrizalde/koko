@@ -14,6 +14,8 @@ import Animated, {
   useReducedMotion,
   useSharedValue,
   withSpring,
+  withSequence,
+  withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
@@ -27,6 +29,7 @@ import {
   withMomentum,
 } from "../components/liquid/motion";
 import { Icon, T, Tap, type IconName } from "./primitives";
+import { DOCK_CLEARANCE } from "./dockLayout";
 import { radius, space, useTheme } from "./theme";
 
 export type ToastAction = { title: string; icon?: IconName; onPress: () => void };
@@ -40,18 +43,25 @@ export function Toast({
   action,
   onDismiss,
   bottom = 0,
+  shake = false,
 }: {
   text: string;
   action?: ToastAction;
   onDismiss: () => void;
   /** Extra space above the safe area (a bottom bar's height). */
   bottom?: number;
+  shake?: boolean;
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const x = useSharedValue(0);
   const y = useSharedValue(0);
+  useEffect(() => {
+    if (shake && !reduced) {
+      x.set(withSequence(...[-6, 5, -3, 2, 0].map(offset => withTiming(offset, { duration: 55 }))));
+    }
+  }, [shake, reduced, x]);
   const pan = Gesture.Pan()
     .activeOffsetX([-12, 12])
     .activeOffsetY([-12, 12])
@@ -147,7 +157,7 @@ export function Toast({
   );
 }
 
-type Notice = { id: number; text: string; action?: ToastAction; ms: number };
+type Notice = { id: number; text: string; action?: ToastAction; ms: number; shake: boolean };
 let current: Notice | null = null;
 let seq = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -155,9 +165,9 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
 /** App-wide toast: "Thread archived · Undo", "Branch name copied". Replaces the visible one. */
-export function showToast(text: string, action?: ToastAction, ms = 4000) {
+export function showToast(text: string, action?: ToastAction, ms = 4000, shake = false) {
   clearTimeout(timer);
-  current = { id: ++seq, text, action, ms };
+  current = { id: ++seq, text, action, ms, shake };
   emit();
   timer = setTimeout(dismissToast, ms);
 }
@@ -184,6 +194,8 @@ export function ToastHost() {
     <View pointerEvents="box-none" style={{ position: "absolute", top: 0, bottom: 0, start: 0, end: 0 }}>
       <Toast
         key={notice.id}
+        shake={notice.shake}
+        bottom={notice.shake ? DOCK_CLEARANCE : 0}
         text={notice.text}
         action={
           notice.action && {

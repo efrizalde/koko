@@ -1,3 +1,4 @@
+import { allowEntry } from "../src/ui/ConnectionGate";
 // Settings. Phone: a grouped list of categories, each its own page. iPad: the
 // same list as a rail beside the selected page.
 import Constants from "expo-constants";
@@ -50,7 +51,7 @@ function Groups({
       compact
       selected={selected === item.id}
       chevron={!selected}
-      onPress={() => onSelect(item.id)}
+      onPress={() => { if (allowEntry("settings-detail", { category: item.id })) onSelect(item.id); }}
     />
   );
   return (

@@ -1,3 +1,4 @@
+import { allowEntry } from "../ui/ConnectionGate";
 import { attentionItems } from "../../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../../packages/koko-client/src/threadTags";
 import { BlurView } from "expo-blur";
@@ -296,6 +297,7 @@ export function Sidebar() {
   // New Thread starts in the current scope (desktop Option A): the viewed thread's
   // project first; a free-chat thread falls through to Home's Space default.
   const newThread = useCallback(() => {
+    if (!allowEntry("new-thread")) return;
     const viewed = pathname.startsWith("/thread/") && activeId
       ? lists.threads.find((t) => t.id === activeId) ?? Object.values(list.children).find((t) => t.id === activeId)
       : undefined;
