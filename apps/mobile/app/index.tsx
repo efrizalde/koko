@@ -47,6 +47,7 @@ import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "../src/ui/dockLayout";
 import { PalMessage } from "../src/ui/KokoPal";
 import { Button, Icon, IconButton, T, Tap } from "../src/ui/primitives";
 import { radius, space, useTheme } from "../src/ui/theme";
+import { MinimaHome } from "../src/features/MinimaHome";
 import NewThread from "./new-thread";
 
 const labels = {
@@ -482,7 +483,9 @@ export default function Home() {
   const { regular } = useLayout();
   const app = useApp();
   const live = useMachineAccess();
+  const { homeStyle } = useTheme();
   if (!app.ready) return null;
+  if (live && homeStyle === "minima") return <MinimaHome />;
   // Split Home embeds the composer directly, bypassing the stack gate.
   if (regular && live) return <NewThread />;
   return <Feed live={live} />;

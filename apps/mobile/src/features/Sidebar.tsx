@@ -283,7 +283,7 @@ export function Sidebar() {
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
   const taskActivity = activitySummary(useTasks().tasks);
-  const { colors } = useTheme();
+  const { colors, homeStyle } = useTheme();
   const { toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
   const controls = useWindowControlsInset();
@@ -302,8 +302,9 @@ export function Sidebar() {
       ? lists.threads.find((t) => t.id === activeId) ?? Object.values(list.children).find((t) => t.id === activeId)
       : undefined;
     if (viewed && !isFreeChatProject(viewed.project_id)) setDraft({ projectId: viewed.project_id });
-    router.navigate("/");
-  }, [pathname, activeId, lists.threads, list.children]);
+    if (homeStyle === "minima") router.navigate({ pathname: "/new-thread", params: { minima: "1" } });
+    else router.navigate("/");
+  }, [homeStyle, pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),

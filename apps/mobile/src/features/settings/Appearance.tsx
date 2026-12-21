@@ -1,3 +1,4 @@
+import { HomeStylePicker } from "./HomeStylePicker";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
@@ -237,6 +238,7 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
+      <HomeStylePicker />
       <SectionHeader title="Surface effects" inset />
       <InsetGroup>
         {MATERIAL_MODES.map(mode => (
