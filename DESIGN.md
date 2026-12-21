@@ -652,8 +652,12 @@ answers / Dismiss), never sent automatically and never duplicating
 text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
-Preview/Source switch, expand, and copy; the picture sits at its own
-size until it outgrows the column; a fence that cannot be drawn stays
+Preview/Source switch, expand, and copy. Diagrams fill the column at
+their original aspect ratio. Pinch or use modifier-scroll to zoom,
+double-click to toggle between fit and 200%, and drag to pan. Plain
+scrolling moves the conversation. The header shows zoom and reset
+buttons when space permits. Other pictures keep their own size until
+they outgrow the column. A fence that cannot be drawn stays
 source with a plain note, and a simplified picture names what was
 removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
@@ -669,8 +673,9 @@ and accessible names. A diagram's percentage reads against fit (100%
 is the whole diagram in view) over a 50–300% range, and the percentage
 itself is the reset-to-fit control, so no separate Fit toggle repeats
 it; while the picture overflows, dragging pans with a grab cursor
-clamped to the overflow. Zoom grows the layout size so the vector
-re-renders sharp instead of scaling a raster. Full screen is opaque
+clamped to the overflow. The native viewer uses a higher-resolution image
+for narrow diagrams and updates its transform once per gesture frame.
+Full screen is opaque
 and keeps its own zoom, so closing it returns to the tab view
 unchanged. Decision
 nodes read apart from steps by the interaction accent's soft tint and
