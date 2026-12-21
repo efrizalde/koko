@@ -1221,6 +1221,25 @@ const MIGRATIONS: &[&str] = &[
     );
     COMMIT;
     ",
+    // Durable quarantine records for provider events the pump could not
+    // persist (#149): bounded cause summary plus the original byte count,
+    // truncated flag and full-cause hash, pruned per thread on insert.
+    "
+    BEGIN;
+    CREATE TABLE provider_event_quarantine (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        event_identity TEXT NOT NULL,
+        event_count INTEGER NOT NULL,
+        cause_summary TEXT NOT NULL,
+        cause_bytes INTEGER NOT NULL,
+        cause_truncated INTEGER NOT NULL,
+        cause_hash TEXT NOT NULL,
+        quarantined_at TEXT NOT NULL
+    );
+    CREATE INDEX provider_event_quarantine_thread ON provider_event_quarantine(thread_id, id);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

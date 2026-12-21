@@ -1,5 +1,17 @@
 # Versions and what shipped
 
+### Stable 0.3.11 · 2026-12-21
+
+Reliability fixes for agents, queues, machines and math rendering, plus faster event reads and Markdown preview across 7 frozen updates.
+
+- [[drivers] fix(acp): restart the session when a silent agent ignores the cancel](https://github.com/efrizalde/koko/pull/1497)
+- [[daemon] fix(queue): refuse a rewind while follow-ups are queued](https://github.com/efrizalde/koko/pull/1499)
+- [[daemon] fix(event-pump): persist quarantined provider events](https://github.com/efrizalde/koko/pull/1500)
+- [[desktop+mobile] fix(math): typeset display formulas in packaged builds and on mobile](https://github.com/efrizalde/koko/pull/1508)
+- [[client] fix(machines): rearm a phase timer that fires before its boundary](https://github.com/efrizalde/koko/pull/1510)
+- [[store] perf(io): reduce event reads and desktop transcript writes](https://github.com/efrizalde/koko/pull/1511)
+- [[desktop] perf(dock): virtualize the Markdown file preview](https://github.com/efrizalde/koko/pull/1513)
+
 ### Stable 0.3.10 · 2026-12-21
 
 Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 37 frozen updates.

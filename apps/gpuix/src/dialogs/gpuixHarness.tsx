@@ -72,12 +72,15 @@ export function harness() {
     return parts.join(' ')
   }
   return {
+    /** The recording renderer, for a test to stub a native method (`scrollToItem`) before rendering. */
+    renderer: renderer as typeof renderer & Record<string, unknown>,
     close: () => { flushSync(() => root.render(null)) },
     /** Everything on screen, as one string. */
     text: () => textOf(rootId),
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find((id) => custom.get(id)?.testId === testId),
     props: (id: number) => custom.get(id) ?? {},
+    children: (id: number) => [...(children.get(id) ?? [])],
     style: (id: number) => styles.get(id) ?? {},
     listeners: (id: number) => listeners.get(id) ?? new Set<string>(),
     textOf,

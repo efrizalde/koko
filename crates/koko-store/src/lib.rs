@@ -19,6 +19,7 @@ mod outbox;
 mod pins;
 mod pricing;
 mod projection;
+mod quarantine;
 mod reply_preview;
 mod roots;
 mod schedules;
@@ -72,6 +73,7 @@ pub use projection::{
     LARGE_TOOL_OUTPUT_BYTES, TranscriptFold, json_payload_bytes, project_pending_questions, project_provider_usage, project_runtime_tasks,
     project_thread_activity, project_transcript, should_omit_tool_output,
 };
+pub use quarantine::{QUARANTINE_CAUSE_MAX_BYTES, QUARANTINE_RECORDS_PER_THREAD, QuarantinedEventRecord};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -421,6 +423,15 @@ const PROVIDER_COMMANDS_THROUGH_SQL: &str = "SELECT payload FROM events
      WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
      ORDER BY seq DESC LIMIT 1";
 
+// Seed limits across all threads in event order. Collect only rowids from the partial
+// index above, so SQLite neither scans the whole log nor sorts full payloads by seq.
+const PROVIDER_LIMITS_SQL: &str = "SELECT t.provider_kind, e.payload, e.at FROM events e
+     JOIN threads t ON t.id = e.thread_id
+     WHERE e.seq IN (
+         SELECT seq FROM events INDEXED BY events_provider_usage
+         WHERE kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
+     ) AND e.kind = 'provider_usage_updated' ORDER BY e.seq";
+
 /// Backoff between `event_append` attempts: three retries, bounded so a
 /// locked database delays one event by well under a second before the
 /// caller quarantines it (#149). The connection's own busy timeout
@@ -464,6 +475,11 @@ fn prepare_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // One connection shared by all Store clones. Let repeated maintenance and live
+    // thread reads retain up to 16 MiB of pages on demand (negative units are KiB).
+    if conn.path().is_some_and(|path| !path.is_empty()) {
+        conn.pragma_update(None, "cache_size", -16_384)?;
+    }
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     search_fold::register_search_functions(conn)?;
     Ok(())
@@ -1303,9 +1319,14 @@ impl Store {
     /// inbound or helper child, and no Coordinator. One row each, with the latest turn start read from the events.
     pub fn older_candidates(&self) -> Result<Vec<OlderRow>> {
         self.with(|c| {
+            // The message-id index contains only turn starts. Take the largest rowid
+            // there before fetching its timestamp, skipping long tails of deltas.
             let mut st = c.prepare(
                 "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
-                        (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
+                        (SELECT at FROM events WHERE seq = (
+                            SELECT MAX(seq) FROM events INDEXED BY events_turn_started_message_id
+                            WHERE thread_id = t.id AND kind = 'turn_started'
+                        )),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
                           OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
@@ -3238,11 +3259,7 @@ impl Store {
     pub fn latest_provider_limits(&self) -> Result<Vec<methods::ProviderLimits>> {
         use std::collections::BTreeMap;
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT t.provider_kind, e.payload, e.at FROM events e
-                 JOIN threads t ON t.id = e.thread_id
-                 WHERE e.kind = 'provider_usage_updated' ORDER BY e.seq ASC",
-            )?;
+            let mut st = c.prepare(PROVIDER_LIMITS_SQL)?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
             let mut by_provider: BTreeMap<String, BTreeMap<String, UsageLimit>> = BTreeMap::new();
             let mut reported_at: BTreeMap<String, String> = BTreeMap::new();
@@ -5515,6 +5532,56 @@ mod orchestration_tests {
             members: Vec::new(),
             forked_from: None,
         }
+    }
+
+    #[test]
+    fn limits_follow_event_order_across_threads_and_ignore_session_events() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let mut threads = [thread(&project, None, None), thread(&project, None, None)];
+        threads.sort_by_key(|t| t.id);
+        for t in &threads {
+            store.thread_upsert(t).unwrap();
+        }
+        // Thread index order is the reverse of report order. A newer lower limit wins.
+        store
+            .with(|c| {
+                for (t, kind, percent) in [
+                    (&threads[1], "provider_usage_updated", 90),
+                    (&threads[0], "provider_usage_updated", 10),
+                    (&threads[0], "context_rotated", 50),
+                ] {
+                    let payload = serde_json::json!({"usage":{"limits":[{"name":"weekly","used_percent":percent}]}});
+                    c.execute(
+                        "INSERT INTO events(thread_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4)",
+                        params![t.id.to_string(), t.created_at.to_rfc3339(), kind, payload.to_string()],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let reports = store.latest_provider_limits().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].limits[0].used_percent, 10.0);
+    }
+
+    #[test]
+    fn older_clock_uses_the_last_turn_by_sequence_even_for_imported_messages_without_ids() {
+        let store = Store::open_in_memory().unwrap();
+        let t = thread(&project(&store), None, None);
+        store.thread_upsert(&t).unwrap();
+        let latest = t.created_at + chrono::Duration::minutes(1);
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO events(thread_id, at, kind, payload) VALUES
+                     (?1, ?2, 'turn_started', '{}'), (?1, ?3, 'turn_started', '{}'), (?1, ?2, 'turn_completed', '{}')",
+                    params![t.id.to_string(), (latest + chrono::Duration::minutes(1)).to_rfc3339(), latest.to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.older_candidates().unwrap()[0].active_at, latest);
     }
 
     #[test]
