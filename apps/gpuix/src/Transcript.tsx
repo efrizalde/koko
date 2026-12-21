@@ -6,11 +6,12 @@ import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/foc
 import { useNav } from './nav/store.ts'
 import { getFocusedPaneId, selectPaneThread } from './state.ts'
 import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
-import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
+import { TranscriptFocusRestoration, TranscriptSlot, TranscriptScrolling, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
 import { SubagentDivider } from './subagents/Page.tsx'
 import { WorkViewport } from './transcript/WorkWindow.tsx'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
+import { useWebOcclusionRef } from './native/web-occlusion.ts'
 // The thread transcript (`views/Transcript.tsx`): turns grouped by the shared
 // `groupTurns`, rows centred at 736px inside 56px gutters, a date line where a
 // day starts, a virtual list that follows the tail, earlier pages loaded when
@@ -143,13 +144,13 @@ function useTranscriptScrollbar(dark: boolean) {
   const scrollbarColor = dark
     ? `rgba(255, 255, 255, ${scrolling ? 0.22 : 0})`
     : `rgba(0, 0, 0, ${scrolling ? 0.24 : 0})`
-  return { scrollbarColor, showScrollbar }
+  return { scrollbarColor, showScrollbar, scrolling }
 }
 
 export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => void; hasComposer?: boolean }) {
   const pane = usePaneAccess()
   const t = useTheme()
-  const { scrollbarColor, showScrollbar } = useTranscriptScrollbar(t.variant === 'dark')
+  const { scrollbarColor, showScrollbar, scrolling } = useTranscriptScrollbar(t.variant === 'dark')
   const renderer = useGpuixRequired()
   const threadId = useApp((s) => s.selectedId)
   const thread = useApp(s => s.open.thread)
@@ -939,7 +940,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     )
 
   return (
-    <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
+    <WorkViewport.Provider value={workViewport}><TranscriptScrolling.Provider value={scrolling}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
         if (event.deltaY) {
           noteEditedFilesScroll()
@@ -1038,7 +1039,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       {find.open && !pane.frozen && <FindBar />}
       {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
       {threadId && !pane.frozen && <MessageMenu paneId={pane.id} threadId={threadId} />}
-    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider></WorkViewport.Provider>
+    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider></TranscriptScrolling.Provider></WorkViewport.Provider>
   )
 }
 
@@ -1206,6 +1207,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const g = useGlass()
+  const occludeRef = useWebOcclusionRef(16, visible)
   const hidden = { opacity: 0, translateY: -DISTANCE.micro, scale: 0.95, blur: BLUR.small }
   return (
     <Presence
@@ -1215,6 +1217,7 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
       style={{ position: 'absolute', left: 0, right: 0, bottom, alignItems: 'center', pointerEvents: 'none' }}
     >
       <div
+        ref={occludeRef}
         testId="scroll-to-bottom"
         role="button"
         tabIndex={visible ? 0 : -1}
@@ -1282,6 +1285,7 @@ function markerRow(block: MarkerBlock): { node: React.ReactNode; label: string; 
 const LeftOffPill = memo(function LeftOffPill({ visible, newer, onClick }: { visible: boolean; newer: number; onClick: () => void }) {
   const t = useTheme()
   const g = useGlass()
+  const occludeRef = useWebOcclusionRef(14, visible)
   const hidden = { opacity: 0, translateY: DISTANCE.micro, scale: 0.95, blur: BLUR.small }
   const label = `${newer} new since you left`
   return (
@@ -1292,6 +1296,7 @@ const LeftOffPill = memo(function LeftOffPill({ visible, newer, onClick }: { vis
       style={{ position: 'absolute', left: 0, right: 0, top: 12, alignItems: 'center', pointerEvents: 'none' }}
     >
       <div
+        ref={occludeRef}
         testId="left-off-jump"
         role="button"
         tabIndex={visible ? 0 : -1}

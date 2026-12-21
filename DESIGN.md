@@ -615,7 +615,10 @@ paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
 changes a row's pause, and rows whose pause states differ do not
-merge.
+merge. Editing an earlier message refuses while follow-ups are queued,
+including ones queued from another device: the daemon names the queue,
+the person handles it first, and no queued row is discarded or sent
+into the rewound conversation ahead of the edited message.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -1000,6 +1003,13 @@ highlight, frost classes, readability floors), not a blur filter.
   "Reverted", and still jumps to the message as it reads now; pins are
   never silently dropped. Copy always says "Pin message" / "Unpin
   message" so it never collides with pinning a thread or a note.
+- **Thread goal.** A thread's persistent goal shows as one quiet header
+  chip carrying the goal text itself (truncated, muted with a "Paused"
+  prefix while paused), and only while a goal exists: no empty-state
+  chrome, no badge or icon repeating what the text already says. Clicking
+  the chip opens the one editor (text, per-turn token estimate, Pause or
+  Resume, Clear, Save); with no goal, "Set goal…" in the thread actions
+  menu is the entry point. The goal never appears as a transcript row.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like
@@ -1108,7 +1118,9 @@ anatomy where stock controls would break the language.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
-  surfaces announce politely; dialogs trap accessibility focus and
+  surfaces announce politely; agent turn status speaks through the
+  platform announcement, background threads named, with a per-device
+  off switch in Appearance settings; dialogs trap accessibility focus and
   dismiss on escape. Reduce Motion and Reduce Transparency are
   honoured globally.
 
@@ -1132,7 +1144,10 @@ the same values on both platforms.
   between read and unread is an assignable command in Settings ›
   Keyboard, unassigned by default beside the other thread commands; it
   flips the same marker under the menu action's permissions and never
-  clears another device's mark. A manual "mark unread" is
+  clears another device's mark. Settling or reopening the open thread
+  is the same kind of assignable command, unassigned by default; it
+  runs the row and palette action, so a running or waiting thread
+  cannot settle and the chord is not consumed. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,

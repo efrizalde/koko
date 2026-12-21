@@ -45,6 +45,7 @@ mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
 mod free_chat;
+mod goal;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -312,6 +313,21 @@ impl Orchestrator {
         self.update_thread(thread)
     }
 
+    /// Plan mode (#111) gate for Koko's own tools, which never raise a
+    /// provider permission request: only the explicit read-only allowlist
+    /// in [`plan_app_tool_allowed`] runs, everything else, unknown tools
+    /// included, is refused and named. Checked before gateway, federated,
+    /// and forwarded calls too, so a Plan turn cannot mutate through
+    /// another machine or an MCP gateway server either.
+    fn refuse_plan_app_tool(&self, thread: &Thread, turn_id: TurnId, name: &str, arguments: &serde_json::Value) -> Result<()> {
+        if self.turn_interaction_mode(turn_id, thread) == InteractionMode::Plan && !plan_app_tool_allowed(name, arguments) {
+            return Err(anyhow!(
+                "Plan mode: {name} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead."
+            ));
+        }
+        Ok(())
+    }
+
     pub fn execute_native_app_tool_call<'a>(
         &'a self,
         thread_id: ThreadId,
@@ -336,10 +352,10 @@ impl Orchestrator {
                 .owns_app_tool_turn(thread_id, &live, None)
                 .await
                 .ok_or_else(|| anyhow!("native tool request has no active owning turn"))?;
+            let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
+            self.refuse_plan_app_tool(&thread, turn_id, name, &arguments)?;
             // A tool of an MCP gateway server (#201): the gateway checks the scope again and journals it.
             if crate::mcp_gateway::is_gateway_tool(name) {
-                let thread =
-                    self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
                 let session = session_instance_id.to_string();
                 return self.inner.mcp_gateway.call(&thread, &session, call_id, name, arguments).await;
             }
@@ -419,6 +435,9 @@ impl Orchestrator {
         Box::pin(async move {
             let thread_id = thread.id;
             let live = live.clone();
+            // Defense in depth for forwarded and direct calls that reach
+            // dispatch without the entry gate above.
+            self.refuse_plan_app_tool(thread, turn_id, name, &arguments)?;
             if matches!(name, "koko_html_preview" | "koko_html_publish") {
                 anyhow::ensure!(serde_json::to_vec(&arguments)?.len() <= 768 * 1024, "HTML tool arguments exceed 768 KiB.");
                 if name == "koko_html_preview" {
@@ -531,6 +550,9 @@ impl Orchestrator {
             }
             if name == schedules::SCHEDULE_PROPOSE_TOOL {
                 return self.execute_schedule_propose(thread, arguments);
+            }
+            if name == schedules::SCHEDULE_LIST_TOOL {
+                return self.execute_schedule_list(thread, arguments).await;
             }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
@@ -2600,6 +2622,13 @@ impl Orchestrator {
             thread.last_turn_attention = current.last_turn_attention;
             // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
             thread.interaction_mode = current.interaction_mode;
+            // Promotion clears the side chat marker for good; a stale copy
+            // from before it must not bring the marker back.
+            if current.forked_from.as_ref().is_some_and(|lineage| lineage.side_chat == Some(false))
+                && let Some(lineage) = &mut thread.forked_from
+            {
+                lineage.side_chat = Some(false);
+            }
         }
         thread.updated_at = Utc::now();
         // A quiet scheduled check keeps its pre-turn place in the list: the first thread
@@ -3462,7 +3491,8 @@ impl Orchestrator {
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
             && !params.settle
-            && !params.move_out_of_older;
+            && !params.move_out_of_older
+            && !params.promote_side_chat;
         let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
             t.title = title;
@@ -3495,6 +3525,13 @@ impl Orchestrator {
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
+        }
+        if params.promote_side_chat {
+            // Promotion is one way: the conversation keeps its fork lineage,
+            // but it stops listing and navigating as a side chat.
+            if let Some(lineage) = &mut t.forked_from {
+                lineage.side_chat = Some(false);
+            }
         }
         // A layout choice or a tag edit alone is organizing, not activity: publish it
         // without bringing the thread to the top of its list or restarting its
@@ -4010,6 +4047,7 @@ impl Orchestrator {
                     | ProviderKind::Opencode
                     | ProviderKind::Cursor
                     | ProviderKind::ClaudeCode
+                    | ProviderKind::GrokBuild
             ) {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
             }
@@ -5421,6 +5459,20 @@ impl Orchestrator {
                     // provider's copy only; the transcript keeps the
                     // person's own words, and `turn_started` records the mode.
                     let provider_message = match self.turn_interaction_mode(turn_id, &thread).instruction() {
+                        Some(instruction) => lead::with_brief_update(&provider_message, instruction),
+                        None => provider_message,
+                    };
+                    // The thread's persistent goal (#114) rides in front of
+                    // every turn while active, for every harness, read fresh
+                    // from the store so compaction, a harness switch and a
+                    // restart all keep it. Provider copy only: the
+                    // transcript keeps the person's own words, and a paused
+                    // goal is withheld until resumed.
+                    let goal_instruction = self.thread_goal_instruction(thread.id).unwrap_or_else(|error| {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not read the thread goal");
+                        None
+                    });
+                    let provider_message = match &goal_instruction {
                         Some(instruction) => lead::with_brief_update(&provider_message, instruction),
                         None => provider_message,
                     };
@@ -7532,6 +7584,14 @@ impl Orchestrator {
         if self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active()) {
             return Err(anyhow!("background work is active; stop it before rewinding"));
         }
+        // Queued follow-ups, including ones queued from another device that
+        // this client has not seen, must survive an edit-from-here: a rewind
+        // would leave them to dispatch into the rewound conversation, ahead
+        // of the edited message. Refuse here, where the daemon sees the
+        // whole queue, and let the person handle the queue first (#197).
+        if !self.inner.store.queue_list(Some(thread_id))?.is_empty() {
+            return Err(anyhow!("Queued follow-ups are waiting in this thread. Handle the queue first, then edit."));
+        }
         Ok(thread)
     }
 
@@ -7547,7 +7607,7 @@ impl Orchestrator {
             return;
         }
         self.inner.computer.prewarm();
-        let live = {
+        let (live, barrier) = {
             let mut sessions = self.inner.sessions.lock().await;
             let Some(live) = sessions.get(&thread.id).cloned() else { return };
             if live.computer_tools
@@ -7557,15 +7617,23 @@ impl Orchestrator {
             {
                 return;
             }
+            // Barrier under the sessions lock, before removal: the spawn in
+            // `ensure_session` waits on it (bounded by `RELEASE_WAIT`)
+            // instead of this pre-delivery step hanging on a close that
+            // never finishes.
+            let barrier = self.begin_release(thread.id);
             sessions.remove(&thread.id);
-            live
+            live.mark_released();
+            self.revoke_native_session(&live);
+            (live, barrier)
         };
-        live.mark_released();
-        self.revoke_native_session(&live);
-        if let Err(error) = live.session.close().await {
-            tracing::debug!(%error, thread_id = %thread.id, "closing a session without computer tools failed");
-        }
-        let _ = self.emit(thread.id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Manual });
+        self.spawn_released_close(
+            thread.id,
+            vec![live],
+            barrier,
+            "closing a session without computer tools failed",
+            Some(SessionReleaseReason::Manual),
+        );
     }
 
     async fn ensure_session(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool)> {
@@ -7724,6 +7792,39 @@ impl Orchestrator {
                 releasing.remove(&thread_id);
             }
         }
+    }
+
+    /// Close already-removed sessions in the background under a barrier the
+    /// caller registered with [`Self::begin_release`] while claiming them.
+    /// Pre-delivery steps (a computer-tools restart, a background-copy
+    /// switch) must not hang on a close that never finishes: the next
+    /// spawn waits on the barrier in `ensure_session`, bounded by
+    /// `RELEASE_WAIT`, and fails that send with a clear reason instead.
+    /// The barrier clears only once every close has actually finished, so
+    /// a slow close still holds the next writer until it lands.
+    fn spawn_released_close(
+        &self,
+        thread_id: ThreadId,
+        lives: Vec<Arc<LiveSession>>,
+        barrier: (tokio::sync::watch::Sender<()>, tokio::sync::watch::Receiver<()>),
+        context: &'static str,
+        released_reason: Option<SessionReleaseReason>,
+    ) {
+        let (done, waiting) = barrier;
+        let this = self.clone();
+        tokio::spawn(async move {
+            let closes = lives.iter().map(|live| live.session.close());
+            for result in futures::future::join_all(closes).await {
+                if let Err(error) = result {
+                    tracing::debug!(%error, %thread_id, "{context}");
+                }
+            }
+            if let Some(reason) = released_reason {
+                let _ = this.emit(thread_id, None, EventPayload::ProviderSessionReleased { reason });
+            }
+            this.finish_release(thread_id, &waiting);
+            drop(done);
+        });
     }
 
     /// Wait for every previous session's close barrier, bounded by `limit`
@@ -8467,6 +8568,10 @@ impl Orchestrator {
                 let this = self.clone();
                 let live = live.clone();
                 async move { this.handle_driver_event(thread_id, &live, event).await }
+            },
+            |identity, cause, count| {
+                let this = self.clone();
+                async move { this.inner.store.provider_event_quarantine_record(thread_id, &identity, count, &cause) }
             },
             |transition| self.note_pump_transition(thread_id, transition),
         )
@@ -9316,10 +9421,10 @@ impl Orchestrator {
                     }
                     .with_questions();
                     let decision = ApprovalDecision::Deny {
-                        reason: Some(
-                            "Plan mode: this turn only inspects and proposes a plan. Do not mutate; finish with the proposed plan instead."
-                                .into(),
-                        ),
+                        reason: Some(format!(
+                            "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
+                            approval.tool_name
+                        )),
                     };
                     drop(turn_guard);
                     self.inner.store.approval_insert(&approval)?;
@@ -10056,6 +10161,49 @@ fn asks_user(tool_name: &str) -> bool {
 /// daemon-issued; a harness sending it gains nothing, since the gate stamps
 /// it only on requests it classified itself.
 const PLAN_READ_ONCE: &str = "koko_plan_read_once";
+
+/// Whether one of Koko's own tools may run in a Plan turn (#111): an
+/// explicit read-only allowlist, fail closed. Inspection reads and asking
+/// the person a question run as they do in any mode; everything else is
+/// refused, including writes that would only open an approval card,
+/// delegation and messaging (another turn could mutate), publishing,
+/// terminal and computer action, secret, login, and permission requests,
+/// gateway tools, and any name this build does not know. `koko_git` is
+/// allowed only for its read operations, by exact `op`.
+fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
+    if name == "koko_git" {
+        return matches!(arguments.get("op").and_then(serde_json::Value::as_str), Some("status" | "log" | "diff" | "branches"));
+    }
+    matches!(
+        name,
+        "koko_agent_capabilities"
+            | "koko_agent_status"
+            | "koko_agent_wait"
+            | "koko_ask_user"
+            | "koko_computer_apps"
+            | "koko_computer_help"
+            | "koko_computer_observe"
+            | "koko_computer_screenshot"
+            | "koko_list_files"
+            | "koko_list_terminals"
+            | "koko_machines"
+            | "koko_note_read"
+            | "koko_notes_search"
+            | "koko_pending_questions"
+            | "koko_project_map"
+            | "koko_read_file"
+            | "koko_read_terminal"
+            | "koko_request_pick"
+            | "koko_runtime_tasks"
+            | "koko_schedule_list"
+            | "koko_task_read"
+            | "koko_tasks_list"
+            | "koko_thread_context"
+            | "koko_thread_read"
+            | "koko_threads_search"
+            | "koko_workspace_diff"
+    )
+}
 
 /// Whether a permission request is verifiably read-only inspection, by the
 /// exact shape its harness sends: an explicit allowlist per provider, never
@@ -10872,6 +11020,10 @@ mod tests {
         broken_interrupt: bool,
         /// `close()` fails, as one whose process could not be ended would.
         broken_close: bool,
+        /// `close()` waits for this release, as a process that hangs while
+        /// closing would. `close_entered` fires once the close starts.
+        close_release: Option<Arc<tokio::sync::Notify>>,
+        close_entered: Option<Arc<tokio::sync::Notify>>,
         reject_permission: bool,
         steer_fallback: bool,
         steer_may_pend: bool,
@@ -11005,6 +11157,12 @@ mod tests {
 
         async fn close(&self) -> koko_drivers::Result<()> {
             self.closes.fetch_add(1, Ordering::SeqCst);
+            if let Some(entered) = &self.close_entered {
+                entered.notify_one();
+            }
+            if let Some(release) = &self.close_release {
+                release.notified().await;
+            }
             if self.broken_close {
                 return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
             }
@@ -16081,13 +16239,22 @@ mod tests {
         let fixture = Fixture::new();
         let mut thread = fixture.thread(ThreadStatus::Running);
         assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
-        thread.status = ThreadStatus::Idle;
+        // A Grok thread that is already working (or already compacting) is busy.
         thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
         thread.permission_mode = PermissionMode::FullAccess;
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
+        thread.status = ThreadStatus::Idle;
+        thread.provider = ProviderInstance::default_for(ProviderKind::Acp);
         fixture.store.thread_upsert(&thread).unwrap();
         assert!(
             fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
         );
+        // An idle Grok thread passes the gate and starts the compaction turn.
+        thread.id = Uuid::now_v7();
+        thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.is_ok());
         thread.id = Uuid::now_v7();
         thread.provider = ProviderInstance::default_for(ProviderKind::Codex);
         thread.provider_session_id = None;
@@ -16241,6 +16408,60 @@ mod tests {
         let (done, waiting) = tokio::sync::watch::channel(());
         drop(done);
         Orchestrator::wait_for_release(vec![waiting], Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hanging_pre_delivery_close_holds_the_barrier_without_hanging_the_step() {
+        // The computer-tools restart and the background-copy switch claim
+        // their session, register the barrier, and hand the close to
+        // `spawn_released_close`. A close that never finishes must not
+        // hang that step, and the barrier must stay up so the next spawn
+        // waits (bounded by `RELEASE_WAIT` in `ensure_session`) instead
+        // of starting a second writer beside the hung process.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let close_release = Arc::new(tokio::sync::Notify::new());
+        let close_entered = Arc::new(tokio::sync::Notify::new());
+        let session =
+            TestSession { close_release: Some(close_release.clone()), close_entered: Some(close_entered.clone()), ..Default::default() };
+        let (live, closes, _) = fixture.park_recording_session(&thread, Instant::now(), session).await;
+        let barrier = {
+            let mut sessions = fixture.orchestrator.inner.sessions.lock().await;
+            let barrier = fixture.orchestrator.begin_release(thread.id);
+            sessions.remove(&thread.id);
+            live.mark_released();
+            barrier
+        };
+        // The step itself returns at once even though the close hangs: it
+        // only spawns the close, it never awaits it.
+        fixture.orchestrator.spawn_released_close(
+            thread.id,
+            vec![live],
+            barrier,
+            "closing a session without computer tools failed",
+            Some(SessionReleaseReason::Manual),
+        );
+        tokio::time::timeout(Duration::from_secs(1), close_entered.notified()).await.expect("the hanging close started");
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(!fixture.has_session(&thread).await, "the claimed session is out of the map");
+        // The barrier is held while the close hangs, so a waiting send
+        // fails bounded with a reason instead of hanging forever.
+        let waiting = fixture.orchestrator.releasing().get(&thread.id).cloned().unwrap_or_default();
+        assert_eq!(waiting.len(), 1, "one barrier holds the next spawn");
+        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.to_string().contains("still closing"), "{error}");
+        assert!(fixture.release_events(&thread).is_empty(), "no release is claimed before the close lands");
+        // Once the close finally lands, the barrier clears and the
+        // release is reported.
+        close_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !fixture.orchestrator.releasing().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the barrier clears once the close lands");
+        assert_eq!(fixture.release_events(&thread), vec![SessionReleaseReason::Manual]);
     }
 
     #[tokio::test]
@@ -17100,6 +17321,7 @@ for line in sys.stdin:
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
+                promote_side_chat: false,
             })
             .is_err()
         );
@@ -17654,6 +17876,7 @@ for line in sys.stdin:
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
     include!("orchestrator/interaction_mode_tests.rs");
+    include!("orchestrator/goal_tests.rs");
     include!("orchestrator/groups_tests.rs");
     include!("orchestrator/project_map_tests.rs");
     include!("orchestrator/rotation_tests.rs");

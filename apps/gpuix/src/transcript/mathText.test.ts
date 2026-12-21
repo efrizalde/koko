@@ -149,6 +149,21 @@ describe('splitMath nested in blockquotes and lists', () => {
       expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
     }
   })
+  test('indented code at the top level is not a formula; a paragraph continuation still typesets', () => {
+    for (const source of [
+      'text\n\n    $$x$$\n\nafter',
+      'text\n\n    code $$x$$ more\n\nafter',
+      '\t$$x$$',
+      'text\n\n    \\[x\\]\n\nafter',
+      'para\n\n    $$x$$\n    $$y$$\n\nafter',
+    ]) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+    // Up to three spaces still open a formula, and an indented continuation line is prose.
+    expect(kinds('   $$x$$')).toEqual(['math:x'])
+    expect(kinds('para\n    $$x$$ done')).toEqual(['md:para', 'math:x', 'md: done'])
+    expect(kinds('para\n\n    $$x$$\n\nafter $$z$$')).toEqual(['md:para\n\n    $$x$$\n\nafter ', 'math:z'])
+  })
 })
 
 describe('splitMath footnotes', () => {

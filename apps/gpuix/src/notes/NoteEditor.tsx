@@ -1,3 +1,7 @@
+import { needsMarkdownPreview } from './noteMarkdown.ts'
+import { FencedMarkdown } from '../transcript/markdown.tsx'
+import { cachedMarkdownTheme } from '../transcript/kit.tsx'
+import { TextArea } from '../kit/TextArea.tsx'
 import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
@@ -87,7 +91,12 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
     const off = rpc(id).onNotification('tasks.items.changed', refresh)
     return () => { live = false; off() }
   }, [id])
-  const editing = !!state?.focused
+  const [choice, setChoice] = useState<{ id: string; mode: 'rich' | 'source' | 'preview' } | null>(null)
+  const [sourceFocused, setSourceFocused] = useState(false)
+  const advanced = useMemo(() => choice?.id !== id || choice.mode === 'preview' ? needsMarkdownPreview(snap.body) : false, [choice, id, snap.body])
+  const mode = choice?.id === id ? choice.mode : advanced ? 'preview' : 'rich'
+  const rich = mode === 'rich'
+  const editing = rich ? !!state?.focused : mode === 'source' && sourceFocused
   useEffect(() => addWindowKeyHandler((e) => {
     if (getNav().paletteOpen || getNav().settingsOpen || getNotes().quick || getNotes().capture) return
     if (isPrimaryNotAltGr(e.modifiers) && e.key === 's') { void session.flush(); return true }
@@ -107,7 +116,10 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
     making.current.add(line.title)
     try {
       const markdown = editor.current?.read() ?? session.getSnapshot().body
-      if (markdown !== session.getSnapshot().body) session.edit({ body: markdown })
+      if (markdown === session.getSnapshot().body) return
+      // Keep typing in the same editor when a closing delimiter completes a formula.
+      if (choice?.id !== id) setChoice({ id, mode: 'rich' })
+      session.edit({ body: markdown })
       await session.flush()
       if (session.getSnapshot().status !== 'saved') { toast.error('Unable to make a task', { description: 'This note has changes that are not saved yet. Save it, then try again.' }); return }
       const note = session.getSnapshot().note
@@ -176,7 +188,7 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
     })
     updateOutline()
     return () => { if (timer !== undefined) clearTimeout(timer); stop() }
-  }, [renderer, compact, id, outlineSignature, size.width, size.height, outline, snap.phase])
+  }, [renderer, compact, id, outlineSignature, size.width, size.height, outline, snap.phase, rich])
   const scrollToHeading = (y: number) => {
     const at = editorTop()
     const offset = scroller.current ? renderer?.getScrollOffset?.(scroller.current.id) : null
@@ -191,7 +203,28 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
   const [lastStatus, setLastStatus] = useState(snap.status)
   if (lastStatus !== snap.status) { setLastStatus(snap.status); if (snap.status === 'saved') setSaveEra((n) => n + 1) }
   const status = (note as (Note & { pending_operation_id?: string }) | null)?.pending_operation_id && snap.status === 'saved' ? 'Waiting for machine' : snap.status === 'saved' ? (note ? editedAgo(note.updated_at) : 'Saved') : snap.status === 'dirty' ? 'Unsaved changes' : snap.status === 'saving' ? 'Saving…' : snap.status === 'conflict' ? 'Choose a version' : 'Couldn’t save · Retry'
-  const body = (variant: 'page' | 'compact') => <RichEditor
+  const modes = !deleted && <div style={{ display: 'flex', gap: 4 }}>
+    <Button size="sm" testId="note-preview-toggle" onClick={() => {
+      void session.flush()
+      setState(null)
+      setSourceFocused(false)
+      setChoice({ id, mode: mode === 'preview' ? advanced ? 'source' : 'rich' : 'preview' })
+    }}>{mode === 'preview' ? advanced ? 'Edit Markdown' : 'Edit' : 'Preview'}</Button>
+    {rich && <Button size="sm" testId="note-source" onClick={() => {
+      void session.flush()
+      setState(null)
+      setChoice({ id, mode: 'source' })
+    }}>Markdown</Button>}
+  </div>
+  const body = (variant: 'page' | 'compact') => mode === 'preview'
+    ? <FencedMarkdown testId="note-markdown-preview" document source={snap.body} theme={cachedMarkdownTheme(t)}
+        onLinkClick={e => { if (e.value) openLink(e.value, id) }} style={{ color: t.text, userSelect: 'text' }} />
+    : mode === 'source' && !deleted
+    ? <TextArea key={id} testId="note-markdown-source" bare startAtTop label="Note Markdown" width="100%"
+        minRows={compact ? 3 : 6} maxRows={compact ? 8 : 24} style={{ fontFamily: FONT_MONO }}
+        value={snap.body} onChange={body => session.edit({ body })} onFocus={() => setSourceFocused(true)}
+        onBlur={() => { setSourceFocused(false); void session.flush() }} />
+    : <RichEditor
     ref={editor}
     testId={variant === 'page' ? 'note-body' : 'thread-note-body'}
     aria-label={variant === 'page' ? 'Note' : 'Thread note'}
@@ -203,7 +236,10 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
     tasks={taskMap}
     scroller={variant === 'page' ? scroller : undefined}
     viewport={variant === 'page' ? viewport : undefined}
-    onChange={(markdown) => { if (markdown !== session.getSnapshot().body) session.edit({ body: markdown }) }}
+    onChange={(markdown) => { if (markdown === session.getSnapshot().body) return
+      // Keep typing in the same editor when a closing delimiter completes a formula.
+      if (choice?.id !== id) setChoice({ id, mode: 'rich' })
+      session.edit({ body: markdown }) }}
     onBlur={() => void session.flush()}
     onOpenLink={href => openLink(href, id)}
     onState={setState}
@@ -215,6 +251,7 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
   />
   if (compact) return <div testId="thread-note-editor" style={{ display: 'flex', flexDirection: 'column', minHeight: 120, maxHeight: 320, padding: 10, gap: 6, borderRadius: 8, backgroundColor: t.buttonSecondary }}>
     {snap.phase === 'ready' ? <div testId="thread-note-scroll" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflow: 'scroll' }}>{body('compact')}</div> : snap.error ? <ProblemLine error={snap.error} action="open this note" retry={() => void session.reload()} testId="note-problem-compact" /> : <Label color={t.textSecondary} size={12}>{snap.phase === 'loading' ? 'Loading note…' : 'This note is unavailable.'}</Label>}
+    {snap.phase === 'ready' && modes}
     {snap.conflict ? <div style={{ display: 'flex', gap: 6 }}><Button size="sm" danger onClick={() => session.useTheirs()}>Use theirs</Button><Button size="sm" variant="primary" onClick={() => session.keepMine()}>Keep mine</Button></div> : <div onClick={() => void session.flush()}><Label color={snap.status === 'error' ? t.red : t.textSecondary} size={11}>{status}</Label></div>}
   </div>
   return <div testId="note-editor" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
@@ -242,31 +279,32 @@ export function NoteEditor({ id, compact = false, width, onClose }: { id: string
               theme={{ text: k.fg, caret: k.fg }} style={{ width: '100%', height: 37, marginBottom: 24, fontSize: 30.15, lineHeight: 36.6, fontWeight: 650, color: k.fg }} />
             <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%' }}>
               {body('page')}
-              {superseded.map((block) => <SupersededMark key={block.index} block={block} gutter={(room - docWidth) / 2 - 12} docWidth={docWidth} />)}
+              {rich && superseded.map((block) => <SupersededMark key={block.index} block={block} gutter={(room - docWidth) / 2 - 12} docWidth={docWidth} />)}
             </div>
             {/* The blank space under the text is part of the page: click it to keep writing. */}
-            {!deleted && <div testId="note-add-block" style={{ width: '100%', minHeight: 96, paddingBottom: 48, cursor: 'text' }} onClick={() => editor.current?.focus('end')} />}
+            {rich && !deleted && <div testId="note-add-block" style={{ width: '100%', minHeight: 96, paddingBottom: 48, cursor: 'text' }} onClick={() => editor.current?.focus('end')} />}
           </div>
         </div>
-        {outline && hasOutline && <div style={{ display: 'flex', flexDirection: 'column', position: 'absolute', left: 24, top: 84, width: 188 }}>
+        {rich && outline && hasOutline && <div style={{ display: 'flex', flexDirection: 'column', position: 'absolute', left: 24, top: 84, width: 188 }}>
           <div style={{ marginBottom: 6 }}><Label color={k.fg3} size={NOTES_META} lineHeight={18}>Outline</Label></div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2, position: 'relative' }}>
             {headings.map((h, i) => <div key={h.index} testId={`note-outline-${h.index}`} onClick={() => { scrollToHeading(h.y); setOutlineActive(i) }} style={{ display: 'flex', alignItems: 'center', height: 24, paddingTop: 4, paddingBottom: 4, paddingLeft: 9 + Math.min(2, h.level - minimumHeadingLevel) * 10, borderLeftWidth: 1, borderColor: k.hair, cursor: 'pointer' }}><Label color={i === activeOutlineIndex ? k.fg : k.fg3} size={NOTES_META} lineHeight={16} truncate style={{ pointerEvents: 'none' }}>{h.text}</Label></div>)}
             <motion.div testId={`note-outline-active-${headings[activeOutlineIndex]?.index ?? 0}`} initial={false} animate={{ translateY: activeOutlineIndex * 26 }} transition={{ duration: REDUCED_MOTION || getNav().keyboardNav ? 0 : 0.12, ease: EASE_OUT }} style={{ position: 'absolute', left: 0, top: 0, width: 2, height: 24, backgroundColor: k.fg2, pointerEvents: 'none' }} />
           </div>
         </div>}
-        {!deleted && <div style={{ position: 'absolute', top: 14, left: 0, right: 0, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}><div style={{ pointerEvents: 'auto' }}>
+        {rich && !deleted && <div style={{ position: 'absolute', top: 14, left: 0, right: 0, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}><div style={{ pointerEvents: 'auto' }}>
           <Toolbar state={state} command={(cmd) => editor.current?.command(cmd)} outlineOn={outline} image={() => void insertImage()} toggleOutline={hasOutline ? () => display({ outline: !outline }) : undefined} />
         </div></div>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 20, height: 40, paddingLeft: 20, paddingRight: 20, flexShrink: 0 }}>
+        {modes}
         {tasks.length > 0 && <>
           <Label color={k.fg3} size={NOTES_META} lineHeight={19.5}>Linked tasks</Label>
           {[...tasks].sort((a, b) => LIST_STATUS_ORDER.indexOf(a.status) - LIST_STATUS_ORDER.indexOf(b.status) || a.rank - b.rank).slice(0, 4).map((task) => <div key={task.id} testId={`note-task-${task.id}`} onClick={() => { openTask(task.id); goPage('tasks') }} style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: -5, marginRight: -5, paddingTop: 3, paddingBottom: 3, paddingLeft: 5, paddingRight: 5, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: k.hover } }}>
             <StatusGlyph status={task.status} /><Label color={k.fg2} size={NOTES_META} lineHeight={19.5}>{task.key}</Label><Label color={k.fg3} size={NOTES_META} lineHeight={19.5}>{STATUS_LABEL[task.status]}</Label></div>)}
           {tasks.length > 4 && <Label color={k.fg3} size={NOTES_META}>{`${tasks.length - 4} more`}</Label>}
         </>}
-        <div style={{ flexGrow: 1 }} /><Label color={k.fg3} size={NOTES_META} lineHeight={19.5}>{wordCountLabel(words ?? countWords(plainText(snap.body)))}</Label>
+        <div style={{ flexGrow: 1 }} /><Label color={k.fg3} size={NOTES_META} lineHeight={19.5}>{wordCountLabel((rich ? words : null) ?? countWords(plainText(snap.body)))}</Label>
       </div>
     </>}
   </div>

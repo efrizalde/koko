@@ -161,14 +161,14 @@ function sampleWindows(pids) {
       for (const line of output.trim().split(/\r?\n/)) {
         const [id, rss, ticks] = line.trim().split(/\s+/).map(Number)
         if (Number.isFinite(rss)) {
-          rows.set(id, { rss_bytes: rss, pss_bytes: null, cpu_ms: Number.isFinite(ticks) ? round(ticks / 10000) : null })
+          rows.set(id, { rss_bytes: rss, pss_bytes: null, cpu_ms: Number.isFinite(ticks) ? round(ticks / 10000) : null, context_switches: null })
         }
       }
     } catch {
       // Missing counters stay unavailable, as on Linux and macOS.
     }
   }
-  return pids.map(pid => rows.get(pid) ?? { rss_bytes: null, pss_bytes: null, cpu_ms: null })
+  return pids.map(pid => rows.get(pid) ?? { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null })
 }
 
 function sampleAgents(children) {
@@ -186,6 +186,12 @@ export function sampleProcess(pid) {
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
       const ticksPerSecond = 100
       const cpuMs = ((Number(fields[11]) + Number(fields[12])) / ticksPerSecond) * 1000
+      // Wakeup proxy for the idle budget: voluntary plus nonvoluntary
+      // context switches over the window. Linux only; null elsewhere.
+      const voluntary = Number(status.match(/^voluntary_ctxt_switches:\s+(\d+)/m)?.[1])
+      const nonvoluntary = Number(status.match(/^nonvoluntary_ctxt_switches:\s+(\d+)/m)?.[1])
+      const contextSwitches =
+        Number.isFinite(voluntary) && Number.isFinite(nonvoluntary) ? voluntary + nonvoluntary : null
       let pssBytes = null
       try {
         const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8')
@@ -198,9 +204,10 @@ export function sampleProcess(pid) {
         rss_bytes: Number.isFinite(rssKb) ? rssKb * 1024 : null,
         pss_bytes: pssBytes,
         cpu_ms: Number.isFinite(cpuMs) ? round(cpuMs) : null,
+        context_switches: contextSwitches,
       }
     } catch {
-      return { rss_bytes: null, pss_bytes: null, cpu_ms: null }
+      return { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null }
     }
   }
   try {
@@ -220,9 +227,10 @@ export function sampleProcess(pid) {
       rss_bytes: Number.isFinite(Number(rssKb)) ? Number(rssKb) * 1024 : null,
       pss_bytes: null,
       cpu_ms: cpuSeconds == null ? null : round(cpuSeconds * 1000),
+      context_switches: null,
     }
   } catch {
-    return { rss_bytes: null, pss_bytes: null, cpu_ms: null }
+    return { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null }
   }
 }
 
@@ -308,12 +316,19 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
     const wallMs = performance.now() - windowStart
     const cpuDeltaMs =
       first.cpu_ms != null && last.cpu_ms != null ? round(last.cpu_ms - first.cpu_ms) : null
+    const switchDelta =
+      first.context_switches != null && last.context_switches != null
+        ? last.context_switches - first.context_switches
+        : null
     idle = {
       window_ms: round(wallMs),
       cpu_ms: cpuDeltaMs,
       cpu_percent_one_core: cpuDeltaMs == null ? null : round((cpuDeltaMs / wallMs) * 100, 2),
       rss_bytes: last.rss_bytes,
       pss_bytes: last.pss_bytes,
+      context_switches: switchDelta,
+      context_switches_per_second:
+        switchDelta == null ? null : round((switchDelta / wallMs) * 1000, 2),
       samples,
     }
   }
@@ -470,6 +485,14 @@ export async function buildReport(options) {
       'bytes',
       runs.map(run => run.idle?.rss_bytes).filter(Number.isFinite),
     )
+    const pssSamples = runs.map(run => run.idle?.pss_bytes).filter(Number.isFinite)
+    if (pssSamples.length) workloads['app-idle-pss-bytes'] = workload('bytes', pssSamples)
+    const switchRates = runs
+      .map(run => run.idle?.context_switches_per_second)
+      .filter(Number.isFinite)
+    if (switchRates.length) {
+      workloads['app-idle-context-switches-per-second'] = workload('per_second', switchRates)
+    }
     workloads['app-cleanup-ms'] = workload('ms', runs.map(run => run.cleanup_ms), {
       orphaned_processes: runs.filter(run => run.orphaned).length,
     })
@@ -489,6 +512,10 @@ export async function buildReport(options) {
       runs.map(run => run.aggregate_rss_bytes).filter(Number.isFinite),
       { runs },
     )
+    const agentPss = runs.map(run => run.aggregate_pss_bytes).filter(Number.isFinite)
+    if (agentPss.length) {
+      workloads[`simulated-agents-${count}-pss-bytes`] = workload('bytes', agentPss)
+    }
     workloads[`simulated-agents-${count}-cpu-percent-one-core`] = workload(
       'percent',
       runs.map(run => run.cpu_percent_one_core).filter(Number.isFinite),

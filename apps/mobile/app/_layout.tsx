@@ -18,6 +18,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { boot } from "../src/state/runtime";
+import { startTurnAnnouncer } from "../src/state/turnAnnounce";
 import {
   CONVERSATION_MIN_WIDTH,
   hydrateLayout,
@@ -226,6 +227,7 @@ function Navigation() {
   });
   useEffect(() => {
     void boot();
+    startTurnAnnouncer();
     hydrateLayout();
   }, []);
   useEffect(() => {

@@ -248,7 +248,7 @@ export function repairReviewPrompt(
   return body
 }
 
-export type PrErrorClass = "gh-missing" | "gh-auth" | "no-remote" | "other"
+export type PrErrorClass = "gh-missing" | "gh-auth" | "gh-rate-limit" | "no-remote" | "other"
 /** Sorts a daemon error into the recovery the user needs. */
 export function classifyPrError(text: string): PrErrorClass {
   if (/\b(GitLab|glab|Bitbucket)\b/i.test(text)) return "other"
@@ -259,6 +259,10 @@ export function classifyPrError(text: string): PrErrorClass {
   // `run gh` alone is what daemons before 0.21.2 said when gh wasn't on their PATH.
   if (/command not found|No such file|program not found|gh: not found|GitHub CLI \(gh\) isn['’]t installed|(^|: )run gh$/im.test(text))
     return "gh-missing"
+  // Before sign-in: a rate-limit answer can mention the sign-in command or
+  // arrive as a 403, and neither signing in nor checking access lifts it.
+  if (/api rate limit|rate limit (?:exceeded|reached)|secondary rate limit|rate[- ]limited|HTTP 429|too many requests/i.test(text))
+    return "gh-rate-limit"
   if (/gh auth login|not logged in|authentication required|HTTP 401|gh isn['’]t signed in/i.test(text))
     return "gh-auth"
   return "other"
@@ -278,6 +282,8 @@ export function ghProblem(error: unknown): Problem {
       return { kind: "tool_missing", subject: "gh", action: { id: "install_tool", label: "Install GitHub CLI", params: { tool: "gh" } }, secondary: retry, detail: text, retryable: true }
     case "gh-auth":
       return { kind: "signed_out", subject: "gh", action: { id: "sign_in", label: "Sign in to GitHub", params: { provider: "gh" } }, secondary: retry, detail: text, retryable: true }
+    case "gh-rate-limit":
+      return { kind: "permission", subject: "gh_rate_limit", title: "GitHub rate limit reached", hint: "Wait for the limit to reset, then check again.", action: retry, detail: text, retryable: true }
     case "no-remote":
       return { kind: "not_found", subject: "github_remote", detail: text, retryable: true }
     default:

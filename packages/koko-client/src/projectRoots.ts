@@ -20,7 +20,7 @@ import type {
   RootIssue,
   RootProblem,
 } from "./types.ts";
-import { PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
+import { PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
 
 /** A project's saved additional folders, in display order. */
 export const projectRoots = (project: Pick<Project, "roots"> | null | undefined): ProjectRoot[] => project?.roots ?? [];
@@ -28,6 +28,10 @@ export const projectRoots = (project: Pick<Project, "roots"> | null | undefined)
 /** The daemon answers `projects.roots.*`. Without it the Folders editor stays hidden and legacy flows are untouched. */
 export const supportsProjectRoots = (features: readonly string[] | null | undefined): boolean =>
   (features ?? []).includes(PROJECT_ROOTS_FEATURE);
+
+/** The daemon honors Locate (a kept folder at a new path). Without it, hide Locate: an older daemon would keep the missing path. */
+export const supportsProjectRootsLocate = (features: readonly string[] | null | undefined): boolean =>
+  (features ?? []).includes(PROJECT_ROOTS_LOCATE_FEATURE);
 
 /** One row of the editor: a saved folder or one picked in this session. */
 export interface DraftRoot {
@@ -136,6 +140,22 @@ export const setRootAccess = (draft: RootsDraft, key: string, access: RootAccess
 export const setRootAlias = (draft: RootsDraft, key: string, alias: string): RootsDraft =>
   update(draft, key, (row) => ({ ...row, alias, problem: row.problem?.kind?.startsWith("alias_") ? null : row.problem }));
 
+/**
+ * Locate: point a saved row at the folder's new home, keeping its id, name and access. The candidate is the
+ * daemon's preview of the picked path; its problem, if any, stays on the row and blocks Save.
+ */
+export function relocateRoot(draft: RootsDraft, key: string, candidate: RootCandidate): RootsDraft {
+  return update(draft, key, (row) => ({
+    ...row,
+    path: candidate.canonical ?? candidate.path,
+    isGit: !!candidate.is_git,
+    branch: candidate.branch ?? null,
+    gitTopLevel: candidate.git_top_level ?? null,
+    missing: false,
+    problem: candidate.problem ?? null,
+  }));
+}
+
 /** Move a row up (-1) or down (+1). */
 export function moveRoot(draft: RootsDraft, key: string, by: -1 | 1): RootsDraft {
   const index = draft.rows.findIndex((row) => row.key === key);
@@ -164,7 +184,7 @@ export function draftChanged(draft: RootsDraft): boolean {
   if (draft.rows.length !== draft.saved.length) return true;
   return draft.rows.some((row, index) => {
     const saved = draft.saved[index];
-    return !saved || saved.key !== row.key || saved.alias !== row.alias.trim() || saved.access !== row.access;
+    return !saved || saved.key !== row.key || saved.path !== row.path || saved.alias !== row.alias.trim() || saved.access !== row.access;
   });
 }
 

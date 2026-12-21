@@ -7,6 +7,7 @@ mod broker;
 mod command_history;
 mod command_ledger;
 mod find;
+mod goal;
 mod groups;
 mod mcp_app_context;
 mod mcp_gateway;
@@ -18,6 +19,7 @@ mod outbox;
 mod pins;
 mod pricing;
 mod projection;
+mod quarantine;
 mod reply_preview;
 mod roots;
 mod schedules;
@@ -48,7 +50,7 @@ pub use notes::{
 };
 pub use open_work::{OpenToolCall, OpenWork};
 pub use pins::MESSAGE_PINS_MAX;
-pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
+pub use pricing::{CostEstimate, cache_saved as model_cache_saved, decode_cursor_selection, estimate_cost as estimate_model_cost};
 pub use roots::RootsApplyRefused;
 pub use schedules::{ScheduleClaim, ScheduleRunBlockEffect, ScheduleRunFinish};
 pub use secrets::{SecretMeta, SecretRow};
@@ -71,6 +73,7 @@ pub use projection::{
     LARGE_TOOL_OUTPUT_BYTES, TranscriptFold, json_payload_bytes, project_pending_questions, project_provider_usage, project_runtime_tasks,
     project_thread_activity, project_transcript, should_omit_tool_output,
 };
+pub use quarantine::{QUARANTINE_CAUSE_MAX_BYTES, QUARANTINE_RECORDS_PER_THREAD, QuarantinedEventRecord};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -315,6 +318,9 @@ fn append_event_in_transaction(
         EventPayload::MessagePinUpdated { message_id, pinned, pin } => {
             pins::apply_pin_event(c, thread_id, *message_id, *pinned, pin.as_ref())?;
         }
+        EventPayload::ThreadGoalUpdated { goal } => {
+            goal::apply_goal_event(c, thread_id, goal.as_ref())?;
+        }
         _ => {}
     }
     Ok(ThreadEvent { seq, thread_id, turn_id, at, payload })
@@ -417,6 +423,15 @@ const PROVIDER_COMMANDS_THROUGH_SQL: &str = "SELECT payload FROM events
      WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
      ORDER BY seq DESC LIMIT 1";
 
+// Seed limits across all threads in event order. Collect only rowids from the partial
+// index above, so SQLite neither scans the whole log nor sorts full payloads by seq.
+const PROVIDER_LIMITS_SQL: &str = "SELECT t.provider_kind, e.payload, e.at FROM events e
+     JOIN threads t ON t.id = e.thread_id
+     WHERE e.seq IN (
+         SELECT seq FROM events INDEXED BY events_provider_usage
+         WHERE kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
+     ) AND e.kind = 'provider_usage_updated' ORDER BY e.seq";
+
 /// Backoff between `event_append` attempts: three retries, bounded so a
 /// locked database delays one event by well under a second before the
 /// caller quarantines it (#149). The connection's own busy timeout
@@ -460,9 +475,59 @@ fn prepare_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // One connection shared by all Store clones. Let repeated maintenance and live
+    // thread reads retain up to 16 MiB of pages on demand (negative units are KiB).
+    if conn.path().is_some_and(|path| !path.is_empty()) {
+        conn.pragma_update(None, "cache_size", -16_384)?;
+    }
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     search_fold::register_search_functions(conn)?;
     Ok(())
+}
+
+/// SQL for a stored turn this build can read: a known agent kind, a real
+/// RFC 3339 timestamp, and canonical turn and thread ids. Anything else
+/// (a newer version's agent, a damaged row) is left out of every figure
+/// and counted apart, never credited to another agent. `prefix` is the
+/// table alias with its dot, or empty.
+fn readable_usage_sql(prefix: &str) -> String {
+    let kinds = ProviderKind::EVERY.iter().map(|kind| format!("'{}'", kind.as_str())).collect::<Vec<_>>().join(", ");
+    let id = |column: &str| {
+        format!(
+            "(length({prefix}{column}) = 36 AND substr({prefix}{column}, 9, 1) = '-' \
+              AND substr({prefix}{column}, 14, 1) = '-' AND substr({prefix}{column}, 19, 1) = '-' \
+              AND substr({prefix}{column}, 24, 1) = '-' AND {prefix}{column} NOT GLOB '*[^0-9a-fA-F-]*')"
+        )
+    };
+    format!(
+        "({prefix}provider_kind IN ({kinds}) AND {timestamp} AND {turn} AND {thread})",
+        timestamp = readable_timestamp_sql(prefix),
+        turn = id("turn_id"),
+        thread = id("thread_id"),
+    )
+}
+
+/// The timestamp half of [`readable_usage_sql`]: SQLite normalizes a day
+/// like February 30 instead of rejecting it, so the stored day must
+/// round-trip, and the stored shape is RFC 3339 with its `T`.
+fn readable_timestamp_sql(prefix: &str) -> String {
+    format!(
+        "(datetime({prefix}at) IS NOT NULL AND substr({prefix}at, 11, 1) = 'T' \
+          AND date(substr({prefix}at, 1, 10)) = substr({prefix}at, 1, 10))"
+    )
+}
+
+/// Why a stored turn cannot be read, for the daemon log.
+fn unreadable_reason(turn_id: &str, thread_id: &str, provider_kind: &str, at: &str) -> String {
+    if provider_kind.parse::<ProviderKind>().is_err() {
+        format!("unknown agent kind '{provider_kind}'")
+    } else if chrono::DateTime::parse_from_rfc3339(at).is_err() {
+        format!("unparseable timestamp '{at}'")
+    } else if turn_id.parse::<uuid::Uuid>().is_err() || turn_id.len() != 36 {
+        format!("malformed turn id '{turn_id}'")
+    } else {
+        format!("malformed thread id '{thread_id}'")
+    }
 }
 
 impl Store {
@@ -1254,9 +1319,14 @@ impl Store {
     /// inbound or helper child, and no Coordinator. One row each, with the latest turn start read from the events.
     pub fn older_candidates(&self) -> Result<Vec<OlderRow>> {
         self.with(|c| {
+            // The message-id index contains only turn starts. Take the largest rowid
+            // there before fetching its timestamp, skipping long tails of deltas.
             let mut st = c.prepare(
                 "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
-                        (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
+                        (SELECT at FROM events WHERE seq = (
+                            SELECT MAX(seq) FROM events INDEXED BY events_turn_started_message_id
+                            WHERE thread_id = t.id AND kind = 'turn_started'
+                        )),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
                           OR EXISTS (SELECT 1 FROM approvals a WHERE a.thread_id = t.id AND a.resolved = 0),
@@ -2979,8 +3049,39 @@ impl Store {
     /// regroup them without losing the model split. `has_reported_cost`
     /// separates "the agent reported no cost" from "the cost was zero".
     pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
+        Ok(self.usage_detail_counted(since)?.0)
+    }
+
+    /// [`Store::usage_detail`] plus the turns left out as unreadable.
+    /// Each one is logged with its reason, so a damaged store or a newer
+    /// version's rows are diagnosable instead of silently missing.
+    pub fn usage_detail_counted(&self, since: Option<DateTime<Utc>>) -> Result<(Vec<methods::UsageDetailRow>, u64)> {
         self.with(|c| {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            // A damaged timestamp cannot be placed in or out of the range,
+            // so it always counts; the rest count only inside the range.
+            let unreadable_sql = format!(
+                "SELECT turn_id, thread_id, provider_kind, at FROM turn_usage u \
+                 WHERE NOT {readable} AND (NOT {timestamp} OR u.at >= ?1)",
+                readable = readable_usage_sql("u."),
+                timestamp = readable_timestamp_sql("u."),
+            );
+            let mut unreadable_st = c.prepare(&unreadable_sql)?;
+            let unreadable_rows = unreadable_st
+                .query_map([&since], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (turn_id, thread_id, provider_kind, at) in &unreadable_rows {
+                tracing::warn!(
+                    target: "koko::store",
+                    turn_id = %turn_id,
+                    thread_id = %thread_id,
+                    reason = %unreadable_reason(turn_id, thread_id, provider_kind, at),
+                    "usage turn could not be read and is left out of totals"
+                );
+            }
+            let unreadable_turns = unreadable_rows.len() as u64;
             // Codex, Cursor, and Grok Build count cache reads and writes inside
             // `input_tokens`; normalize those rows to fresh input here so every
             // pooled total uses the same token basis. The other agents either
@@ -2992,7 +3093,7 @@ impl Store {
             // Rows stored before the insert guard may hold a negative cost: they read as
             // unreported here too, grouped with missing costs so their tokens price from
             // the rate table instead of netting against real charges in the same bucket.
-            let mut st = c.prepare(
+            let detail_sql = format!(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
                         SUM(CASE WHEN u.provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(u.input_tokens - u.cache_read_tokens - u.cache_write_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
@@ -3002,17 +3103,28 @@ impl Store {
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
                         SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
-                 FROM turn_usage u WHERE u.at >= ?1
+                 FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
                  ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
-            )?;
+                readable = readable_usage_sql("u."),
+            );
+            let mut st = c.prepare(&detail_sql)?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
                     day: r.get::<_, String>(0)?,
                     hour: r.get::<_, Option<i64>>(1)?.and_then(|hour| u8::try_from(hour).ok()).filter(|hour| *hour < 24),
-                    provider: r.get::<_, String>(2)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    provider: r
+                        .get::<_, String>(2)?
+                        .parse()
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                2,
+                                rusqlite::types::Type::Text,
+                                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                            )
+                        })?,
                     model: r.get::<_, Option<String>>(3)?,
                     thread_id: r.get::<_, String>(4)?,
                     project: r.get::<_, Option<String>>(13)?,
@@ -3034,7 +3146,7 @@ impl Store {
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
                 })
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            Ok((rows.collect::<Result<Vec<_>, _>>()?, unreadable_turns))
         })
     }
 
@@ -3070,7 +3182,8 @@ impl Store {
                     SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
                     SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
-                 FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
+                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
+                readable = readable_usage_sql(""),
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
@@ -3078,8 +3191,21 @@ impl Store {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
                 let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
+                // An encoded Cursor selection groups under the model it
+                // names, marked fast when it chose fast mode, so it merges
+                // with plain rows for the same model. Stored rows stay as
+                // recorded; only this read decodes.
+                let key = match (group, r.get_ref(2)?.as_str_or_null()?.and_then(pricing::decode_cursor_selection)) {
+                    (methods::UsageGroup::Model, Some((id, true))) => format!("{id} (fast)"),
+                    (methods::UsageGroup::Model, Some((id, false))) => id,
+                    _ => r.get::<_, String>(0)?,
+                };
+                let cache_saved_usd = pricing::cache_saved(
+                    r.get_ref(2)?.as_str_or_null()?,
+                    &Usage { cache_read_tokens: n(6)?, ..Usage::default() },
+                );
                 Ok(methods::UsageRow {
-                    key: r.get::<_, String>(0)?,
+                    key,
                     provider: None,
                     turns: n(3)?,
                     unmeasured_turns: n(13)?,
@@ -3098,13 +3224,16 @@ impl Store {
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
                     unpriced: estimate.unpriced,
+                    cache_saved_usd,
                 })
             })?;
             let mut rows: Vec<methods::UsageRow> = Vec::new();
             for part in parts {
                 let part = part?;
-                match rows.last_mut() {
-                    Some(row) if row.key == part.key => {
+                // Decoded labels need not sort next to the plain rows they
+                // merge with, so match any earlier row, not only the last.
+                match rows.iter_mut().find(|row| row.key == part.key) {
+                    Some(row) => {
                         row.turns += part.turns;
                         row.unmeasured_turns += part.unmeasured_turns;
                         row.partial_turns += part.partial_turns;
@@ -3112,6 +3241,9 @@ impl Store {
                         row.cost_usd += part.cost_usd;
                         row.cost_estimated |= part.cost_estimated;
                         row.unpriced |= part.unpriced;
+                        if let Some(saved) = part.cache_saved_usd {
+                            *row.cache_saved_usd.get_or_insert(0.0) += saved;
+                        }
                     }
                     _ => rows.push(part),
                 }
@@ -3127,11 +3259,7 @@ impl Store {
     pub fn latest_provider_limits(&self) -> Result<Vec<methods::ProviderLimits>> {
         use std::collections::BTreeMap;
         self.with(|c| {
-            let mut st = c.prepare(
-                "SELECT t.provider_kind, e.payload, e.at FROM events e
-                 JOIN threads t ON t.id = e.thread_id
-                 WHERE e.kind = 'provider_usage_updated' ORDER BY e.seq ASC",
-            )?;
+            let mut st = c.prepare(PROVIDER_LIMITS_SQL)?;
             let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
             let mut by_provider: BTreeMap<String, BTreeMap<String, UsageLimit>> = BTreeMap::new();
             let mut reported_at: BTreeMap<String, String> = BTreeMap::new();
@@ -5402,6 +5530,56 @@ mod orchestration_tests {
             members: Vec::new(),
             forked_from: None,
         }
+    }
+
+    #[test]
+    fn limits_follow_event_order_across_threads_and_ignore_session_events() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let mut threads = [thread(&project, None, None), thread(&project, None, None)];
+        threads.sort_by_key(|t| t.id);
+        for t in &threads {
+            store.thread_upsert(t).unwrap();
+        }
+        // Thread index order is the reverse of report order. A newer lower limit wins.
+        store
+            .with(|c| {
+                for (t, kind, percent) in [
+                    (&threads[1], "provider_usage_updated", 90),
+                    (&threads[0], "provider_usage_updated", 10),
+                    (&threads[0], "context_rotated", 50),
+                ] {
+                    let payload = serde_json::json!({"usage":{"limits":[{"name":"weekly","used_percent":percent}]}});
+                    c.execute(
+                        "INSERT INTO events(thread_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4)",
+                        params![t.id.to_string(), t.created_at.to_rfc3339(), kind, payload.to_string()],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let reports = store.latest_provider_limits().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].limits[0].used_percent, 10.0);
+    }
+
+    #[test]
+    fn older_clock_uses_the_last_turn_by_sequence_even_for_imported_messages_without_ids() {
+        let store = Store::open_in_memory().unwrap();
+        let t = thread(&project(&store), None, None);
+        store.thread_upsert(&t).unwrap();
+        let latest = t.created_at + chrono::Duration::minutes(1);
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO events(thread_id, at, kind, payload) VALUES
+                     (?1, ?2, 'turn_started', '{}'), (?1, ?3, 'turn_started', '{}'), (?1, ?2, 'turn_completed', '{}')",
+                    params![t.id.to_string(), (latest + chrono::Duration::minutes(1)).to_rfc3339(), latest.to_rfc3339()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.older_candidates().unwrap()[0].active_at, latest);
     }
 
     #[test]

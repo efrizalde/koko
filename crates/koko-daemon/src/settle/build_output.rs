@@ -85,8 +85,9 @@ fn relative(root: &Path, path: &Path) -> String {
 
 fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Vec<u8>> {
     use std::io::Write;
-    let mut child = std::process::Command::new("git")
-        .no_window()
+    let mut command = std::process::Command::new("git").no_window();
+    koko_git::scrub_git_env_std(&mut command);
+    let mut child = command
         .arg("-C")
         .arg(root)
         .args(args)

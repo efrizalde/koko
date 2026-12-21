@@ -290,6 +290,14 @@ pub struct Terminal {
     /// The user (or the idle sweep, or shutdown) closed this terminal: its
     /// exit is not news and never reports `exited` activity.
     closed: AtomicBool,
+    /// The output reader reached end of file. On unix the exit watcher
+    /// records the exit, so the reader only reports that it drained.
+    #[cfg_attr(not(unix), allow(dead_code, reason = "only the unix exit watcher reads it"))]
+    reader_done: AtomicBool,
+    /// Serializes a deliberate close's kill against the exit watcher's
+    /// hangup of leftover session processes, so the shell is never reaped
+    /// (freeing its session id for reuse) while leftovers are signalled.
+    teardown: Mutex<()>,
 }
 
 /// Per-terminal command capture (#113). Two best-effort sources feed it:
@@ -1091,6 +1099,8 @@ impl TerminalManager {
             activity: self.activity.clone(),
             output_notice: Mutex::new((None, 0)),
             closed: AtomicBool::new(false),
+            reader_done: AtomicBool::new(false),
+            teardown: Mutex::new(()),
         });
         self.terminals.lock().unwrap().insert(id, terminal.clone());
         self.budget.register(&terminal);
@@ -1134,19 +1144,23 @@ impl TerminalManager {
                         }
                     }
                 }
-                let code = t.child.lock().unwrap().wait().ok().map(|s| s.exit_code() as i32);
-                // The record stays listed for `EXITED_RETENTION` so clients can
-                // read the exit; the maintenance sweep purges it.
-                t.finish(code);
+                #[cfg(unix)]
+                t.reader_done.store(true, Ordering::SeqCst);
+                #[cfg(not(unix))]
+                {
+                    let code = t.child.lock().unwrap().wait().ok().map(|s| s.exit_code() as i32);
+                    // The record stays listed for `EXITED_RETENTION` so clients can
+                    // read the exit; the maintenance sweep purges it.
+                    t.finish(code);
+                }
             })
             .context("spawn pty reader thread")?;
 
-        // Windows (ConPTY): the output pipe stays open after the shell exits until the
-        // pseudoconsole is closed, so the reader never sees EOF. Watch the process itself.
-        if cfg!(windows) {
-            let t = terminal.clone();
-            std::thread::Builder::new().name(format!("pty-wait-{id}")).spawn(move || t.watch_exit()).context("spawn pty exit watcher")?;
-        }
+        // Watch the shell process itself, not only output end of file: on
+        // Windows the ConPTY pipe stays open after the shell exits, and on
+        // unix a background job holding the terminal device does the same.
+        let t = terminal.clone();
+        std::thread::Builder::new().name(format!("pty-wait-{id}")).spawn(move || t.watch_exit()).context("spawn pty exit watcher")?;
 
         Ok(terminal)
     }
@@ -1200,6 +1214,9 @@ impl TerminalManager {
         // Closed on purpose: the exit that follows is not announced (#115).
         t.closed.store(true, Ordering::SeqCst);
         self.budget.unregister(id);
+        // Wait out a hangup already in progress so the kill cannot reap the
+        // shell and free its session id while leftovers are signalled.
+        let _teardown = t.teardown.lock().unwrap();
         let _ = t.child.lock().unwrap().kill();
         Ok(())
     }
@@ -1209,6 +1226,7 @@ impl TerminalManager {
         for t in all {
             t.closed.store(true, Ordering::SeqCst);
             self.budget.unregister(t.info().id);
+            let _teardown = t.teardown.lock().unwrap();
             let _ = t.child.lock().unwrap().kill();
         }
     }
@@ -1443,26 +1461,88 @@ impl Terminal {
     /// Wait for the process to end, let the reader drain what it wrote, then close the
     /// master so a reader blocked on an open pipe returns, and record the exit.
     fn watch_exit(&self) {
-        let code = loop {
+        #[cfg(unix)]
+        self.watch_exit_unix();
+        #[cfg(not(unix))]
+        {
+            let code = loop {
+                if self.finished.load(Ordering::SeqCst) {
+                    return;
+                }
+                match self.child.lock().unwrap().try_wait() {
+                    Ok(Some(status)) => break Some(status.exit_code() as i32),
+                    Ok(None) => {}
+                    Err(_) => break None,
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+            // Output the shell wrote before exiting is still in the pipe: wait for it to go quiet.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let seen = self.last_activity();
+                std::thread::sleep(Duration::from_millis(150));
+                if self.last_activity() == seen || Instant::now() >= deadline {
+                    break;
+                }
+            }
+            self.finish(code);
+            drop(self.master.lock().unwrap().take());
+        }
+    }
+
+    /// Unix exit watching. A background job can hold the terminal device
+    /// open after the shell exits, so output end of file may never come:
+    /// notice the shell exit itself, hang up what is left in its session,
+    /// and record the exit even when a leftover ignores the hangup.
+    #[cfg(unix)]
+    fn watch_exit_unix(&self) {
+        let Some(shell) = self.child.lock().unwrap().process_id() else { return };
+        loop {
             if self.finished.load(Ordering::SeqCst) {
                 return;
             }
-            match self.child.lock().unwrap().try_wait() {
-                Ok(Some(status)) => break Some(status.exit_code() as i32),
-                Ok(None) => {}
-                Err(_) => break None,
+            match shell_exited(shell) {
+                Some(true) => {
+                    // The shell is still unreaped, so its pid cannot be
+                    // reused and no other session can carry its id while
+                    // leftovers are signalled. A deliberate close owns its
+                    // teardown instead: it set `closed` before taking the
+                    // teardown lock to kill, so either it is seen here or
+                    // its kill waits for this hangup to finish.
+                    let _teardown = self.teardown.lock().unwrap();
+                    if !self.closed.load(Ordering::SeqCst) {
+                        hangup_session(shell);
+                    }
+                    break;
+                }
+                Some(false) => std::thread::sleep(Duration::from_millis(50)),
+                // Already reaped, by a deliberate close's kill. Its exit
+                // status stays cached on the child, and the close owns the
+                // teardown, so there is nothing to hang up here.
+                None => break,
             }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        // Output the shell wrote before exiting is still in the pipe: wait for it to go quiet.
+        }
+        // Let the reader drain what the shell wrote before exiting. A
+        // leftover that ignored the hangup can keep writing, so the wait
+        // is bounded and the exit is recorded either way.
         let deadline = Instant::now() + Duration::from_secs(2);
+        let mut seen = self.last_activity();
+        let mut quiet_since = Instant::now();
         loop {
-            let seen = self.last_activity();
-            std::thread::sleep(Duration::from_millis(150));
-            if self.last_activity() == seen || Instant::now() >= deadline {
+            if self.reader_done.load(Ordering::SeqCst) || self.finished.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            let activity = self.last_activity();
+            if activity != seen {
+                seen = activity;
+                quiet_since = Instant::now();
+            }
+            if quiet_since.elapsed() >= Duration::from_millis(150) || Instant::now() >= deadline {
                 break;
             }
         }
+        let code = self.child.lock().unwrap().wait().ok().map(|s| s.exit_code() as i32);
         self.finish(code);
         drop(self.master.lock().unwrap().take());
     }
@@ -1494,6 +1574,86 @@ impl Terminal {
             None
         }
     }
+}
+
+/// Whether the shell has exited, without reaping it: `WNOWAIT` leaves it a
+/// zombie, which pins its pid against reuse. `None` when it was already
+/// reaped by someone else.
+#[cfg(unix)]
+fn shell_exited(shell: u32) -> Option<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a zeroed siginfo_t for waitid to fill; the flags
+    // only peek at the child's state and never reap it.
+    let result = unsafe { libc::waitid(libc::P_PID, shell as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: waitid filled `info`; with WNOHANG and no exit yet, si_pid is 0.
+    Some(unsafe { info.si_pid() } == shell as libc::pid_t)
+}
+
+/// Send SIGHUP to every process left in the shell's session, as closing the
+/// pane would. The caller keeps the shell unreaped, so the session id
+/// cannot have been reused by another session. Processes outside the
+/// session are never signalled; one that ignores SIGHUP keeps running.
+#[cfg(unix)]
+fn hangup_session(shell: u32) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for pid in session_pids(shell) {
+        if pid <= 1 || pid == shell {
+            continue;
+        }
+        // SAFETY: getsid and kill only query and signal the pid just
+        // checked to still belong to the shell's session.
+        unsafe {
+            if libc::getsid(pid as libc::pid_t) == shell as libc::pid_t {
+                libc::kill(pid as libc::pid_t, libc::SIGHUP);
+            }
+        }
+    }
+    // No process listing elsewhere: hang up the shell's process group,
+    // which is where a job without job control still sits.
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    // SAFETY: a negative pid signals that process group; the shell led it.
+    unsafe {
+        libc::kill(-(shell as libc::pid_t), libc::SIGHUP);
+    }
+}
+
+/// The pids currently in the shell's session.
+#[cfg(target_os = "linux")]
+fn session_pids(shell: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()))
+        // SAFETY: getsid only queries the pid's session.
+        .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == shell as libc::pid_t)
+        .collect()
+}
+
+/// The pids currently in the shell's session.
+#[cfg(target_os = "macos")]
+fn session_pids(shell: u32) -> Vec<u32> {
+    // SAFETY: a null buffer asks for the number of pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: the buffer holds `bytes` bytes of pids.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if listed <= 0 {
+        return Vec::new();
+    }
+    pids.truncate(listed as usize);
+    pids.into_iter()
+        .filter_map(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0)
+        // SAFETY: getsid only queries the pid's session.
+        .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == shell as libc::pid_t)
+        .collect()
 }
 
 /// Environment inherited by a daemon-owned terminal. Provider credentials and other ambient
@@ -2477,6 +2637,77 @@ mod tests {
         assert_eq!(finished.exit_code, Some(3));
         assert!(finished.duration_ms.is_some(), "the report carries how long the command ran");
         manager.close(terminal.info().id).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn process_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks whether the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    /// A shell whose background job outlives it, under job control (`-m`) so
+    /// the job sits in its own process group holding the terminal device,
+    /// as in an interactive shell. Returns the terminal and the job pid.
+    #[cfg(unix)]
+    fn shell_exiting_over_background_job(manager: &TerminalManager, script: &str, exit_code: i32) -> (Arc<Terminal>, u32) {
+        let pid_file = std::env::temp_dir().join(format!("koko-terminal-job-{}", Uuid::now_v7()));
+        let script = format!("{script} echo $! > {}; exit {exit_code}", pid_file.display());
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["/bin/sh".into(), "-m".into(), "-c".into(), script]),
+            )
+            .unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "terminal stayed alive after its shell exited");
+        assert_eq!(terminal.info().exit_code, Some(exit_code));
+        let job: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&pid_file);
+        (terminal, job)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_exiting_over_a_background_job_is_marked_exited_and_hangs_the_job_up() {
+        let manager = TerminalManager::default();
+        let (_terminal, job) = shell_exiting_over_background_job(&manager, "sleep 30 &", 7);
+        assert!(wait_until(|| !process_alive(job)), "background job {job} survived the shell exit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_job_that_ignores_hangup_does_not_keep_the_terminal_alive() {
+        let manager = TerminalManager::default();
+        let (_terminal, job) = shell_exiting_over_background_job(&manager, "trap '' HUP; sleep 30 &", 5);
+        // The terminal is already marked exited above; the job may keep
+        // running, but only until this test cleans it up.
+        assert!(process_alive(job), "hangup-ignoring job {job} should still run");
+        // SAFETY: the job is this test's own sleep, started above.
+        unsafe { libc::kill(job as libc::pid_t, libc::SIGKILL) };
+        assert!(wait_until(|| !process_alive(job)), "job {job} did not die on cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_exiting_with_no_jobs_keeps_its_final_output_and_exit_code() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["/bin/sh".into(), "-c".into(), "printf final-output; exit 3".into()]),
+            )
+            .unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "command did not exit");
+        assert_eq!(terminal.info().exit_code, Some(3));
+        let (_, bytes) = terminal.subscribe_output(true);
+        assert!(String::from_utf8_lossy(&bytes).contains("final-output"), "final output lost: {:?}", String::from_utf8_lossy(&bytes));
     }
 
     #[cfg(unix)]

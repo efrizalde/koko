@@ -180,3 +180,24 @@ fn quirks_live_in_named_modules() {
     assert!(flavors::for_agent(None, "/usr/local/bin/vibe").prompt_failure(-31001, "quota").is_some(), "a local `vibe` too");
     assert!(flavors::for_agent(Some("goose"), "goose").prompt_failure(-31001, "quota").is_none());
 }
+
+#[test]
+fn a_generic_agent_records_its_prompt_usage() {
+    // No allowlist: a plain agent outside any named flavor records the standard counters its
+    // prompt answer carried, with cached tokens kept apart from the input.
+    let agent = agent();
+    let meta: Meta = json!({ acp::wire::PROMPT_USAGE: {
+        "totalTokens": 150, "inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 100
+    } })
+    .as_object()
+    .cloned()
+    .expect("an object");
+    let (usage, cost) = agent.turn_usage(Some(&meta));
+    assert_eq!((usage.input_tokens, usage.cache_read_tokens, usage.output_tokens), (20, 100, 30), "{usage:?}");
+    assert_eq!(cost, None);
+
+    // No counters, or counters that do not parse: unavailable, not a guessed zero-cost turn.
+    assert_eq!(agent.turn_usage(None), (Usage::default(), None));
+    let broken: Meta = json!({ acp::wire::PROMPT_USAGE: { "inputTokens": "many" } }).as_object().cloned().expect("an object");
+    assert_eq!(agent.turn_usage(Some(&broken)), (Usage::default(), None));
+}

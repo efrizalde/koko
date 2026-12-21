@@ -3,7 +3,6 @@
 //!
 //! An agent is matched by its registry id, or for a local command by the program's file name.
 
-mod glm;
 mod mistral_vibe;
 
 use koko_protocol::ProviderKind;
@@ -19,10 +18,11 @@ pub trait Quirks: Send + Sync + 'static {
     fn prompt_failure(&self, _code: i32, _text: &str) -> Option<DriverEvent> {
         None
     }
-    /// Whether the usage a prompt's answer reports counts that prompt alone, so it is the turn's
-    /// (T3 Code's `reportsPerTurnPromptUsage`, set only for agents a live probe verified).
+    /// Whether the usage a prompt's answer reports counts that prompt alone, so it is the turn's.
+    /// Standard ACP usage is per prompt, so this holds for every agent until one is proven to
+    /// report cumulative session counters instead; that agent opts out here.
     fn reports_turn_usage(&self) -> bool {
-        false
+        true
     }
 }
 
@@ -36,9 +36,6 @@ pub fn for_agent(registry_id: Option<&str>, program: &str) -> &'static dyn Quirk
     let matches = |id: &str, program: &str| registry_id == Some(id) || file == program;
     if matches(mistral_vibe::REGISTRY_ID, mistral_vibe::PROGRAM) {
         return &mistral_vibe::MistralVibe;
-    }
-    if glm::PROGRAMS.iter().any(|program| matches(glm::REGISTRY_ID, program)) {
-        return &glm::Glm;
     }
     &Plain
 }

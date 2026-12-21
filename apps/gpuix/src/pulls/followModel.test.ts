@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { followDelayMs, followEnded, followEvents, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
+import { followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -76,4 +76,17 @@ test('auto-follow is on unless turned off, and adds a baseline-free record once'
 
 test('polling backs off from a minute to fifteen', () => {
   expect([0, 1, 2, 3, 4, 9].map(followDelayMs)).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000])
+})
+
+test('a rate limit pauses polling until its reset, other failures do not', () => {
+  const now = Date.parse('2026-12-20T23:00:00Z') - 42 * 60_000
+  const daemon = (params: object) => ({ message: 'GitHub rate limit reached.', data: { problem: { kind: 'permission', subject: 'gh_rate_limit', action: { id: 'retry', label: 'Check again', params }, detail: 'HTTP 403: API rate limit exceeded' } } })
+  expect(githubRateLimitPauseMs(daemon({ retry_at_ms: now + 42 * 60_000 }), now)).toBe(42 * 60_000)
+  expect(githubRateLimitPauseMs(daemon({ retry_after_seconds: 300 }), now)).toBe(300_000)
+  expect(githubRateLimitPauseMs(daemon({}), now)).toBe(900_000)
+  // Older daemons: the wait and reset are read from the text.
+  expect(githubRateLimitPauseMs(new Error('gh api x: secondary rate limit. Please wait 5 minutes.'), now)).toBe(300_000)
+  expect(githubRateLimitPauseMs(new Error('gh pr list: API rate limit exceeded. Rate limit will reset at 2026-12-20T23:00:00Z.'), now)).toBe(Date.parse('2026-12-20T23:00:00Z') - now)
+  expect(githubRateLimitPauseMs(new Error('gh pr list: HTTP 403: Resource not accessible'), now)).toBeNull()
+  expect(githubRateLimitPauseMs(new Error('gh pr list: please run: gh auth login'), now)).toBeNull()
 })

@@ -17,6 +17,7 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         interaction_mode: mode,
         snoozed_until: None,
         snooze_indefinitely: None,
+        promote_side_chat: false,
     }
 }
 
@@ -101,8 +102,8 @@ async fn plan_mode_refuses_approval_gated_mutations_even_in_full_access() {
     let responses = responses.lock().await.clone();
     assert_eq!(responses.len(), 1, "the mutation attempt is answered, not left hanging");
     assert!(
-        matches!(&responses[0], ApprovalDecision::Deny { reason: Some(reason) } if reason.contains("Plan mode")),
-        "refused with the reason the agent reads: {responses:?}"
+        matches!(&responses[0], ApprovalDecision::Deny { reason: Some(reason) } if reason.contains("Plan mode") && reason.contains("Bash")),
+        "refused with the tool named in the reason the agent reads: {responses:?}"
     );
     assert!(live.pending.lock().await.is_empty(), "nothing waits for the person");
     assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
@@ -407,4 +408,104 @@ fn plan_read_only_is_an_explicit_allowlist_per_harness() {
     assert_eq!(presented["koko_plan_read_once"], serde_json::json!(true));
     let kinds: Vec<&str> = presented["options"].as_array().unwrap().iter().map(|option| option["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["allow_once", "reject_once"]);
+}
+
+#[test]
+fn plan_app_tools_are_an_explicit_read_only_allowlist() {
+    use super::plan_app_tool_allowed;
+    let plain = serde_json::json!({});
+    for tool in [
+        "koko_agent_capabilities",
+        "koko_agent_status",
+        "koko_agent_wait",
+        "koko_ask_user",
+        "koko_computer_observe",
+        "koko_computer_screenshot",
+        "koko_list_files",
+        "koko_machines",
+        "koko_note_read",
+        "koko_notes_search",
+        "koko_pending_questions",
+        "koko_project_map",
+        "koko_read_file",
+        "koko_request_pick",
+        "koko_schedule_list",
+        "koko_task_read",
+        "koko_tasks_list",
+        "koko_thread_context",
+        "koko_thread_read",
+        "koko_threads_search",
+        "koko_workspace_diff",
+    ] {
+        assert!(plan_app_tool_allowed(tool, &plain), "{tool} is read-only inspection or a question");
+    }
+    for op in ["status", "log", "diff", "branches"] {
+        assert!(plan_app_tool_allowed("koko_git", &serde_json::json!({ "op": op })), "koko_git {op} only reads");
+    }
+    // Mutations, card-gated writes, other turns, publishing, credential and
+    // permission requests, gateway tools, and unknown names all stay out.
+    for tool in [
+        "koko_agent_cancel",
+        "koko_agent_delegate",
+        "koko_answer_question",
+        "koko_computer_act",
+        "koko_computer_note",
+        "koko_coordinator_propose_brief",
+        "koko_coordinator_propose_note_changes",
+        "koko_coordinator_propose_settings",
+        "koko_html_preview",
+        "koko_html_publish",
+        "koko_note_append",
+        "koko_note_create",
+        "koko_note_update",
+        "koko_preview_open",
+        "koko_project_add_to_machine",
+        "koko_project_provision",
+        "koko_request_login",
+        "koko_request_permission",
+        "koko_request_secret",
+        "koko_run_in_terminal",
+        "koko_schedule_propose",
+        "koko_task_claim",
+        "koko_task_create",
+        "koko_task_update",
+        "koko_thread_interrupt",
+        "koko_thread_rename",
+        "koko_thread_send",
+        "koko_thread_snooze",
+        "gateway__some_server__write_file",
+        "koko_future_tool",
+        "",
+    ] {
+        assert!(!plan_app_tool_allowed(tool, &plain), "{tool} stays refused in Plan");
+    }
+    for op in ["create_branch", "switch", "commit", "merge_child", "push", "open_pr", "merge_pr", "reset"] {
+        assert!(!plan_app_tool_allowed("koko_git", &serde_json::json!({ "op": op })), "koko_git {op} mutates");
+    }
+    assert!(!plan_app_tool_allowed("koko_git", &plain), "koko_git without an op is unknown, refused");
+}
+
+#[tokio::test]
+async fn plan_mode_refuses_koko_app_tool_mutations_and_names_them() {
+    let fixture = Fixture::new();
+    let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+    fixture.store.thread_set_interaction_mode(thread.id, InteractionMode::Plan).unwrap();
+    let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+    fixture.store.meta_set(&format!("turn_interaction:{turn_id}"), InteractionMode::Plan.as_str()).unwrap();
+
+    // Writes, delegation, and unknown tools never run and never open a card
+    // the person could approve past Plan; the refusal names the tool.
+    for (call, tool, args) in [
+        ("w1", "koko_task_create", serde_json::json!({ "title": "Nope" })),
+        ("w2", "koko_agent_delegate", serde_json::json!({ "task": "Nope" })),
+        ("w3", "koko_future_tool", serde_json::json!({})),
+        ("w4", "koko_git", serde_json::json!({ "op": "commit", "message": "Nope" })),
+    ] {
+        let error = fixture.tool(&thread, &live, call, tool, args).await.unwrap_err().to_string();
+        assert!(error.contains("Plan mode") && error.contains(tool), "{tool} refused by name: {error}");
+    }
+    assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty(), "no card to approve past Plan");
+
+    // Read-only inspection still works in the same Plan turn.
+    fixture.tool(&thread, &live, "r1", "koko_tasks_list", serde_json::json!({})).await.unwrap();
 }
