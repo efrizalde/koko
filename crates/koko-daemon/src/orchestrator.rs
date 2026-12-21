@@ -2112,10 +2112,12 @@ impl Orchestrator {
             .filter(|(_, live)| seen.insert(live.session_instance_id))
             .map(|(thread_id, live)| {
                 let snapshot = live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot();
-                let rank = snapshot.diagnostic_rank();
-                let quarantined = snapshot.quarantined;
+                let ingress = live.session.event_ingress();
+                let ingress_lost = ingress.map_or(0, |ingress| ingress.lost());
+                let rank = snapshot.diagnostic_rank(ingress_lost);
+                let lost = snapshot.quarantined + ingress_lost;
                 let title = self.inner.store.thread_get(thread_id).ok().flatten().map(|thread| thread.title);
-                (rank, std::cmp::Reverse(quarantined), snapshot.into_protocol(thread_id, title))
+                (rank, std::cmp::Reverse(lost), snapshot.into_protocol(thread_id, title, ingress))
             })
             .collect();
         pumps.sort_by_key(|a| (a.0, a.1, a.2.thread_id));

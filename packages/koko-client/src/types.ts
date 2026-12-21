@@ -2316,6 +2316,14 @@ export interface ProviderPumpHealth {
   quarantined: number;
   /** Quarantined events not yet cleared by a clean pass. Older daemons leave it out. */
   unrecovered_quarantined?: number;
+  /** Bounded-ingress admission counters. Zero without such a queue, absent from older daemons. */
+  ingress_queued?: number;
+  ingress_queued_bytes?: number;
+  ingress_accepted?: number;
+  ingress_coalesced?: number;
+  ingress_dropped?: number;
+  ingress_evicted?: number;
+  ingress_terminal_overflow?: number;
   last_event_at?: DateTime | null;
   last_error_at?: DateTime | null;
   last_error?: string | null;
