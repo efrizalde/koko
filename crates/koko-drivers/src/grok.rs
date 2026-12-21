@@ -282,6 +282,8 @@ impl AcpFlavor for Grok {
     const NO_MODE_SWITCH: &'static str = "Grok Build permission mode cannot be changed after session start";
     const NO_MODEL_SWITCH: Option<&'static str> = Some("Grok Build model switch is not implemented yet");
     const NO_EFFORT_SWITCH: &'static str = "Grok Build does not expose effort switching over ACP";
+    // The compact action sends the same command a person can type.
+    const COMPACT: Option<&'static str> = Some("/compact");
 
     fn name(&self) -> &str {
         "Grok Build"
@@ -646,15 +648,17 @@ fn completion_event(complete: &PromptComplete, duration_ms: u64) -> DriverEvent 
         Some("error") => {
             let error = words.unwrap_or_else(|| "Grok Build ended the turn with an error.".into());
             let detail = detail.unwrap_or_else(|| "x.ai/session/prompt_complete: stopReason \"error\" without an agentResult".into());
-            let problem = crate::failure::classify(ProviderKind::GrokBuild, &detail).unwrap_or_else(|| {
-                Problem::new(ProblemKind::Internal, detail)
-                    .with_subject("grok")
-                    .with_copy(
-                        "Grok Build ended the turn with an error",
-                        "Send your message again. If it keeps happening, copy the details and report them.",
-                    )
-                    .with_action(ProblemAction::retry("Try again"))
-            });
+            let problem = compact_unsupported_problem(&detail)
+                .or_else(|| crate::failure::classify(ProviderKind::GrokBuild, &detail))
+                .unwrap_or_else(|| {
+                    Problem::new(ProblemKind::Internal, detail)
+                        .with_subject("grok")
+                        .with_copy(
+                            "Grok Build ended the turn with an error",
+                            "Send your message again. If it keeps happening, copy the details and report them.",
+                        )
+                        .with_action(ProblemAction::retry("Try again"))
+                });
             return DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None };
         }
         Some("cancelled") => StopReason::Interrupted,
@@ -676,12 +680,38 @@ fn usage_limit_failure(error: String) -> DriverEvent {
     DriverEvent::TurnFailed { error, problem, accounting: None }
 }
 
+/// A Grok build without the compact command says so in its failure text. Name
+/// the fix instead of leaving the generic unsupported line.
+fn compact_unsupported_problem(detail: &str) -> Option<Problem> {
+    let lower = detail.to_ascii_lowercase();
+    let names_compact = lower.contains("compact");
+    let unsupported = ["unknown command", "unrecognized command", "no such command", "command not found", "not supported", "unsupported"]
+        .iter()
+        .any(|needle| lower.contains(needle));
+    if !names_compact || !unsupported {
+        return None;
+    }
+    Some(
+        Problem::new(ProblemKind::UpdateNeeded, detail)
+            .with_subject("grok")
+            .with_copy(
+                "Update Grok Build",
+                "This Grok Build does not support the compact command. Update Grok Build, then restart this session and compact again.",
+            )
+            .with_action(ProblemAction::new("update_agent", "Update Grok Build").with_params(json!({ "provider": "grok" }))),
+    )
+}
+
 /// A failed `session/prompt`: `-32003` is a usage limit whatever its text says.
 fn prompt_failure(error: &agent_client_protocol::Error) -> DriverEvent {
     if i32::from(error.code) == RATE_LIMITED {
         return usage_limit_failure(error.to_string());
     }
-    DriverEvent::turn_failed(ProviderKind::GrokBuild, error.to_string())
+    let error = error.to_string();
+    if let Some(problem) = compact_unsupported_problem(&error) {
+        return DriverEvent::TurnFailed { error, problem: Some(problem), accounting: None };
+    }
+    DriverEvent::turn_failed(ProviderKind::GrokBuild, error)
 }
 
 /// What a failed start means: an outdated `grok`, a cause `failure::classify` names (signed out, offline,

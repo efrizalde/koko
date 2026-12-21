@@ -4044,6 +4044,7 @@ impl Orchestrator {
                     | ProviderKind::Opencode
                     | ProviderKind::Cursor
                     | ProviderKind::ClaudeCode
+                    | ProviderKind::GrokBuild
             ) {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
             }
@@ -16171,13 +16172,22 @@ mod tests {
         let fixture = Fixture::new();
         let mut thread = fixture.thread(ThreadStatus::Running);
         assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
-        thread.status = ThreadStatus::Idle;
+        // A Grok thread that is already working (or already compacting) is busy.
         thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
         thread.permission_mode = PermissionMode::FullAccess;
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("busy"));
+        thread.status = ThreadStatus::Idle;
+        thread.provider = ProviderInstance::default_for(ProviderKind::Acp);
         fixture.store.thread_upsert(&thread).unwrap();
         assert!(
             fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
         );
+        // An idle Grok thread passes the gate and starts the compaction turn.
+        thread.id = Uuid::now_v7();
+        thread.provider = ProviderInstance::default_for(ProviderKind::GrokBuild);
+        fixture.store.thread_upsert(&thread).unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.is_ok());
         thread.id = Uuid::now_v7();
         thread.provider = ProviderInstance::default_for(ProviderKind::Codex);
         thread.provider_session_id = None;
