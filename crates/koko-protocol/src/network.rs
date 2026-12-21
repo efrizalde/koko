@@ -162,6 +162,11 @@ pub mod features {
     /// `git.push_cancel` stops a running `git.push`, which then answers with
     /// `cancelled` set. Clients only offer Cancel to daemons listing it.
     pub const GIT_PUSH_CANCEL_V1: &str = "git.push_cancel.v1";
+    /// `git.switch_branch` switches or creates a branch in a thread's checkout,
+    /// refused while a thread is running in that checkout. Clients only offer
+    /// switching to daemons listing it, so an older daemon never gets an
+    /// unguarded switch.
+    pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.

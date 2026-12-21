@@ -1,6 +1,6 @@
-import { router } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppState, View, useWindowDimensions } from "react-native";
 import Animated, {
   LinearTransition,
   ReduceMotion,
@@ -15,15 +15,24 @@ import { FileTreeRow, flattenItems } from "../components/beui/FileTree";
 import { Segmented } from "../ui/Segmented";
 import { useFileSort } from "../state/fileSort";
 import { FILE_SORTS, hasChangeTimes, sortFileEntries } from "../state/fileSortModel";
+import {
+  fileFolderStale,
+  reachableExpandedFolders,
+  staleFileFolders,
+} from "../state/fileListRefreshModel";
 
 export function Files({
   project,
   threadId,
   reveal,
+  active = true,
 }: {
   project: Project;
   threadId?: string;
   reveal?: string;
+  // The inspector keeps this pane mounted under other tabs; only the tab on
+  // screen catches up, and it does so when it becomes the tab on screen.
+  active?: boolean;
 }) {
   const [folders, setFolders] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -34,30 +43,120 @@ export function Files({
   const [error, setError] = useState("");
   const { width } = useWindowDimensions();
   const { fileSort, setFileSort } = useFileSort(project.id);
-  async function load(path: string) {
-    setLoading((s) => new Set(s).add(path));
-    setError("");
-    try {
-      const result = await rpc("files.list", { project_id: project.id, path });
-      setFolders((s) => ({ ...s, [path]: result.entries }));
-    } catch (e) {
-      setError(errorText(e, "open that folder"));
-    } finally {
-      setLoading((s) => {
-        const n = new Set(s);
-        n.delete(path);
-        return n;
-      });
-    }
+  // Catch-up bookkeeping: when each folder's last read started, and the
+  // read already in flight for it, so returning never duplicates a request.
+  const lastStartedAt = useRef(new Map<string, number>());
+  const inflight = useRef(new Map<string, Promise<boolean>>());
+  const projectId = useRef(project.id);
+  projectId.current = project.id;
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const focusedRef = useRef(false);
+
+  // One folder read. A silent read is a catch-up reread: the rows already
+  // on screen stay, with no spinner, and only fresh contents replace them.
+  // A failed read keeps the previous listing and reports through the same
+  // error banner either way.
+  function load(path: string, silent = false): Promise<boolean> {
+    const forProject = project.id;
+    const key = `${forProject}\0${path}`;
+    const pending = inflight.current.get(key);
+    if (pending) return pending;
+    lastStartedAt.current.set(path, Date.now());
+    if (!silent) setLoading((s) => new Set(s).add(path));
+    const read = (async () => {
+      try {
+        const result = await rpc("files.list", {
+          project_id: forProject,
+          path,
+        });
+        if (projectId.current === forProject) {
+          foldersRef.current = { ...foldersRef.current, [path]: result.entries };
+          setFolders(foldersRef.current);
+        }
+        return true;
+      } catch (e) {
+        if (projectId.current === forProject)
+          setError(errorText(e, "open that folder"));
+        return false;
+      } finally {
+        inflight.current.delete(key);
+        if (!silent)
+          setLoading((s) => {
+            const n = new Set(s);
+            n.delete(path);
+            return n;
+          });
+      }
+    })();
+    inflight.current.set(key, read);
+    return read;
   }
+
+  // Reread the root and the expanded folders still on screen, skipping any
+  // read inside the freshness window unless forced by the retry. The root
+  // goes first, so a folder deleted meanwhile is dropped from the reread
+  // instead of failing it. Expansion, selection, scroll, and the search
+  // text are never touched.
+  async function refresh(force = false) {
+    const due = force
+      ? ["", ...expandedRef.current]
+      : staleFileFolders(expandedRef.current, lastStartedAt.current, Date.now());
+    if (!due.length) return;
+    setError("");
+    if (due.includes("") && !(await load("", true))) return;
+    const reachable = reachableExpandedFolders(
+      foldersRef.current,
+      expandedRef.current,
+    );
+    await Promise.all(
+      due
+        .filter((path) => path && reachable.has(path))
+        .map((path) => load(path, true)),
+    );
+  }
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   useEffect(() => {
+    lastStartedAt.current.clear();
+    setError("");
     void load("");
     if (reveal) {
       setExpanded(new Set([reveal]));
       setSelected(reveal);
       void load(reveal);
     }
+    // First read per project; catch-up rereads run from the focus, tab,
+    // and foreground effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
+  // Coming back from a preview or another screen catches the list up.
+  useFocusEffect(
+    useCallback(() => {
+      focusedRef.current = true;
+      if (activeRef.current) void refreshRef.current();
+      return () => {
+        focusedRef.current = false;
+      };
+    }, []),
+  );
+  // The inspector tab coming on screen, and the app returning to the
+  // foreground while this list is the one showing, catch up the same way.
+  useEffect(() => {
+    if (active && focusedRef.current) void refreshRef.current();
+  }, [active]);
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active" && activeRef.current && focusedRef.current)
+        void refreshRef.current();
+    });
+    return () => subscription.remove();
+  }, []);
   useEffect(() => {
     let alive = true;
     if (!query.trim()) return;
@@ -141,7 +240,7 @@ export function Files({
               This computer doesn't report change times, so Recent sorts by name.
             </T>
           )}
-          <ErrorBanner error={error} onRetry={() => void load("")} />
+          <ErrorBanner error={error} onRetry={() => void refresh(true)} />
         </View>
       }
       ListEmptyComponent={
@@ -170,8 +269,15 @@ export function Files({
                 n.has(entry.path) ? n.delete(entry.path) : n.add(entry.path);
                 return n;
               });
-              if (!folders[entry.path] && !loading.has(entry.path))
+              if (!folders[entry.path] && !loading.has(entry.path)) {
+                setError("");
                 void load(entry.path);
+              } else if (
+                !expanded.has(entry.path) &&
+                fileFolderStale(entry.path, lastStartedAt.current, Date.now())
+              )
+                // Reopening a folder read a while ago catches it up quietly.
+                void load(entry.path, true);
             } else
               router.push({
                 pathname: "/file",

@@ -46,7 +46,22 @@ struct Progress {
 struct SignIn {
     generation: u64,
     url: Option<String>,
+    /// Plain progress words for clients, cleared with the sign-in itself.
+    message: Option<String>,
     cancel: Option<oneshot::Sender<()>>,
+}
+
+/// Before Cursor issues the sign-in page, there is no browser to finish in.
+const SIGN_IN_STARTING: &str = "Starting Cursor sign-in…";
+/// The page is out. Worded for any client watching, not only the one that
+/// started it, so nobody is told to finish in a browser they never opened.
+const SIGN_IN_WAITING: &str = "Waiting for the Cursor sign-in to finish…";
+
+/// A provider progress line as clients may show it: one line, clipped, plain
+/// secondary text and never an action. Empty or blank lines give nothing.
+fn progress_line(text: &str) -> Option<String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| line.chars().take(160).collect())
 }
 
 impl CursorSetup {
@@ -105,6 +120,7 @@ pub async fn status(state: &AppState) -> CursorSetupStatus {
         installing: progress.installing || updating.0,
         signing_in: progress.sign_in.is_some(),
         login_url: progress.sign_in.as_ref().and_then(|sign_in| sign_in.url.clone()),
+        progress_message: progress.sign_in.as_ref().and_then(|sign_in| sign_in.message.clone()),
         error: progress.error.clone().or(updating.1),
     }
 }
@@ -182,7 +198,7 @@ async fn sign_in(state: &AppState) -> anyhow::Result<()> {
             command.kill_on_drop(true);
             let child = command.spawn()?;
             let (cancel, canceled) = oneshot::channel();
-            progress.sign_in = Some(SignIn { generation, url: None, cancel: Some(cancel) });
+            progress.sign_in = Some(SignIn { generation, url: None, message: Some(SIGN_IN_STARTING.into()), cancel: Some(cancel) });
             tokio::spawn(run_sign_in(state.clone(), generation, child, canceled));
         }
         progress.generation
@@ -227,10 +243,20 @@ async fn run_sign_in(state: AppState, generation: u64, mut child: tokio::process
                         let mut progress = state.cursor_setup.lock();
                         if let Some(sign_in) = progress.sign_in.as_mut().filter(|sign_in| sign_in.generation == generation) {
                             sign_in.url = url;
+                            sign_in.message = Some(SIGN_IN_WAITING.into());
                         }
                     }
                     Some("logged-in") => signed_in = true,
-                    _ => {}
+                    // A progress line from the provider replaces the daemon's
+                    // own words until the sign-in ends.
+                    _ => {
+                        if let Some(message) = value["message"].as_str().and_then(progress_line) {
+                            let mut progress = state.cursor_setup.lock();
+                            if let Some(sign_in) = progress.sign_in.as_mut().filter(|sign_in| sign_in.generation == generation) {
+                                sign_in.message = Some(message);
+                            }
+                        }
+                    }
                 }
             }
             signed_in
@@ -279,6 +305,16 @@ mod tests {
         assert_eq!(update_view(None), (false, None));
         assert_eq!(update_view(Some(cursor::Update::Running)), (true, None));
         assert_eq!(update_view(Some(cursor::Update::Failed("npm ERR!".into()))), (false, Some("npm ERR!".into())));
+    }
+
+    #[test]
+    fn a_progress_line_is_one_clipped_plain_line() {
+        assert_eq!(progress_line("  Verifying\n  your   account  ").as_deref(), Some("Verifying your account"));
+        assert_eq!(progress_line("   \n "), None);
+        assert_eq!(progress_line(&"x".repeat(300)).map(|line| line.chars().count()), Some(160));
+        // The daemon's own words never send a watching client to its browser.
+        assert!(!SIGN_IN_STARTING.contains("browser"));
+        assert!(!SIGN_IN_WAITING.contains("your browser"));
     }
 
     #[test]

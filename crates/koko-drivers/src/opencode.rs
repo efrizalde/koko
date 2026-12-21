@@ -62,9 +62,7 @@ async fn opencode_models(bin: &std::path::Path, api: Option<Api>, context: &Prob
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let output = match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => output,
         _ => return Vec::new(),
@@ -340,9 +338,7 @@ pub async fn discover_skills(cwd: &Path, binary: Option<&PathBuf>, env: &BTreeMa
     }
     let mut command = crate::binary::command(bin).no_window();
     command.current_dir(cwd).args(["debug", "skill"]).stdin(Stdio::null()).stderr(Stdio::null());
-    for (key, value) in env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     let output = tokio::time::timeout(std::time::Duration::from_secs(10), crate::process_tree::output(&mut command)).await.ok()?.ok()?;
     if !output.status.success() || output.stdout.len() > MAX_SKILL_DISCOVERY_BYTES {
         return None;
@@ -585,9 +581,7 @@ async fn start_server(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if let Some(native_config) = native_config {
         cmd.env("OPENCODE_CONFIG_CONTENT", native_config);
     }

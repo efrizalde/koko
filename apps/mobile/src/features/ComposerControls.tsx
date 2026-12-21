@@ -56,10 +56,11 @@ import {
 } from "../../../../packages/koko-client/src/models";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { useSettings } from "../state/settings";
-import { autoCompactMark } from "../../../../packages/koko-client/src/compaction";
-import { favoriteEntries, favoriteRowsInOrder, type FavoriteEntry } from "../state/favoriteModelsModel";
+import { autoCompactMark, canCompactThread } from "../../../../packages/koko-client/src/compaction";
+import { favoriteEntries, favoriteRowsInOrder, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
+const selectCommands = (state: ThreadState) => state.providerCommands;
 
 const modes: { value: PermissionMode; label: string; detail: string }[] = [
   {
@@ -238,6 +239,7 @@ export function ComposerOptions({
 }) {
   const draft = useDraft();
   const usage = useThreadValue(thread?.id ?? "", selectUsage);
+  const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const { colors } = useTheme();
   const kind = thread?.provider.kind ?? draft.provider;
   const instance = thread?.provider.instance ?? draft.instance ?? "default";
@@ -313,13 +315,7 @@ export function ComposerOptions({
   const crossFavorites = favoriteEntries(favorites, providers).filter(
     (entry) => entry.favorite.kind !== kind || (entry.favorite.instance ?? "default") !== instance,
   );
-  const shownCrossFavorites = searching
-    ? crossFavorites.filter((entry) =>
-        `${entry.row?.display_name ?? entry.favorite.id} ${entry.agent?.display_name ?? entry.favorite.kind}`
-          .toLowerCase()
-          .includes(modelQuery.trim().toLowerCase()),
-      )
-    : crossFavorites;
+  const shownCrossFavorites = searchFavoriteEntries(crossFavorites, modelQuery);
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
   const catalogEfforts =
@@ -655,7 +651,7 @@ export function ComposerOptions({
               </View>
             </View>
           ) : null}
-          {thread ? (
+          {thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, commands ?? []) ? (
             <ListRow
               title="Compact conversation"
               subtitle="Summarize earlier turns to free context"

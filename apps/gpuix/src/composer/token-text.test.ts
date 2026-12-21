@@ -134,3 +134,11 @@ test('the cursor search matches the per-character reference on random sources, b
     expect(tokenText(source, refs), source).toEqual(referenceTokenText(source, refs))
   }
 })
+
+test('the same source and references reuse the last projection, a change rescans', () => {
+  const refs = [{ token: '@a.ts', label: 'a.ts' }]
+  const first = tokenText('see @a.ts now', refs)
+  expect(tokenText('see @a.ts now', refs)).toBe(first)
+  expect(tokenText('see @a.ts later', refs)).not.toBe(first)
+  expect(tokenText('see @a.ts later', [{ token: '@a.ts', label: 'a.ts' }]).spans).toEqual(first.spans)
+})

@@ -120,9 +120,7 @@ async fn discover_models_with_timeout(
     if let Some(cwd) = &context.cwd {
         cmd.current_dir(cwd);
     }
-    for (k, v) in &context.env {
-        cmd.env(k, v);
-    }
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     cmd.env(DISABLE_AUTOUPDATER.0, DISABLE_AUTOUPDATER.1);
     if let Some(grok_home) = grok_home_for_child(context.env.get("GROK_HOME").map(String::as_str)) {
         cmd.env("GROK_HOME", grok_home);
@@ -292,9 +290,7 @@ impl AcpFlavor for Grok {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let mut cmd = Command::new(bin).no_window();
         cmd.args(launch_args(config.permission_mode));
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(DISABLE_AUTOUPDATER.0, DISABLE_AUTOUPDATER.1);
         if let Some(grok_home) = grok_home_for_child(config.env.get("GROK_HOME").map(String::as_str)) {
             cmd.env("GROK_HOME", grok_home);
