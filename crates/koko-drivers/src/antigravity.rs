@@ -79,6 +79,9 @@ pub const FULL_ACCESS_ONLY: &str = "Antigravity only runs in Full access. Choose
 /// Koko cannot narrow Antigravity's tools, so it cannot lead a project.
 pub const NO_LEAD: &str = "Antigravity can't lead a project: Koko can't limit its tools. Choose Claude Code or Codex for the lead.";
 pub(crate) const SIGN_IN: &str = "Antigravity isn't signed in. Sign in from Settings → Agents → Antigravity, then send your message again.";
+/// Why the model list is empty when `agy models` shows the account is signed out.
+const SIGN_IN_MODELS: &str =
+    "Antigravity isn't signed in, so its models could not be listed. Sign in from Settings → Agents → Antigravity, then refresh models.";
 /// The detail for a mode only the ACP transport can run, when the installed agy is too old for it.
 pub const NEEDS_ACP: &str =
     "Antigravity needs agy 1.5 or later for this permission mode. Update it with `agy update`, or choose Full access.";
@@ -297,10 +300,22 @@ impl AntigravityDriver {
             .unwrap_or_default()
     }
 
-    async fn models(&self, binary: &Path, context: &ProbeContext, fresh: bool) -> Vec<ProviderModel> {
+    /// The model list, with a short reason when it is empty so the picker can say why.
+    /// The provider stays available either way: a thread can use Antigravity's configured model.
+    async fn models(&self, binary: &Path, context: &ProbeContext, fresh: bool) -> (Vec<ProviderModel>, Option<String>) {
+        self.models_with_timeout(binary, context, fresh, MODELS_TIMEOUT).await
+    }
+
+    async fn models_with_timeout(
+        &self,
+        binary: &Path,
+        context: &ProbeContext,
+        fresh: bool,
+        timeout: Duration,
+    ) -> (Vec<ProviderModel>, Option<String>) {
         let key = ModelsKey::new(binary, &context.env);
         if !fresh && let Some(models) = self.cached(&key, MODELS_TTL) {
-            return models;
+            return (models, None);
         }
         let mut command = Command::new(binary).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
@@ -310,14 +325,47 @@ impl AntigravityDriver {
         if let Some(cwd) = context.cwd.as_deref().filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
-        let output = match tokio::time::timeout(MODELS_TIMEOUT, crate::process_tree::output(&mut command)).await {
-            Ok(Ok(output)) if output.status.success() => output,
-            // Signed out, offline or slow: keep whatever the last good read had.
-            _ => return self.last_good(&key),
+        // Signed out, offline or slow: keep whatever the last good read had, and only
+        // name the failure when there is no earlier list to show.
+        let output = match tokio::time::timeout(timeout, crate::process_tree::output(&mut command)).await {
+            Err(_) => {
+                return self.last_good_or(
+                    &key,
+                    "Antigravity's models could not be listed: listing timed out. Start a thread to use its configured model, or refresh models."
+                        .into(),
+                );
+            }
+            Ok(Err(_)) => {
+                return self.last_good_or(
+                    &key,
+                    "Antigravity's models could not be listed. Start a thread to use its configured model, or refresh models.".into(),
+                );
+            }
+            Ok(Ok(output)) => output,
         };
+        let signed_out = usage::models_signed_out(&output.stdout, &output.stderr);
+        if signed_out && !output.status.success() {
+            return self.last_good_or(&key, SIGN_IN_MODELS.into());
+        }
+        if !output.status.success() {
+            // The exit code is the bounded detail; agy's own output can carry paths and stays out.
+            let code = output.status.code().map(|code| format!(" (exit code {code})")).unwrap_or_default();
+            return self.last_good_or(
+                &key,
+                format!(
+                    "Antigravity's models could not be listed{code}. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                ),
+            );
+        }
         let models = parse_models(&String::from_utf8_lossy(&output.stdout));
         if models.is_empty() {
-            return self.last_good(&key);
+            let reason = if signed_out {
+                SIGN_IN_MODELS.into()
+            } else {
+                "Antigravity listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into()
+            };
+            return self.last_good_or(&key, reason);
         }
         if let Some(file) = self.catalog_file.as_ref().filter(|_| key.account.is_none())
             && let Ok(bytes) = serde_json::to_vec(&models)
@@ -325,7 +373,14 @@ impl AntigravityDriver {
             let _ = std::fs::write(file, bytes);
         }
         self.lock_models().insert(key, CachedModels { at: Instant::now(), models: models.clone() });
-        models
+        (models, None)
+    }
+
+    /// The last good list, or the reason the list is empty when there is none.
+    fn last_good_or(&self, key: &ModelsKey, reason: String) -> (Vec<ProviderModel>, Option<String>) {
+        let models = self.last_good(key);
+        let reason = models.is_empty().then_some(reason);
+        (models, reason)
     }
 
     async fn probe_context(&self, context: &ProbeContext, fresh: bool) -> ProviderStatus {
@@ -367,7 +422,10 @@ impl AntigravityDriver {
             None => status.unavailable_reason = Some("Could not read Antigravity's version. Verify the configured agy executable.".into()),
         }
         if status.available {
-            status.models = self.models(&binary, context, fresh).await;
+            let (models, reason) = self.models(&binary, context, fresh).await;
+            status.models = models;
+            // The executable still works: a thread can use Antigravity's configured model.
+            status.unavailable_reason = reason;
             let acp = self.acp_state(&binary, &context.env, false).await;
             self.record(acp);
             if acp == Acp::Ready {
