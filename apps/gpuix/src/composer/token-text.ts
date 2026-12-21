@@ -19,8 +19,20 @@ export interface TokenSpan { sourceStart: number; sourceEnd: number; start: numb
 export interface TokenText { source: string; text: string; spans: TokenSpan[] }
 const BOUNDARY_BEFORE = /\s|[([{"'“‘]/
 const BOUNDARY_AFTER = /\s|[.,!?;:)\]}"'”’]/
+// One keystroke projects the same text more than once: the editor on change, then the composer
+// checking which attachment chips stand. References are treated as immutable (the editor's own
+// projection cache already keys on their identity), so the last projection per references array
+// is reused instead of rescanning the draft. Callers only read the result.
+const lastProjection = new WeakMap<readonly TokenReference[], { source: string; doc: TokenText }>()
 export function tokenText(source: string, references: readonly TokenReference[]): TokenText {
   if (references.length === 0) return { source, text: source, spans: [] }
+  const cached = lastProjection.get(references)
+  if (cached && cached.source === source) return cached.doc
+  const doc = projectTokenText(source, references)
+  lastProjection.set(references, { source, doc })
+  return doc
+}
+function projectTokenText(source: string, references: readonly TokenReference[]): TokenText {
   const valid = references.length === 1 && references[0]!.token && references[0]!.label
     ? references
     : references.filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
