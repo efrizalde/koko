@@ -9,7 +9,7 @@
 // manual path. Remind me tomorrow is persisted per version for one day and
 // a newer version still surfaces; dismissing the toast only hides it for
 // the session. The settings page always shows the pending update.
-// Verified releases may reuse a busy local daemon. Other releases wait for
+// Same-protocol releases can reuse a busy local daemon. Other releases wait for
 // idle and drain before the swap. The new desktop checks its bundled evidence
 // independently before attaching to the previous daemon.
 //
@@ -77,7 +77,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { useSyncExternalStore } from 'react'
 import updater from './updater.json'
-import { safeToRestart, verifiedDaemon, waitForIdle } from '../shell/compatibility.ts'
+import { safeToRestart, canReuseDaemon, waitForIdle } from '../shell/compatibility.ts'
 import { desktopVersion, relaunchEnv } from '../shell/daemon.ts'
 import { compareVersions } from '../shell/platform.ts'
 import { readPref, writePref } from './prefs.ts'
@@ -575,7 +575,7 @@ export async function drainBeforeUpdate(client: Pick<KokoClient, 'call'> | null 
 export async function applyWithDaemon(update: Pending, client: Pick<KokoClient, 'call'> | null, apply: () => Promise<void>) {
   if (!client) throw Error('Reconnect to this machine before installing the update.')
   const info = await client.call('daemon.info', {})
-  if (verifiedDaemon(update.version, info, update.compatibility ?? null)) return apply()
+  if (canReuseDaemon(update.version, info, update.compatibility ?? null)) return apply()
 
   const activity = () => client.call('daemon.activity', {})
   if (!safeToRestart(await activity())) {

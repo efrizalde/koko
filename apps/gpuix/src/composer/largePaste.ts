@@ -22,8 +22,9 @@ export interface LargePaste {
 
 const encoder = new TextEncoder()
 
-export function scanLargePaste(next: string, range: { start: number; end: number } | null): LargePaste | null {
-  if (!range) return null
+export function scanLargePaste(next: string, range: { start: number; end: number } | null, inline = false): LargePaste | null {
+  // The paste-inline shortcut (Shift with the paste chord) keeps the text in the draft, however large.
+  if (!range || inline) return null
   const { start, end } = range
   // Each UTF-16 code unit encodes to at most 4 UTF-8 bytes, so short inserts can never hit LARGE_PASTE_BYTES.
   if ((end - start) * 4 < LARGE_PASTE_BYTES) return null

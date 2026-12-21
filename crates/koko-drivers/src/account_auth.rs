@@ -31,11 +31,11 @@ fn home_dir(context: &ProbeContext) -> Option<PathBuf> {
 
 async fn run_json(binary: &Path, args: &[&str], context: &ProbeContext) -> Option<(bool, Value)> {
     let mut command = crate::binary::command(binary).no_window();
-    command.args(args).env_remove("NODE_OPTIONS").stdin(std::process::Stdio::null());
+    command.args(args).stdin(std::process::Stdio::null());
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let output = tokio::time::timeout(PROBE_TIMEOUT, crate::process_tree::output(&mut command)).await.ok()?.ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let value = serde_json::from_str(text.trim()).ok().or_else(|| {
@@ -187,7 +187,8 @@ async fn codex_identity(context: &ProbeContext) -> (AccountStatus, Option<Accoun
         return (AccountStatus::SignedIn, Some(identity));
     };
     let mut command = crate::binary::command(&binary).no_window();
-    command.args(["login", "status"]).stdin(std::process::Stdio::null()).envs(&context.env);
+    command.args(["login", "status"]).stdin(std::process::Stdio::null());
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let valid = match tokio::time::timeout(PROBE_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) => output.status.success(),
         _ => true,
@@ -602,7 +603,7 @@ mod tests {
             std::fs::write(temp.path().join(".credentials.json"), credentials).unwrap();
             let mut env: std::collections::BTreeMap<String, String> = [
                 ("CLAUDE_CONFIG_DIR".to_string(), temp.path().to_string_lossy().into_owned()),
-                ("KOKO_TEST_CLAUDE_AUTH_STATUS".to_string(), r#"{"loggedIn":false,"authMethod":"none"}"#.into()),
+                ("FIXTURE_CLAUDE_AUTH_STATUS".to_string(), r#"{"loggedIn":false,"authMethod":"none"}"#.into()),
             ]
             .into();
             // Named accounts suppress inherited direct credentials; do the same here.

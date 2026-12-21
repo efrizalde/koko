@@ -53,7 +53,7 @@ import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag } from '../
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
-import { STANDARD_COLUMN, useMessageColumnWidth } from './transcript/columnWidth.ts'
+import { GUTTER, STANDARD_COLUMN, messageRailFits, useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { takeNotificationOpen, useOpenAtLastMessage } from './transcript/openAtLast.ts'
 import { openAnchor } from '../../../packages/koko-client/src/historyPaging.ts'
 import { MessageRail, type RailItem } from './transcript/rail.tsx'
@@ -90,7 +90,7 @@ import { stepTurn } from './transcript/turnStep.ts'
 
 export { markdownTheme } from './transcript/kit.tsx'
 
-export const GUTTER = 56
+export { GUTTER }
 export const COLUMN = STANDARD_COLUMN
 /** Space kept between the last response and whatever floats over the bottom (`bottomInset + 64`, `Transcript.tsx:479`). */
 const OVERLAY_GAP = 64
@@ -245,6 +245,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const [paneHeight, setPaneHeight] = useState(0)
   const workViewport = useMemo(() => ({ top: paneTop, bottom: paneTop + paneHeight }), [paneTop, paneHeight])
   const [paneWidth, setPaneWidth] = useState(0)
+  const railFits = messageRailFits(usePaneCompact(), paneWidth, useMessageColumnWidth())
   const jumpStop = useRef<(() => void) | null>(null)
   useEffect(() => () => jumpStop.current?.(), [threadId])
   const hasTurns = turns.length > 0
@@ -1033,7 +1034,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         ]}
       </virtual-list>
       </div>
-      {overflow && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
+      {overflow && railFits && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}

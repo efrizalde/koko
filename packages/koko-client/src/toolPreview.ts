@@ -1,7 +1,7 @@
 import type { JsonValue, ToolCall } from "./types.ts"
 import type { ToolPreview } from "./toolPreviewTypes.ts"
 import { imageSafeOutput, imageSafeValue } from "./responseImages.ts"
-import { toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
+import { readSelector, toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
 import { commandPreview } from "./commandPreview.ts"
 import { nativePreview } from "./nativeToolPreview.ts"
 import { dynamicResult, nativeName, nativeResult } from "./nativeToolResult.ts"
@@ -179,7 +179,7 @@ export function toolPreview(
     }
   }
   if (activity.kind === "read" && target?.kind === "files" && target.paths.length === 1 && text) {
-    const start = field(call.input, ["offset", "start_line", "startLine"])
+    const start = field(call.input, ["offset", "start_line", "startLine"]) ?? readSelector(call)?.start
     const lines = text.split(/\r?\n/),
       first = /^\s*(\d+)→/.exec(lines[0] ?? "")
     const numbered = first && lines.every((line) => !line || /^\s*\d+→/.test(line))

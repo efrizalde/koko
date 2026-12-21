@@ -2,7 +2,9 @@
 // for diff line comments (#105).
 import { expect, test } from 'bun:test'
 import {
+  diffCommentTruncated,
   firstChangedLine,
+  MAX_QUOTED_LINES,
   quoteRange,
   reanchorComment,
   serializeDiffComment,
@@ -98,6 +100,33 @@ test('composer insertion is one structured block per comment', () => {
 test('a stale comment says the code changed since, in its block', () => {
   const text = serializeDiffComment(comment({ stale: true }))
   expect(text).toContain('refers to code that has changed since it was written; check whether it still applies')
+})
+
+test('a quote past the cap says so in the block, flagged or legacy', () => {
+  const wide = Array.from({ length: MAX_QUOTED_LINES + 5 }, (_, i) => `+line ${i + 1}`).join('\n')
+  const patch = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1,${MAX_QUOTED_LINES + 5} @@\n${wide}\n`
+  const quoted = quoteRange(patch, 'src/a.ts', 'new', 1, MAX_QUOTED_LINES + 5)
+  expect(quoted).toHaveLength(MAX_QUOTED_LINES)
+  expect(quoteRange(patch, 'src/a.ts', 'new', 1, MAX_QUOTED_LINES + 5, MAX_QUOTED_LINES + 1)).toHaveLength(MAX_QUOTED_LINES + 1)
+  const flagged = comment({ startLine: 1, endLine: MAX_QUOTED_LINES + 5, quoted, truncated: true })
+  const legacy = comment({ startLine: 1, endLine: MAX_QUOTED_LINES + 5, quoted })
+  for (const entry of [flagged, legacy]) {
+    expect(diffCommentTruncated(entry)).toBe(true)
+    expect(serializeDiffComment(entry)).toContain(`Quote truncated to the first ${MAX_QUOTED_LINES} lines of this range.`)
+  }
+  expect(diffCommentTruncated(comment())).toBe(false)
+  expect(serializeDiffComment(comment())).not.toContain('Quote truncated')
+  const { store } = queueStore({ t1: [flagged, { ...flagged, id: 'c2', truncated: 'yes' }] })
+  expect(store.commentsFor('t1')).toEqual([flagged])
+})
+
+test('a moved truncated quote keeps its range width', () => {
+  const moved = PATCH.replace('@@ -1,4 +1,4 @@', '@@ -1,4 +3,4 @@')
+  const next = reanchorComment(comment({ endLine: 9, truncated: true }), moved)
+  expect(next.stale).toBe(false)
+  expect(next.startLine).toBe(4)
+  expect(next.endLine).toBe(11)
+  expect(next.truncated).toBe(true)
 })
 
 test('quoted backticks cannot close the fence early', () => {
