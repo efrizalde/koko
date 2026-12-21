@@ -7,6 +7,7 @@ import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from 
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
+import { contentSearchSpoken } from './contentSearchStatus.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { FileQuoteBar, type FileLineSelection } from './FileQuoteBar.tsx'
@@ -123,6 +124,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
   const [content, setContent] = useState<{ matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number } | null>(null)
+  const [contentFailed, setContentFailed] = useState(false)
   const contentRun = useRef(0)
   const selectionRequest = useExplorerSelection(), threadId = useApp(s => s.selectedId)
   const reveal = useRef<string | null>(null)
@@ -263,7 +265,8 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
   // A new query, toggle, or mode supersedes the run; its late batches drop.
   useEffect(() => {
     const run = ++contentRun.current
-    if (!textMode || !query.trim()) { setContent(null); return }
+    if (!textMode || !query.trim()) { setContent(null); setContentFailed(false); return }
+    setContentFailed(false)
     setContent({ matches: [], done: false, capped: false, skippedBinary: 0, skippedLarge: 0 })
     const timer = setTimeout(() => {
       void (async () => {
@@ -287,7 +290,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
             if (!cursor || capped) return
           }
         } catch (e) {
-          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setError(asError(e)) }
+          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setContentFailed(true); setError(asError(e)) }
         }
       })()
     }, 300)
@@ -376,6 +379,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
       {textMode && query.trim() ? <ContentResults
         content={content}
+        failed={contentFailed}
         onStop={() => { contentRun.current++; setContent((previous) => previous ? { ...previous, done: true } : previous) }}
         onOpen={(match) => { if (threadId) openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, match.path), line: match.line } : { kind: 'file', root: rootKind, path: match.path, line: match.line }) }}
       /> : null}
@@ -756,7 +760,7 @@ function SearchToggle({ testId, label, title, active, onClick }: { testId: strin
 type ContentState = { matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number }
 
 /** Content matches grouped by file. The count and Stop stay visible while batches stream in. */
-function ContentResults({ content, onStop, onOpen }: { content: ContentState | null; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
+function ContentResults({ content, failed, onStop, onOpen }: { content: ContentState | null; failed: boolean; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
   const t = useTheme()
   const matches = content?.matches ?? []
   const files = new Set(matches.map((match) => match.path)).size
@@ -774,7 +778,7 @@ function ContentResults({ content, onStop, onOpen }: { content: ContentState | n
   let lastPath = ''
   return <div testId="dock-content-results" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%' }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 2, paddingBottom: 6, flexShrink: 0 }}>
-      <Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label>
+      <div testId="dock-content-status" role="status" aria-live="polite" aria-label={contentSearchSpoken({ done: !!content?.done, capped: !!content?.capped, matches: matches.length, files, failed })} style={{ display: 'flex' }}><Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label></div>
       {content && !content.done && <Button variant="ghost" size="sm" testId="dock-content-stop" onClick={onStop}>Stop</Button>}
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingBottom: 8 }}>
