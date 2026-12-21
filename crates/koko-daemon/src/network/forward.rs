@@ -370,6 +370,8 @@ mod tests {
             "koko_html_preview",
             "koko_task_claim",
             "koko_runtime_tasks",
+            "koko_schedule_list",
+            "koko_schedule_propose",
             "koko_pending_questions",
             "koko_answer_question",
             "koko_agent_capabilities",

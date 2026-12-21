@@ -568,7 +568,12 @@ export interface DraftSelection {
  * Merge a finished transcript into the draft as it stands now, at the
  * current selection. Text typed while recording is part of that draft
  * and is preserved verbatim; only the selected range is replaced, and
- * the selection lands collapsed after the transcript.
+ * the selection lands collapsed after the transcript. One exception: a
+ * selection covering the whole draft never replaces it. Selecting all
+ * to copy a backup, then dictating, would silently wipe the unsent
+ * draft, so the transcript is added at the end instead and every
+ * original character stays. Appending is recoverable by editing;
+ * replacing the whole draft is not.
  */
 export function mergeDictatedTranscript(
   draft: string,
@@ -578,6 +583,10 @@ export function mergeDictatedTranscript(
 ): { text: string; selection: DraftSelection } {
   const start = Math.max(0, Math.min(selection.start, draft.length));
   const end = Math.max(start, Math.min(selection.end, draft.length));
+  if (draft.length > 0 && start === 0 && end === draft.length) {
+    const appended = insertTranscript(draft, draft.length, transcript, mode);
+    return { text: appended.text, selection: { start: appended.cursor, end: appended.cursor } };
+  }
   const merged = insertTranscript(draft.slice(0, start) + draft.slice(end), start, transcript, mode);
   return { text: merged.text, selection: { start: merged.cursor, end: merged.cursor } };
 }

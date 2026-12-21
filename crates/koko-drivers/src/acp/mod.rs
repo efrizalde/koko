@@ -396,9 +396,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
         false
     }
-    /// A turn's tokens and cost from the prompt answer's `_meta`.
-    fn turn_usage(&self, _meta: Option<&Meta>) -> (Usage, Option<f64>) {
-        (Usage::default(), None)
+    /// A turn's tokens and cost from the prompt answer's `_meta`. Plain ACP: the standard
+    /// per-prompt counters the wire kept under [`wire::PROMPT_USAGE`], for every agent. A flavor
+    /// whose agent reports something else (a cost, cumulative counters) overrides this.
+    fn turn_usage(&self, meta: Option<&Meta>) -> (Usage, Option<f64>) {
+        (per_turn_usage(meta.and_then(|meta| meta.get(wire::PROMPT_USAGE))), None)
     }
     /// The turn's end for a failed `session/prompt`.
     fn prompt_failure(&self, error: &agent_client_protocol::Error) -> DriverEvent {
@@ -794,8 +796,9 @@ impl MessageIds {
     }
 }
 
-/// A prompt's own token usage as the turn's (T3 Code's `acpPerTurnPromptUsage`). ACP's `inputTokens`
-/// counts the cache read and written, which Koko keeps apart; each count is clamped to what holds it.
+/// A prompt's own token usage as the turn's. ACP's `inputTokens` counts the cache read and
+/// written, which Koko keeps apart; each count is clamped to what holds it. Counters that do not
+/// parse read as no usage, so the turn stays unavailable rather than guessed.
 pub(crate) fn per_turn_usage(usage: Option<&Value>) -> Usage {
     let Some(usage) = usage else { return Usage::default() };
     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);

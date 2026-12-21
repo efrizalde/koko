@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { hashAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import { hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
 import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
 
 const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
@@ -15,6 +15,17 @@ const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): Pu
   ...extra,
 })
 
+describe('mentionAtCaret', () => {
+  test('opens after full-width punctuation and opening brackets, emails stay closed', () => {
+    for (const text of ['你好，@file', '你好。@file', '（@file', '(@file'])
+      expect(mentionAtCaret(text, text.length)).toEqual({ start: text.indexOf('@'), query: 'file' })
+    // Completing right before closing punctuation keeps the query clean.
+    expect(mentionAtCaret('你好，@file。', 8)).toEqual({ start: 3, query: 'file' })
+    for (const text of ['mail@company.com', '你好，mail@company', '@file，', '，@file。'])
+      expect(mentionAtCaret(text, text.length)).toBeNull()
+  })
+})
+
 describe('hashAtCaret', () => {
   test('opens at a token start and stays closed mid-word', () => {
     expect(hashAtCaret('#4', 2)).toEqual({ start: 0, query: '4' })
@@ -23,6 +34,14 @@ describe('hashAtCaret', () => {
     expect(hashAtCaret('color#fff', 9)).toBeNull()
     expect(hashAtCaret('see #42 done', 12)).toBeNull()
     expect(hashAtCaret('no hash', 7)).toBeNull()
+  })
+
+  test('opens after full-width punctuation, colours and URL fragments stay closed', () => {
+    for (const text of ['你好，#42', '你好。#42', '（#42'])
+      expect(hashAtCaret(text, text.length)).toEqual({ start: text.indexOf('#'), query: '42' })
+    expect(hashAtCaret('你好，#42。', 6)).toEqual({ start: 3, query: '42' })
+    for (const text of ['color:#fff', 'color#fff', 'example.com/page#section', '#42，', '，#42。'])
+      expect(hashAtCaret(text, text.length)).toBeNull()
   })
 })
 

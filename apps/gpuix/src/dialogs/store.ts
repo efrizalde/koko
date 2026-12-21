@@ -32,6 +32,8 @@ type Dialog =
   | { kind: 'secret'; threadId?: string; projectId?: string }
   /** Snooze a thread: presets plus a custom time (`dialogs/Snooze.tsx`). */
   | { kind: 'snooze'; threadId: string }
+  /** A thread's persistent goal editor (#114); `machineId` names the thread's machine when it is not this one. */
+  | { kind: 'goal'; threadId: string; machineId?: string }
 let dialog: Dialog | null = null
 // Every opening is its own instance, even for the same thread or account: an
 // action that finishes late closes only the instance that started it, never

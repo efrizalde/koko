@@ -469,6 +469,7 @@ export interface ProjectsRootsPreviewResult {
 export interface RootDraft {
   /** A saved folder's id to keep it; absent for a new folder. */
   id?: ProjectRootId | null;
+  /** The saved path keeps a kept folder; a different path is Locate, its new home. Needs `PROJECT_ROOTS_LOCATE_FEATURE`. */
   path: string;
   alias?: string | null;
   access?: RootAccess;
@@ -1905,6 +1906,8 @@ export type EventPayload =
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
+  /** The persistent goal changed; absent `goal` means cleared. Thread state, never a transcript row. */
+  | { kind: "thread_goal_updated"; goal?: ThreadGoal | null }
   | { kind: "thread_message_held"; message: ThreadMessageRecord }
   /** A thread message changed state after it was created. Sent on the sender's thread and the recipient's. */
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
@@ -2968,6 +2971,8 @@ export interface ThreadsGetResult {
   notes?: ThreadNotes;
   /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
   pins?: MessagePin[];
+  /** The persistent goal, `null` when none is set; absent from older daemons. */
+  goal?: ThreadGoal | null;
   pending_questions?: AsyncQuestionRequest[];
   provider_commands?: ProviderCommand[];
   provider_usage?: ProviderUsage;
@@ -2989,6 +2994,18 @@ export interface ThreadNotes {
   text: string;
   revision: number;
 }
+
+/** A thread's persistent goal (#114): supplied to the agent on every turn
+ * while not paused, kept outside the message history. */
+export interface ThreadGoal {
+  text: string;
+  /** Stored but withheld from the agent until resumed. */
+  paused?: boolean;
+  revision: number;
+  updated_at: string;
+}
+/** The longest goal the daemon accepts, in characters. */
+export const MAX_THREAD_GOAL_CHARS = 2000;
 
 /** One message the user pinned in a thread. `preview` is captured at pin time;
  *  `reverted` marks a pin whose turn was rewound away (kept, never dropped). */
@@ -3703,6 +3720,8 @@ export interface ThreadsUpdateParams {
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
   interaction_mode?: InteractionMode;
+  /** Promote a side chat to a normal thread; clears its side chat marker. */
+  promote_side_chat?: boolean;
 }
 
 export interface ThreadsArchiveParams {
@@ -4637,6 +4656,8 @@ export interface UsageRow {
   cost_estimated?: boolean;
   /** Tokens with neither a reported cost nor a known rate: cost understates this row. */
   unpriced?: boolean;
+  /** What cache reads saved against the full input price. Absent when no priced turn read the cache. */
+  cache_saved_usd?: number;
 }
 
 /** One machine's part in a pooled usage answer. */
@@ -4646,11 +4667,15 @@ export interface MachineUsageStatus {
   reachable: boolean;
   updated_at?: string;
   stale?: boolean;
+  /** This machine's turns left out of the pooled figures as unreadable. */
+  unreadable_turns?: number;
 }
 
 export interface UsageSummaryResult {
   rows: UsageRow[];
   total: UsageRow;
+  /** Turns left out of every figure because this build cannot read them. Totals may be low. */
+  unreadable_turns?: number;
   machines?: MachineUsageStatus[];
 }
 
@@ -4857,6 +4882,8 @@ export const ACCOUNTS_SHARED_FEATURE = "accounts.shared.v1";
 export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 /** The daemon answers side questions about a thread (`threads.aside`, `/btw`). */
 export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
+/** The daemon has `threads.goal.*` and the `thread_goal_updated` event (#114). */
+export const THREAD_GOAL_FEATURE = "thread.goal.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -4881,6 +4908,8 @@ export const PROJECT_ROOTS_FEATURE = "projects.roots.v1";
 export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 /** `git.*` status, commit, push and staging take `root_id`; a worktree chat gets its own worktree of each read-write Git folder. */
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
+/** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
+export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
 
 // ---- ACP agents ----
 
@@ -7226,6 +7255,8 @@ export interface PeerForkParams {
   source_title: string;
   /** The source thread's tags; the fork starts with a copy. */
   tags?: string[];
+  /** The source thread's persistent goal; the fork inherits a copy. */
+  goal?: ThreadGoal | null;
   handoff_note: string;
   title?: string | null;
   repo: RepoIdentity;
@@ -7303,6 +7334,14 @@ export interface Methods {
   "threads.steer": [ThreadsSteerParams, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
+  /** The thread's persistent goal, or `null` when none is set. */
+  "threads.goal.get": [{ thread_id: ThreadId }, ThreadGoal | null];
+  /** Set or edit the goal; `paused` pauses or resumes in the same edit. */
+  "threads.goal.set": [
+    { thread_id: ThreadId; text: string; paused?: boolean; expected_revision?: number },
+    ThreadGoal,
+  ];
+  "threads.goal.clear": [{ thread_id: ThreadId; expected_revision?: number }, Empty];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.aside": [{ thread_id: ThreadId; question: string }, ThreadAsideAnswer];

@@ -311,7 +311,8 @@ impl Orchestrator {
         for (index, draft) in params.roots.iter().enumerate() {
             let (kept, path) = match draft.id {
                 Some(id) => match saved.get(&id) {
-                    Some(root) => (Some(*root), root.path.clone()),
+                    // The saved path keeps the folder; a different path is Locate (see RootDraft).
+                    Some(root) => (Some(*root), draft.path.clone()),
                     None => {
                         issues.push(RootIssue {
                             index,
@@ -330,10 +331,10 @@ impl Orchestrator {
             };
             let resolved = match resolve(&path) {
                 Ok(resolved) => Some(resolved),
-                // A saved folder that went missing stays (Locate or remove it later); a new one must exist.
-                Err(_) if kept.is_some() => None,
+                // A saved folder that went missing stays as it is; a Locate target or a new folder must exist.
+                Err(_) if kept.is_some_and(|root| root.path == path) => None,
                 Err(problem) => {
-                    issues.push(RootIssue { index, root_id: None, problem });
+                    issues.push(RootIssue { index, root_id: draft.id, problem });
                     resolved_all.push(None);
                     continue;
                 }
@@ -356,9 +357,10 @@ impl Orchestrator {
                 id: draft.id.unwrap_or_else(Uuid::now_v7),
                 alias: draft.alias.as_deref().map(str::trim).unwrap_or_default().to_string(),
                 path: match (&resolved, kept) {
-                    (_, Some(root)) => root.path.clone(),
-                    (Some(resolved), None) => resolved.display.to_string_lossy().into_owned(),
-                    (None, None) => path,
+                    // Unchanged keeps the saved spelling, so chats that started with it keep matching.
+                    (_, Some(root)) if root.path == path => root.path.clone(),
+                    (Some(resolved), _) => resolved.display.to_string_lossy().into_owned(),
+                    (None, _) => path,
                 },
                 is_git,
                 git_top_level,

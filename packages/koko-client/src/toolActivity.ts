@@ -31,6 +31,8 @@ export interface ToolActivityLine {
   detail: string
   mono: boolean
   kind: ToolActivityKind
+  /** The call read an image: kind stays "read", the glyph and summary count it apart. */
+  image?: boolean
 }
 
 const NESTED_INPUT_KEYS = [
@@ -92,11 +94,7 @@ const DELEGATE_TOOLS = new Set([
 ])
 const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])
-const IMAGE_TOOLS = new Set([
-  "imageview",
-  "viewimage",
-  ...IMAGE_GENERATION_TOOLS,
-])
+const IMAGE_VIEW_TOOLS = new Set(["imageview", "viewimage"])
 const READ_COMMANDS = new Set([
   "cat",
   "nl",
@@ -370,6 +368,29 @@ function line(
   return { verb, detail, mono, kind }
 }
 
+/** A path whose own name ends in a raster image extension. An svg opens as text, so it stays a file. */
+function isImagePath(value: string | undefined): boolean {
+  if (!value) return false
+  const name = value.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? ""
+  return /.+\.(?:png|jpe?g|gif|webp)$/i.test(name)
+}
+
+/** A read row: an image path says so, keeping the read kind for chips and failure copy. */
+function readLine(
+  detail: string,
+  complete: boolean,
+  path: string | undefined = detail
+): ToolActivityLine {
+  if (!isImagePath(path)) return line("read", detail, complete)
+  return {
+    verb: complete ? "Read image" : "Reading image",
+    detail,
+    mono: true,
+    kind: "read",
+    image: true,
+  }
+}
+
 interface CommandAction {
   type: string
   command?: string
@@ -410,7 +431,7 @@ function commandActionLine(
       action.name && !READ_TOOLS.has(normalized(action.name))
         ? action.name
         : undefined
-    return line("read", name ?? compactPath(action.path), complete)
+    return readLine(name ?? compactPath(action.path), complete, action.path)
   }
   if (type === "search" || type === "find") {
     const path = compactPath(action.path)
@@ -1387,7 +1408,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
     // `cat > file <<'EOF'` writes the file rather than reading it.
     const written = tool === "cat" ? redirectTarget(args) : undefined
     if (written) return line("edit", compactPath(written), complete)
-    return line("read", compactPath(positional.at(-1)) || "a file", complete)
+    return readLine(compactPath(positional.at(-1)) || "a file", complete, positional.at(-1))
   }
   if (SEARCH_COMMANDS.has(tool)) {
     const query = positional[0]
@@ -1484,9 +1505,17 @@ function titleLine(
                 : word.startsWith("delegat")
                   ? "delegate"
                   : "image"
+  const detail = match[2]?.trim() ?? ""
+  if (kind === "read") {
+    // A title may already say "image": keep the path, drop the repeat.
+    const named = /^image\s+(.+)$/i.exec(detail)
+    if (named && isImagePath(named[1])) return readLine(named[1]!, complete)
+    return readLine(detail, complete)
+  }
+  if (kind === "image" && isImagePath(detail)) return readLine(detail, complete)
   return line(
     kind,
-    match[2]?.trim() ?? "",
+    detail,
     complete,
     kind !== "delegate" && kind !== "image"
   )
@@ -1574,7 +1603,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (orchestration) return line("delegate", "", complete, false, orchestrationLabel(orchestration, complete, false))
   if (isPreviewOpenTool(name)) return line("other", "", complete, false, previewToolLabel(input, complete, false))
   const native = nativeName(name)
-  if (native === "read_file") return line("read", inputString(input, ["path"]) ?? "", complete)
+  if (native === "read_file") return readLine(inputString(input, ["path"]) ?? "", complete)
   if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
   if (native && Object.hasOwn(nativeActions, native)) {
     const detail = inputString(input, ["title", "path", "section", "query", "app"]) || ""
@@ -1605,7 +1634,8 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (matchesTool(READ_TOOLS, tool, leaf) || /^(?:read|getfile|viewfile)/.test(leaf)) {
     const path = inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]
     const title = titleLine(inputString(input, ["title"]), complete)
-    return line("read", compactPath(path) || title?.detail || readableName, complete)
+    if (title?.image && !path) return title
+    return readLine(compactPath(path) || title?.detail || readableName, complete, path)
   }
   if (tool === "delete" || /^(?:deletefile|removefile|unlink)/.test(leaf)) {
     const paths = changedPaths(input)
@@ -1703,7 +1733,30 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       false
     )
   if (matchesTool(PLAN_TOOLS, tool, leaf)) return line("plan", "", complete, false)
-  if (matchesTool(IMAGE_TOOLS, tool, leaf) || leaf === "imagegen")
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) {
+    const path =
+      inputString(input, ["path", "file_path", "filePath"]) ??
+      locationPaths(input)[0]
+    if (path)
+      return { ...readLine(compactPath(path), complete, path), image: true, verb: complete ? "Read image" : "Reading image" }
+    const title = inputString(input, ["title"])
+    if (title)
+      return {
+        verb: complete ? "Read image" : "Reading image",
+        detail: isImagePath(title) ? compactPath(title) : title,
+        mono: isImagePath(title),
+        kind: "read",
+        image: true,
+      }
+    return {
+      verb: complete ? "Read" : "Reading",
+      detail: "an image",
+      mono: false,
+      kind: "read",
+      image: true,
+    }
+  }
+  if (matchesTool(IMAGE_GENERATION_TOOLS, tool, leaf) || leaf === "imagegen")
     return line(
       "image",
       inputString(input, ["path", "file_path", "filePath", "title"]) ??
@@ -1752,6 +1805,7 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  if (activity.image) return "image"
   const native = nativeName(name)
   if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"
   if (native === "git") return "github"
@@ -1793,13 +1847,14 @@ export interface ToolCallSummary {
   entryCount: number
 }
 
-type SummaryCategory = "command" | "edit" | "read" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
+type SummaryCategory = "command" | "edit" | "read" | "imageRead" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
 
 /** By importance: what changed, what ran, then what was looked at. */
 const SUMMARY_ORDER: readonly SummaryCategory[] = [
   "edit",
   "command",
   "read",
+  "imageRead",
   "search",
   "agent",
   "computer",
@@ -1833,8 +1888,8 @@ export function toolSummaryPhrases(items: readonly ToolSummaryItem[]): string[] 
   const fileKeys = new Map<SummaryCategory, Set<string>>()
   for (const item of items) {
     const activity = toolLine(item.call, true)
-    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : summaryCategory(activity.kind))
-    if (category === "read" || category === "edit") {
+    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : activity.image ? "imageRead" : summaryCategory(activity.kind))
+    if (category === "read" || category === "imageRead" || category === "edit") {
       const keys = summaryFileKeys(item.call, activity)
       if (keys.length > 0) {
         const seen = fileKeys.get(category) ?? new Set<string>()
@@ -1893,7 +1948,7 @@ function summaryFileKeys(
   const direct = inputString(call.input, ["file_path", "filePath", "path"])
   if (direct) return [direct]
   const detail = activity.detail.trim()
-  if (!detail || detail === "a file") return []
+  if (!detail || detail === "a file" || detail === "an image") return []
   return detail.split(/,\s+/).filter(Boolean)
 }
 
@@ -1906,6 +1961,8 @@ function summaryPhrase(category: SummaryCategory, count: number): string {
       return `edited ${count} ${plural("file")}`
     case "read":
       return `read ${count} ${plural("file")}`
+    case "imageRead":
+      return `read ${count} ${plural("image")}`
     case "search":
       return `searched ${count} ${plural("time")}`
     case "agent":
@@ -2173,6 +2230,7 @@ export function approvalHeadline(call: ToolCall, connector?: ApprovalHeadlineCon
         return "Approval needed"
     }
   }
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) return "View an image?"
   const activity = toolLine(call, false)
   const files = (verb: string) => {
     const count = approvalFileCount(call, activity.kind)
