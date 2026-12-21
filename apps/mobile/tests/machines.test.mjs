@@ -405,3 +405,45 @@ test("#246: past the paired computer's grace a live member stands in, sticky, an
   machines = machines.map((c) => (c.record.machineId === "mac" ? { ...c, status: "online" } : c));
   assert.equal(hub.standIn(), undefined, "home returns the moment the paired computer answers");
 });
+
+test("a phase timer that fires before its boundary is armed again, so the drop still reads offline", async () => {
+  // The computer the phone is at has no failover to rescue a lost phase timer: if the settling
+  // timer fires a hair early and is dropped, the machine reads live and its lists stay
+  // un-greyed for good. This is the thread-machine CI flake, where the offline assert waited
+  // the full 45 s poll and still read false.
+  const base = manualClock();
+  const scheduled = [];
+  const clock = {
+    now: base.now,
+    setTimeout(fn, ms) {
+      const timer = { fn, ms, handle: base.setTimeout(fn, ms) };
+      scheduled.push(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (timer) base.clearTimeout(timer.handle);
+    },
+  };
+  const { hub, world, runTimers } = setup({ records: [rec("mac")], credentials: { mac: "tok" }, clock });
+  const client = app(world, "mac");
+  await openPrimary(hub, client, { machineId: "mac", name: "Mac" }, { projects: [project("p1", "koko", "r1")], threads: [thread("t1", "p1", "2026-10-02T00:00:00Z")], activity: [] });
+  runTimers();
+  await settle();
+  assert.equal(hub.view().threads.byKey.get("mac\u0001t1").offline, false);
+
+  client.setStatus("reconnecting", "Connection interrupted");
+  assert.equal(hub.set.connection("mac").phase, "settling");
+  // Fire the settling timer before the boundary, as timer granularity or a clock step can.
+  const phaseTimer = scheduled.find((timer) => timer.ms === 4_000);
+  assert.ok(phaseTimer, "the settling timer was armed");
+  base.clearTimeout(phaseTimer.handle);
+  phaseTimer.fn();
+
+  await base.advance(4_000);
+  assert.equal(hub.set.connection("mac").status, "reconnecting");
+  assert.equal(hub.set.connection("mac").phase, "reconnecting");
+  await base.advance(11_000);
+  assert.equal(hub.set.connection("mac").status, "offline");
+  assert.equal(hub.set.connection("mac").phase, "offline");
+  assert.equal(hub.view().threads.byKey.get("mac\u0001t1").offline, true, "its lists read as cached copies");
+});
