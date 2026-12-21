@@ -34,7 +34,7 @@ import { isTaskActive, matchesWork, ToolPanel, toolView, WorkRow, type RowContex
 import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type ToolBlock } from './store.ts'
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
-import { useTranscriptDensity, visibleMembers } from './density.ts'
+import { foldThoughts, useTranscriptDensity, visibleMembers } from './density.ts'
 import { basename, fileLabel, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
@@ -65,6 +65,8 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const density = useTranscriptDensity()
   const filtered = density !== 'all' && !findInside
   const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId) : blocks, [blocks, filtered, density, liveThinkingId])
+  const [showThoughts, setShowThoughts] = useRowState('thoughts:' + first.id, false)
+  const { rows, count } = useMemo(() => foldThoughts(members, liveThinkingId, showThoughts || !!findInside), [members, liveThinkingId, showThoughts, findInside])
   // Output deltas change block identity but leave the summary's inputs intact.
   const prior = useRef<typeof members>([])
   const summaryMembers = useMemo(() => {
@@ -118,12 +120,22 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
       </div>
       {shown && (
         <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
+          {count > 0 && !findInside && (
+            <div testId="thoughts-toggle" role="button" tabIndex={0} aria-expanded={showThoughts}
+              aria-label={showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
+              onClick={() => setShowThoughts(!showThoughts)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setShowThoughts(!showThoughts) } }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, paddingLeft: 2, cursor: 'pointer' }}>
+              <Label color={muted(t)} size={13} lineHeight={MEMBER_LINE} style={{ hover: { color: t.text } }}>{showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}</Label>
+              <Chevron open={showThoughts} size={12} color={muted(t, 0.55)} />
+            </div>
+          )}
           <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
-            <WorkWindow count={members.length} pageSize={10} matches={(i, seq) => matchesWork(members[i]!, seq, ctx)}
-              estimate={i => 26 + (saved('tool:' + members[i]!.id) ? 110 : 0)} rowKey={i => members[i]!.id}>
+            <WorkWindow count={rows.length} pageSize={10} matches={(i, seq) => matchesWork(rows[i]!, seq, ctx)}
+              estimate={i => 26 + (saved('tool:' + rows[i]!.id) ? 110 : 0)} rowKey={i => rows[i]!.id}>
               {i => {
-                const block = members[i]!
-                return <RunMember key={block.id} block={block} ctx={ctx} index={i} count={members.length} live={block.id === liveThinkingId} />
+                const block = rows[i]!
+                return <RunMember key={block.id} block={block} ctx={ctx} index={i} count={rows.length} live={block.id === liveThinkingId} />
               }}
             </WorkWindow>
           </TreeGroup>
@@ -174,7 +186,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
-  const counts = useMemo(() => (view.activity.kind === 'edit' || view.activity.kind === 'write' ? toolLineCounts(block.call) : null), [block.call, view.activity.kind])
+  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call) : null, [block.call, block.isError, view.activity.kind])
   const children = ctx.childrenByParent.get(block.call.id) ?? []
   const canExpand = children.length > 0 || view.hasOutput
   const outputTarget = useFindTarget(block.seq, 'tool_output')
@@ -292,12 +304,12 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
           void open()
         }
       }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: ink(t, 0.1) } }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } }}
     >
       <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
+      <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
     {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
     </>
@@ -321,9 +333,9 @@ function SkillChip({ name, threadId, failed }: { name: string; threadId: ThreadI
           const k = e.key?.toLowerCase()
           if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); open() }
         } : undefined}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
+        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: failed ? destructive(t, 0.18) : openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
         <Icon source={G.skill} size={13} color={t.v('--color-accent-blue')} />
-        <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
+        <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
       </div>
     </Tip>
   )
@@ -346,9 +358,9 @@ function Chip({ text, mono = false, failed, onClick, testId }: { text: string; m
           onClick()
         }
       } : undefined}
-      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: ink(t, 0.1) } } : {}) }}
+      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } } : {}) }}
     >
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
+      <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
     </div>
   )
 }

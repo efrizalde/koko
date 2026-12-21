@@ -62,6 +62,19 @@ export function isSnoozed(thread: Pick<Thread, "snoozed_until" | "snoozed_indefi
   return !Number.isNaN(at) && at > now;
 }
 
+/**
+ * Where snoozing the open thread advances to, from the active thread ids in
+ * sidebar order: the next one after it, wrapping to the first when it is
+ * last, so triage never stays on the snoozed thread while another active
+ * thread exists. Null when it is the only active thread. A current id the
+ * list leaves out (already snoozed, changing its time) advances to the first.
+ */
+export function snoozeAdvanceTarget(ids: readonly string[], currentId: string): string | null {
+  const at = ids.indexOf(currentId);
+  if (at < 0) return ids[0] ?? null;
+  return ids[at + 1] ?? (at > 0 ? ids[0]! : null);
+}
+
 /** Snoozed order: soonest wake first, indefinite last, then most recent. */
 export function compareSnoozed(a: Thread, b: Thread): number {
   const wake = (t: Thread) => (t.snoozed_indefinitely || !t.snoozed_until ? Infinity : Date.parse(t.snoozed_until));

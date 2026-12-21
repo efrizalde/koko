@@ -12,6 +12,7 @@ import {
   SLOW_PREFIXES,
   TURN_START_TIMEOUT_MS,
   busyDelay,
+  isTaskRead,
   laneFor,
   requestTimeoutFor,
 } from "../src/callLanes.ts";
@@ -81,6 +82,38 @@ test("slow calls cannot take the budget of cheap reads", async () => {
   await wait();
   assert.deepEqual(methods(sent).filter((m) => m === "git.status").length, 2);
   assert.ok(methods(sent).includes("tasks.items.list") && methods(sent).includes("settings.get"), "cheap reads are not starved");
+  client.close();
+});
+
+test("task reads take the reserved part of the lane a burst cannot fill (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("threads.get", { thread_id: `t${i}` }).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 4, "other calls stop two short of the lane");
+  void client.call("tasks.items.list", {}).catch(() => {});
+  void client.call("tasks.items.get", { id: "task-1" }).catch(() => {});
+  await wait();
+  assert.deepEqual(methods(sent).slice(4), ["tasks.items.list", "tasks.items.get"], "task reads fill the reserve");
+  // The lane is full now: both queue, and the queued task read takes the next reserved slot first.
+  void client.call("threads.get", { thread_id: "t6" }).catch(() => {});
+  void client.call("tasks.items.list", {}).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 6, "a full lane queues task reads too");
+  answer("threads.get", { result: { n: 1 } });
+  await wait();
+  assert.equal(methods(sent).at(-1), "tasks.items.list", "the queued task read goes before the queued thread read");
+  assert.ok(!sent.some((m) => m.params.thread_id === "t6"), "the thread read still waits for a slot it may use");
+  client.close();
+});
+
+test("a federated task list takes the reserved part of the slow lane (#434)", async () => {
+  const { client, sent } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("git.status", { thread_id: `t${i}` }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  await wait();
+  assert.equal(methods(sent).filter((m) => m === "git.status").length, 4, "slow calls stop two short of the lane");
+  assert.equal(methods(sent).filter((m) => m === "tasks.items.list").length, 2, "task reads fill the reserve");
   client.close();
 });
 
@@ -234,6 +267,10 @@ test("the lane of a call follows its method and the parameters that make it slow
   assert.equal(laneFor("github.pr.list", {}), "slow");
   assert.equal(laneFor("providers.accounts.login.cancel", {}), "control");
   assert.equal(laneFor("threads.list", undefined), "standard");
+  assert.equal(isTaskRead("tasks.items.list"), true);
+  assert.equal(isTaskRead("tasks.items.get"), true);
+  assert.equal(isTaskRead("tasks.items.create"), false, "a task write is not a read");
+  assert.equal(isTaskRead("threads.list"), false);
 });
 
 test("turn-starting calls outwait the daemon's agent-update bound, others keep the normal timeout", () => {

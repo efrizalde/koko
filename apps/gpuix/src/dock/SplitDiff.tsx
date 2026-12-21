@@ -3,7 +3,7 @@
 // element is unified-only, so split view renders the parsed patch directly:
 // plain monospace rows (no syntax highlighting), line numbers in both
 // gutters, and find matches lit by row.
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { parseUnifiedDiff, type DiffLine } from '../shared/lib/diff.ts'
 import { FONT_MONO, over } from '../theme.ts'
 import { alpha } from '../transcript/kit.tsx'
@@ -17,7 +17,7 @@ const DEL = { default: undefined as string | undefined, colorblind: '#D55E00' }
 
 const ROW_CAP = 600
 
-export const SplitDiff = memo(function SplitDiff({ patch, palette, query, wordDiff = false, onLineClick }: { patch: string; palette: DiffSettings['palette']; query?: string; /** Pick out changed words inside paired lines (#302). */ wordDiff?: boolean; /** A row click starts or extends a line comment (#105), same contract as the native diff. */ onLineClick?: (side: 'new' | 'old', line: number) => void }) {
+export const SplitDiff = memo(function SplitDiff({ patch, palette, query, wordDiff = false, onLineClick, hunkAction }: { patch: string; palette: DiffSettings['palette']; query?: string; /** Pick out changed words inside paired lines (#302). */ wordDiff?: boolean; /** A row click starts or extends a line comment (#105), same contract as the native diff. */ onLineClick?: (side: 'new' | 'old', line: number) => void; /** Stage or unstage control for a hunk, shown at the right end of its header row. */ hunkAction?: (hunkIndex: number) => ReactNode }) {
   const t = useTheme()
   const [expanded, setExpanded] = useState(false)
   const file = useMemo(() => parseUnifiedDiff(patch)[0], [patch])
@@ -51,7 +51,10 @@ export const SplitDiff = memo(function SplitDiff({ patch, palette, query, wordDi
         if (!shown.length) return null
         return (
           <div key={hi} style={{ display: 'flex', flexDirection: 'column' }}>
-            <Label color={t.textTertiary} size={11} style={{ paddingLeft: 8, paddingTop: 3, paddingBottom: 3, backgroundColor: t.v('--color-background-elevated-secondary') }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
+            <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 8, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary') }}>
+              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1, paddingTop: 3, paddingBottom: 3 }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
+              {hunkAction?.(hi)}
+            </div>
             {shown.map((row, ri) => (
               <div key={ri} style={{ display: 'flex', minWidth: 0 }}>{cell(row.left, 'left', row.left ? segments?.get(row.left) : undefined)}{cell(row.right, 'right', row.right ? segments?.get(row.right) : undefined)}</div>
             ))}
