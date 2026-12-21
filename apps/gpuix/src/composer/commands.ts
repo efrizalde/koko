@@ -5,6 +5,7 @@ import { openTab } from '../tabs/open.ts'
 import { useMemo } from 'react'
 import { threadCommandSpecs, type ThreadCommandId } from '@/lib/threadCommands'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
+import { canCompactThread } from '../../../../packages/koko-client/src/compaction.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { goPage, newThread } from '../nav/history.ts'
@@ -28,7 +29,7 @@ const EMPTY: never[] = []
 export function useThreadCommands(thread: StateThread | null, attach: () => void, requestStop?: () => void): SlashCommand[] {
   const nativeCommands = useApp(s => (thread && s.open.thread?.id === thread.id ? s.open.providerCommands : undefined) ?? EMPTY)
   const freeChat = !!thread && isFreeChatProject(thread.project_id)
-  const canCompact = !!thread?.provider_session_id && (['codex', 'pi', 'omp', 'opencode', 'cursor', 'claude-code', 'grok-build'].includes(thread!.provider.kind))
+  const canCompact = !!thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, nativeCommands)
   // `/clear` needs a daemon that has it (`session.clear.v1`) on the thread's machine.
   const canClear = !!thread && !thread.subagent && !!threadClientOrNull(thread.id, thread.machineId)?.info?.features?.includes(SESSION_CLEAR_FEATURE)
   // `/btw` needs `threads.aside` (`thread.aside.v1`) there too.

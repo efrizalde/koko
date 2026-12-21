@@ -23,6 +23,8 @@ export interface DiffComment {
   endLine: number
   /** The exact lines the comment was started on, with their diff kinds. */
   quoted: QuotedLine[]
+  /** The range quoted more than the cap, so `quoted` holds only its first lines. */
+  truncated?: boolean
   text: string
   /** The quoted lines no longer sit at this anchor in the current diff. */
   stale: boolean
@@ -44,8 +46,9 @@ const isLineNo = (value: unknown): value is number =>
 
 function parseStoredComment(value: unknown): DiffComment | null {
   if (!isRecord(value)) return null
-  const { id, path, side, startLine, endLine, quoted, text, stale, source } = value
+  const { id, path, side, startLine, endLine, quoted, truncated, text, stale, source } = value
   if (!isName(id) || !isName(path) || !isName(source) || typeof text !== 'string') return null
+  if (truncated !== undefined && typeof truncated !== 'boolean') return null
   if (side !== 'new' && side !== 'old') return null
   if (!isLineNo(startLine) || !isLineNo(endLine) || endLine < startLine) return null
   if (typeof stale !== 'boolean') return null
@@ -56,7 +59,7 @@ function parseStoredComment(value: unknown): DiffComment | null {
     if (line.kind !== 'add' && line.kind !== 'del' && line.kind !== 'ctx') return null
     lines.push({ kind: line.kind, text: line.text })
   }
-  return { id, path, side, startLine, endLine, quoted: lines, text, stale, source }
+  return { id, path, side, startLine, endLine, quoted: lines, ...(truncated ? { truncated: true } : {}), text, stale, source }
 }
 
 /**
@@ -98,15 +101,24 @@ export function patchLines(patch: string, path: string): DiffLine[] {
  * range, in patch order. A new-side range quotes added and context lines; an
  * old-side range quotes removed and context lines.
  */
-export function quoteRange(patch: string, path: string, side: DiffCommentSide, startLine: number, endLine: number): QuotedLine[] {
+export function quoteRange(patch: string, path: string, side: DiffCommentSide, startLine: number, endLine: number, limit = MAX_QUOTED_LINES): QuotedLine[] {
   const [lo, hi] = startLine <= endLine ? [startLine, endLine] : [endLine, startLine]
   return patchLines(patch, path)
     .filter((line) => {
       const no = lineNo(line, side)
       return no != null && no >= lo && no <= hi
     })
-    .slice(0, MAX_QUOTED_LINES)
+    .slice(0, limit)
     .map((line) => ({ kind: line.kind, text: line.text }))
+}
+
+/**
+ * Whether the quote stops at the cap while the range runs past it. Comments
+ * queued before the flag existed carry no marker, so a full quote inside a
+ * wider range reads as truncated there too.
+ */
+export function diffCommentTruncated(comment: Pick<DiffComment, 'startLine' | 'endLine' | 'quoted' | 'truncated'>): boolean {
+  return comment.truncated ?? (comment.quoted.length >= MAX_QUOTED_LINES && comment.endLine - comment.startLine + 1 > MAX_QUOTED_LINES)
 }
 
 /** The first changed line of a file, for the keyboard-only start. */
@@ -145,7 +157,9 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
   }
   if (matches.length === 1) {
     const startLine = matches[0]!
-    return { ...comment, startLine, endLine: startLine + comment.quoted.length - 1, stale: false }
+    // Keep the range width: a truncated quote holds fewer lines than the
+    // range spans, and shrinking the range would hide the truncation.
+    return { ...comment, startLine, endLine: startLine + (comment.endLine - comment.startLine), stale: false }
   }
   return comment.stale ? comment : { ...comment, stale: true }
 }
@@ -177,6 +191,7 @@ export function serializeDiffComment(comment: DiffComment): string {
     ...quoted,
     fence,
   ]
+  if (diffCommentTruncated(comment)) parts.push(`Quote truncated to the first ${MAX_QUOTED_LINES} lines of this range.`)
   if (comment.stale) parts.push('This comment refers to code that has changed since it was written; check whether it still applies.')
   if (comment.text.trim()) parts.push('', comment.text.trim())
   return parts.join('\n')

@@ -1,5 +1,149 @@
 [
   {
+    "version": "0.3.12",
+    "channel": "Stable",
+    "date": "2026-12-21",
+    "summary": "Sign-in, sidebar, diff, preview, mobile and daemon reliability polish across 34 frozen updates, including the Cursor waiting card actions fix.",
+    "links": [
+      {
+        "label": "Quiet hours and per-event follow notices",
+        "url": "https://github.com/efrizalde/koko/pull/1466"
+      },
+      {
+        "label": "Refuse branch switches under running threads",
+        "url": "https://github.com/efrizalde/koko/pull/1479"
+      },
+      {
+        "label": "Only when a thread needs you",
+        "url": "https://github.com/efrizalde/koko/pull/1480"
+      },
+      {
+        "label": "Catch the file list up on return",
+        "url": "https://github.com/efrizalde/koko/pull/1483"
+      },
+      {
+        "label": "Lay out mostly Arabic or Hebrew card prose right to left",
+        "url": "https://github.com/efrizalde/koko/pull/1484"
+      },
+      {
+        "label": "Say when a comment quote is truncated",
+        "url": "https://github.com/efrizalde/koko/pull/1488"
+      },
+      {
+        "label": "Snooze or wake the open thread from the palette",
+        "url": "https://github.com/efrizalde/koko/pull/1490"
+      },
+      {
+        "label": "Name the missing built-in chords in the reference",
+        "url": "https://github.com/efrizalde/koko/pull/1491"
+      },
+      {
+        "label": "Preview RTF documents safely in the file pane",
+        "url": "https://github.com/efrizalde/koko/pull/1493"
+      },
+      {
+        "label": "Keep accents and argument commands readable inline",
+        "url": "https://github.com/efrizalde/koko/pull/1494"
+      },
+      {
+        "label": "Stage and unstage one hunk at a time",
+        "url": "https://github.com/efrizalde/koko/pull/1495"
+      },
+      {
+        "label": "Start the first-turn session while composing",
+        "url": "https://github.com/efrizalde/koko/pull/1501"
+      },
+      {
+        "label": "Paste large text inline with Shift",
+        "url": "https://github.com/efrizalde/koko/pull/1502"
+      },
+      {
+        "label": "Reuse the token projection within a keystroke",
+        "url": "https://github.com/efrizalde/koko/pull/1503"
+      },
+      {
+        "label": "Show the server page site icon in the chrome",
+        "url": "https://github.com/efrizalde/koko/pull/1504"
+      },
+      {
+        "label": "Keep ambiguous edit steps on the detail view",
+        "url": "https://github.com/efrizalde/koko/pull/1505"
+      },
+      {
+        "label": "Reserve lane room for task reads",
+        "url": "https://github.com/efrizalde/koko/pull/1506"
+      },
+      {
+        "label": "Name the Projects disclosure Settled",
+        "url": "https://github.com/efrizalde/koko/pull/1509"
+      },
+      {
+        "label": "Strip control-plane env from provider children case-insensitively",
+        "url": "https://github.com/efrizalde/koko/pull/1512"
+      },
+      {
+        "label": "Refuse menu fork with draft attachments or quotes",
+        "url": "https://github.com/efrizalde/koko/pull/1524"
+      },
+      {
+        "label": "Scope version bump to workspace packages",
+        "url": "https://github.com/efrizalde/koko/pull/1525"
+      },
+      {
+        "label": "Fold accents and capital I in integrations, favorites, and tag filter",
+        "url": "https://github.com/efrizalde/koko/pull/1526"
+      },
+      {
+        "label": "Show the sign-in progress message while waiting",
+        "url": "https://github.com/efrizalde/koko/pull/1527"
+      },
+      {
+        "label": "Fit diagrams to chat and smooth pan and zoom",
+        "url": "https://github.com/efrizalde/koko/pull/1528"
+      },
+      {
+        "label": "Adopt the substitute a restriction notice names",
+        "url": "https://github.com/efrizalde/koko/pull/1529"
+      },
+      {
+        "label": "Stale mint refusal cannot undo a newer grant",
+        "url": "https://github.com/efrizalde/koko/pull/1530"
+      },
+      {
+        "label": "Compact an ACP thread when the agent offers a compact command",
+        "url": "https://github.com/efrizalde/koko/pull/1532"
+      },
+      {
+        "label": "Expose bounded ingress counters in pump health",
+        "url": "https://github.com/efrizalde/koko/pull/1533"
+      },
+      {
+        "label": "Bound pre-delivery session closes behind the release barrier",
+        "url": "https://github.com/efrizalde/koko/pull/1534"
+      },
+      {
+        "label": "Keep message shortcuts clear of narrow split chats",
+        "url": "https://github.com/efrizalde/koko/pull/1535"
+      },
+      {
+        "label": "Reconnect to running threads after same-protocol updates",
+        "url": "https://github.com/efrizalde/koko/pull/1536"
+      },
+      {
+        "label": "Show OMP edit targets and fold repeated thoughts",
+        "url": "https://github.com/efrizalde/koko/pull/1537"
+      },
+      {
+        "label": "Show a chevron on the sticky Activity section header",
+        "url": "https://github.com/efrizalde/koko/pull/1548"
+      },
+      {
+        "label": "Freeze the window behind a reconnect shield",
+        "url": "https://github.com/efrizalde/koko/pull/1549"
+      }
+    ]
+  },
+  {
     "version": "0.3.11",
     "channel": "Stable",
     "date": "2026-12-21",

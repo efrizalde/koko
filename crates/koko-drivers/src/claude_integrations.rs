@@ -11,7 +11,8 @@ use std::time::Duration;
 async fn run(context: &ProbeContext, args: &[&str]) -> Result<String> {
     let bin = crate::binary::resolve(ProviderKind::ClaudeCode, context.binary.as_ref())?;
     let mut command = crate::binary::command(bin).no_window();
-    command.args(args).env_remove("NODE_OPTIONS").envs(&context.env);
+    command.args(args);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
