@@ -47,6 +47,7 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
   createComposerMentionReference,
   insideFencedCode,
   skillTriggerAt,
@@ -79,6 +80,9 @@ import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { G } from './glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
 import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
+
+/** Closing punctuation or a closing bracket: a completed chip sits against it with no space between. */
+const CLOSING_AFTER_CARET = new RegExp(`[${COMPOSER_TRIGGER_AFTER}]`)
 
 export interface SlashCommand {
   name: string
@@ -611,6 +615,9 @@ export function useCompletion({
     // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
     const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
     if (end > caret) token = token.slice(0, -1) + text[caret]
+    // Closing punctuation right after the caret takes no space before it, so a
+    // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
+    else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
     if (edit) return edit(start, end, token, added ? [added] : undefined)
     setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
     return true

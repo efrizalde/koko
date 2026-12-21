@@ -100,6 +100,46 @@ test("prices never open the skill panel, letter-led names still do", () => {
   assert.equal(at("/review").marker, "/");
 });
 
+test("the skill trigger opens after full-width punctuation and opening brackets", () => {
+  const at = text => composerTrigger(text, { start: text.length, end: text.length });
+  for (const text of ["你好，$review", "你好。$review", "（$review", "($review"])
+    assert.deepEqual(at(text), { marker: "$", query: "review", start: text.indexOf("$"), end: text.length }, text);
+  // Bracketed prices and punctuation inside the query stay prose.
+  for (const text of ["($20", "（$20", "，$20", "$review，", "，$review。"])
+    assert.equal(at(text), null, text);
+  // The slash marker still needs whitespace or the start.
+  for (const text of ["，/review", "（/review"]) assert.equal(at(text), null, text);
+});
+
+test("mention and pull request triggers open after full-width punctuation", () => {
+  const at = text => composerTrigger(text, { start: text.length, end: text.length });
+  for (const [text, marker, query] of [
+    ["你好，@file", "@", "file"],
+    ["你好。@file", "@", "file"],
+    ["（@file", "@", "file"],
+    ["你好，#42", "#", "42"],
+    ["你好。#42", "#", "42"],
+    ["（#42", "#", "42"],
+  ])
+    assert.deepEqual(at(text), { marker, query, start: text.indexOf(marker), end: text.length }, text);
+  // Completing right before closing punctuation keeps the query clean.
+  const closing = "你好，@file。";
+  assert.deepEqual(composerTrigger(closing, { start: 8, end: 8 }), { marker: "@", query: "file", start: 3, end: 8 });
+  // Emails, colours and URL fragments typed mid-word stay prose.
+  for (const text of [
+    "mail@company.com",
+    "你好，mail@company",
+    "color:#fff",
+    "color#fff",
+    "example.com/page#section",
+    "@file，",
+    "，@file。",
+    "#42，",
+    "，#42。",
+  ])
+    assert.equal(at(text), null, text);
+});
+
 test("connector login links wait for complete lines and reject credential-bearing URLs", async () => {
   const { connectorLoginOutput } = await import("../../../packages/koko-client/src/connectorLogin.ts");
   const read = connectorLoginOutput();
@@ -127,4 +167,28 @@ test("picking a chip inside a fenced block inserts it after the closing fence", 
   const open = "~~~\ncode";
   const closedFirst = insertComposerPart(open, { start: open.length, end: open.length }, skill, false);
   assert.equal(closedFirst.text, "~~~\ncode\n~~~\n$review ");
+});
+
+test("a chip picked after full-width punctuation hugs the punctuation around it", () => {
+  const file = { type: "file_mention", path: "src/app.ts" };
+  const pull = {
+    type: "pull_request_reference",
+    owner: "acme",
+    repo: "app",
+    number: 42,
+    url: "https://github.com/acme/app/pull/42",
+    title: "Fix login",
+  };
+  // No space after the comma, none before the closing period.
+  const mention = "你好，@src。";
+  const picked = insertComposerPart(mention, { start: 7, end: 7 }, file, true);
+  assert.equal(picked.text, "你好，@src/app.ts。");
+  assert.equal(picked.caret, "你好，@src/app.ts".length);
+  const hash = "你好。#4）";
+  const referenced = insertComposerPart(hash, { start: 5, end: 5 }, pull, true);
+  assert.equal(referenced.text, "你好。#42）");
+  assert.equal(referenced.caret, "你好。#42".length);
+  // Ordinary word boundaries still get their separating spaces.
+  const plain = insertComposerPart("see @src then", { start: 8, end: 8 }, file, true);
+  assert.equal(plain.text, "see @src/app.ts then");
 });
