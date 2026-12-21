@@ -1,5 +1,14 @@
 import { expect, test } from 'bun:test'
-import { renderMermaidSvg } from './mermaidWorker.ts'
+import { normalizePeleSvg, renderMermaidSvg } from './mermaidWorker.ts'
+
+test('narrow SVGs get a denser raster with the same viewBox and bounded texture size', () => {
+  const svg = normalizePeleSvg('<svg></svg>', 240, 480, true)
+  expect(svg).toContain('viewBox="0 0 240 480"')
+  expect(svg).toContain('width="724" height="1448"')
+  const tall = normalizePeleSvg('<svg></svg>', 200, 8000, false)
+  expect(tall).toContain('viewBox="0 0 200 8000"')
+  expect(tall).toContain('height="2048"')
+})
 
 const CODE = `flowchart TD
   A[Start step] --> B{Ready?}

@@ -94,6 +94,7 @@ async fn agy_mcp(agy: &Path, account: Option<&Path>, args: &[&std::ffi::OsStr]) 
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
     let mut command = Command::new(agy).no_window();
+    koko_protocol::process::strip_spawn_env(&mut command);
     command.arg("mcp").args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(home) = account {
         command.env("HOME", home).env("USERPROFILE", home);

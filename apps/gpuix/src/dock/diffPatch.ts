@@ -101,6 +101,52 @@ export function whitespaceHiddenLabel(hiddenHunks: number, hiddenLines: number):
   return parts.length ? `${parts.join(' and ')} hidden.` : null
 }
 
+/**
+ * One hunk of a single-file patch as a self-contained fragment: the file
+ * header plus that hunk, bounded by the `@@` header counts so a deleted
+ * line whose text starts with `--` cannot pose as a file header. Null when
+ * the patch is not one file or the hunk is missing or incomplete. Binary,
+ * rename and mode patches return null and stage by file instead.
+ */
+export function hunkPatch(patch: string, hunkIndex: number): string | null {
+  const lines = patch.split('\n')
+  const header: string[] = []
+  let index = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
+    if (!hunk) {
+      if (index >= 0) return null
+      if (line.startsWith('diff --git ') && header.length) return null
+      if (/^(rename|copy|old mode|new mode|Binary files|GIT binary patch)/.test(line)) return null
+      if (line) header.push(line)
+      continue
+    }
+    index++
+    let oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2])
+    let newLeft = hunk[4] === undefined ? 1 : Number(hunk[4])
+    const body = [line]
+    let j = i + 1
+    while (j < lines.length && (oldLeft > 0 || newLeft > 0)) {
+      const bodyLine = lines[j]!
+      if (bodyLine.startsWith('\\')) { body.push(bodyLine); j++; continue }
+      if (bodyLine.startsWith('-')) oldLeft--
+      else if (bodyLine.startsWith('+')) newLeft--
+      else if (bodyLine.startsWith(' ') || bodyLine === '') { oldLeft--; newLeft-- }
+      else return null
+      if (oldLeft < 0 || newLeft < 0) return null
+      body.push(bodyLine)
+      j++
+    }
+    if (oldLeft !== 0 || newLeft !== 0) return null
+    // A no-newline marker after the counted body belongs to this hunk.
+    if (lines[j]?.startsWith('\\')) { body.push(lines[j]!); j++ }
+    if (index === hunkIndex) return [...header, ...body].join('\n') + '\n'
+    i = j - 1
+  }
+  return null
+}
+
 export interface PatchMatch {
   /** Matching lines, with the hunk context a reader needs to place them. */
   lines: { kind: DiffLine['kind']; text: string; oldNo: number | null; newNo: number | null }[]
