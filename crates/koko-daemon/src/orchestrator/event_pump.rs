@@ -186,6 +186,7 @@ impl PumpHealth {
             consecutive_failures: self.consecutive_failures,
             accepted: self.accepted,
             quarantined: self.quarantined,
+            unrecovered_quarantined: self.unrecovered_quarantined,
             last_event_at: self.last_event_at,
             last_error_at: self.last_error_at,
             last_error: self.last_error.clone(),
