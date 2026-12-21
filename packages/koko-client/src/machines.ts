@@ -2516,6 +2516,15 @@ export class MachineSet {
       this.persist();
       return grant.token;
     } catch (error) {
+      // A refusal that lands after a reauthorization saved a newer token
+      // describes the older trust state: the newer grant wins, so a stale
+      // revocation answer cannot mark the machine deauthorized. There was
+      // no saved token when this mint started, so any saved now is newer.
+      let savedNow: string | undefined;
+      try {
+        savedNow = (await this.options.credentials.get(slot.record.machineId)) || undefined;
+      } catch { /* The refusal below stands. */ }
+      if (savedNow) return savedNow;
       return isConfirmedRevocation(error) ? REVOKED : undefined;
     }
   }
