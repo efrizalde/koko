@@ -317,6 +317,10 @@ pub struct ProviderPumpHealth {
     pub accepted: u64,
     /// Events that failed after write retries and were set aside.
     pub quarantined: u64,
+    /// Quarantined events not yet cleared by a clean pass. Absent from
+    /// older daemons, which never reported it.
+    #[serde(default)]
+    pub unrecovered_quarantined: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

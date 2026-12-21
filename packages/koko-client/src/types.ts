@@ -2314,6 +2314,8 @@ export interface ProviderPumpHealth {
   accepted: number;
   /** Events that failed after write retries and were set aside. */
   quarantined: number;
+  /** Quarantined events not yet cleared by a clean pass. Older daemons leave it out. */
+  unrecovered_quarantined?: number;
   last_event_at?: DateTime | null;
   last_error_at?: DateTime | null;
   last_error?: string | null;
