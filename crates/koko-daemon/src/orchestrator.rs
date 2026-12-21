@@ -88,6 +88,7 @@ mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
+mod restricted_model;
 mod rewind_guard;
 mod root_worktrees;
 mod rotation;
@@ -9921,6 +9922,7 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderUsageUpdated { usage })?;
             }
             DriverEvent::Notice { level, text, data } => {
+                self.adopt_restricted_substitute(thread_id, turn_id.or(last_turn_id), &text, data.as_ref())?;
                 crate::pi_sessions::note_switch(&self.inner.store, thread_id, turn_id, data.as_ref())?;
                 self.note_catastrophic_call(data.as_ref());
                 // The conversation now starts from a summary that may have dropped the apps' notes: send them again.
@@ -16698,6 +16700,53 @@ mod tests {
             })
             .collect();
         assert_eq!(problems, vec![(NoticeLevel::Error, Some(Some("rate_limit".to_string()))), (NoticeLevel::Warning, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_restriction_notice_adopts_the_substitute_and_stays_visible() {
+        let fixture = Fixture::new();
+        let mut thread = fixture.thread(ThreadStatus::Idle);
+        thread.model = Some("claude-opus-5-5".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        let selected = SessionTarget { provider: thread.provider.clone(), model: thread.model.clone(), effort: None };
+        fixture.store.meta_set(&format!("target:{}", thread.id), &serde_json::to_string(&selected).unwrap()).unwrap();
+        let (live, _) = fixture.park(&thread, Instant::now()).await;
+        let notice = |text: &str| DriverEvent::Notice { level: NoticeLevel::Warning, text: text.into(), data: None };
+        // Unparsable: names no substitute, model unchanged, turn unbroken.
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                notice("This model is restricted by your organization. Using its default model instead."),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("claude-opus-5-5"));
+        fixture
+            .orchestrator
+            .handle_driver_event(
+                thread.id,
+                &live,
+                notice("The model claude-opus-5-5 is restricted by your organization. Using claude-sonnet-4-5 instead."),
+            )
+            .await
+            .unwrap();
+        // Thread row (composer and header read it) and stored target (the
+        // next session requests it) both name the substitute now.
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("claude-sonnet-4-5"));
+        let target: SessionTarget =
+            serde_json::from_str(&fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().unwrap()).unwrap();
+        assert_eq!(target.model.as_deref(), Some("claude-sonnet-4-5"));
+        // Both notices stay in the transcript.
+        let notices = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| matches!(event.payload, EventPayload::ProviderNotice { .. }))
+            .count();
+        assert_eq!(notices, 2);
     }
 
     #[tokio::test]
