@@ -40,7 +40,7 @@ import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
 import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
@@ -384,7 +384,7 @@ export const AnswerImages = memo(function AnswerImages({ group, threadId }: { gr
 function RegenerateAction({ threadId }: { threadId: ThreadId }) {
   const [busy, setBusy] = useState(false)
   return (
-    <IconButton
+    <MessageAction
       testId="answer-regenerate"
       label="Regenerate"
       icon={T.rotateCcw}
@@ -409,7 +409,7 @@ function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }
   const [choosing, setChoosing] = useState(false)
   return (
     <>
-      <IconButton testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      <MessageAction testId="answer-fork" label="Fork from here" icon={A.forkHere} motion="forkHere" glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
       {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
     </>
   )
