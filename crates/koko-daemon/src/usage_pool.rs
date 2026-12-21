@@ -65,7 +65,16 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
     let mut total = UsageRow { key: "total".into(), ..Default::default() };
     for row in detail {
         let model_label = row.model.as_deref().unwrap_or("(default)");
-        let mapped = pricing.mapped_model(model_label);
+        // An encoded Cursor selection reads as the model it names, so it
+        // groups, maps, and prices with plain rows for that model. Detail
+        // rows stay as recorded, including rows pooled from older machines;
+        // only this summary decodes. Fast mode keeps its own labeled row.
+        let decoded = koko_store::decode_cursor_selection(model_label);
+        let (model_id, fast) = match &decoded {
+            Some((id, fast)) => (id.as_str(), *fast),
+            None => (model_label, false),
+        };
+        let mapped = pricing.mapped_model(model_id);
         // Pi accumulates a missing /cost/total as zero. For API comparisons only,
         // use list rates for those tokens, never in place of a custom price.
         let pi_zero = params.api_equivalent && matches!(row.provider, ProviderKind::Pi | ProviderKind::Omp) && row.reported_cost_usd == 0.0;
@@ -95,7 +104,8 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
         };
         let key = match params.group_by {
             UsageGroup::Provider => Cow::Borrowed(row.provider.as_str()),
-            UsageGroup::Model => Cow::Borrowed(mapped),
+            UsageGroup::Model if fast => Cow::Owned(format!("{mapped} (fast)")),
+            UsageGroup::Model => Cow::Owned(mapped.to_string()),
             UsageGroup::Day => Cow::Borrowed(row.day.as_str()),
             UsageGroup::Thread => Cow::Borrowed(row.thread_id.as_str()),
             UsageGroup::Project => Cow::Borrowed(row.project.as_deref().filter(|name| !name.is_empty()).unwrap_or(UNKNOWN)),
@@ -386,6 +396,36 @@ mod tests {
         let b = rows.iter().find(|row| row.key == "model-b").unwrap();
         assert!(b.unpriced && b.cost_usd == 0.0, "no price and no reported cost reads as unpriced, not free");
         assert!(total.cost_estimated && total.unpriced);
+    }
+
+    #[test]
+    fn encoded_cursor_selections_group_map_and_price_by_model() {
+        let encoded = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6ImZhbHNlIn1dfQ";
+        let fast = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6InRydWUifV19";
+        // Decodes to model-a-preview, which pricing() maps to model-a with a custom price.
+        let preview = "cursor-model:eyJpZCI6Im1vZGVsLWEtcHJldmlldyIsInBhcmFtcyI6W119";
+        let rows = vec![
+            detail("2026-12-10", ProviderKind::Cursor, Some(encoded), "t1", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some("grok-4.5"), "t2", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some(fast), "t3", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some(preview), "t4", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Cursor, Some("cursor-model:not-base64!!"), "t5", 1_000_000, 0, None),
+        ];
+        let (rows, total) = summarize(&rows, &pricing(), UsageGroup::Model);
+        let grok = rows.iter().find(|row| row.key == "grok-4.5").unwrap();
+        assert_eq!(grok.turns, 2, "encoded and plain rows merge into one model row");
+        assert_eq!(grok.cost_usd, 4.0, "2M input at the $2 grok-4.5 list rate");
+        assert!(grok.cost_estimated && !grok.unpriced);
+        let fast = rows.iter().find(|row| row.key == "grok-4.5 (fast)").unwrap();
+        assert_eq!(fast.cost_usd, 2.0);
+        assert!(fast.cost_estimated && !fast.unpriced, "fast is labeled and estimated at the model rate");
+        let mapped = rows.iter().find(|row| row.key == "model-a").unwrap();
+        assert_eq!(mapped.cost_usd, 3.0, "mapping and custom price keyed by plain name apply to encoded rows");
+        assert!(mapped.cost_estimated && !mapped.unpriced);
+        let bad = rows.iter().find(|row| row.key == "cursor-model:not-base64!!").unwrap();
+        assert!(bad.unpriced && bad.cost_usd == 0.0, "undecodable stays as recorded and unpriced");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(total.turns, 5);
     }
 
     #[test]
