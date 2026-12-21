@@ -24,6 +24,36 @@ use std::process::Stdio;
 use anyhow::{Context, Result, anyhow};
 use tokio::process::Command;
 
+/// Environment variables that point git at a repository other than the one
+/// its working folder names. A daemon started from a git hook, wrapper, or
+/// IDE task can inherit them, so every git command clears them first.
+/// Variables a caller then sets for one command still apply and win.
+pub const REPO_LOCATION_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+/// Clear inherited repository-location variables from a git command.
+/// Call before setting any deliberate per-command environment.
+pub fn scrub_git_env(cmd: &mut Command) {
+    for name in REPO_LOCATION_ENV {
+        cmd.env_remove(name);
+    }
+}
+
+/// [`scrub_git_env`] for a blocking command.
+pub fn scrub_git_env_std(cmd: &mut std::process::Command) {
+    for name in REPO_LOCATION_ENV {
+        cmd.env_remove(name);
+    }
+}
+
 pub const AUTHOR_NAME: &str = "Koko";
 pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
 /// Keep a single diff response bounded so JSON parsing and rendering cannot
@@ -714,6 +744,7 @@ impl Repo {
     /// `legacy_encoding` decodes for display.
     async fn git_env_bytes(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         for (k, v) in env {
@@ -730,6 +761,7 @@ impl Repo {
     /// than a transport failure (for example `update-index --really-refresh`).
     async fn git_env_allow_nonzero(&self, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         for (k, v) in env {
@@ -751,6 +783,7 @@ impl Repo {
             Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
         }
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
         match run_tree(cmd, Some(PROBE_TIMEOUT), None).await {
@@ -786,8 +819,9 @@ impl Repo {
     /// Whether git ignores `path` (relative to the workdir). A tracked file is
     /// not ignored: its changes would still be committed.
     pub async fn is_ignored(&self, path: &str) -> Result<bool> {
-        let out = Command::new("git")
-            .no_window()
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        let out = cmd
             .arg("-C")
             .arg(&self.workdir)
             .args(["check-ignore", "-q", "--"])
@@ -808,8 +842,9 @@ impl Repo {
 
     /// Whether git tracks `path` (in the index), so writing a secret to it would put the secret in commits.
     pub async fn is_tracked(&self, path: &str) -> Result<bool> {
-        let out = Command::new("git")
-            .no_window()
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        let out = cmd
             .arg("-C")
             .arg(&self.workdir)
             .args(["ls-files", "--error-unmatch", "--"])
@@ -1256,6 +1291,7 @@ impl Repo {
             return Ok(());
         }
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(["update-index", "-z", "--index-info"]);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.envs(env.iter().copied());
@@ -1516,6 +1552,7 @@ impl Repo {
         }
         let spec = format!("{rev}:{path}");
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
             .args(["cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)"])
@@ -1556,6 +1593,7 @@ impl Repo {
     async fn read_blob_bounded(&self, oid: &str, limit: usize) -> Result<Vec<u8>, BlobReadError> {
         use tokio::io::AsyncReadExt;
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
             .args(["cat-file", "blob", oid])
@@ -1920,6 +1958,7 @@ impl Repo {
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<GitOutput> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         // Never wait for a person at a prompt or an editor.
@@ -2621,6 +2660,35 @@ mod tests {
         let error = Repo::git_unavailable(std::io::ErrorKind::NotFound);
         assert_eq!((error.tool().as_str(), error.kind()), ("git", std::io::ErrorKind::NotFound));
         assert_eq!(error.to_string(), "run git: program not found");
+    }
+
+    #[tokio::test]
+    async fn inherited_repository_location_variables_do_not_redirect_git() {
+        let (dir_a, repo_a) = init_repo().await;
+        let (dir_b, repo_b) = init_repo().await;
+        repo_a.git(&["symbolic-ref", "HEAD", "refs/heads/alpha"]).await.unwrap();
+        repo_b.git(&["symbolic-ref", "HEAD", "refs/heads/beta"]).await.unwrap();
+        // Simulate a daemon environment inherited from a hook or wrapper
+        // pointing at repository B, then clear it as every spawn does.
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C").arg(dir_a.path()).args(["symbolic-ref", "--short", "HEAD"]);
+        cmd.env("GIT_DIR", dir_b.path().join(".git")).env("GIT_WORK_TREE", dir_b.path());
+        cmd.env("GIT_INDEX_FILE", dir_b.path().join(".git/index"));
+        scrub_git_env(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "alpha");
+        // A variable set deliberately after the scrub still wins, as the
+        // snapshot index does.
+        let index = dir_a.path().join("snapshot-index");
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C").arg(dir_a.path()).args(["rev-parse", "--git-path", "index"]);
+        cmd.env("GIT_DIR", dir_b.path().join(".git"));
+        scrub_git_env(&mut cmd);
+        cmd.env("GIT_INDEX_FILE", &index);
+        let out = cmd.output().await.unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), index.to_string_lossy());
     }
 
     #[tokio::test]

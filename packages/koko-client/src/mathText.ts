@@ -203,10 +203,21 @@ export function splitMath(source: string): MathSegment[] {
   }
 
   let inAlert = false
+  let indentedCode = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     if (ALERT_HEADER.test(line)) inAlert = true
     else if (!/^ {0,3}>/.test(line)) inAlert = false
+    // Indented code is code, not a formula: the same reading inline math already uses, so a
+    // display delimiter written inside a code block stays literal. An indented line right
+    // after paragraph text is a continuation, not code, and still typesets.
+    const prevBlank = i === 0 || !lines[i - 1]!.trim()
+    if (/^(?: {4}|\t)/.test(line) && (prevBlank || indentedCode)) {
+      indentedCode = true
+      prose.push(line)
+      continue
+    }
+    indentedCode = false
     const fence = FENCE.exec(line)
     if (fence && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
       const marker = fence[1]!

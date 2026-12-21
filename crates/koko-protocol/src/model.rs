@@ -4395,6 +4395,14 @@ impl ModelPrice {
             + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
             + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
     }
+
+    /// What cache reads saved against the full input price. Absent when
+    /// no cache-read price is set or nothing was read from cache.
+    pub fn cache_saved(&self, usage: &Usage) -> Option<f64> {
+        let read = self.cache_read_per_million?;
+        let saved = usage.cache_read_tokens as f64 * (self.input_per_million - read) / 1_000_000.0;
+        (usage.cache_read_tokens > 0 && saved > 0.0).then_some(saved)
+    }
 }
 
 /// Count one model id's usage toward another model's totals.

@@ -262,6 +262,15 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
         retryable: true,
       }
     case "permission":
+      // A GitHub rate limit: the daemon words it, since only it read the
+      // reset or retry time. Waiting is the fix, never signing in.
+      if (subject === "gh_rate_limit")
+        return {
+          title: problem.title ?? "GitHub rate limit reached",
+          body: plainSentence(problem.hint ?? "") ?? "Wait for the limit to reset, then check again.",
+          action: retry("Check again"),
+          retryable: true,
+        }
       if (subject === "gh")
         return { title: "GitHub refused access", body: "The signed-in GitHub account can’t see or change this repository. Check its access on GitHub, then try again.", secondary: retry(), retryable: true }
       return { title: `Koko isn't allowed to ${context.action}`, body: plain ?? `${capitalize(where)} refused access. Check the permissions, then try again.`, action: retry(), secondary: copyDetail, retryable: true }
@@ -464,6 +473,8 @@ function textProblem(text: string): Problem | null {
   const prClass = classifyPrError(text)
   if (/(^|\b)gh\b|GitHub CLI/.test(text) && prClass === "gh-missing") return { kind: "tool_missing", subject: "gh", detail, retryable: true }
   if (prClass === "gh-auth") return { kind: "signed_out", subject: "gh", detail, retryable: true }
+  if (prClass === "gh-rate-limit")
+    return { kind: "permission", subject: "gh_rate_limit", title: "GitHub rate limit reached", hint: "Wait for the limit to reset, then check again.", detail, retryable: true }
   const spawn = /(?:^|: )run ([\w.-]+)(?:: (?:program not found|No such file or directory)|$)/im.exec(text) ?? /([\w.-]+): (?:program not found|command not found)/i.exec(text)
   if (spawn) return { kind: "tool_missing", subject: shortTool(spawn[1]), detail, retryable: true }
   if (/isn['’]t installed or isn['’]t on PATH/i.test(text)) {
@@ -627,9 +638,11 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
     })
   }
   if (problem.kind === "update_needed" && problem.subject === tool) {
+    // A daemon that named the missing piece (a command this build lacks) keeps
+    // its words: they say what to do after updating, which the generic line cannot.
     return view({
-      title: `Update ${label}`,
-      body: `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
+      title: problem.title ?? `Update ${label}`,
+      body: plainSentence(problem.hint ?? "") ?? `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
       action: { id: "update_agent", label: `Update ${label}`, params: { provider: tool } },
       secondary: retry("Check again"),
     })

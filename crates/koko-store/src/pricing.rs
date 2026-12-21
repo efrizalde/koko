@@ -27,7 +27,47 @@ fn base_model(model: &str) -> &str {
     }
 }
 
+/// Read an encoded Cursor model selection (`cursor-model:` plus base64 JSON
+/// holding `id` and `params`) as the model it names, with whether it chose
+/// fast mode. Stored rows carry padding and alphabet variants, so both
+/// alphabets decode with or without padding. Anything else is not a
+/// selection this can name: `None`, never a guess.
+pub fn decode_cursor_selection(model: &str) -> Option<(String, bool)> {
+    let encoded = model.strip_prefix("cursor-model:")?.trim();
+    if encoded.is_empty() || encoded.len() > 65_536 {
+        return None;
+    }
+    let normalized: String = encoded
+        .trim_end_matches('=')
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD.decode(normalized).ok()?;
+    let selection: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let id = selection.get("id")?.as_str().filter(|id| !id.is_empty() && id.trim() == *id)?;
+    let mut fast = false;
+    if let Some(params) = selection.get("params") {
+        for param in params.as_array()? {
+            let name = param.get("id")?.as_str()?;
+            let value = param.get("value")?.as_str()?;
+            fast |= name == "fast" && matches!(value, "true" | "on");
+        }
+    }
+    Some((id.to_string(), fast))
+}
+
 fn rate(model: &str) -> Option<Rate> {
+    // An encoded Cursor selection prices as the model it names. Fast mode
+    // has no separate list rate here, so it estimates at the model rate and
+    // the row still reads as an estimate.
+    if let Some((id, _fast)) = decode_cursor_selection(model) {
+        return rate(&id);
+    }
     // 2026-12-13 snapshot: fresh input, output, cache read, cache write.
     let (input, output, cache_read, cache_write) = match base_model(model) {
         // https://developers.openai.com/api/docs/pricing and /api/docs/models/<id> (30-minute writes).
@@ -182,6 +222,19 @@ pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
     CostEstimate { cost_usd: dollars.map(|d| d / 1_000_000.0), unpriced }
 }
 
+/// What cache reads saved against the full input price at the list rate.
+/// Absent when the model or its cache-read rate is unknown, or nothing was
+/// read from cache. Never zero for unknown.
+pub fn cache_saved(model: Option<&str>, usage: &Usage) -> Option<f64> {
+    if usage.cache_read_tokens == 0 {
+        return None;
+    }
+    let rate = model.and_then(rate)?;
+    let read = rate.cache_read?;
+    let saved = usage.cache_read_tokens as f64 * (rate.input - read) / 1_000_000.0;
+    (saved > 0.0).then_some(saved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +264,42 @@ mod tests {
             assert!(!estimate.unpriced, "{model}");
             assert!((estimate.cost_usd.unwrap() - expected).abs() < 1e-9, "{model}");
         }
+    }
+
+    #[test]
+    fn encoded_cursor_selections_decode_and_price_by_model() {
+        // URL-safe alphabet, no padding, as the model picker writes them.
+        let plain = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6ImZhbHNlIn1dfQ";
+        let fast = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6InRydWUifV19";
+        assert_eq!(decode_cursor_selection(plain), Some(("grok-4.5".into(), false)));
+        assert_eq!(decode_cursor_selection(fast), Some(("grok-4.5".into(), true)));
+        // Standard alphabet with padding, as older stored rows may carry.
+        let padded = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6Im5vdGUiLCJ2YWx1ZSI6Ij8+PiJ9XX0=";
+        let urlsafe = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6Im5vdGUiLCJ2YWx1ZSI6Ij8-PiJ9XX0";
+        assert_eq!(decode_cursor_selection(padded), Some(("grok-4.5".into(), false)));
+        assert_eq!(decode_cursor_selection(urlsafe), Some(("grok-4.5".into(), false)));
+        // 1M input at the grok-4.5 list rate, fast or not, as an estimate.
+        for selection in [plain, fast] {
+            assert_eq!(estimate_cost(Some(selection), &usage(1_000_000, 0, 0)), CostEstimate { cost_usd: Some(2.0), unpriced: false });
+        }
+        // Undecodable selectors stay unpriced and are never guessed at.
+        for bad in ["cursor-model:not-base64!!", "cursor-model:eyJmb28iOiJiYXIifQ", "cursor-model:", "grok-4.5"] {
+            assert_eq!(decode_cursor_selection(bad), None, "{bad}");
+        }
+        assert_eq!(
+            estimate_cost(Some("cursor-model:not-base64!!"), &usage(1_000_000, 0, 0)),
+            CostEstimate { cost_usd: None, unpriced: true }
+        );
+    }
+
+    #[test]
+    fn cache_savings_need_a_priced_cache_read() {
+        // 1M cache reads at $0.5 against the $5 input rate save $4.50.
+        assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(0, 0, 1_000_000)), Some(4.5));
+        assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(100, 0, 0)), None, "no cache read, no figure");
+        assert_eq!(cache_saved(Some("gpt-5.5-pro"), &usage(0, 0, 1_000_000)), None, "unknown cache rate stays absent");
+        assert_eq!(cache_saved(Some("no-such-model"), &usage(0, 0, 1_000_000)), None);
+        assert_eq!(cache_saved(None, &usage(0, 0, 1_000_000)), None);
     }
 
     #[test]
@@ -418,5 +507,31 @@ mod summary_tests {
         assert_eq!(unknown.cost_usd, 0.0, "no rate and no valid report: unpriced, never negative");
         assert!(unknown.unpriced && !unknown.cost_estimated);
         assert_eq!(unknown.unmeasured_turns, 1, "no tokens and no valid cost is unmeasured");
+    }
+
+    #[test]
+    fn encoded_cursor_rows_group_with_plain_rows_and_price_by_model() {
+        let store = Store::open_in_memory().unwrap();
+        let million = Usage { input_tokens: 1_000_000, ..Usage::default() };
+        let encoded = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6ImZhbHNlIn1dfQ";
+        let fast = "cursor-model:eyJpZCI6Imdyb2stNC41IiwicGFyYW1zIjpbeyJpZCI6ImZhc3QiLCJ2YWx1ZSI6InRydWUifV19";
+        turn(&store, ProviderKind::Cursor, encoded, million.clone(), None);
+        turn(&store, ProviderKind::Cursor, "grok-4.5", million.clone(), None);
+        turn(&store, ProviderKind::Cursor, fast, million.clone(), None);
+        turn(&store, ProviderKind::Cursor, "cursor-model:not-base64!!", million, None);
+
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let grok = rows.iter().find(|r| r.key == "grok-4.5").unwrap();
+        assert_eq!(grok.turns, 2, "encoded and plain rows merge into one model row");
+        assert_eq!(grok.cost_usd, 4.0, "2M input at the $2 grok-4.5 list rate");
+        assert!(grok.cost_estimated && !grok.unpriced);
+        let fast = rows.iter().find(|r| r.key == "grok-4.5 (fast)").unwrap();
+        assert_eq!(fast.turns, 1);
+        assert_eq!(fast.cost_usd, 2.0);
+        assert!(fast.cost_estimated && !fast.unpriced, "fast estimates at the model rate, marked estimated");
+        let bad = rows.iter().find(|r| r.key == "cursor-model:not-base64!!").unwrap();
+        assert_eq!(bad.cost_usd, 0.0);
+        assert!(bad.unpriced && !bad.cost_estimated, "undecodable stays as recorded and unpriced");
+        assert_eq!(rows.len(), 3, "the rest of the summary still reads");
     }
 }

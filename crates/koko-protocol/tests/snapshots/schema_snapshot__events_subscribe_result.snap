@@ -55,6 +55,18 @@ expression: schema_for!(EventsSubscribeResult)
             "$ref": "#/$defs/MessagePin"
           }
         },
+        "goal": {
+          "description": "The thread's persistent goal (#114), `null` when none is set. A\ntranscript-only older page also carries `null`; clients seed goal\nstate only from a full page, never from an older page. Older daemons\nomit it, which reads the same as no goal.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "pending_questions": {
           "type": "array",
           "items": {
@@ -193,6 +205,33 @@ expression: schema_for!(EventsSubscribeResult)
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "ThreadGoal": {
+      "description": "A thread's persistent goal (#114): the objective the person set for this\nthread, kept outside the message history. While `paused` is false the\ndaemon supplies it to the agent on every turn, for every harness, in the\nprovider's copy of the message only; a paused goal stays stored and is\nwithheld until resumed. It survives compaction, model and harness\nswitches, and session restarts because the daemon reads it from the\nstore at each turn, and a fork inherits a copy it can edit independently.\nCompletion stays the person's judgment: nothing here marks a goal done.\nDaemons that have it list `thread.goal.v1` in `daemon.info` features.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "paused": {
+          "description": "Stored but withheld from the agent until resumed.",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Bumped on every change; a set or clear naming a stale revision is\nrefused instead of overwriting another client's edit.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "text",
+        "revision",
+        "updated_at"
       ]
     },
     "AsyncQuestionRequest": {

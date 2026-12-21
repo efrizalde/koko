@@ -61,6 +61,7 @@ function card(): { approval: ApprovalRequest; progress?: Partial<RequestProgress
     case 'password-git-pass': return { approval: a('koko_askpass', { ...SUDO, purpose: 'git_password', prompt: "Password for 'https://efrizalde@git.studio-example.net':", command: 'git fetch studio --tags', host: 'git.studio-example.net', harness: 'Pi' }) }
     case 'permission-ask': return { approval: a('koko_request_permission', PERMISSION) }
     case 'permission-wait': return { approval: a('koko_request_permission', PERMISSION), progress: { kind: 'permission', phase: 'waiting', url: PERMISSION.url } }
+    case 'permission-wait-added': return { approval: a('koko_request_permission', { ...PERMISSION, pane: 'full_disk_access', pane_label: 'Privacy & Security › Full Disk Access', app_path: '/Applications/Anamorphia Gallery.app', needs_app_added: true }), progress: { kind: 'permission', phase: 'waiting', url: PERMISSION.url } }
     case 'permission-done': return { approval: a('koko_request_permission', PERMISSION), progress: { kind: 'permission', phase: 'done' } }
     case 'permission-off': return { approval: a('koko_request_permission', { ...PERMISSION, pane: 'screen_recording', pane_label: 'Privacy & Security › Screen & System Audio Recording', relaunch: true }), progress: { kind: 'permission', phase: 'not_granted' } }
     case 'permission-fda': return { approval: a('koko_request_permission', { ...PERMISSION, pane: 'full_disk_access', app: 'the Koko CLI', bundle_id: null, app_path: '/Applications/Koko.app/Contents/MacOS/koko', pane_label: 'Privacy & Security › Full Disk Access', reason: 'The migration reads Mail’s database under ~/Library to test the importer.', needs_app_added: true }) }
@@ -122,7 +123,7 @@ writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.token'), 'fixture', {
 connect()
 setSettings({ ask_deadlines: { enabled: true, max_seconds: 900 } } as unknown as Settings)
 
-const MODES = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'permission-ask', 'permission-wait', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
+const MODES = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'permission-ask', 'permission-wait', 'permission-wait-added', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
 const FORMS = new Set(['login-paste', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'deadline', 'deadline-paused', 'deadline-last'])
 
 function show(next: string) {
