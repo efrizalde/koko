@@ -56,7 +56,7 @@ import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { Alert } from "../ui/Alert";
-import { lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
+import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
@@ -1765,6 +1765,17 @@ export const Composer = memo(function Composer({
   ];
   function runAction(name: string) {
     if (name === "fork") {
+      // Menu fork checks the draft like the typed command: attachments
+      // (including uploads still landing) or quotes would be stranded in
+      // this draft, so refuse and leave the draft untouched.
+      const refusal = forkDraftRefusal({
+        attachments: attachments.length + uploads.length,
+        quotes: quoteChips.length,
+      });
+      if (refusal) {
+        setError(refusal);
+        return;
+      }
       forkFromLastReply(() => {
         if (trigger) {
           const next = replaceComposerTrigger(text, trigger);
