@@ -1,4 +1,4 @@
-import { patchLines, type HunkCursor } from './patchInfo.ts'
+import { numberedToolRows, patchLines, type HunkCursor } from './patchInfo.ts'
 // The body of a `diff` / `patch` fence (#294), drawn like the app's own diff rows: removed lines on the removed tint in the
 // removed colour, added lines the same in green, `@@` hunk headers muted, context plain. The fence is cut into runs of
 // neighbouring lines of one kind (`diffRuns`), so a hundred-line diff is a handful of native `<code>` elements, each with
@@ -30,16 +30,18 @@ export function diffRunTheme(t: Theme, kind: DiffKind) {
   return (byKind[kind] ??= ink ? { ...base, text: ink, codeText: ink } : base)
 }
 
-export const DiffChunk = memo(function DiffChunk({ text, wrap, start, first = true, last = true }: { start?: HunkCursor; text: string; wrap: boolean; first?: boolean; last?: boolean }) {
+export const DiffChunk = memo(function DiffChunk({ text, wrap, start, first = true, last = true, numbered = false }: { numbered?: boolean; start?: HunkCursor; text: string; wrap: boolean; first?: boolean; last?: boolean }) {
   const t = useTheme()
   const runs = useMemo(() => {
+    const providerRows = numbered && numberedToolRows(text)
+    if (providerRows) return providerRows
     const { rows } = patchLines(text, start)
     // Keep large runs batched. Long patches use the same native code path as streaming text.
     if (rows.length > 96 || !rows.some(row => row.before !== null || row.after !== null)) {
       return diffRuns(text.replace(/\n$/, '')).map(run => ({ ...run, before: null, after: null }))
     }
     return rows
-  }, [text, start])
+  }, [text, start, numbered])
   return <div testId="code-body" style={{ display: 'flex', flexDirection: 'column', paddingTop: first ? 8 : 0, paddingBottom: last ? 8 : 0, backgroundColor: t.codeSurface, minWidth: 0, borderBottomLeftRadius: last ? CODE.radius : 0, borderBottomRightRadius: last ? CODE.radius : 0, overflow: 'hidden' }}>
     {runs.map((run, i) => {
       const tint = diffTint(t, run.kind)

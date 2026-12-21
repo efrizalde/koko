@@ -37,6 +37,26 @@ export function patchLines(text: string, start?: HunkCursor) {
   return { rows, cursor }
 }
 
+/** OMP numbers context and removals on the old side, additions on the new side.
+ * Gaps between excerpts are meaningful. Never infer the missing side. */
+export function numberedToolRows(text: string) {
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
+  const rows = []
+  for (const line of lines) {
+    if (line.startsWith('diff ')) {
+      rows.push({ kind: 'hunk' as const, text: line, before: null, after: null })
+      continue
+    }
+    const match = /^([ +-])(\d+)\|/.exec(line)
+    if (!match) return null
+    const sign = match[1]!
+    const n = Number(match[2])
+    const kind: 'add' | 'del' | 'plain' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'plain'
+    rows.push({ kind, text: sign + line.slice(match[0].length), before: sign === '+' ? null : n, after: sign === '+' ? n : null })
+  }
+  return rows
+}
+
 export function patchOffsets(chunks: string[]) {
   let next: HunkCursor | undefined
   return chunks.map((chunk, i) => {

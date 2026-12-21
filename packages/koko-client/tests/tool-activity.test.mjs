@@ -618,3 +618,11 @@ test("a harness skill tool names the skill it loads", () => {
   }
   assert.equal(toolLine(call("Skill", {}), true).detail, "Skill")
 })
+
+test("patch targets come from the arguments even when the tool failed", () => {
+  const input = '[src/a.ts#1a2b]\r\n+[[body]]\r\n["src/with space.ts"]\r\n[src/a.ts#ABCD]'
+  assert.deepEqual(toolTarget(call("edit", { input })), { kind: "files", paths: ["src/a.ts", "src/with space.ts"] })
+  assert.deepEqual(toolTarget(call("apply_patch", { input: "*** Begin Patch\n*** Update File: a#1234\n*** End Patch" })), { kind: "files", paths: ["a#1234"] })
+  assert.equal(toolTarget(call("write", { input })), null)
+  assert.equal(toolTarget(call("edit", { input: "text\n[body]" })), null)
+})

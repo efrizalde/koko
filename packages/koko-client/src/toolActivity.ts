@@ -1535,23 +1535,39 @@ export function locationPaths(input: JsonValue): string[] {
   return []
 }
 
-function changedPaths(input: JsonValue): string[] {
-  for (const record of inputRecords(input)) {
-    const changes = record.changes
-    if (!Array.isArray(changes)) continue
-    const paths = changes
-      .map((change) => asRecord(change))
-      .map((change) =>
-        change
-          ? (directString(change, "path") ??
-            directString(change, "file_path") ??
-            directString(change, "filePath"))
-          : undefined
-      )
-      .filter((path): path is string => !!path)
-    if (paths.length > 0) return paths.map(compactPath)
+/** OMP puts a line window and mode on the read path. Keep the selector out of file links. */
+export function readSelector(call: ToolCall) {
+  if (call.name !== "read" || inputString(call.input, ["file_path", "filePath"])) return null
+  const path = inputString(call.input, ["path"])
+  if (!path || path.includes("://")) return null
+  const match = /:(?:raw|img|(?:raw:)?(\d+(?:[-\u2013]\d*|\+\d+)?|-\d+)(?::raw)?)$/.exec(path)
+  if (!match?.index) return null
+  return { path: path.slice(0, match.index), start: match[1] ? parseInt(match[1], 10) : undefined }
+}
+
+/** OMP hashline headers name the file even when an edit failed before producing a result. */
+function patchPaths(input: JsonValue): string[] {
+  const text = inputText(input, ["input", "patch", "patchText", "patch_text"])
+  if (!text) return []
+  const paths = new Set<string>()
+  const hashline = /^(?:\*\*\* Begin Patch\s+)?\[/.test(text)
+  if (!hashline && !text.startsWith("*** ")) return []
+  for (const line of text.split(/\r?\n/)) {
+    const header = hashline ? /^\[(.+)\]\s*$/.exec(line) : /^\*\*\* (?:Add|Update|Delete|Edit) File:\s*(.+)$/.exec(line)
+    if (!header) continue
+    const raw = header[1]!.trim()
+    const path = (hashline ? raw.replace(/#[\da-f]{4}$/i, "") : raw).replace(/^(["'])(.*)\1$/, "$2")
+    if (path) paths.add(path)
   }
-  return locationPaths(input).map(compactPath)
+  return [...paths]
+}
+
+function changedPaths(input: JsonValue, edit = false): string[] {
+  const paths = changedFilePaths(input)
+  if (paths.length) return paths
+  const locations = locationPaths(input)
+  if (locations.length || !edit || inputString(input, ["file_path", "filePath", "path"])) return locations
+  return patchPaths(input)
 }
 
 const nativeActions: Record<string, [string, string]> = {
@@ -1638,7 +1654,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     return readLine(compactPath(path) || title?.detail || readableName, complete, path)
   }
   if (tool === "delete" || /^(?:deletefile|removefile|unlink)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1676,7 +1692,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     )
   }
   if (matchesTool(EDIT_TOOLS, tool, leaf) || /^(?:edit|updatefile|applypatch)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input, true).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1943,10 +1959,10 @@ function summaryFileKeys(
   call: ToolCall,
   activity: ToolActivityLine
 ): string[] {
-  const changed = changedPaths(call.input)
+  const changed = changedPaths(call.input, activity.kind === "edit")
   if (changed.length > 0) return changed
   const direct = inputString(call.input, ["file_path", "filePath", "path"])
-  if (direct) return [direct]
+  if (direct) return [readSelector(call)?.path ?? direct]
   const detail = activity.detail.trim()
   if (!detail || detail === "a file" || detail === "an image") return []
   return detail.split(/,\s+/).filter(Boolean)
@@ -2003,13 +2019,13 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
     case "write":
     case "delete":
     case "move": {
-      const changed = changedFilePaths(input)
+      const changed = activity.kind === "edit" ? changedPaths(input, true) : changedFilePaths(input)
       if (changed.length > 0) return { kind: "files", paths: changed }
       const direct =
         inputString(input, ["file_path", "filePath", "path", "source", "from"]) ??
         locationPaths(input)[0] ??
         actions.find((action) => action.path && /read/i.test(action.type))?.path
-      if (direct) return { kind: "files", paths: [direct] }
+      if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
       if (!operands) return null
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null

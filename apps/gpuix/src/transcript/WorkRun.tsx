@@ -11,6 +11,7 @@ import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { toolLineCounts, toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
 import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
@@ -34,7 +35,7 @@ import { isTaskActive, matchesWork, ToolPanel, toolView, WorkRow, type RowContex
 import { reportError, usePacedAssistant, useRowState, useSavedDisclosure, type ToolBlock } from './store.ts'
 import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
-import { useTranscriptDensity, visibleMembers } from './density.ts'
+import { foldThoughts, useTranscriptDensity, visibleMembers } from './density.ts'
 import { basename, fileLabel, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
@@ -65,6 +66,8 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const density = useTranscriptDensity()
   const filtered = density !== 'all' && !findInside
   const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId) : blocks, [blocks, filtered, density, liveThinkingId])
+  const [showThoughts, setShowThoughts] = useRowState('thoughts:' + first.id, false)
+  const { rows, count } = useMemo(() => foldThoughts(members, liveThinkingId, showThoughts || !!findInside), [members, liveThinkingId, showThoughts, findInside])
   // Output deltas change block identity but leave the summary's inputs intact.
   const prior = useRef<typeof members>([])
   const summaryMembers = useMemo(() => {
@@ -118,12 +121,17 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
       </div>
       {shown && (
         <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
+          {count > 0 && !findInside && (
+            <Button size="sm" variant="ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setShowThoughts(!showThoughts)}>
+              {showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
+            </Button>
+          )}
           <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
-            <WorkWindow count={members.length} pageSize={10} matches={(i, seq) => matchesWork(members[i]!, seq, ctx)}
-              estimate={i => 26 + (saved('tool:' + members[i]!.id) ? 110 : 0)} rowKey={i => members[i]!.id}>
+            <WorkWindow count={rows.length} pageSize={10} matches={(i, seq) => matchesWork(rows[i]!, seq, ctx)}
+              estimate={i => 26 + (saved('tool:' + rows[i]!.id) ? 110 : 0)} rowKey={i => rows[i]!.id}>
               {i => {
-                const block = members[i]!
-                return <RunMember key={block.id} block={block} ctx={ctx} index={i} count={members.length} live={block.id === liveThinkingId} />
+                const block = rows[i]!
+                return <RunMember key={block.id} block={block} ctx={ctx} index={i} count={rows.length} live={block.id === liveThinkingId} />
               }}
             </WorkWindow>
           </TreeGroup>
@@ -174,7 +182,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
-  const counts = useMemo(() => (view.activity.kind === 'edit' || view.activity.kind === 'write' ? toolLineCounts(block.call) : null), [block.call, view.activity.kind])
+  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call) : null, [block.call, block.isError, view.activity.kind])
   const children = ctx.childrenByParent.get(block.call.id) ?? []
   const canExpand = children.length > 0 || view.hasOutput
   const outputTarget = useFindTarget(block.seq, 'tool_output')
