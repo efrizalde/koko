@@ -1301,6 +1301,66 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         assert_eq!(names(driver.probe_fresh_with_context(&own).await), ["Gemini 4 Neon", "Gemini 4 Hydrogen"]);
     }
 
+    /// An empty Antigravity model list says why, and the provider stays available for its configured model.
+    #[tokio::test]
+    async fn an_empty_antigravity_model_list_says_why() {
+        async fn listing(models_script: &str, timeout: Duration) -> (Vec<ProviderModel>, Option<String>) {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join("agy");
+            koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\n{models_script}\n")).unwrap();
+            AntigravityDriver::default().models_with_timeout(&binary, &ProbeContext::default(), true, timeout).await
+        }
+
+        // Nonzero exit: a reason with the exit code, and agy's own output stays out.
+        let (models, reason) = listing("echo 'boom at /home/me/.agy' >&2; exit 3", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        let reason = reason.expect("the failed listing is reported");
+        assert!(reason.contains("could not be listed (exit code 3)") && reason.contains("signed in"), "{reason}");
+        assert!(!reason.contains("/home/me"), "{reason}");
+
+        // Timeout: the reason names the timeout.
+        let (models, reason) = listing("sleep 5", Duration::from_millis(50)).await;
+        assert!(models.is_empty());
+        assert!(reason.expect("the timeout is reported").contains("timed out"));
+
+        // Empty success: still a reason, not a silent empty list.
+        let (models, reason) = listing("echo 'Fetching available models...'", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        assert!(reason.expect("the empty list is reported").contains("listed no models"));
+
+        // Signed out: the reason names sign-in as the thing to try.
+        let (models, reason) = listing("echo 'Please sign in to continue' >&2; exit 1", Duration::from_secs(5)).await;
+        assert!(models.is_empty());
+        let reason = reason.expect("the signed-out listing is reported");
+        assert!(reason.contains("isn't signed in") && reason.contains("Sign in from Settings"), "{reason}");
+
+        // Normal success: models and no reason. A later failure keeps that list, still with no reason.
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("agy");
+        koko_protocol::process::write_executable(
+            &binary,
+            "#!/bin/sh\nprintf 'Fetching available models...\\ngemini-3.8-flash-low\\tGemini 3.8 Flash (Low)\\n'\n",
+        )
+        .unwrap();
+        let driver = AntigravityDriver::default();
+        let (models, reason) = driver.models_with_timeout(&binary, &ProbeContext::default(), true, Duration::from_secs(5)).await;
+        assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["gemini-3.8-flash-low"]);
+        assert_eq!(reason, None);
+        koko_protocol::process::write_executable(&binary, "#!/bin/sh\nexit 1\n").unwrap();
+        let (models, reason) = driver.models_with_timeout(&binary, &ProbeContext::default(), true, Duration::from_secs(5)).await;
+        assert_eq!(models.len(), 1);
+        assert_eq!(reason, None);
+
+        // The probe carries the reason while keeping the provider available.
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("agy");
+        koko_protocol::process::write_executable(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.4.12; exit 0; fi\nexit 1\n")
+            .unwrap();
+        let status = AntigravityDriver::default().probe(Some(&binary)).await;
+        assert!(status.available && status.models.is_empty());
+        assert!(status.unavailable_reason.expect("the probe reports the empty list").contains("could not be listed"));
+    }
+
     #[tokio::test]
     async fn one_shot_answers_from_the_result_in_plan_mode() {
         let root = tempfile::tempdir().unwrap();
