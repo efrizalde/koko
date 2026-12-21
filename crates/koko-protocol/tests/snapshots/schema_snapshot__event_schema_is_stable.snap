@@ -1091,6 +1091,24 @@ expression: schema_for!(ThreadEvent)
             }
           ]
         },
+        "usage": {
+          "description": "What the failed attempt reported spending, in the same shape a\ncompleted turn carries. Absent when it reported nothing (and on\nevents from before it existed): no invented zero. The figures\nare partial, and the recorded usage row stays the total of\nrecord when late figures arrive after the turn settled.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "kind": {
           "type": "string",
           "const": "turn_failed"
