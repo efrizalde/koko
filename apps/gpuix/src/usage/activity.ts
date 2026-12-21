@@ -48,6 +48,7 @@ export function combine(rows: UsageRow[], provider: string, keyOf = (r: UsageRow
     sum.cost_usd += r.cost_usd
     sum.cost_estimated ||= r.cost_estimated
     sum.unpriced ||= r.unpriced
+    if (r.cache_saved_usd !== undefined) sum.cache_saved_usd = (sum.cache_saved_usd ?? 0) + r.cache_saved_usd
     sum.usage.input_tokens += r.usage.input_tokens
     sum.usage.output_tokens += r.usage.output_tokens
     sum.usage.cache_read_tokens += r.usage.cache_read_tokens
