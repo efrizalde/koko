@@ -107,10 +107,6 @@ export default function Sessions() {
           title={`${agent.display_name} isn't set up`}
           detail={agent.unavailable_reason ?? `Install ${agent.display_name} on your computer to resume its sessions.`}
         />
-      ) : busy && !sessions.length ? (
-        <View style={{ marginVertical: space.xl }}>
-          <Working label="Loading sessions" />
-        </View>
       ) : !sessions.length ? (
         <Empty
           icon="clock"
