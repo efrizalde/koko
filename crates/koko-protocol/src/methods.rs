@@ -7571,6 +7571,10 @@ pub struct PreviewProbeResult {
     pub blocked_by: Option<PreviewFrameBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The page's site icon as a bounded data URL, fetched by the daemon from the same host.
+    /// The chrome shows it in the address bar and never loads a page-supplied image address itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }

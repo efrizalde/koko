@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { CRASH_WINDOW_MS, PAGE_STATE_MAX_TITLE, crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
+import { CRASH_WINDOW_MS, FAVICON_MAX_LENGTH, PAGE_STATE_MAX_TITLE, crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validateFavicon, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
 
 describe('hidden page mute', () => {
   test('switching away silences and returning restores unless user-muted', () => {
@@ -106,5 +106,21 @@ describe('page title and audible state', () => {
     } finally {
       Object.assign(g, saved)
     }
+  })
+})
+
+describe('site icon', () => {
+  test('a bounded image data URL from the daemon is shown', () => {
+    expect(validateFavicon('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(validateFavicon('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')
+    expect(validateFavicon('data:image/x-icon;base64,AAABAA==')).toBe('data:image/x-icon;base64,AAABAA==')
+  })
+
+  test('anything else drops to the globe', () => {
+    expect(validateFavicon(undefined)).toBeUndefined()
+    expect(validateFavicon('https://example.com/favicon.png')).toBeUndefined()
+    expect(validateFavicon('data:text/html;base64,PHNjcmlwdD4=')).toBeUndefined()
+    expect(validateFavicon('data:image/png;base64,not base64!')).toBeUndefined()
+    expect(validateFavicon(`data:image/png;base64,${'A'.repeat(FAVICON_MAX_LENGTH)}`)).toBeUndefined()
   })
 })

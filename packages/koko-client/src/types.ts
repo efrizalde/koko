@@ -3096,6 +3096,8 @@ export interface PreviewProbeResult {
   error?: PreviewProbeError;
   blocked_by?: PreviewFrameBlock;
   title?: string;
+  /** The page's site icon as a bounded data URL, fetched by the daemon from the same host. */
+  favicon?: string;
   location?: string;
 }
 export interface PreviewServer {
