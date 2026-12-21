@@ -1947,6 +1947,8 @@ mod schedule_tests {
         let mut project = t.fixture.project.clone();
         project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
         t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
         let kept_elsewhere = t
             .fixture
             .orchestrator

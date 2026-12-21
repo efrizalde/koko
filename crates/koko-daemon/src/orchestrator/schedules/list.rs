@@ -156,7 +156,18 @@ impl Orchestrator {
             None
         };
         let primary = group.as_ref().and_then(|group| group.repos.first()).map(|repo| repo.repo.clone());
-        let repo = project.repo.clone().filter(|repo| !repo.is_empty()).or(primary)?;
+        let repo = match project.repo.clone().filter(|repo| !repo.is_empty()).or(primary) {
+            Some(repo) => repo,
+            // The cached identity may not be refreshed yet; read the checkout, as a forwarded tool call does.
+            None if project.is_git => {
+                let identity = crate::network::git_transfer::identity_of(std::path::Path::new(&project.path)).await;
+                if identity.is_empty() {
+                    return None;
+                }
+                identity
+            }
+            None => return None,
+        };
         Some(PeerSchedulesListParams { repo: Some(repo), project_name: project.name.clone(), group, all_projects: false })
     }
 
