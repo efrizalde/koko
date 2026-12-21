@@ -519,6 +519,8 @@ export const Composer = memo(function Composer({
   onPromptConsumed,
   restoreLines,
   onRestoreConsumed,
+  focusOnOpen,
+  onReveal,
   placeholder: placeholderOverride,
 }: {
   thread?: Thread | null;
@@ -535,6 +537,8 @@ export const Composer = memo(function Composer({
   onRestoreConsumed?: () => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  focusOnOpen?: boolean;
+  onReveal?: () => void;
 }) {
   const { colors } = useTheme();
   const type = useType();
@@ -885,11 +889,15 @@ export const Composer = memo(function Composer({
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
   const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
+  useEffect(() => {
+    if (focusOnOpen && !disabled) input.current?.focus();
+  }, [focusOnOpen, disabled]);
   // Text seeded from outside the composer (a file quote) lands above
   // whatever is drafted, unsent, and takes the keyboard.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
+    onReveal?.();
     clearComposerSeed(thread?.id ?? "new");
     // The seed lands above the draft, so folded pastes shift down with it.
     setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
@@ -908,7 +916,10 @@ export const Composer = memo(function Composer({
   const [editingQuote, setEditingQuote] = useState<string | null>(null);
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
-    if (quoteChips.length > heldQuotes.current) input.current?.focus();
+    if (quoteChips.length > heldQuotes.current) {
+      onReveal?.();
+      input.current?.focus();
+    }
     heldQuotes.current = quoteChips.length;
   }, [quoteChips.length]);
 
@@ -1465,7 +1476,7 @@ export const Composer = memo(function Composer({
     if (!thread) return;
     if (name === "new") {
       setDraft({ projectId: thread.project_id });
-      router.dismissTo("/");
+      router.dismissTo({ pathname: "/", params: { compose: "1" } });
       return;
     }
     if (name === "activity") {

@@ -85,7 +85,12 @@ const dark: typeof light = {
 export type Colors = typeof light;
 export type ColorToken = keyof Colors;
 export type Appearance = "system" | "light" | "dark";
+export type HomeStyle = "full" | "minima";
+const HOME_KEY = "koko.home.style";
+
 const ThemeContext = createContext({
+  homeStyle: "full" as HomeStyle,
+  setHomeStyle: (_: HomeStyle) => {},
   colors: light,
   dark: false,
   appearance: "system" as Appearance,
@@ -93,6 +98,19 @@ const ThemeContext = createContext({
 });
 export function ThemeProvider({ children }: PropsWithChildren) {
   const system = useColorScheme();
+  const [choice, choose] = useState<HomeStyle>();
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    void SecureStore.getItemAsync(HOME_KEY).then((saved) => {
+      // A selection made while storage was loading takes precedence.
+      choose((current) => current ?? (saved === "minima" ? "minima" : "full"));
+    }).catch(() => {});
+  }, []);
+  const setHomeStyle = (value: HomeStyle) => {
+    choose(value);
+    if (Platform.OS !== "web")
+      void SecureStore.setItemAsync(HOME_KEY, value).catch(() => {});
+  };
   const [appearance, updateAppearance] = useState<Appearance>("system");
   useEffect(() => {
     if (Platform.OS !== "web")
@@ -124,6 +142,8 @@ export function ThemeProvider({ children }: PropsWithChildren) {
         dark: isDark,
         appearance,
         setAppearance,
+        homeStyle: choice ?? "full",
+        setHomeStyle,
       }}
     >
       <TextScaleProvider>

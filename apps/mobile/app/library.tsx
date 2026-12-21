@@ -302,7 +302,7 @@ export default function Library() {
       <HeaderActions
         buttons={[
           { icon: "gearshape", label: "Settings", onPress: () => router.push("/settings") },
-          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo("/") },
+          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo({ pathname: "/", params: { compose: "1" } }) },
         ]}
         menu={{ label: "More", items: menu }}
       />
@@ -410,7 +410,7 @@ export default function Library() {
                     Clear filters
                   </Button>
                 ) : !filter.query ? (
-                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo("/")}>
+                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo({ pathname: "/", params: { compose: "1" } })}>
                     Start a thread
                   </Button>
                 ) : undefined

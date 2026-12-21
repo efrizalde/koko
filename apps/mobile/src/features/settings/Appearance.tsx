@@ -12,6 +12,7 @@ import {
 } from "../../state/transcriptDensityModel";
 import { useDiffDisplay } from "../../state/diffDisplay";
 import type { DiffPalette } from "../../state/diffDisplayModel";
+import { HomeStylePicker } from "./HomeStylePicker";
 import { ToggleRow } from "./common";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
@@ -53,6 +54,7 @@ export function AppearanceSettings() {
       {appearance === "system" ? (
         <SectionFooter inset>Follows your device's light or dark setting.</SectionFooter>
       ) : null}
+      <HomeStylePicker />
       <SectionHeader title="Text size" inset />
       <InsetGroup>
         <View style={{ padding: space.lg, gap: space.md }}>
