@@ -1,4 +1,4 @@
-// Read-only previews for table, SVG and HTML files (#48), beside the Markdown preview.
+// Read-only previews for table, SVG, HTML and RTF files (#48), beside the Markdown preview.
 // A table sorts by its header and pages its rows, so a large dataset stays bounded;
 // the Raw switch in the file header returns to the editor. Cells select as a
 // rectangle (click, drag, Shift+click, arrows) and Ctrl/Cmd+C copies them as
@@ -19,7 +19,7 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { DockEmpty } from './parts.tsx'
 import { FONT_MONO } from '../theme.ts'
-import { parseHtmlPreview, parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection, type HtmlBlock } from './previewFiles.ts'
+import { parseHtmlPreview, parseRtfPreview, parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection, type HtmlBlock } from './previewFiles.ts'
 
 const ROW_HEIGHT = 28
 
@@ -256,6 +256,39 @@ export function HtmlPreview({ source }: { source: string }) {
         {parsed.truncated
           ? `Showing the first ${parsed.blocks.length.toLocaleString()} blocks. Scripts, links and images are off. Switch to Source for the rest.`
           : 'Read-only preview. Scripts, links and images are off.'}
+      </Label>
+    </div>
+  </div>
+}
+
+/**
+ * An RTF document as inert paragraphs (`previewFiles.ts` drops pictures,
+ * embedded objects, field instructions and metadata), so previewing cannot
+ * run or load anything. The Source switch in the file header returns to
+ * the editor.
+ */
+export function RtfPreview({ source }: { source: string }) {
+  const t = useTheme()
+  const parsed = useMemo(() => parseRtfPreview(source), [source])
+  if (!parsed.ok) return <DockEmpty icon={N.alert} title="Couldn't preview this RTF" body={parsed.error} />
+  return <div testId="file-rtf-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    <div style={{ flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 780, alignSelf: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
+        {parsed.paragraphs.map((runs, at) => <Label key={at} color={t.text} size={14} lineHeight={22} style={{ whiteSpace: 'normal' }}>
+          {runs.map((run, runAt) => <text key={runAt} style={{
+            fontWeight: run.bold ? 600 : 400,
+            fontStyle: run.italic ? 'italic' : 'normal',
+            textDecorationLine: run.underline && run.strike ? 'underline line-through' : run.underline ? 'underline' : run.strike ? 'line-through' : 'none',
+            ...(run.small ? { fontSize: 10 } : {}),
+          } as never}>{run.text}</text>)}
+        </Label>)}
+      </div>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} truncate>
+        {parsed.truncated
+          ? `Showing the first ${parsed.paragraphs.length.toLocaleString()} paragraphs. Pictures and embedded objects are off. Switch to Source for the rest.`
+          : 'Read-only preview. Pictures and embedded objects are off.'}
       </Label>
     </div>
   </div>

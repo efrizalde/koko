@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { HTML_BLOCK_CAP, parseHtmlPreview, parseTable, previewKind, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
+import { HTML_BLOCK_CAP, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
 
 const table = (source: string, path = 'data.csv') => {
   const result = parseTable(source, path)
@@ -7,13 +7,14 @@ const table = (source: string, path = 'data.csv') => {
   return result.table
 }
 
-test('preview kinds cover Markdown, tables, SVG and HTML only', () => {
+test('preview kinds cover Markdown, tables, SVG, HTML and RTF only', () => {
   expect(previewKind('README.md')).toBe('markdown')
   expect(previewKind('report.CSV')).toBe('table')
   expect(previewKind('report.tsv')).toBe('table')
   expect(previewKind('logo.svg')).toBe('svg')
   expect(previewKind('report.html')).toBe('html')
   expect(previewKind('report.htm')).toBe('html')
+  expect(previewKind('notes.RTF')).toBe('rtf')
   expect(previewKind('report.pdf')).toBeNull()
   expect(previewKind('data.csv.bak')).toBeNull()
 })
@@ -186,5 +187,61 @@ test('HTML entities decode once and unknown names stay literal', () => {
 test('huge HTML previews a bounded block set and says it truncated', () => {
   const parsed = html('<p>row</p>'.repeat(HTML_BLOCK_CAP + 5))
   expect(parsed.blocks).toHaveLength(HTML_BLOCK_CAP)
+  expect(parsed.truncated).toBe(true)
+})
+
+test('RTF previews as paragraphs with basic character styling', () => {
+  const parsed = parseRtfPreview('{\\rtf1\\ansi Hello \\b bold\\b0 plain.\\par Second \\i line\\i0.}')
+  expect(parsed).toEqual({
+    ok: true,
+    truncated: false,
+    paragraphs: [
+      [{ text: 'Hello ' }, { text: 'bold', bold: true }, { text: 'plain.' }],
+      [{ text: 'Second ' }, { text: 'line', italic: true }, { text: '.' }],
+    ],
+  })
+})
+
+test('hostile RTF previews inert: pictures, objects, field instructions and hidden text never survive', () => {
+  const parsed = parseRtfPreview(
+    '{\\rtf1 {\\*\\generator Evil} {\\pict\\pngblip 89504e47} {\\object\\objemb{\\*\\objdata 0102}}'
+    + ' {\\field{\\*\\fldinst HYPERLINK "https://example.com"}{\\fldrslt Link text}} \\v hidden\\v0 shown.\\par}',
+  )
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const text = parsed.paragraphs.flat().map((run) => run.text).join('')
+  expect(text).toContain('Link text')
+  expect(text).toContain('shown.')
+  expect(text).not.toContain('Evil')
+  expect(text).not.toContain('89504e47')
+  expect(text).not.toContain('example.com')
+  expect(text).not.toContain('hidden')
+})
+
+test('RTF keeps zero-width breaks, unicode escapes and the document code page', () => {
+  const parsed = parseRtfPreview("{\\rtf1\\ansi\\ansicpg1251 \\'cf\\'f0\\'e8\\'e2\\'e5\\'f2 \\u8212? a\\zwbo b\\zwnbo c\\par}")
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const text = parsed.paragraphs.flat().map((run) => run.text).join('')
+  expect(text).toContain('\u041f\u0440\u0438\u0432\u0435\u0442')
+  expect(text).toContain('\u2014')
+  expect(text).toContain('a\u200bb\u2060c')
+})
+
+test('malformed RTF fails or degrades with a named reason, never a blank pane', () => {
+  expect(parseRtfPreview('plain text')).toEqual({ ok: false, error: 'This file is not RTF. Switch to Source to read it.' })
+  const empty = parseRtfPreview('{\\rtf1\\ansi}')
+  expect(empty.ok).toBe(false)
+  if (!empty.ok) expect(empty.error).toContain('No readable text')
+  const unbalanced = parseRtfPreview('{\\rtf1 Hello \\b bold')
+  expect(unbalanced.ok).toBe(true)
+  if (unbalanced.ok) expect(unbalanced.paragraphs.flat().map((run) => run.text).join('')).toBe('Hello bold')
+})
+
+test('huge RTF previews a bounded paragraph set and says it truncated', () => {
+  const parsed = parseRtfPreview(`{\\rtf1 ${'word\\par '.repeat(RTF_PARAGRAPH_CAP + 5)}}`)
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  expect(parsed.paragraphs).toHaveLength(RTF_PARAGRAPH_CAP)
   expect(parsed.truncated).toBe(true)
 })

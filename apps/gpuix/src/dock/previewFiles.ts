@@ -1,5 +1,5 @@
-// Read-only file previews beyond Markdown (#48): delimited tables, SVG artwork
-// and HTML reports. Table and HTML parsing is pure text work with hard bounds, so
+// Read-only file previews beyond Markdown (#48): delimited tables, SVG artwork,
+// HTML reports and RTF documents. Table and HTML parsing is pure text work with hard bounds, so
 // a malformed or huge file fails with a named limit instead of a blank pane. SVG
 // goes through the same whitelist rebuild as transcript fences (`svgFence.ts`):
 // scripts, event handlers, links and external references never reach the renderer,
@@ -8,7 +8,7 @@
 // load a resource or navigate away from the file.
 import { renderSvgFence, type SvgFenceResult } from '../../../../packages/koko-client/src/svgFence.ts'
 
-export type PreviewKind = 'markdown' | 'table' | 'svg' | 'html'
+export type PreviewKind = 'markdown' | 'table' | 'svg' | 'html' | 'rtf'
 
 /** The preview a file path opens with, or null when it opens as source. */
 export function previewKind(path: string): PreviewKind | null {
@@ -16,6 +16,7 @@ export function previewKind(path: string): PreviewKind | null {
   if (/\.(csv|tsv)$/i.test(path)) return 'table'
   if (/\.svg$/i.test(path)) return 'svg'
   if (/\.html?$/i.test(path)) return 'html'
+  if (/\.rtf$/i.test(path)) return 'rtf'
   return null
 }
 
@@ -430,4 +431,246 @@ export function parseHtmlPreview(source: string): HtmlParse {
     return { ok: false, error: 'No readable text was found in this HTML. Switch to Source to read it.' }
   }
   return { ok: true, blocks, truncated }
+}
+
+/** Paragraphs drawn at once; the rest stays in Source and the footer says so. */
+export const RTF_PARAGRAPH_CAP = 2_000
+/** Characters kept across all paragraphs, so a dense file stays bounded. */
+const RTF_CHAR_CAP = 500_000
+/** Group nesting past this is treated as malformed and its text is dropped. */
+const RTF_DEPTH_CAP = 256
+
+export interface RtfRun {
+  text: string
+  bold?: true
+  italic?: true
+  underline?: true
+  strike?: true
+  /** Superscript or subscript, drawn smaller. */
+  small?: true
+}
+
+export type RtfParse =
+  | { ok: true; paragraphs: RtfRun[][]; truncated: boolean }
+  | { ok: false; error: string }
+
+// Destinations whose whole group is dropped: fonts, styles, metadata, pictures
+// and embedded objects. Their bytes are never document text, and an embedded
+// object must never run or load because a file was previewed.
+const RTF_SKIP = new Set([
+  'fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'objdata',
+  'header', 'headerl', 'headerr', 'headerf', 'footer', 'footerl', 'footerr',
+  'footerf', 'footnote', 'annotation', 'listtable', 'listoverridetable',
+  'rsidtbl', 'generator', 'themedata', 'colorschememapping', 'latentstyles',
+  'datastore', 'xmlnstbl', 'filetbl', 'revtbl', 'fldinst', 'datafield',
+  'nonesttables', 'wgrffmtfilter', 'mmathPr', 'do', 'background', 'shpinst',
+  'shptxt', 'bkmkstart', 'bkmkend', 'panose', 'falt', 'fname',
+])
+
+// Control symbols and words that stand for one character of text.
+const RTF_CHARS: Record<string, string> = {
+  '~': '\u00a0', '-': '\u00ad', '_': '\u2011', 'bullet': '\u2022',
+  'emdash': '\u2014', 'endash': '\u2013', 'lquote': '\u2018', 'rquote': '\u2019',
+  'ldblquote': '\u201c', 'rdblquote': '\u201d', 'tab': '\t', 'line': '\n',
+  'zwbo': '\u200b', 'zwnbo': '\u2060', 'zwj': '\u200d', 'zwnj': '\u200c',
+}
+
+interface RtfState {
+  bold: boolean
+  italic: boolean
+  underline: boolean
+  strike: boolean
+  small: boolean
+  vanish: boolean
+  uc: number
+}
+
+const RTF_CODEPAGES: Record<number, string> = {
+  874: 'windows-874', 932: 'shift_jis', 936: 'gbk', 949: 'euc-kr',
+  950: 'big5', 1250: 'windows-1250', 1251: 'windows-1251',
+  1252: 'windows-1252', 1253: 'windows-1253', 1254: 'windows-1254',
+  1255: 'windows-1255', 1256: 'windows-1256', 1257: 'windows-1257',
+  1258: 'windows-1258', 10000: 'macintosh', 20866: 'koi8-r',
+  28591: 'iso-8859-1', 28592: 'iso-8859-2', 28595: 'iso-8859-5',
+  28597: 'iso-8859-7', 28599: 'iso-8859-9', 50220: 'iso-2022-jp',
+  65001: 'utf-8',
+}
+
+/**
+ * Parse an RTF file into inert paragraphs of styled runs. Only text and basic
+ * character styling survive: pictures, embedded objects, field instructions
+ * and metadata destinations are dropped whole, links keep only their words,
+ * and hidden text stays hidden, so previewing cannot execute or fetch.
+ * Malformed input still yields its readable text; a file with none fails
+ * with a named reason instead of a blank pane.
+ */
+export function parseRtfPreview(source: string): RtfParse {
+  if (!/^\s*\{\\rtf/.test(source)) {
+    return { ok: false, error: 'This file is not RTF. Switch to Source to read it.' }
+  }
+  const paragraphs: RtfRun[][] = []
+  let current: RtfRun[] = []
+  let truncated = false
+  let chars = 0
+  let codepage = 1252
+  let hexBytes: number[] = []
+  // Fallback characters still to skip after a \u escape.
+  let skipFallback = 0
+
+  const base: RtfState = { bold: false, italic: false, underline: false, strike: false, small: false, vanish: false, uc: 1 }
+  interface Frame { state: RtfState; skip: boolean; fresh: boolean }
+  const stack: Frame[] = [{ state: { ...base }, skip: false, fresh: false }]
+  const frame = () => stack[stack.length - 1]!
+
+  const endParagraph = () => {
+    flushHex()
+    if (current.some((run) => run.text.trim() || /[\u200b\u2060]/.test(run.text))) {
+      if (paragraphs.length >= RTF_PARAGRAPH_CAP) truncated = true
+      else paragraphs.push(current)
+    }
+    current = []
+  }
+  const addText = (text: string) => {
+    if (!text || frame().skip || frame().state.vanish) return
+    if (chars >= RTF_CHAR_CAP) { truncated = true; return }
+    const kept = text.slice(0, RTF_CHAR_CAP - chars)
+    if (kept.length < text.length) truncated = true
+    chars += kept.length
+    const s = frame().state
+    const run: RtfRun = {
+      text: kept,
+      ...(s.bold ? { bold: true as const } : {}),
+      ...(s.italic ? { italic: true as const } : {}),
+      ...(s.underline ? { underline: true as const } : {}),
+      ...(s.strike ? { strike: true as const } : {}),
+      ...(s.small ? { small: true as const } : {}),
+    }
+    const last = current[current.length - 1]
+    if (last && last.bold === run.bold && last.italic === run.italic
+      && last.underline === run.underline && last.strike === run.strike
+      && last.small === run.small) last.text += kept
+    else current.push(run)
+  }
+  function flushHex() {
+    if (!hexBytes.length) return
+    const bytes = new Uint8Array(hexBytes)
+    hexBytes = []
+    let text: string
+    try {
+      text = new TextDecoder(RTF_CODEPAGES[codepage] ?? 'windows-1252').decode(bytes)
+    } catch {
+      text = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')
+    }
+    addText(text)
+  }
+
+  let at = 0
+  while (at < source.length) {
+    const ch = source[at]!
+    if (ch === '{') {
+      flushHex()
+      const parent = frame()
+      stack.push({
+        state: { ...parent.state },
+        skip: parent.skip || stack.length > RTF_DEPTH_CAP,
+        fresh: true,
+      })
+      at++
+      continue
+    }
+    if (ch === '}') {
+      flushHex()
+      if (stack.length > 1) stack.pop()
+      at++
+      continue
+    }
+    if (ch === '\r' || ch === '\n') { at++; continue }
+    if (ch !== '\\') {
+      // Plain text up to the next control, brace or line break.
+      let end = at
+      while (end < source.length && !'{}\\'.includes(source[end]!) && source[end] !== '\r' && source[end] !== '\n') end++
+      let text = source.slice(at, end)
+      at = end
+      frame().fresh = false
+      if (skipFallback > 0) {
+        const skipped = Math.min(skipFallback, text.length)
+        skipFallback -= skipped
+        text = text.slice(skipped)
+      }
+      flushHex()
+      addText(text)
+      continue
+    }
+    // A control word or symbol.
+    const next = source[at + 1] ?? ''
+    if (next === "'") {
+      const hex = source.slice(at + 2, at + 4)
+      at += 4
+      frame().fresh = false
+      if (skipFallback > 0) { skipFallback--; continue }
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) hexBytes.push(Number.parseInt(hex, 16))
+      continue
+    }
+    if (!/[a-zA-Z]/.test(next)) {
+      at += 2
+      const wasFresh = frame().fresh
+      frame().fresh = false
+      flushHex()
+      if (next === '*') {
+        // An ignorable destination: drop the whole group unless it is known.
+        if (wasFresh) frame().skip = true
+      } else if (next === '{' || next === '}' || next === '\\') addText(next)
+      else if (next === '\r' || next === '\n') { if (!frame().skip) endParagraph() }
+      else if (RTF_CHARS[next]) addText(RTF_CHARS[next]!)
+      continue
+    }
+    let end = at + 1
+    while (end < source.length && /[a-zA-Z]/.test(source[end]!)) end++
+    const word = source.slice(at + 1, end)
+    let arg: number | null = null
+    const argMatch = /^-?\d+/.exec(source.slice(end, end + 12))
+    if (argMatch) { arg = Number(argMatch[0]); end += argMatch[0].length }
+    if (source[end] === ' ') end++
+    at = end
+    const wasFresh = frame().fresh
+    frame().fresh = false
+    if (wasFresh && RTF_SKIP.has(word)) { frame().skip = true; continue }
+    if (frame().skip) continue
+    if (word === 'bin') {
+      // Raw bytes follow; they are never text.
+      flushHex()
+      at += Math.max(0, arg ?? 0)
+      continue
+    }
+    flushHex()
+    const state = frame().state
+    switch (word) {
+      case 'par': case 'sect': case 'page': case 'row': endParagraph(); break
+      case 'cell': addText('\t'); break
+      case 'b': state.bold = arg !== 0; break
+      case 'i': state.italic = arg !== 0; break
+      case 'ul': state.underline = arg !== 0; break
+      case 'ulnone': state.underline = false; break
+      case 'strike': state.strike = arg !== 0; break
+      case 'super': case 'sub': state.small = true; break
+      case 'nosupersub': state.small = false; break
+      case 'v': state.vanish = arg !== 0; break
+      case 'plain': Object.assign(state, { ...base, uc: state.uc }); break
+      case 'uc': state.uc = Math.max(0, arg ?? 1); break
+      case 'ansicpg': if (arg) codepage = arg; break
+      case 'u': {
+        if (arg === null) break
+        const code = arg < 0 ? arg + 65536 : arg
+        if (code > 0 && code <= 0xffff) addText(String.fromCharCode(code))
+        skipFallback = state.uc
+        break
+      }
+      default: if (RTF_CHARS[word]) addText(RTF_CHARS[word]!)
+    }
+  }
+  endParagraph()
+  if (!paragraphs.length) {
+    return { ok: false, error: 'No readable text was found in this RTF. Switch to Source to read it.' }
+  }
+  return { ok: true, paragraphs, truncated }
 }
