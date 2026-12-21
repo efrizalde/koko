@@ -9,7 +9,7 @@ import { cpSync, mkdirSync, readFileSync, existsSync, readdirSync, rmSync, write
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { COMPANION_CFLAGS } from './companion-flags.ts'
-import { appEntrypoints, resourceUrlPlugin } from './resource-urls.ts'
+import { appEntrypoints, copyMathJax, resourceUrlPlugin } from './resource-urls.ts'
 import { writePackagedReleaseTag } from '../packaging/release-tag.ts'
 const root = path.resolve(import.meta.dir, '..')
 // Windows has its own pipeline (compiled app + NSIS installer); `--windows` cross-builds it from another OS.
@@ -73,8 +73,8 @@ cpSync(addon, path.join(resources, path.basename(addon)))
 cpSync(path.join(root, 'native/build/koko-webview.dylib'), path.join(resources, 'koko-webview.dylib'))
 // Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden WKWebView).
 cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(resources, 'mermaid.min.js'))
-// MathJax SVG for transcript formulas (`src/transcript/math.ts` runs it in a hidden WKWebView).
-cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(resources, 'mathjax-tex-svg.js'))
+// MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker).
+copyMathJax(root, resources)
 cpSync(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'), {recursive:true})
 cpSync(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'), {recursive:true})
 // The release announcement's artwork (`platform/UpdateSurface.tsx`).
