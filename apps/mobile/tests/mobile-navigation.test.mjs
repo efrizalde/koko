@@ -54,3 +54,25 @@ test("new thread headings have a stable opening and a full rotation", async () =
   assert.equal(new Set(newThreadHeadings).size, 100);
   assert.equal(newThreadHeadings.length, 100);
 });
+
+test("disconnected shortcuts open Machines for paired phones", () => {
+  for (const route of ["index", "notes", "todo", "new-thread"]) {
+    const page = source(`app/${route}.tsx`);
+    assert.match(page, /app.activeId\s*\? (?:router.push\()?"\/machines"/);
+    assert.doesNotMatch(page, /app.activeId \? "\/settings"/);
+  }
+});
+
+test("Android uses the shared back glyph and keeps sheet dismissal separate", () => {
+  const header = source("src/ui/AndroidNavigation.tsx");
+  assert.match(header, /canGoBack && !sheet[\s\S]*?name="chevron.left"\s+label="Back"/);
+  assert.match(header, /label="Close sheet"/);
+  assert.doesNotMatch(source("app/_layout.tsx"), /headerLeft:/);
+  for (const page of ["app/new-thread.tsx", "src/features/ThreadHeader.tsx"]) {
+    assert.match(source(page), /name="chevron.left"\s+label="Back"/);
+  }
+});
+
+test("schedule errors use the app dialog host", () => {
+  assert.match(source("app/schedules.tsx"), /import { Alert } from "..\/src\/ui\/Alert"/);
+});

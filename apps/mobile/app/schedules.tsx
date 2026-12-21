@@ -7,7 +7,8 @@ import { useDockInset } from "../src/ui/useDockInset";
 // header + stays the one blank start, so no second New button repeats it.
 import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Alert, FlatList, RefreshControl, View } from "react-native";
+import { Alert } from "../src/ui/Alert";
+import { FlatList, RefreshControl, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
 import { isOutcomeUnknown } from "../src/state/protocol";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";

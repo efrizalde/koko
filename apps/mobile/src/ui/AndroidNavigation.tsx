@@ -97,8 +97,8 @@ export function AndroidHeader({
           options.headerLeft(itemProps)
         ) : canGoBack && !sheet ? (
           <IconButton
-            name="arrow.left"
-            label="Go back"
+            name="chevron.left"
+            label="Back"
             onPress={() => navigation.goBack()}
           />
         ) : null}
