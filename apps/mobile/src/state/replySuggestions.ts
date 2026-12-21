@@ -13,6 +13,8 @@ import {
   learnReplyStyleFromBlocks,
   learnReplyStyleSample,
   parseReplyStyleProfile,
+  parseReplyModel,
+  type ReplyModelPreference,
   type ReplySuggestion,
   type ReplySuggestionAnchor,
   type ReplySuggestionBlock,
@@ -26,6 +28,7 @@ import { useThreadPreviewInputs } from "./runtime";
 export interface ReplySuggestionSettings {
   enabled: boolean;
   personalization: boolean;
+  model: ReplyModelPreference;
 }
 
 export interface ReplySuggestionHookOptions {
@@ -46,7 +49,7 @@ interface StoredState {
   profile: ReplyStyleProfile;
 }
 
-const DEFAULTS: ReplySuggestionSettings = { enabled: true, personalization: true };
+const DEFAULTS: ReplySuggestionSettings = { enabled: true, personalization: true, model: "on-device" };
 
 const file = () => new File(Paths.document, "koko-reply-suggestions.json");
 
@@ -66,6 +69,7 @@ function readStoredState(): StoredState {
       settings: {
         enabled: record.enabled !== false,
         personalization: record.personalization !== false,
+        model: parseReplyModel(record.model),
       },
       profile: parseReplyStyleProfile(record.profile),
     };
@@ -83,6 +87,7 @@ function publish(next: StoredState, force = false) {
     !force &&
     next.settings.enabled === state.settings.enabled &&
     next.settings.personalization === state.settings.personalization &&
+    next.settings.model === state.settings.model &&
     next.profile === state.profile
   ) {
     return;
@@ -99,6 +104,7 @@ function publish(next: StoredState, force = false) {
         JSON.stringify({
           enabled: state.settings.enabled,
           personalization: state.settings.personalization,
+          model: state.settings.model,
           profile: state.profile,
         }),
       );
@@ -115,6 +121,10 @@ const subscribe = (fn: () => void) => {
   };
 };
 const readState = () => state;
+
+function setReplyModel(model: ReplyModelPreference) {
+  publish({ ...state, settings: { ...state.settings, model } });
+}
 
 export function setReplySuggestionsEnabled(enabled: boolean) {
   publish({ ...state, settings: { ...state.settings, enabled: !!enabled } });
@@ -153,6 +163,8 @@ export function useReplySuggestionSettings() {
   return {
     enabled: snapshot.settings.enabled,
     personalization: snapshot.settings.personalization,
+    model: snapshot.settings.model,
+    setModel: setReplyModel,
     profileSamples: snapshot.profile.samples,
     setEnabled: setReplySuggestionsEnabled,
     setPersonalization: setReplyPersonalizationEnabled,

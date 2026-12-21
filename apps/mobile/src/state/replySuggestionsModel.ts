@@ -1134,3 +1134,13 @@ export function replySuggestionsFor(
 ): ReplySuggestion[] {
   return deriveReplySuggestions(input, options)?.suggestions ?? [];
 }
+
+/** Saved preference only. Selecting a provider never grants permission to send context. */
+export type ReplyModelPreference = "on-device" | { provider: string; id: string };
+
+export function parseReplyModel(value: unknown): ReplyModelPreference {
+  if (!value || typeof value !== "object") return "on-device";
+  const { provider, id } = value as Record<string, unknown>;
+  if (typeof provider !== "string" || !provider.trim() || typeof id !== "string" || !id.trim()) return "on-device";
+  return { provider, id };
+}

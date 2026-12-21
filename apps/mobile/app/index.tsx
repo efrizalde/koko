@@ -55,6 +55,7 @@ const labels = {
   snoozed: "Snoozed",
   settled: "Settled",
 };
+const sectionIcons = { pinned: "pin", active: "bolt", working: "clock", snoozed: "moon.zzz", settled: "checkmark.circle" } as const;
 type Filter = ActivitySection | "all";
 
 const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" | "suggestions">) {
@@ -261,6 +262,7 @@ function Feed() {
               inline: true,
               children: ACTIVITY_SECTIONS.map((s) => ({
                 title: labels[s] + "  " + sections[s].count,
+                icon: sectionIcons[s],
                 checked: s === filter,
                 onPress: () => setFilter(s),
               })),
@@ -268,25 +270,30 @@ function Feed() {
             ...(!switchable ? spaceItems : []),
             {
               title: "Reply suggestions",
+              icon: "sparkles",
               children: [
                 {
-                  title: "Suggest replies",
+                  title: "Model and style", icon: "cpu",
+                  onPress: () => router.push({ pathname: "/settings-detail", params: { category: "replies" } }),
+                },
+                {
+                  title: "Suggest replies", icon: "sparkles",
                   checked: prefs.enabled,
                   onPress: () => prefs.setEnabled(!prefs.enabled),
                 },
                 {
-                  title: "Learn my style on this device",
+                  title: "Learn my style on this device", icon: "pencil",
                   checked: prefs.personalization,
                   onPress: () => prefs.setPersonalization(!prefs.personalization),
                 },
                 {
-                  title: "Reset learned style",
+                  title: "Reset learned style", icon: "trash",
                   disabled: !prefs.profileSamples,
                   onPress: prefs.resetProfile,
                 },
               ],
             },
-            { title: "Mentions and requests", onPress: () => router.push("/activity") },
+            { title: "Mentions and requests", icon: "envelope.open", onPress: () => router.push("/activity") },
           ]}
         >
           <View style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>

@@ -11,6 +11,7 @@ import {
   learnReplyStyleSample,
   liveReplySuggestions,
   parseReplyStyleProfile,
+  parseReplyModel,
   replySuggestionsFor,
 } from "../src/state/replySuggestionsModel.ts";
 
@@ -311,4 +312,12 @@ test("feed previews without blocks still yield suggestions and stay fresh by anc
     true,
   );
   assert.deepEqual(replySuggestionsFor(null), []);
+});
+
+test("model preferences retain the provider and fall back to local for old or damaged settings", () => {
+  for (const value of [undefined, null, "on-device", "unknown", {}, { provider: "codex", id: " " }]) {
+    assert.equal(parseReplyModel(value), "on-device");
+  }
+  const choice = { provider: "omp", id: "backend/model" };
+  assert.deepEqual(parseReplyModel(JSON.parse(JSON.stringify(choice))), choice);
 });
