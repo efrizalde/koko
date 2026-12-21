@@ -123,6 +123,48 @@ export function withAutoFollow(records: FollowRecord[], record: FollowRecord, ca
 /** Poll delay after `failures` consecutive failures: 60s, doubling to a 15 minute cap. */
 export const followDelayMs = (failures: number) => Math.min(60_000 * 2 ** Math.max(0, failures), 15 * 60_000)
 
+export const FOLLOW_EVENT_KINDS: FollowEventKind[] = ['checks', 'verdict', 'comments', 'conflict', 'ready', 'merged', 'closed']
+
+/** Which followed changes announce. Every kind is on unless turned off. */
+export type FollowEventPrefs = Record<FollowEventKind, boolean>
+
+export function readFollowEventPrefs(value: unknown): FollowEventPrefs {
+  const stored = isRecord(value) ? value : {}
+  return Object.fromEntries(FOLLOW_EVENT_KINDS.map(kind => [kind, stored[kind] !== false])) as FollowEventPrefs
+}
+
+export const filterFollowEvents = (events: FollowEvent[], prefs: FollowEventPrefs) =>
+  events.filter(event => prefs[event.kind])
+
+/** Quiet hours for followed notices, in local whole hours. Off by default. */
+export interface QuietHours { enabled: boolean; start: number; end: number }
+
+const hourOf = (value: unknown, fallback: number) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 23 ? value : fallback
+
+export function readQuietHours(value: unknown): QuietHours {
+  const stored = isRecord(value) ? value : {}
+  return { enabled: stored.enabled === true, start: hourOf(stored.start, 22), end: hourOf(stored.end, 7) }
+}
+
+/** A window may run past midnight. Equal start and end is no window, never a full day. */
+export function inQuietHours(prefs: QuietHours, at: Date): boolean {
+  if (!prefs.enabled || prefs.start === prefs.end) return false
+  const hour = at.getHours()
+  return prefs.start < prefs.end
+    ? hour >= prefs.start && hour < prefs.end
+    : hour >= prefs.start || hour < prefs.end
+}
+
+/** When the current quiet window ends, or null outside one. Checks wait until then. */
+export function quietEndsAt(prefs: QuietHours, at: Date): number | null {
+  if (!inQuietHours(prefs, at)) return null
+  const end = new Date(at)
+  end.setHours(prefs.end, 0, 0, 0)
+  if (end.getTime() <= at.getTime()) end.setDate(end.getDate() + 1)
+  return end.getTime()
+}
+
 /**
  * How long background GitHub polling pauses for a rate-limit failure, or
  * `null` when the failure is not one. The daemon names the reset or wait in
