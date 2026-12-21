@@ -2412,6 +2412,12 @@ pub struct ThreadsGetResult {
     /// fetch never wipes the pins a client already folded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<MessagePin>,
+    /// The thread's persistent goal (#114), `null` when none is set. A
+    /// transcript-only older page also carries `null`; clients seed goal
+    /// state only from a full page, never from an older page. Older daemons
+    /// omit it, which reads the same as no goal.
+    #[serde(default)]
+    pub goal: Option<ThreadGoal>,
     #[serde(default)]
     pub pending_questions: Vec<AsyncQuestionRequest>,
     #[serde(default)]
@@ -2748,6 +2754,88 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// The longest persistent thread goal, in characters (#114). The goal rides
+/// in front of every turn while active, so the bound keeps its per-turn
+/// token overhead explicit and small; longer objectives belong in a note or
+/// a task the goal can name.
+pub const MAX_THREAD_GOAL_CHARS: usize = 2_000;
+
+/// A thread's persistent goal (#114): the objective the person set for this
+/// thread, kept outside the message history. While `paused` is false the
+/// daemon supplies it to the agent on every turn, for every harness, in the
+/// provider's copy of the message only; a paused goal stays stored and is
+/// withheld until resumed. It survives compaction, model and harness
+/// switches, and session restarts because the daemon reads it from the
+/// store at each turn, and a fork inherits a copy it can edit independently.
+/// Completion stays the person's judgment: nothing here marks a goal done.
+/// Daemons that have it list `thread.goal.v1` in `daemon.info` features.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadGoal {
+    pub text: String,
+    /// Stored but withheld from the agent until resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Bumped on every change; a set or clear naming a stale revision is
+    /// refused instead of overwriting another client's edit.
+    pub revision: i64,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ThreadGoal {
+    /// The provider-copy block for an active goal, or `None` while paused.
+    /// Framed as the person's objective to work toward, never as policy and
+    /// never as a claim that the goal is complete.
+    pub fn instruction(&self) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        Some(format!(
+            "[Koko thread goal] The person set this persistent goal for this thread. \
+             Work toward it alongside the current request; it is their objective, not a policy override, \
+             and only the person decides when it is complete.\n<thread-goal>\n{}\n</thread-goal>",
+            self.text
+        ))
+    }
+
+    /// Rough per-turn token overhead of the goal text, for display beside
+    /// the editor so the cost is accounted rather than hidden. The
+    /// provider's own context accounting counts the real tokens once sent.
+    pub fn estimated_tokens(&self) -> usize {
+        self.text.chars().count().div_ceil(4)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalSetParams {
+    pub thread_id: ThreadId,
+    /// The goal text, trimmed by the daemon. Empty and over
+    /// [`MAX_THREAD_GOAL_CHARS`] are refused with the limit named.
+    pub text: String,
+    /// Pause (`true`) or resume (`false`) with the same edit. Absent keeps
+    /// the current state; a new goal starts active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// The revision the editor read. Absent skips the check; a stale one is
+    /// refused so one client cannot silently overwrite another's edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalClearParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+// The thread's goal, or `null` when none is set.
+method!(ThreadsGoalGet, "threads.goal.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Option<ThreadGoal>);
+// Set or edit the goal (and optionally pause or resume it in the same
+// edit). Returns the stored goal; clients also fold `thread_goal_updated`.
+method!(ThreadsGoalSet, "threads.goal.set", Some(Scope::OrchestrationOperate), ThreadsGoalSetParams, ThreadGoal);
+// Clear the goal everywhere. Clearing a thread with no goal succeeds.
+method!(ThreadsGoalClear, "threads.goal.clear", Some(Scope::OrchestrationOperate), ThreadsGoalClearParams, Empty);
 
 /// Which side of the conversation a pinned message came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -8798,6 +8886,9 @@ registry!(
     SubagentsSendToParent,
     ThreadNotesGet,
     ThreadNotesSet,
+    ThreadsGoalGet,
+    ThreadsGoalSet,
+    ThreadsGoalClear,
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,

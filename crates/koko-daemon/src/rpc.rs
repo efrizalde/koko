@@ -124,6 +124,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
                 },
             };
@@ -885,6 +886,22 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadNotesSetParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
+        }
+        ThreadsGoalGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.store.thread_goal(p.thread_id).map_err(internal)?)
+        }
+        ThreadsGoalSet::NAME => {
+            let p: ThreadsGoalSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.set_thread_goal(p).map_err(bad)?)
+        }
+        ThreadsGoalClear::NAME => {
+            let p: ThreadsGoalClearParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.clear_thread_goal(p).map_err(bad)?;
+            ok(Empty {})
         }
         ThreadRecapGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -3753,6 +3770,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         return Ok(ThreadsGetResult {
             notes: Default::default(),
             pins: Vec::new(),
+            goal: None,
             thread,
             transcript,
             next_before_seq,
@@ -3771,6 +3789,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,
+        goal: state.store.thread_goal(thread.id).map_err(internal)?,
         thread,
         transcript,
         next_before_seq,
