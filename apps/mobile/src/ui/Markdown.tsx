@@ -30,6 +30,7 @@ import { hasMath, rewriteInlineMath, splitMath, texToUnicode } from "../../../..
 import { Segmented } from "./Segmented";
 import { scaleFont, scaleLine } from "./textScale";
 import { MermaidBlock } from "./Mermaid";
+import { MathView } from "./MathView";
 import { SvgBlock } from "./Svg";
 import { isSvgLanguage } from "../../../../packages/koko-client/src/svgFence";
 import { taskLinkId } from "../state/tasksModel";
@@ -405,9 +406,10 @@ export const Code = memo(function Code({
 /**
  * A display formula (`$$...$$`, `\[...\]`, or a math fence, #75): the code
  * block's anatomy, a Preview/Source switch and a copy that reads the TeX
- * source as written. The preview is the formula as Unicode math, drawn
- * locally with no network fetch; a formula that does not read that way
- * (`\begin{...}` environments) stays source with the switch still offered.
+ * source as written. The preview is the formula typeset by MathJax
+ * (`MathView`); while it loads, and when offline or on a TeX error, the
+ * formula reads as Unicode math, or as source when it does not read that way
+ * (`\begin{...}` environments).
  */
 const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source: string }) {
   const { colors } = useTheme();
@@ -420,7 +422,17 @@ const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source
       .filter(Boolean)
       .join("\n");
   }, [tex]);
-  const showPreview = view === "preview" && !!preview;
+  const label = `Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`;
+  const frame = { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg };
+  const reading = preview ? (
+    <View accessible accessibilityLabel={label} style={frame}>
+      <T variant="prose" style={{ textAlign: "center" }}>
+        {preview}
+      </T>
+    </View>
+  ) : (
+    <CodeBody text={source} />
+  );
   return (
     <View
       style={{
@@ -454,16 +466,8 @@ const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source
           />
         </View>
       </View>
-      {showPreview ? (
-        <View
-          accessible
-          accessibilityLabel={`Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`}
-          style={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg }}
-        >
-          <T variant="prose" style={{ textAlign: "center" }}>
-            {preview}
-          </T>
-        </View>
+      {view === "preview" ? (
+        <MathView tex={tex} fallback={reading} frameStyle={frame} accessibilityLabel={label} />
       ) : (
         <CodeBody text={source} />
       )}

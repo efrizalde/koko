@@ -65,6 +65,7 @@ def housekeeping(sid):
         send({"method": "session/update", "params": {"sessionId": sid, "update": updates[i % len(updates)]}})
         i += 1
 prompts = 0
+wedged_id = None
 for line in sys.stdin:
     msg = json.loads(line)
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -75,10 +76,12 @@ for line in sys.stdin:
         send({"id": mid, "result": {"sessionId": "s1"}})
     elif method == "session/cancel":
         stop.set()
+        send({"id": wedged_id, "result": {"stopReason": "cancelled"}})
     elif method == "session/prompt":
         prompts += 1
         sid = params["sessionId"]
         if prompts == 1:
+            wedged_id = mid
             threading.Thread(target=housekeeping, args=(sid,), daemon=True).start()
         else:
             send({"method": "session/update", "params": {"sessionId": sid, "update":
