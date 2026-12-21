@@ -262,3 +262,9 @@ export function save(key: string, value: unknown) {
 
 /** Whether the store file exists yet (first launch has nothing to restore). */
 export const hasSavedState = () => existsSync(filePath())
+
+/** The state file itself, for an "open config file" action on a saved value. */
+export function stateFilePath(): string {
+  read()
+  return file ?? filePath()
+}

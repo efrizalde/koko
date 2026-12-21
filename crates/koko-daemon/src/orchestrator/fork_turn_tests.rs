@@ -366,3 +366,59 @@ async fn a_named_permission_mode_starts_the_fork_read_only_without_touching_the_
     let plain = fixture.orchestrator.fork_thread(fork_params(thread.id, None, ForkEnvironment::Local)).await.unwrap();
     assert_eq!(plain.thread.permission_mode, PermissionMode::FullAccess);
 }
+
+#[tokio::test]
+async fn promoting_a_side_chat_clears_its_marker_for_good() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let _t1 = settled_turn(&fixture, &thread, "first prompt").await;
+
+    let mut params = fork_params(thread.id, None, ForkEnvironment::Local);
+    params.side_chat = Some(true);
+    params.permission_mode = Some(PermissionMode::Supervised);
+    let side = fixture.orchestrator.fork_thread(params).await.unwrap().thread;
+    assert_eq!(side.forked_from.as_ref().unwrap().side_chat, Some(true));
+
+    let promoted = fixture
+        .orchestrator
+        .update_thread_fields(methods::ThreadsUpdateParams {
+            thread_id: side.id,
+            title: None,
+            pinned: None,
+            permission_mode: Some(PermissionMode::FullAccess),
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            settle: false,
+            move_out_of_older: false,
+            diff_layout: None,
+            tags: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
+            interaction_mode: None,
+            promote_side_chat: true,
+        })
+        .unwrap();
+    assert_eq!(promoted.permission_mode, PermissionMode::FullAccess);
+    assert_eq!(
+        promoted.forked_from.as_ref().unwrap().side_chat,
+        Some(false),
+        "promoted, so it lists as a normal thread"
+    );
+    assert_eq!(promoted.forked_from.as_ref().unwrap().thread_id, thread.id, "lineage stays");
+    assert_eq!(
+        fixture.store.thread_get(side.id).unwrap().unwrap().forked_from.unwrap().side_chat,
+        Some(false),
+        "stored, not only in the result"
+    );
+
+    // A stale copy from before promotion cannot bring the marker back.
+    let mut stale = side.clone();
+    stale.title = "Renamed".into();
+    fixture.orchestrator.update_thread(stale).unwrap();
+    assert_eq!(
+        fixture.store.thread_get(side.id).unwrap().unwrap().forked_from.unwrap().side_chat,
+        Some(false)
+    );
+}

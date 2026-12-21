@@ -17,6 +17,7 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         interaction_mode: mode,
         snoozed_until: None,
         snooze_indefinitely: None,
+        promote_side_chat: false,
     }
 }
 
@@ -428,6 +429,7 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_project_map",
         "koko_read_file",
         "koko_request_pick",
+        "koko_schedule_list",
         "koko_task_read",
         "koko_tasks_list",
         "koko_thread_context",

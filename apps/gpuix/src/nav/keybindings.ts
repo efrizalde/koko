@@ -61,11 +61,13 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
 ]
 
-/** Thread commands (#50): toggling the open thread between read and unread
- *  ships unbound, so it never collides with the built-in mark-unread chord;
- *  the person's own binding is the only one. */
+/** Thread commands (#50, #1): toggling the open thread between read and
+ *  unread, and settling or reopening it, ship unbound, so neither collides
+ *  with a built-in chord (mark-unread, edit queued follow-up); the person's
+ *  own binding is the only one. */
 export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
+  { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
 ]
 
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period
@@ -290,6 +292,9 @@ export function evaluateWhen(clause: string | undefined, context: Record<string,
 
 type Bindings = Record<string, string | null>
 
+const usableBinding = (value: unknown): boolean =>
+  value === null || (typeof value === 'string' && parseChord(value) !== null)
+
 /**
  * Keep only usable saved entries: a chord string that parses, or null for
  * explicitly unbound. Anything else (a hand-edited typo, a value of the
@@ -307,9 +312,44 @@ export function sanitizeBindings(raw: unknown): Bindings {
   return clean
 }
 
-let bindings: Bindings = sanitizeBindings(load<unknown>('koko.keybindings', {}))
+/**
+ * The saved entries `sanitizeBindings` drops, by command id, so Settings can
+ * name what was skipped instead of dropping it silently (#35). A saved value
+ * that is not an object at all names the whole `koko.keybindings` entry.
+ */
+export function droppedBindingIds(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ['koko.keybindings']
+  return Object.entries(raw as Record<string, unknown>)
+    .filter(([, value]) => !usableBinding(value))
+    .map(([id]) => id)
+}
+
+const savedBindings = load<unknown>('koko.keybindings', {})
+let bindings: Bindings = sanitizeBindings(savedBindings)
+let droppedAtLoad = droppedBindingIds(savedBindings)
+// Skipped entries stay in the file when another binding saves, so opening
+// the config from the warning still shows the typo to fix. Binding or
+// resetting that command, or resetting all, is what removes one.
+let droppedRaw: Record<string, unknown> = savedBindings && typeof savedBindings === 'object' && !Array.isArray(savedBindings)
+  ? Object.fromEntries(Object.entries(savedBindings as Record<string, unknown>).filter(([, value]) => !usableBinding(value)))
+  : {}
 const listeners = new Set<() => void>()
 const emit = () => { for (const listener of [...listeners]) listener() }
+const persistBindings = () => save('koko.keybindings', { ...droppedRaw, ...bindings })
+const forgetDropped = (id: string) => {
+  delete droppedRaw[id]
+  droppedAtLoad = droppedAtLoad.filter((dropped) => dropped !== id)
+}
+
+/** Saved entries skipped at startup because they did not parse; empty once dismissed. */
+export const droppedBindings = (): readonly string[] => droppedAtLoad
+
+/** Hide the skipped-entries warning for this session. The file is left as it is. */
+export function dismissDroppedBindings() {
+  if (!droppedAtLoad.length) return
+  droppedAtLoad = []
+  emit()
+}
 
 const parsed = new Map<string, Chord | null>()
 const parseCached = (text: string | null | undefined): Chord | null => {
@@ -328,7 +368,8 @@ export function commandChord(id: string): Chord | null {
 /** Bind (or, with null, explicitly unbind) a command. The recorder (#35) writes through here. */
 export function setCommandBinding(id: string, chord: string | null) {
   bindings = { ...bindings, [id]: chord ? formatChord(parseChord(chord) ?? { key: chord, mod: false, ctrl: false, alt: false, shift: false }) : null }
-  save('koko.keybindings', bindings)
+  forgetDropped(id)
+  persistBindings()
   emit()
 }
 
@@ -345,19 +386,22 @@ export const isCustomized = (id: string): boolean => bindings[id] !== undefined
 
 /** Forget one customization; the shipped default (or unassigned) returns. */
 export function resetCommandBinding(id: string) {
-  if (bindings[id] === undefined) return
+  if (bindings[id] === undefined && droppedRaw[id] === undefined) return
   const next = { ...bindings }
   delete next[id]
   bindings = next
-  save('koko.keybindings', bindings)
+  forgetDropped(id)
+  persistBindings()
   emit()
 }
 
-/** Forget every customization at once. */
+/** Forget every customization at once, skipped entries included. */
 export function resetAllBindings() {
-  if (!Object.keys(bindings).length) return
+  if (!Object.keys(bindings).length && !Object.keys(droppedRaw).length) return
   bindings = {}
-  save('koko.keybindings', bindings)
+  droppedRaw = {}
+  droppedAtLoad = []
+  persistBindings()
   emit()
 }
 

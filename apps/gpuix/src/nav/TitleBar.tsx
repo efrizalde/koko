@@ -30,12 +30,13 @@ import { SettingsBreadcrumb } from '../settings/Breadcrumb.tsx'
 import { EnvironmentTrigger } from '../environment/Panel.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { toggleDock, useDock } from '../dock/store.ts'
-import { motion } from '@gpuix/react'
-import { memo, useState, type ReactNode } from 'react'
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
+import { memo, useRef, useState, type ReactNode } from 'react'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { Swap, SwapOnChange } from '../motion/kit.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
-import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { THREAD_GOAL_FEATURE, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
@@ -44,7 +45,7 @@ import { useAddProject } from '../sidebar/rows.tsx'
 import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from '../shell/uiZoom.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import type { IconMotion } from '../motion/iconMotion.ts'
-import { callThread, getState, set, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
+import { callThread, getState, set, threadClientOrNull, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
 import { ink, Label, LOGO_SVG, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { archiveThread, togglePin, updateThread } from './actions.ts'
 import { SnoozeMenuItems } from '../sidebar/snoozeMenu.tsx'
@@ -358,6 +359,55 @@ function ancestorsOf(thread: Thread): Thread[] {
   return chain
 }
 
+/** Whether the thread's machine has persistent goals (#114); an older daemon hides the chip and the menu item. */
+function goalSupported(thread: Thread): boolean {
+  return !!threadClientOrNull(thread.id, (thread as StateThread).machineId)?.info?.features?.includes(THREAD_GOAL_FEATURE)
+}
+
+function openGoal(thread: Thread) {
+  showDialog({ kind: 'goal', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })
+}
+
+/**
+ * The thread's persistent goal as one quiet header chip (#114): the goal
+ * text itself, truncated, muted with a "Paused" prefix while paused. It
+ * exists only while a goal does (no empty-state chrome), and clicking it is
+ * the one control that opens the editor; the menu item below is the entry
+ * point when there is no chip to click.
+ */
+function GoalChip({ thread }: { thread: Thread }) {
+  const t = useTheme()
+  const goal = useApp((s) => (s.open.thread?.id === thread.id ? s.open.goal : null))
+  if (!goal) return null
+  const label = goal.paused ? `Paused goal: ${goal.text}` : `Goal: ${goal.text}`
+  return (
+    <Tip label={label} side="bottom">
+      <div style={{ display: 'flex', minWidth: 0, flexShrink: 1, pointerEvents: 'auto' }}>
+        <HeaderChip testId="header-goal" onClick={() => openGoal(thread)}>
+          <Label color={goal.paused ? t.textTertiary : t.textSecondary} truncate>
+            {goal.paused ? `Paused · ${goal.text}` : goal.text}
+          </Label>
+        </HeaderChip>
+      </div>
+    </Tip>
+  )
+}
+
+/** "Set goal…" / "Edit goal…" in the thread menu, naming the state it opens. */
+function GoalMenuItem({ thread }: { thread: Thread }) {
+  const goal = useApp((s) => (s.open.thread?.id === thread.id ? s.open.goal : null))
+  return (
+    <MenuItem
+      id="goal"
+      testId="header-goal-menu"
+      icon={N.goal}
+      motion="threadGoal"
+      label={goal ? 'Edit goal…' : 'Set goal…'}
+      onSelect={() => openGoal(thread)}
+    />
+  )
+}
+
 /** "Refresh context" for a project Coordinator, with the tokens in use on the right. Off while a turn or a refresh runs. No motion (menu item). */
 function RefreshContextItem({ thread }: { thread: Thread }) {
   const used = useApp((s) => (s.open.thread?.id === thread.id ? s.open.providerUsage?.context?.used_tokens : undefined))
@@ -398,6 +448,9 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
     onFailure: (e) => { if (thread) toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }) },
   })
   const renaming = rename.open
+  const { renderer } = useGpuix()
+  const renameInput = useRef<PublicInstance | null>(null)
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: 'header-rename', elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
   if (!thread) {
     // Home: only the panel toggles (`SurfaceHeader minimal`).
     return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (
@@ -439,6 +492,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             {renaming ? (
               <>
                 <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                <div onAuxClick={renameEditMenu.onAuxClick} style={{ display: 'flex' }}>
                 <input
                   autoFocus
                   value={rename.draft}
@@ -447,11 +501,13 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                   onChange={(e) => rename.change(e.value ?? '')}
                   onSubmit={() => void rename.submit()}
                   onFocus={editableFocus.onFocus}
-                  onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                  onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                   onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                  ref={ownerRef} testId="header-rename"
+                  ref={(el) => { ownerRef(el); renameInput.current = el }} testId="header-rename"
                   style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
                 />
+                </div>
+                {renameEditMenu.menu}
               </>
             ) : strip ? (
               <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : rename.begin} />
@@ -467,6 +523,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             )}
             {!inSplit && !strip && <MachinePill machineId={(thread as StateThread).machineId} testId="header-machine" />}
             {size === 'md' && !inSplit && <ThreadContextChips thread={thread} />}
+            {size === 'md' && !inSplit && !thread.subagent && <GoalChip thread={thread} />}
             {thread.coordinator_project_id && size === 'md' && !inSplit && (
               <Label color={muted(t, 0.6)} size={10} weight={500} style={{ flexShrink: 0 }}>
                 Project coordinator
@@ -527,6 +584,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           )}
           {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
+          {!thread.subagent && goalSupported(thread) && <GoalMenuItem thread={thread} />}
           {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={A.forkThreadEnv} motion="forkThread" label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
           {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
