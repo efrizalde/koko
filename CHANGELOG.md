@@ -2,7 +2,7 @@
 
 ### Stable 0.3.10 · 2026-12-21
 
-Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 32 frozen updates.
+Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 37 frozen updates.
 
 - [[daemon] feat(goal): give each thread a persistent goal](https://github.com/efrizalde/koko/pull/1000)
 - [[desktop] feat(kit): add the edit menu to combobox and rename fields](https://github.com/efrizalde/koko/pull/1399)
@@ -36,6 +36,11 @@ Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate l
 - [[daemon] Bound pre-delivery session closes behind the release barrier](https://github.com/efrizalde/koko/pull/1465)
 - [[desktop] fix(release): parse bracketed changelog titles as links](https://github.com/efrizalde/koko/pull/1477)
 - [[drivers] fix(antigravity): say why an empty model list is empty](https://github.com/efrizalde/koko/pull/1474)
+- [[daemon] feat(schedules): agents list schedules read-only before proposing](https://github.com/efrizalde/koko/pull/1475)
+- [[desktop] fix(transcript): keep inline HTML aligned during fast scrolling](https://github.com/efrizalde/koko/pull/1485)
+- [[desktop] fix(transcript): show tooltips for fork and regenerate](https://github.com/efrizalde/koko/pull/1487)
+- [[desktop] fix(transcript): show “Show more” immediately after sending long messages](https://github.com/efrizalde/koko/pull/1492)
+- [[desktop] fix(transcript): stop inline HTML controls flashing on hover](https://github.com/efrizalde/koko/pull/1496)
 
 ### Stable 0.3.9 · 2026-12-20
 
@@ -221,7 +226,7 @@ Desktop side questions with /btw, pull request following, lineage and preview po
 
 ### Stable 0.3.4 · 2026-12-19
 
-Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.
+Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 37 frozen updates.
 
 - [feat(transcript): copy a reply while it is still streaming](https://github.com/efrizalde/koko/pull/1160)
 - [feat(composer): remember a queued edit across restarts](https://github.com/efrizalde/koko/pull/1161)

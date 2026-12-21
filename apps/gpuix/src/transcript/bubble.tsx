@@ -138,7 +138,6 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   useEffect(() => () => { if (focusTimer.current) clearTimeout(focusTimer.current) }, [])
   const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
-  const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
   // A scheduled run's prompt folds into its caption (#393); the fold is row state, so recycling keeps it.
   const schedule = scheduleRow(parts)
@@ -185,17 +184,6 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
   useOpenForFind(findTarget?.generation ?? 0, scheduleOpen, setScheduleOpen)
-  useEffect(() => {
-    if (expanded) return
-    // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
-    // row re-measures once on mount, and wrapping or font changes are already in the number.
-    const timer = setTimeout(() => {
-      if (!body.current) return
-      const bounds = renderer.getElementBounds?.(body.current.id)
-      if (bounds) setOverflowing(clampOverflows(bounds.height, TEXT.lineHeight, clampLines))
-    }, 30)
-    return () => clearTimeout(timer)
-  }, [text, clampLines, expanded, renderer])
   const inbound = threadMessagePart(parts)
   const results = agentResultItems(parts)
   const systemRow = parts.find((p): p is Extract<ContentPart, { type: 'system_row' }> => p.type === 'system_row')
@@ -320,7 +308,11 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                     screen readers reach all of it), only the paint stops, under a fade. */}
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
-                    <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
+                    {/* Measure the full body when layout arrives, even if the send was confirmed before first paint. */}
+                    <div
+                      onLayout={({ height }) => { if (height !== undefined) setOverflowing(clampOverflows(height, TEXT.lineHeight, clampLines)) }}
+                      style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}
+                    >
                       {hasFileQuote ? (
                         <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
                           {fileQuotes.map((segment, i) => segment.kind === 'text' ? (

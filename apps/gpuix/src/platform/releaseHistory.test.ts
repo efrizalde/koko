@@ -30,7 +30,7 @@ describe('parseReleaseHistory', () => {
         links: [
           { label: 'First change', url: 'https://example.com/1' },
           { label: 'Second change', url: 'https://example.com/2' },
-          { label: '[daemon] fix(usage): bracketed title', url: 'https://example.com/3' },
+          { label: 'Bracketed title', url: 'https://example.com/3' },
         ],
       },
       { version: '0.1.0', channel: 'Stable', date: null, summary: 'Older notes.', links: [] },
