@@ -18,6 +18,7 @@ import { ActivityChart, dollars, providerColor, providerName } from './ActivityC
 import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
 import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
+import { unreadableTurnsLine } from '../../../../packages/koko-client/src/usageUnreadable.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
 import { getNav, setNav, useNav } from '../nav/store.ts'
@@ -218,6 +219,8 @@ export function UsagePage() {
     </> : undefined
     sections.push({ key: 'chart', content: <ActivityChart emptyMessage={emptyMessage} timeline={data.timeline} providers={providers} period={period} now={data.now}
       total={total} metric={metric} onMetric={setMetric} provider={provider} onProvider={setSelected} /> })
+    const unreadable = unreadableTurnsLine(data.summary.unreadable_turns)
+    if (unreadable) sections.push({ key: 'unreadable', content: <div testId="usage-unreadable"><Label color={t.textSecondary} size={12} lineHeight={19}>{unreadable}</Label></div> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'breakdown', content: <div style={{ ...column, gap: 18, paddingBottom: 10 }}>

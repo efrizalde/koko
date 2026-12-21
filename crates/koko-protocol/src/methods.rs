@@ -4446,6 +4446,11 @@ pub struct UsageRow {
 pub struct UsageSummaryResult {
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// Turns left out of every figure because this build cannot read them
+    /// (an unknown agent kind, a damaged timestamp or id). Totals may be
+    /// low by this many turns. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
     /// Per-machine contribution state for pooled answers. Absent from
     /// older daemons and from unpooled answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4466,6 +4471,9 @@ pub struct MachineUsageStatus {
     /// The values are a kept snapshot, not a fresh answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// This machine's turns left out of the pooled figures as unreadable.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
 }
 method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSummaryParams, UsageSummaryResult);
 
@@ -4887,12 +4895,70 @@ pub struct PeerUsageSnapshotParams {
 }
 /// A machine's own usage picture, for a peer pooling across machines.
 /// Limits carry account keys so the same account pools into one entry.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PeerUsageSnapshot {
     pub machine_id: String,
     pub machine_name: String,
     pub limits: UsageLimitsResult,
     pub detailed: Vec<UsageDetailRow>,
+    /// Turns this machine left out as unreadable, plus any detail rows
+    /// below that the receiving build cannot read (counted on decode).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
+}
+
+// Decoding is row by row, never all or nothing: a newer machine may report
+// an agent kind this build does not know, and that row must not take the
+// machine's readable rows (or its limits) down with it. Unreadable detail
+// rows are dropped and their turns added to `unreadable_turns`; limit
+// entries for unknown kinds are dropped the same way.
+impl<'de> Deserialize<'de> for PeerUsageSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            machine_id: String,
+            machine_name: String,
+            limits: serde_json::Value,
+            #[serde(default)]
+            detailed: Vec<serde_json::Value>,
+            #[serde(default)]
+            unreadable_turns: u64,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let mut unreadable_turns = wire.unreadable_turns;
+        let mut detailed = Vec::new();
+        for row in wire.detailed {
+            let turns = row.get("turns").and_then(serde_json::Value::as_u64).unwrap_or(1);
+            match serde_json::from_value::<UsageDetailRow>(row) {
+                Ok(row) if readable_detail_row(&row) => detailed.push(row),
+                _ => unreadable_turns = unreadable_turns.saturating_add(turns),
+            }
+        }
+        let mut limits = wire.limits;
+        if let Some(object) = limits.as_object_mut() {
+            for key in ["providers", "accounts"] {
+                if let Some(entries) = object.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+                    entries.retain(|entry| serde_json::from_value::<ProviderLimits>(entry.clone()).is_ok());
+                }
+            }
+            if let Some(kinds) = object.get_mut("refreshing").and_then(serde_json::Value::as_array_mut) {
+                kinds.retain(|kind| serde_json::from_value::<crate::ProviderKind>(kind.clone()).is_ok());
+            }
+        }
+        let limits = serde_json::from_value::<UsageLimitsResult>(limits).map_err(serde::de::Error::custom)?;
+        Ok(PeerUsageSnapshot { machine_id: wire.machine_id, machine_name: wire.machine_name, limits, detailed, unreadable_turns })
+    }
+}
+
+/// A detail row this build can actually place: a real day, a real hour,
+/// and a thread id it can parse. The agent kind is checked by serde.
+fn readable_detail_row(row: &UsageDetailRow) -> bool {
+    chrono::NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").is_ok()
+        && row.hour.is_none_or(|hour| hour < 24)
+        && row.thread_id.parse::<uuid::Uuid>().is_ok()
 }
 method!(PeerUsageSnapshotMethod, "peer.usage.snapshot", Some(Scope::MachineDelegate), PeerUsageSnapshotParams, PeerUsageSnapshot);
 
@@ -9246,4 +9312,55 @@ registry!(
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
     METHODS.iter().find(|m| m.name == method).map(|m| m.scope)
+}
+
+#[cfg(test)]
+mod usage_unreadable_tests {
+    use super::*;
+
+    fn detail_row(provider: &str, turns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "day": "2026-12-20",
+            "hour": 9,
+            "provider": provider,
+            "model": null,
+            "thread_id": "00000000-0000-7000-8000-000000000001",
+            "turns": turns,
+            "usage": { "input_tokens": 10, "output_tokens": 5 },
+            "reported_cost_usd": 0.25,
+            "has_reported_cost": true
+        })
+    }
+
+    #[test]
+    fn a_pooled_snapshot_with_an_unknown_agent_kind_keeps_its_readable_rows() {
+        let mut damaged = detail_row("codex", 2);
+        damaged["thread_id"] = serde_json::json!("not-an-id");
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [{ "provider": "a-future-agent", "limits": [] }] },
+            "detailed": [detail_row("codex", 4), detail_row("a-future-agent", 3), damaged],
+            "unreadable_turns": 1
+        }))
+        .unwrap();
+        assert_eq!(snapshot.detailed.len(), 1);
+        assert_eq!(snapshot.detailed[0].provider, crate::ProviderKind::Codex);
+        // The reported count, the unknown kind's turns, and the damaged id's.
+        assert_eq!(snapshot.unreadable_turns, 1 + 3 + 2);
+        assert!(snapshot.limits.providers.is_empty());
+    }
+
+    #[test]
+    fn an_older_snapshot_without_the_count_still_decodes() {
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [] },
+            "detailed": [detail_row("claude-code", 1)]
+        }))
+        .unwrap();
+        assert_eq!(snapshot.unreadable_turns, 0);
+        assert_eq!(snapshot.detailed.len(), 1);
+    }
 }

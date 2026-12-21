@@ -504,7 +504,14 @@ mod tests {
 
     fn machine(id: &str, reachable: bool, accounts: Vec<ProviderLimits>) -> MachineLimits {
         MachineLimits {
-            status: MachineUsageStatus { machine_id: id.into(), name: id.into(), reachable, updated_at: None, stale: !reachable },
+            status: MachineUsageStatus {
+                machine_id: id.into(),
+                name: id.into(),
+                reachable,
+                updated_at: None,
+                stale: !reachable,
+                unreadable_turns: 0,
+            },
             result: UsageLimitsResult {
                 providers: Vec::new(),
                 refreshing: Vec::new(),
