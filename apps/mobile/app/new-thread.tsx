@@ -1,3 +1,4 @@
+import { nextHeading } from "../src/state/headingHistory";
 import { newThreadHeadings } from "../src/state/newThreadHeadings";
 import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
@@ -87,20 +88,23 @@ function FooterChip({
   );
 }
 
-function RollingHeading({ active }: { active: boolean }) {
-  const [index, setIndex] = useState(0);
+function RollingHeading({ focused, reachable }: { focused: boolean; reachable: boolean }) {
+  const [index, setIndex] = useState<number | null>(null);
   const reduced = useReducedMotion();
   useEffect(() => {
-    if (!active || reduced) return;
-    const timer = setInterval(() => setIndex(i => (i + 1) % newThreadHeadings.length), 10_000);
+    if (focused) setIndex(nextHeading());
+  }, [focused]);
+  useEffect(() => {
+    if (!focused || !reachable || reduced) return;
+    const timer = setInterval(() => setIndex(nextHeading()), 10_000);
     return () => clearInterval(timer);
-  }, [active, reduced]);
+  }, [focused, reachable, reduced]);
   return (
     <View style={{ minHeight: 68, justifyContent: "center", overflow: "hidden" }}>
-      <Animated.View key={index} entering={index && !reduced ? FadeInUp.duration(300) : undefined}
+      {index !== null && <Animated.View key={index} entering={!reduced ? FadeInUp.duration(300) : undefined}
         exiting={reduced ? undefined : FadeOutDown.duration(190)}>
         <T variant="title" accessibilityRole="header" style={{ textAlign: "center" }}>{newThreadHeadings[index]}</T>
-      </Animated.View>
+      </Animated.View>}
     </View>
   );
 }
@@ -350,7 +354,7 @@ function NewThreadScreen() {
             style={{ alignItems: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
           >
             {!regular && <Brand size={48} />}
-            <RollingHeading active={focused && reachable} />
+            <RollingHeading focused={focused} reachable={reachable} />
             {!reachable && (
               <T variant="subhead" tone="secondary" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
                 Work with your coding agents from anywhere.

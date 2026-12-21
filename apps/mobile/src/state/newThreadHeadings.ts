@@ -102,3 +102,14 @@ export const newThreadHeadings = [
   "A cute new adventure starts!",
   "Neko-approved new thread!",
 ];
+
+// Draw without replacement, including across visits to New Thread.
+export function drawHeading(saved: unknown, random = Math.random): number[] {
+  const all = newThreadHeadings.map((_, i) => i);
+  const seen = Array.isArray(saved) && saved.every(i => all.includes(i)) && new Set(saved).size === saved.length
+    ? saved as number[] : [];
+  const restart = seen.length === all.length;
+  const choices = restart ? all.filter(i => i !== seen.at(-1)) : all.filter(i => !seen.includes(i));
+  const next = choices[Math.floor(random() * choices.length)]!;
+  return restart ? [next] : [...seen, next];
+}

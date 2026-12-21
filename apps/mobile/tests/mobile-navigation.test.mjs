@@ -48,9 +48,15 @@ test("every secondary dock list has room to scroll its last row above the dock",
   }
 });
 
-test("new thread headings have a stable opening and a full rotation", async () => {
-  const { newThreadHeadings } = await import("../src/state/newThreadHeadings.ts");
-  assert.equal(newThreadHeadings[0], "What are we building?");
+test("new thread headings shuffle without repeats across saved cycles", async () => {
+  const { newThreadHeadings, drawHeading } = await import("../src/state/newThreadHeadings.ts");
+  let seen = drawHeading(null, () => 0.75);
+  assert.deepEqual(seen, [75]);
+  for (let i = 1; i < 100; i++) seen = drawHeading(JSON.parse(JSON.stringify(seen)), () => 0.99);
+  assert.equal(new Set(seen).size, 100);
+  assert.equal(seen.at(-1), 0);
+  assert.deepEqual(drawHeading(seen, () => 0), [1]);
+  assert.deepEqual(drawHeading([2, 2], () => 0), [0]);
   assert.equal(new Set(newThreadHeadings).size, 100);
   assert.equal(newThreadHeadings.length, 100);
 });
