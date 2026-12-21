@@ -1,48 +1,33 @@
-import { isThreadCached, prefetchThreads, threadHasActivity, warmPressedThread } from "../src/state/runtime";
-import { markThreadTap } from "../src/state/devTiming";
+import { newThreadHeadings } from "../src/state/newThreadHeadings";
 import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, { FadeIn, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
+import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { MachineChip } from "../src/features/MachineChip";
-import { MachineGlyph } from "../src/features/MachineGlyph";
 import { resetDraftChoices, setDraft, useDraft } from "../src/state/draft";
-import { plural } from "../src/state/format";
-import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
+import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type UserMessage } from "../src/state/protocol";
 import { ensureThread, machineHub, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
-import { useLists } from "../src/state/useLists";
-import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
-import type { LiveProgressOf } from "../../../packages/koko-client/src/liveProgress";
 import { useMachineTarget, recordMachineUse } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
-import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
-import { activityLine, bucketWord, BUCKET_RANK, byRecentRestoredLive, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
-import { reconcileRestoredPlaces, restoredSortTime } from "../src/state/restoredPlace";
-import { attentionSignals, useListState } from "../src/state/listState";
-import { StatusGlyph } from "../src/ui/TaskGlyphs";
+import { loadSpacesThroughNetwork, useSpaceProjects } from "../src/state/spaces";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
 import { optimisticThread } from "../../../packages/koko-client/src/newChat";
-import { isSubagentThread } from "../../../packages/koko-client/src/subagents";
 import { useLayout } from "../src/state/layout";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../src/ui/ChromeBar";
-import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
 import { Brand } from "../src/ui/Brand";
 import { Button, Icon, IconButton, T, Tap, type IconName } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
 import { useSendTransition } from "../src/components/liquid/SendTransition";
 import { DRAFT_SEND_THREAD, outgoingBlock } from "../src/state/sendTransition";
 import { UserMessageBubble } from "../src/features/UserMessageBubble";
-
-/** Rows in Continue. */
-const PICKUP_ROWS = 3;
 
 const STARTERS: readonly { icon: IconName; title: string; prompt: string; projectPrompt?: string }[] = [
   { icon: "hammer", title: "Build", prompt: "Help me build " },
@@ -55,23 +40,6 @@ const STARTERS: readonly { icon: IconName; title: string; prompt: string; projec
     projectPrompt: "Review the recent changes in this project. Look for bugs and improvements.",
   },
 ];
-
-/** The project's most recent top-level threads (no subagents, delegated children or archived). */
-function continueThreads(threads: readonly Thread[], projectId: string | undefined, progressOf?: LiveProgressOf) {
-  if (!projectId) return [];
-  reconcileRestoredPlaces(threads);
-  return threads
-    .filter(
-      (t) =>
-        t.project_id === projectId &&
-        !t.parent_thread_id &&
-        !isSubagentThread(t) &&
-        !t.delegation &&
-        t.status !== "archived",
-    )
-    .sort(byRecentRestoredLive(progressOf))
-    .slice(0, PICKUP_ROWS);
-}
 
 /** A quiet chip in the footer: an icon, a value and a chevron. */
 /** A chip of the row above the composer. It shrinks with the row and truncates its value; `iconOnly` keeps just the icon. */
@@ -119,16 +87,30 @@ function FooterChip({
   );
 }
 
+function RollingHeading({ active }: { active: boolean }) {
+  const [index, setIndex] = useState(0);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    if (!active || reduced) return;
+    const timer = setInterval(() => setIndex(i => (i + 1) % newThreadHeadings.length), 10_000);
+    return () => clearInterval(timer);
+  }, [active, reduced]);
+  return (
+    <View style={{ minHeight: 68, justifyContent: "center", overflow: "hidden" }}>
+      <Animated.View key={index} entering={index && !reduced ? FadeInUp.duration(300) : undefined}
+        exiting={reduced ? undefined : FadeOutDown.duration(190)}>
+        <T variant="title" accessibilityRole="header" style={{ textAlign: "center" }}>{newThreadHeadings[index]}</T>
+      </Animated.View>
+    </View>
+  );
+}
+
 function NewThreadScreen() {
   const root = usePathname() === "/";
   const { fromFeed } = useLocalSearchParams<{ fromFeed?: string }>();
   const reduced = useReducedMotion();
   const hero = !root && fromFeed === "1";
   const app = useApp();
-  const lists = useLists();
-  // Live progress ordering (#658, #745): re-sort when a run anchors or clears.
-  const progressVersion = useLiveProgressVersion();
-  const progressOf = progressOfLists(lists);
   const draft = useDraft();
   const { colors } = useTheme();
   const { width, fontScale } = useWindowDimensions();
@@ -188,56 +170,6 @@ function NewThreadScreen() {
   const chosenMachine = target.remote || !target.reachable ? target.chosen : undefined;
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
-  const recent = useMemo(() => continueThreads(lists.threads, projectId, progressOf), [lists.threads, projectId, progressVersion]);
-  // Home's overview (#436): the same shelves the thread list shows, counted
-  // only from what the phone holds in this space. A count with none is
-  // omitted, and the whole block hides when nothing runs or waits.
-  const listState = useListState();
-  const spaces = useSpaces();
-  const signals = attentionSignals(listState);
-  const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
-  const overview = useMemo(() => {
-    const spaceThreads = filterThreads({
-      threads: lists.threads,
-      projects: lists.projects,
-      spaceId: currentSpaceId(spaces),
-      filter: DEFAULT_FILTER,
-      isWorking,
-      progressOf,
-    });
-    const shelves = threadShelves(spaceThreads, signals, isWorking, progressOf);
-    // The live line counts only this space's threads and their children.
-    const inSpace = new Set(spaceThreads.map((t) => t.id));
-    for (const child of Object.values(listState.children))
-      if (child.parent_thread_id && inSpace.has(child.parent_thread_id)) inSpace.add(child.id);
-    return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
-    // `signals` is rebuilt each render from listState; its fields are the deps that matter.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion]);
-  // Pick-up order: what waits first, then running, then most recent.
-  const pickupThreads = useMemo(
-    () =>
-      recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
-        (a, b) =>
-          BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
-          byRecentRestoredLive(progressOf)(a, b),
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [recent, overview.newestNeedsYou, listState, isWorking, progressVersion],
-  );
-  const liveLine = overview.liveLine;
-  const overviewParts = [
-    overview.counts.running ? `${overview.counts.running} running` : "",
-    overview.counts.needsYou ? plural(overview.counts.needsYou, { one: "{n} needs you", other: "{n} need you" }) : "",
-    overview.counts.review ? `${overview.counts.review} to review` : "",
-  ].filter(Boolean);
-  // The threads Home offers to continue load ahead of a tap (#248).
-  useEffect(() => {
-    if (focused) prefetchThreads(recent);
-  }, [recent, focused]);
-  const active = lists.threads.filter((t) =>
-    threadHasActivity(t, lists.activity),
-  ).length;
   useEffect(() => {
     // Reconciliation, not a choice: the saved defaults may still be loading,
     // and these fills must not block them (`state/draft.ts`).
@@ -359,12 +291,6 @@ function NewThreadScreen() {
     resetDraftChoices();
     return { threadId, messageId };
   }
-  const pickup = reachable && !outgoing && recent.length > 0;
-  const showOverview = reachable && !outgoing && overviewParts.length > 0;
-  const open = (thread: Thread) => {
-    markThreadTap(thread.id, isThreadCached(thread.id));
-    router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
-  };
   return (
     <View style={{ flex: 1, backgroundColor: colors.page }}>
       {regular ? (
@@ -418,15 +344,13 @@ function NewThreadScreen() {
               threadId={outgoing.threadId}
             />
           </View>
-        ) : keyboard > 0 && (pickup || showOverview) && !reconnecting ? null : (
+        ) : (
           <Animated.View
             entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
             style={{ alignItems: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
           >
             {!regular && <Brand size={48} />}
-            <T variant="title" accessibilityRole="header" style={{ textAlign: "center", marginTop: space.xs }}>
-              What are we building?
-            </T>
+            <RollingHeading active={focused && reachable} />
             {!reachable && (
               <T variant="subhead" tone="secondary" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
                 Work with your coding agents from anywhere.
@@ -442,7 +366,7 @@ function NewThreadScreen() {
                 <Button
                   onPress={() =>
                     app.activeId
-                      ? router.push("/settings")
+                      ? router.push("/machines")
                       : router.push("/connect")
                   }
                   icon={app.activeId ? "wifi" : "laptopcomputer.and.iphone"}
@@ -452,71 +376,6 @@ function NewThreadScreen() {
               </View>
             )}
           </Animated.View>
-        )}
-        {showOverview && (
-          <View>
-            <SectionHeader title="Overview" inset first={!pickup} />
-            <Tap
-              label={regular ? overviewParts.join(", ") : `${overviewParts.join(", ")}. See all threads`}
-              feedback="highlight"
-              onPress={regular ? undefined : () => router.push("/library")}
-              style={{ paddingHorizontal: gutter(width), minHeight: 44, justifyContent: "center" }}
-            >
-              <T variant="subhead" style={{ fontVariant: ["tabular-nums"] }}>
-                {overviewParts.join(" · ")}
-              </T>
-              {liveLine ? (
-                <T variant="footnote" tone="secondary">
-                  {liveLine}
-                </T>
-              ) : null}
-            </Tap>
-            {overview.newestNeedsYou ? (
-              <ListRow
-                title={overview.newestNeedsYou.title || "Untitled thread"}
-                meta={bucketWord(threadBucket(overview.newestNeedsYou, signals, isWorking)) ?? "Needs you"}
-                label={`${overview.newestNeedsYou.title || "Untitled thread"}, ${bucketWord(threadBucket(overview.newestNeedsYou, signals, isWorking)) ?? "needs you"}`}
-                leading={<StatusGlyph phase="waiting" animated />}
-                separator={false}
-                onPress={() => open(overview.newestNeedsYou!)}
-                onPressIn={() => warmPressedThread(overview.newestNeedsYou!.id)}
-              />
-            ) : null}
-          </View>
-        )}
-        {pickup && (
-          <View style={{ paddingHorizontal: gutter(width) }}>
-            <SectionHeader
-              title="Continue"
-              action={{ title: "See all", label: "See all threads", onPress: () => router.push("/library") }}
-              first
-            />
-            <InsetGroup>
-              {pickupThreads.map((thread) => {
-                const working = threadHasActivity(thread, lists.activity);
-                const home = lists.machineOfThread(thread.id);
-                return (
-                  <ListRow
-                    key={thread.id}
-                    compact
-                    titleLines={2}
-                    dimmed={home?.offline}
-                    trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
-                    title={thread.title || "Untitled thread"}
-                    meta={
-                      home?.offline
-                        ? relativeTime(restoredSortTime(thread))
-                        : bucketWord(threadBucket(thread, signals, isWorking)) ??
-                          (working ? "Working" : relativeTime(restoredSortTime(thread)))
-                    }
-                    label={`${thread.title || "Untitled thread"}, ${home?.offline ? "Offline" : bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
-                    onPress={() => open(thread)}
-                    onPressIn={() => warmPressedThread(thread.id)}
-                  />
-                );
-              })}
-            </InsetGroup>
-          </View>
         )}
       </ScrollView>
       <KeyboardStickyView
@@ -583,20 +442,6 @@ function NewThreadScreen() {
                   />
                 )}
               </View>
-              {(active > 0 || app.approvals.length > 0) && (
-                <Tap
-                  label="View agent activity"
-                  feedback="highlight"
-                  onPress={() => router.push("/activity")}
-                  style={{ flexDirection: "row", alignItems: "center", minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.full, flexShrink: 0 }}
-                >
-                  <T variant="footnote" tone="accent" style={{ fontWeight: "600" }}>
-                    {app.approvals.length
-                      ? plural(app.approvals.length, { one: "{n} needs you", other: "{n} need you" })
-                      : `${active} working`}
-                  </T>
-                </Tap>
-              )}
             </View>
             <Animated.View
               entering={hero && !reduced ? composerEntry : undefined}
