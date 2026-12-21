@@ -603,7 +603,7 @@ mod tests {
             std::fs::write(temp.path().join(".credentials.json"), credentials).unwrap();
             let mut env: std::collections::BTreeMap<String, String> = [
                 ("CLAUDE_CONFIG_DIR".to_string(), temp.path().to_string_lossy().into_owned()),
-                ("KOKO_TEST_CLAUDE_AUTH_STATUS".to_string(), r#"{"loggedIn":false,"authMethod":"none"}"#.into()),
+                ("FIXTURE_CLAUDE_AUTH_STATUS".to_string(), r#"{"loggedIn":false,"authMethod":"none"}"#.into()),
             ]
             .into();
             // Named accounts suppress inherited direct credentials; do the same here.

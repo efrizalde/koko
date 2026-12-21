@@ -288,12 +288,8 @@ mod tests {
             assert!(!set.contains_key(key), "{key} must not be set on the child");
         }
         // The canonical hook spellings are removed outright, inherited or not.
-        let removed: Vec<String> = command
-            .as_std()
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
+        let removed: Vec<String> =
+            command.as_std().get_envs().filter(|(_, value)| value.is_none()).map(|(key, _)| key.to_string_lossy().into_owned()).collect();
         for key in ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT"] {
             assert!(removed.iter().any(|name| name == key), "{key} must be removed from the child");
         }

@@ -187,8 +187,9 @@ impl AgentDriver for ClaudeDriver {
             .stdin(std::process::Stdio::null());
         koko_protocol::process::apply_spawn_env(&mut command, env);
         command.env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)));
-        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command)).await
-        .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command))
+            .await
+            .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
         if !out.status.success() {
             return Err(DriverError::Protocol(format!(
                 "claude exited with {}: {}",
@@ -5007,9 +5008,9 @@ mod tests {
         let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
-            ("KOKO_TEST_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
         // Due for refresh and holding a refresh token: no process starts, even
@@ -5032,14 +5033,14 @@ mod tests {
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
-            env.insert("KOKO_TEST_CLAUDE_USAGE".into(), mode.into());
+            env.insert("FIXTURE_CLAUDE_USAGE".into(), mode.into());
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
 
         // A read that does run lets the process finish saving before returning:
         // the exit marker, written after the result, is already there.
-        env.insert("KOKO_TEST_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        env.insert("FIXTURE_CLAUDE_USAGE".into(), "limits_slow_exit".into());
         let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.len(), 2);
         assert!(finished.exists(), "the usage process must finish before the read returns");
@@ -5058,7 +5059,7 @@ mod tests {
         let binary = crate::test_process::binary().to_path_buf();
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
         ]);
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
             env.entry(key.to_string()).or_default();
