@@ -4553,6 +4553,8 @@ export interface CursorSetupStatus {
   installing: boolean;
   /** A browser sign-in is waiting for the user. */
   signing_in: boolean;
+  /** What the pending sign-in is doing, in plain words. Absent when none runs. */
+  progress_message?: string | null;
   /** The page that completes the pending sign-in. */
   login_url?: string | null;
   /** Why the last install or sign-in failed. */

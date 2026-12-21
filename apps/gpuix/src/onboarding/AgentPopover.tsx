@@ -38,7 +38,7 @@ function copy(agent: Agent, isDefault: boolean): { lead: string; sentence: strin
     case 'models': return { lead: `${name} lists no models yet`, sentence: `${name} runs on the providers you set up in it. Add one there, then check again. Koko lists every model it reports.` }
     case 'missing': return { lead: `${name} isn’t installed`, sentence: agent.kind === 'cursor' ? 'Koko installs Cursor’s SDK for you in one step.' : hasSignIn(agent.kind) ? `Install it in a terminal, then sign in. Nothing runs until you press Return.` : `Install it in a terminal, then set up a provider in it. Nothing runs until you press Return.` }
     case 'update': return { lead: `${name} needs an update`, sentence: (agent.reason && plainSentence(agent.reason.replace(/\s+/g, ' '))) || `Update ${name}, then check again.` }
-    case 'waiting': return { lead: `Signing in to ${name}`, sentence: 'Finish signing in in your browser. This page updates when you are done.' }
+    case 'waiting': return { lead: `Signing in to ${name}`, sentence: agent.progress ?? 'Finish signing in in your browser. This page updates when you are done.' }
     case 'installing': return { lead: `Installing ${name}`, sentence: 'Koko checks again when it is done.' }
     default: return { lead: name, sentence: '' }
   }
@@ -69,7 +69,19 @@ function Actions({ agent, isDefault }: { agent: Agent; isDefault: boolean }) {
       : row(<Button testId="agent-install" block onClick={() => void cursorSetup('install')}>Install</Button>)
   }
   if (state === 'update') return cli ? row(<Button testId="agent-update" block onClick={() => void openSheet(kind, 'update')}>Update in terminal</Button>) : row(<Button block onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>)
-  if (state === 'waiting') return cli ? row(<Button block variant="secondary" onClick={() => signInWithBrowser(kind)}>Open sign-in again</Button>) : row(<Button block variant="ghost" onClick={() => void cursorSetup('cancel_sign_in')}>Cancel</Button>)
+  if (state === 'waiting') return (
+    <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8, alignSelf: 'stretch' }}>
+      {cli
+        ? <>
+            <Button testId="agent-recheck" variant="ghost" onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>
+            <Button variant="primary" onClick={() => signInWithBrowser(kind)}>Open sign-in again</Button>
+          </>
+        : <>
+            <Button variant="ghost" onClick={() => void cursorSetup('cancel_sign_in')}>Cancel</Button>
+            <Button testId="agent-recheck" variant="primary" onClick={() => { closePopover(); void recheck(kind) }}>Check again</Button>
+          </>}
+    </div>
+  )
   return null
 }
 
@@ -139,7 +151,7 @@ export function AgentPopover({ agent, isDefault, x, y, bounds }: { agent: Agent 
               }} />
             </div>
           )}
-          {agent.state !== 'disabled' && agent.state !== 'installing' && agent.state !== 'checking' && (
+          {agent.state !== 'disabled' && agent.state !== 'installing' && agent.state !== 'checking' && agent.state !== 'waiting' && (
             <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-start' }}>
               <Button testId="agent-recheck" size="sm" variant="ghost" onClick={() => { closePopover(); void recheck(agent.kind) }}>Check again</Button>
             </div>
