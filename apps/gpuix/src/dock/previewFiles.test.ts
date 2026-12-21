@@ -191,7 +191,7 @@ test('huge HTML previews a bounded block set and says it truncated', () => {
 })
 
 test('RTF previews as paragraphs with basic character styling', () => {
-  const parsed = parseRtfPreview('{\\rtf1\\ansi Hello \\b bold\\b0 plain.\\par Second \\i line\\i0.}')
+  const parsed = parseRtfPreview('{\\rtf1\\ansi   Hello \\b bold\\b0 plain.\\par   Second \\i line\\i0.}')
   expect(parsed).toEqual({
     ok: true,
     truncated: false,

@@ -524,6 +524,9 @@ export function parseRtfPreview(source: string): RtfParse {
 
   const endParagraph = () => {
     flushHex()
+    // Leading blanks are file layout, not indent: every paragraph starts at the same left edge.
+    while (current.length && !current[0]!.text.replace(/^[ \t]+/, '')) current.shift()
+    if (current.length) current[0]!.text = current[0]!.text.replace(/^[ \t]+/, '')
     if (current.some((run) => run.text.trim() || /[\u200b\u2060]/.test(run.text))) {
       if (paragraphs.length >= RTF_PARAGRAPH_CAP) truncated = true
       else paragraphs.push(current)

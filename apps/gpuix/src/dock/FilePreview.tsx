@@ -19,7 +19,8 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { DockEmpty } from './parts.tsx'
 import { FONT_MONO } from '../theme.ts'
-import { parseHtmlPreview, parseRtfPreview, parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection, type HtmlBlock } from './previewFiles.ts'
+import { markdownTheme } from '../transcript/kit.tsx'
+import { parseHtmlPreview, parseRtfPreview, parseTable, selectedCellsTsv, selectionBounds, sortTableRows, TABLE_PAGE_ROWS, type CellSelection, type HtmlBlock, type RtfRun } from './previewFiles.ts'
 
 const ROW_HEIGHT = 28
 
@@ -261,6 +262,38 @@ export function HtmlPreview({ source }: { source: string }) {
   </div>
 }
 
+const escapeMarkdown = (text: string) => text.replace(/([\\`*_[\]<>#|~!])/g, '\\$1')
+
+/**
+ * One paragraph as Markdown built from the parsed runs. GPUIX text styles
+ * have no fontStyle and a Markdown run has no intrinsic width in a flex
+ * row, so the paragraph is the unit: bold, italic and strike are marks,
+ * and underline rides the link style in body ink with clicks inert, since
+ * Markdown has no underline mark. Super and subscript words stay at body
+ * size for the same reason.
+ */
+function RtfParagraph({ runs }: { runs: RtfRun[] }) {
+  const t = useTheme()
+  const base = markdownTheme(t)
+  const theme = {
+    ...base, text: t.text,
+    metrics: { ...base.metrics, mdTextSize: 14, mdLineHeight: 22, mdBlockGap: 0 },
+    markdown: { ...base.markdown, link: { color: t.text, underline: 'always' as const } },
+  }
+  const source = runs.map((run) => {
+    const [, lead = '', core = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(run.text) ?? []
+    if (!core) return run.text
+    let text = escapeMarkdown(core)
+    if (run.bold && run.italic) text = `***${text}***`
+    else if (run.bold) text = `**${text}**`
+    else if (run.italic) text = `*${text}*`
+    if (run.strike) text = `~~${text}~~`
+    if (run.underline) text = `[${text}](#)`
+    return lead + text + trail
+  }).join('')
+  return <markdown source={source} theme={theme} onLinkClick={() => {}} style={{ color: t.text, userSelect: 'text', minWidth: 0 } as never} />
+}
+
 /**
  * An RTF document as inert paragraphs (`previewFiles.ts` drops pictures,
  * embedded objects, field instructions and metadata), so previewing cannot
@@ -274,14 +307,7 @@ export function RtfPreview({ source }: { source: string }) {
   return <div testId="file-rtf-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 780, alignSelf: 'center', paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
-        {parsed.paragraphs.map((runs, at) => <div key={at} style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', minWidth: 0 }}>
-          {runs.map((run, runAt) => <text key={runAt} style={{
-            color: t.text, fontSize: run.small ? 10 : 14, lineHeight: 22, whiteSpace: 'pre-wrap', userSelect: 'text', minWidth: 0,
-            fontWeight: run.bold ? 600 : 400,
-            fontStyle: run.italic ? 'italic' : 'normal',
-            textDecorationLine: run.underline && run.strike ? 'underline line-through' : run.underline ? 'underline' : run.strike ? 'line-through' : 'none',
-          } as never}>{run.text}</text>)}
-        </div>)}
+        {parsed.paragraphs.map((runs, at) => <RtfParagraph key={at} runs={runs} />)}
       </div>
     </div>
     <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderTopWidth: 0.6, borderColor: t.borderLight }}>
