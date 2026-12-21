@@ -54,7 +54,7 @@ export const TITLES: Record<CategoryId, string> = {
   agents: "Agents",
   delegation: "Delegation",
   accounts: "Accounts",
-  usage: "Usage",
+  usage: "Limit & usage",
   integrations: "Connectors and plugins",
   computer: "Computer use",
   system: "Background & updates",
