@@ -4039,16 +4039,23 @@ impl Orchestrator {
         }
 
         if is_compact_message(&message) {
-            if !matches!(
-                kind,
-                ProviderKind::Codex
-                    | ProviderKind::Pi
-                    | ProviderKind::Omp
-                    | ProviderKind::Opencode
-                    | ProviderKind::Cursor
-                    | ProviderKind::ClaudeCode
-                    | ProviderKind::GrokBuild
-            ) {
+            // A generic ACP agent compacts when its latest advertised commands
+            // include `compact`; the driver sends that command, and one that
+            // advertised none keeps the unsupported explanation below.
+            let advertised = kind == ProviderKind::Acp
+                && self.inner.store.provider_commands_latest(thread_id)?.iter().any(|command| command.name == "compact");
+            if !advertised
+                && !matches!(
+                    kind,
+                    ProviderKind::Codex
+                        | ProviderKind::Pi
+                        | ProviderKind::Omp
+                        | ProviderKind::Opencode
+                        | ProviderKind::Cursor
+                        | ProviderKind::ClaudeCode
+                        | ProviderKind::GrokBuild
+                )
+            {
                 return Err(anyhow!("This harness does not expose manual compaction. Automatic compaction remains available."));
             }
             if thread.provider_session_id.is_none() {
@@ -16249,6 +16256,31 @@ mod tests {
         fixture.store.thread_upsert(&thread).unwrap();
         assert!(
             fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
+        );
+        // An ACP agent that advertises a compact command passes the gate, and
+        // withdrawing it mid-session closes the gate again without a turn.
+        let commands = |names: &[&str]| {
+            names.iter().map(|name| ProviderCommand { name: (*name).into(), description: String::new(), ..Default::default() }).collect()
+        };
+        fixture
+            .orchestrator
+            .emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["review", "compact"]) })
+            .unwrap();
+        assert!(fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.is_ok());
+        thread.id = Uuid::now_v7();
+        fixture.store.thread_upsert(&thread).unwrap();
+        fixture.orchestrator.emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["compact"]) }).unwrap();
+        fixture.orchestrator.emit(thread.id, None, EventPayload::ProviderCommandsUpdated { commands: commands(&["review"]) }).unwrap();
+        assert!(
+            fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("does not expose")
+        );
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
         );
         // An idle Grok thread passes the gate and starts the compaction turn.
         thread.id = Uuid::now_v7();

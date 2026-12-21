@@ -57,6 +57,7 @@ import { threadLinksInText } from "../../../../packages/koko-client/src/threadRe
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { Alert } from "../ui/Alert";
 import { lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
+import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
@@ -1725,8 +1726,7 @@ export const Composer = memo(function Composer({
   // `/clear` needs a daemon with `session.clear.v1` on the thread's machine.
   const canClear = !!thread && !thread.subagent && supportsSessionClear(thread.id);
   const canCompact =
-    !!thread?.provider_session_id &&
-    (["codex", "pi", "omp", "opencode", "cursor", "claude-code", "grok-build"].includes(thread.provider.kind));
+    !!thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, commands ?? []);
   const actions = [
     { name: "resume", description: "Continue a saved session" },
     { name: "sessions", description: "Browse saved sessions" },
