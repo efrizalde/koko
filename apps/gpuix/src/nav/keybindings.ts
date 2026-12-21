@@ -61,11 +61,13 @@ export const TURN_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-turn', label: 'Next turn', defaultChord: null, context: 'Thread' },
 ]
 
-/** Thread commands (#50): toggling the open thread between read and unread
- *  ships unbound, so it never collides with the built-in mark-unread chord;
- *  the person's own binding is the only one. */
+/** Thread commands (#50, #1): toggling the open thread between read and
+ *  unread, and settling or reopening it, ship unbound, so neither collides
+ *  with a built-in chord (mark-unread, edit queued follow-up); the person's
+ *  own binding is the only one. */
 export const THREAD_COMMANDS: readonly BindableCommand[] = [
   { id: 'toggle-thread-read', label: 'Toggle thread read/unread', defaultChord: null, context: 'Thread' },
+  { id: 'settle-thread', label: 'Settle or reopen thread', defaultChord: null, context: 'Thread' },
 ]
 
 /** Reasoning effort (#494): Control+Shift+comma lowers and Control+Shift+period

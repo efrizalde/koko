@@ -40,6 +40,7 @@ import { closeFocusedTab, toggleDock } from '../dock/store.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
+import { toggleThreadSettled } from './actions.ts'
 import { chordMatches, commandChord } from './keybindings.ts'
 import { getNav, setNav } from './store.ts'
 import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
@@ -222,13 +223,26 @@ function toggleReadShortcut(event: EventPayload): boolean {
   return !!id && toggleThreadRead(id)
 }
 
+/** The assignable settle/reopen toggle (#1): unbound by default; a bound
+ *  chord acts on the open thread like the palette entry, and is consumed
+ *  only when the thread can actually settle or reopen. */
+function settleShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('settle-thread')
+  if (!chord || !chordMatches(chord, event)) return false
+  const id = getState().selectedId
+  const thread = id ? getState().threads.find((t) => t.id === id) : undefined
+  return !!thread && toggleThreadSettled(thread)
+}
+
 export function onWindowKeyDown(event: EventPayload) {
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (toggleReadShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (toggleReadShortcut(event) || settleShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })

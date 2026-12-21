@@ -1141,7 +1141,10 @@ the same values on both platforms.
   between read and unread is an assignable command in Settings ›
   Keyboard, unassigned by default beside the other thread commands; it
   flips the same marker under the menu action's permissions and never
-  clears another device's mark. A manual "mark unread" is
+  clears another device's mark. Settling or reopening the open thread
+  is the same kind of assignable command, unassigned by default; it
+  runs the row and palette action, so a running or waiting thread
+  cannot settle and the chord is not consumed. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,
