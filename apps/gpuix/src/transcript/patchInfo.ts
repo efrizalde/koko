@@ -42,9 +42,12 @@ export function patchLines(text: string, start?: HunkCursor) {
 export function numberedToolRows(text: string) {
   const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
   const rows = []
+  // Additions use new-file coordinates. They cannot advance the old-file cursor.
+  let previousOld: number | undefined
   for (const line of lines) {
     if (line.startsWith('diff ')) {
-      rows.push({ kind: 'hunk' as const, text: line, before: null, after: null })
+      previousOld = undefined
+      rows.push({ kind: 'hunk' as const, text: line, lineNumber: null, gap: false })
       continue
     }
     const match = /^([ +-])(\d+)\|/.exec(line)
@@ -52,7 +55,9 @@ export function numberedToolRows(text: string) {
     const sign = match[1]!
     const n = Number(match[2])
     const kind: 'add' | 'del' | 'plain' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'plain'
-    rows.push({ kind, text: sign + line.slice(match[0].length), before: sign === '+' ? null : n, after: sign === '+' ? n : null })
+    const gap = sign !== '+' && previousOld !== undefined && n > previousOld + 1
+    if (sign !== '+') previousOld = n
+    rows.push({ kind, text: line.slice(match[0].length), lineNumber: n, gap })
   }
   return rows
 }
