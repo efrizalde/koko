@@ -199,6 +199,22 @@ test("a skill followed by a closing bracket or quote is recognized", () => {
   }
 });
 
+test("a skill after full-width punctuation or a CJK bracket is recognized", () => {
+  for (const text of ["你好，$review。", "你好。$review，谢谢", "（$review）", "「$review」"]) {
+    const parts = buildStructuredTextParts(text, new Set(), [skill]);
+    assert.deepEqual(parts.map((part) => part.type), ["text", "skill", "text"], text);
+  }
+});
+
+test("a mention and a pull reference after full-width punctuation are recognized", () => {
+  const note = createComposerMentionReference(noteMentionPart({ id: "n1", title: "Login plan" }), []);
+  const pull = createComposerPullReference(pullReferencePart(pr(42)), []);
+  const mention = buildStructuredTextParts(`你好，${note.token}。`, new Set(), [], [], [], [note]);
+  assert.deepEqual(mention.map((part) => part.type), ["text", "mention", "text"]);
+  const reference = buildStructuredTextParts(`你好。${pull.token}，谢谢`, new Set(), [], [], [], [], [pull]);
+  assert.deepEqual(reference.map((part) => part.type), ["text", "pull_request_reference", "text"]);
+});
+
 test("a typed slash skill inside a fence stays code", () => {
   const parts = [{ type: "text", text: "```\n/review\n```\n/review" }];
   assert.deepEqual(convertTypedSlashSkills(parts, [skill]).map((part) => part.type), ["text", "skill"]);

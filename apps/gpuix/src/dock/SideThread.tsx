@@ -155,14 +155,17 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   const parentMode = useApp(s => s.threads.find(thread => thread.id === ownerId && (thread.machineId ?? undefined) === machine)?.permission_mode)
   // Promotion (#51): the side conversation becomes a normal thread in the
   // main pane, carrying the parent's permission mode instead of the
-  // read-only supervised default it started with.
+  // read-only supervised default it started with. The daemon clears the
+  // side chat marker, so it leaves the Side chats list and joins the
+  // sidebar like any other thread.
   async function promote() {
     if (promoting) return
     setPromoting(true)
     try {
-      if (parentMode && side && parentMode !== side.permission_mode) {
-        await callThread(targetId, 'threads.update', { thread_id: targetId, permission_mode: parentMode }, machine)
-      }
+      await callThread(targetId, 'threads.update', {
+        thread_id: targetId, promote_side_chat: true,
+        ...(parentMode && side && parentMode !== side.permission_mode ? { permission_mode: parentMode } : {}),
+      }, machine)
       openThreadInMain(targetId, machine)
       closeTab(ownerId, `side:${targetId}`, machine)
     } catch {

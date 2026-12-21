@@ -1206,6 +1206,21 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE turn_usage ADD COLUMN partial INTEGER NOT NULL DEFAULT 0;
     COMMIT;
     ",
+    // A thread's persistent goal (#114): one row per thread, current state
+    // beside the `thread_goal_updated` events that maintain it. The daemon
+    // reads it at every turn dispatch, so it survives compaction, harness
+    // switches and restarts without entering the message history.
+    "
+    BEGIN;
+    CREATE TABLE thread_goals (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

@@ -1726,7 +1726,7 @@ export const Composer = memo(function Composer({
   const canClear = !!thread && !thread.subagent && supportsSessionClear(thread.id);
   const canCompact =
     !!thread?.provider_session_id &&
-    (["codex", "pi", "omp", "opencode", "cursor", "claude-code"].includes(thread.provider.kind));
+    (["codex", "pi", "omp", "opencode", "cursor", "claude-code", "grok-build"].includes(thread.provider.kind));
   const actions = [
     { name: "resume", description: "Continue a saved session" },
     { name: "sessions", description: "Browse saved sessions" },

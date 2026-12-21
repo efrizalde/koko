@@ -4,8 +4,11 @@
 //! every 30 s (so a clock jump or a wake from sleep is noticed), and after every change. A due run is claimed
 //! by moving the schedule's `next_run_at` on in the same transaction that records the run, guarded by the due
 //! time it read, so a due time runs once even across a restart. The new thread's id and the message id are
-//! fixed at the claim. A daemon that stops between the claim and the start marks the run failed when it is
-//! back (T3 Code's rule), unless the run's message did reach its thread here; the next due time still runs.
+//! fixed at the claim. A daemon that stops between the claim and the start recovers the run when it is
+//! back: one whose message reached its thread here is recorded as started, a prompt-only timed run that
+//! reached nothing is launched again with the same run, thread and message ids (which dedupe wherever
+//! the first attempt did land), and a run whose check or script may already have done work, a manual
+//! run, and a run of a paused schedule are marked failed and never rerun.
 //!
 //! **Confirmed wake** (#419). After the machine suspends, a due run waits unclaimed until the wake is
 //! confirmed: the screen unlocking, sustained input, a stable-awake sampling window, or a longer locked
@@ -20,10 +23,10 @@
 //! **Finish-relative intervals and bounded runs** (#299). An `after_finish` timing is due its interval
 //! after the previous run ends, however it ends (completed, failed, stopped, skipped at launch, or a
 //! missed run skipped on wake); while that run goes, the schedule has no due time, so missed-run rules
-//! can never double-fire it, and a restart that cut its launch off before any accepted receipt restores
-//! the saved due time instead of counting an attempt. At most [`MAX_PARALLEL_RUNS`] runs of this machine's
-//! schedules execute at once; due runs past the cap wait unclaimed, in due order, with the wait on the
-//! schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
+//! can never double-fire it, and a restart that cut its launch off before any accepted receipt launches
+//! the same run again instead of counting a second attempt. At most [`MAX_PARALLEL_RUNS`] runs of this
+//! machine's schedules execute at once; due runs past the cap wait unclaimed, in due order, with the
+//! wait on the schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
 //! for a slot the same way. A run on a machine that does not report its end frees its slot and restarts
 //! its interval at launch, since its finish can never be known here.
 //!
@@ -131,9 +134,11 @@ use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod list;
 mod proposal;
 mod shared;
 
+pub(crate) use list::TOOL as SCHEDULE_LIST_TOOL;
 pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 
 /// A run later than this after its due time counts as missed.
@@ -1294,8 +1299,9 @@ impl Orchestrator {
         }
     }
 
-    /// Settle the runs a daemon claimed and did not finish starting (T3 Code's rule: they failed). One whose
-    /// message reached a thread on this machine before the stop did start, and is recorded so.
+    /// Settle the runs a daemon claimed and did not finish starting. One whose message reached a thread
+    /// on this machine before the stop did start, and is recorded so. A prompt-only timed run that
+    /// reached nothing runs after the restart instead of failing; the rest keep the failed marking.
     pub(crate) async fn schedules_recover(&self) {
         let starting = match self.inner.store.schedule_runs_starting() {
             Ok(starting) => starting,
@@ -1313,24 +1319,28 @@ impl Orchestrator {
                 continue;
             }
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
-            // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
-            // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
-            // twice, and a paused schedule or a manual run keeps the failed marking below.
-            // A run with a check or script may already have done work when the host stopped, so it
-            // is never rerun; only a prompt-only launch that reached nothing is restored.
-            if delivered.is_none()
+            let schedule = self.inner.store.schedule_get(run.schedule_id).ok().flatten();
+            // A prompt-only timed run claimed but never accepted runs after the restart, the same
+            // as if the stop had been a crash. An accepted launch (delivered) never
+            // runs twice, and a paused schedule or a manual run keeps the failed marking below. A run
+            // with a check or script may already have done work when the host stopped, so it is never
+            // rerun; only a prompt-only launch that reached nothing is recovered.
+            let recoverable = delivered.is_none()
                 && !run.queued
                 && run.trigger != ScheduleRunTrigger::Manual
-                && let Some(due) = run.due_at
-                && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
-                && schedule.enabled
-                && schedule.pre_run_check.is_none()
-                && schedule.script.is_none()
-                && schedule.timing.after_finish_minutes().is_some()
-                && matches!(self.inner.store.schedule_restore_due(run.id, run.schedule_id, due), Ok(true))
-            {
-                let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
-                self.publish_schedule(run.schedule_id);
+                && run.due_at.is_some()
+                && schedule
+                    .as_ref()
+                    .is_some_and(|schedule| schedule.enabled && schedule.pre_run_check.is_none() && schedule.script.is_none());
+            if recoverable && let Some(schedule) = schedule.clone() {
+                // Launch the same run again. The claim already moved the next due time on, so the
+                // recovered slot cannot double-fire, and whatever next due time stands now (an edit,
+                // or a later slot claimed after a long stop) is left alone. The run, thread and
+                // message ids dedupe wherever the first attempt did land: here the receipts above say
+                // it reached nothing, and on another machine the same ids are sent again to the same
+                // machine, so an accepted prompt is recorded as started and never delivered twice.
+                let this = self.clone();
+                tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
                 continue;
             }
             match delivered {
@@ -1355,7 +1365,11 @@ impl Orchestrator {
                 _ => {
                     run.outcome = ScheduleRunOutcome::Failed;
                     run.queued = false;
-                    run.reason = Some(RESTART_REASON.into());
+                    // A check or script may already have done work, so say that instead of claiming
+                    // the run never started.
+                    let command_may_have_run = delivered.is_none()
+                        && schedule.as_ref().is_some_and(|schedule| schedule.pre_run_check.is_some() || schedule.script.is_some());
+                    run.reason = Some(if command_may_have_run { COMMAND_RESTART_REASON } else { RESTART_REASON }.into());
                     run.ended_at = Some(Utc::now());
                     // It never reached a thread, so it has none to open.
                     run.thread_id = None;
@@ -2953,6 +2967,9 @@ const FRESH_SUFFIX: &str = ":fresh";
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
 const RESTART_REASON: &str = "Koko stopped before this run started. It was not rerun, and the next run is on schedule.";
+/// A run whose check or script may already have done work when Koko stopped: never rerun, and say why.
+const COMMAND_RESTART_REASON: &str =
+    "Koko stopped after this run's check or script may have started, so it was not rerun. The next run is on schedule.";
 /// A run cut off by the host stopping, as against a person's cancel ("The run was stopped.").
 const HOST_STOPPED_REASON: &str =
     "Koko stopped while this run was going, so it was cut off. It was not rerun, and the next run is on schedule.";
