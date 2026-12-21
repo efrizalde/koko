@@ -14,8 +14,8 @@ import { createTestRoot } from '@gpuix/react/testing'
 import { ThemeProvider } from '../../src/ui.tsx'
 import { MarkdownPreview } from '../../src/dock/MarkdownPreview.tsx'
 
-const section = (n: number) => `## Section ${n}\n\nA long document with **bold**, _emphasis_, [global link][ref] and inline \`code\`. 😀é\n\n- First item\n  continuation\n  - Nested item\n- [x] Completed task\n\n> A quote\n>\n> Nested **formatting**.\n\n| Name | Count |\n| --- | ---: |\n| Row ${n} | ${n} |\n\n\`\`\`typescript\n/* multiline\ncomment */\nexport const item${n} = { count: ${n} };\n\`\`\`\n\n`
-const documentOf = (sections: number) => `# Bench document\n\n${Array.from({ length: sections }, (_, n) => section(n)).join('')}[ref]: https://example.com/global\n`
+const section = (n: number) => `## Section ${n}\n\nA long document with **bold**, _emphasis_, [global reference][ref] and inline \`code\`. 😀é\n\n- First item\n  continuation\n  - Nested item\n- [x] Completed task\n\n> A quote\n>\n> Nested **formatting**.\n\n| Name | Count |\n| --- | ---: |\n| Row ${n} | ${n} |\n\n\`\`\`typescript\n/* multiline\ncomment */\nexport const item${n} = { count: ${n} };\n\`\`\`\n\n`
+const documentOf = (sections: number) => `# Bench document\n\n${Array.from({ length: sections }, (_, n) => section(n)).join('')}[ref]: #bench-reference\n`
 
 const WIDTH = 1100, HEIGHT = 800, WHEELS = Number(process.env.BENCH_WHEELS ?? 60), DELTA = -60
 const pct = (values: number[], p: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))]!
@@ -90,10 +90,12 @@ async function run(sections: number) {
   }
   const scrollReactMs = reactMs
   const scrollRenders = renders
-  // A click in the document (no drag): the press claims the selection surface.
+  // A click in the document's left padding (no drag, never on a link, which would open the
+  // browser): the press claims the selection surface.
   renders = 0; reactMs = 0
-  renderer.nativeSimulateMouseDown(x, y); frame()
-  renderer.nativeSimulateMouseUp(x, y); frame()
+  const padX = box.x + 4
+  renderer.nativeSimulateMouseDown(padX, y); frame()
+  renderer.nativeSimulateMouseUp(padX, y); frame()
   await settle(2)
   const offset = renderer.getListScrollTop(list.id) ?? renderer.getScrollOffset(list.id)
   console.log(JSON.stringify({
