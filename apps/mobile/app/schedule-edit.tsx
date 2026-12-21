@@ -721,7 +721,7 @@ function EditorForm({
                 <Button
                   role="prominent"
                   busy={busy === "approve"}
-                  disabled={!!busy || unavailable || changedSinceReview}
+                  disabled={!!busy || unavailable || changedSinceReview || !hash}
                   onPress={approveProposal}
                 >
                   Approve
@@ -1063,7 +1063,7 @@ function EditorForm({
           </SectionFooter>
         </View>
 
-        {schedule && !unavailable && !hash && (
+        {schedule && !unavailable && !hash && !proposalWaiting && (
           <View style={{ flexDirection: "row", gap: space.md }}>
             <View style={{ flex: 1 }}>
               <Button
@@ -1103,7 +1103,7 @@ function EditorForm({
             </View>
           </View>
         )}
-        {schedule && dirty && !unavailable && !hash ? (
+        {schedule && dirty && !unavailable && !hash && !proposalWaiting ? (
           <T variant="footnote" tone="muted">
             Save your changes before running or pausing it.
           </T>

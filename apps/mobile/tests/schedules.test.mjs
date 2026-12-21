@@ -126,6 +126,10 @@ test("#770: an agent proposal waiting for approval is marked and cannot run or p
   const revised = scheduleRow(schedule({ proposal: { ...proposal, revision: 2, approved_hash: "old" } }), "fedora", "Asia/Jakarta");
   assert.equal(revised.line.text, "Needs your approval");
   assert.deepEqual([revised.canPause, revised.canResume, revised.canRun], [false, false, false]);
+  // A proposal with no content hash is still unapproved, never runnable.
+  const hashless = scheduleRow(schedule({ proposal: { ...proposal, content_hash: "" } }), "fedora", "Asia/Jakarta");
+  assert.equal(hashless.line.text, "Needs your approval");
+  assert.deepEqual([hashless.canPause, hashless.canResume, hashless.canRun], [false, false, false]);
   // Approved for exactly this content: a normal row again.
   const approved = scheduleRow(schedule({ proposal: { ...proposal, approved_hash: "c" } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
   assert.equal(approved.line.text, `Weekdays at ${at9}`);
