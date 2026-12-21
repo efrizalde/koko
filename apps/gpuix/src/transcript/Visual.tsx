@@ -278,7 +278,10 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
     point ? [...controls].reverse().find(k => point.x >= k.x && point.x <= k.x + k.w && point.y >= k.y && point.y <= k.y + k.h) ?? null : null
   const source = frozen?.path ?? picture?.path ?? null
   const sourceHeight = frozen ? frozen.height : pictureHeight ?? height
-  const actionsShown = hover || focus || menuOpen
+  // The button's hover fill can take the pointer from the card. Keep its hit area
+  // stable through the fade so a stationary pointer cannot repeatedly hide and reveal it.
+  const [toolHover, setToolHover] = useState(false)
+  const actionsShown = hover || toolHover || focus || menuOpen
 
   /** The live document is about to move: freeze it into the figure's picture first (the snapshot routes here). */
   const handOff = () => {
@@ -315,10 +318,10 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
   const reload = () => { setFrozen(null); retryPicture(); if (inline) { setCovered(false); reloadDoc(id) } }
 
   const answerBar = ask.waiting || ask.late
-  const toolFocus = { onFocus: () => setFocus(true), onBlur: () => setFocus(false) }
+  const toolEvents = { onMouseEnter: () => setToolHover(true), onMouseLeave: () => setToolHover(false), onFocus: () => setFocus(true), onBlur: () => setFocus(false) }
   /** Full screen beside the answer bar and its receipt, which replace the caption that has it. */
   const tools = failed || loading ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
+    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolEvents} /></Tip>}
   </div>
   // Native overlays can lag behind the virtual list. Scroll the picture with its row,
   // then let VisualSlot obtain fresh bounds before showing the same document again.
@@ -350,7 +353,7 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
       <div style={{ position: 'absolute', left: 0, top: 0, right: 0, height }}><VisualSlot id={id} height={height} active={inline && shown && !scrolling} /></div>
     </div>
     {answerBar ? <AnswerBar ask={ask} live={live} tools={tools} onReply={() => focusThreadComposer(pane.id)} /> : answer && visual.ask ? <AnswerReceipt record={answer} ask={ask} title={visual.title} tools={tools &&
-      <div paintTransform={fade(actionsShown)} style={{ display: 'flex', flexShrink: 0, pointerEvents: actionsShown ? 'auto' : 'none', ...still(actionsShown) }}>{tools}</div>} /> : (
+      <div paintTransform={fade(actionsShown)} style={{ display: 'flex', flexShrink: 0, ...still(actionsShown) }}>{tools}</div>} /> : (
       <div testId="visual-caption" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 24, marginTop: 8, minWidth: 0 }}>
         <Icon source={CHART} size={14} color={t.textTertiary} />
         <Label color={t.textSecondary} size={12} lineHeight={16} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{visual.title}</Label>
@@ -363,12 +366,12 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
           <Label color={t.textSecondary} size={12} lineHeight={16}>Live in a tab</Label>
           <Button size="sm" variant="secondary" testId="visual-show-tab" onClick={openTab}>Show tab</Button>
         </>}
-        {!loading && !inTab && <div paintTransform={fade(actionsShown || failed)} style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, pointerEvents: actionsShown || failed ? 'auto' : 'none', ...still(actionsShown || failed) }}>
-          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
-          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={openTab} {...toolFocus} /></Tip>}
-          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copyImage} motion="copyImage" label="Copy image" onClick={copyPicture} {...toolFocus} /></Tip>}
-          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={A.reloadVisual} motion="reloadVisual" label="Reload" onClick={reload} {...toolFocus} /></Tip>}
-          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={A.visualMore} motion="visualMore" label="More" />}>
+        {!loading && !inTab && <div testId="visual-actions" paintTransform={fade(actionsShown || failed)} style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, ...still(actionsShown || failed) }}>
+          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolEvents} /></Tip>}
+          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={openTab} {...toolEvents} /></Tip>}
+          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copyImage} motion="copyImage" label="Copy image" onClick={copyPicture} {...toolEvents} /></Tip>}
+          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={A.reloadVisual} motion="reloadVisual" label="Reload" onClick={reload} {...toolEvents} /></Tip>}
+          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={A.visualMore} motion="visualMore" label="More" {...toolEvents} />}>
             {narrow && !failed && <MenuItem id="copy" label="Copy image" onSelect={copyPicture} />}
             <MenuItem id="save" label="Save image…" disabled={!picture} onSelect={savePicture} />
             <MenuItem id="source" label="Copy HTML source" onSelect={copySource} />
