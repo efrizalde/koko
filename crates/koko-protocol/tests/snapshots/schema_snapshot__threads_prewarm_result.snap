@@ -1,0 +1,25 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ThreadsPrewarmResult)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadsPrewarmResult",
+  "type": "object",
+  "properties": {
+    "prewarmed": {
+      "description": "A session is starting (or already warm) for this draft.",
+      "type": "boolean"
+    },
+    "reason": {
+      "description": "Why nothing was started, when `prewarmed` is false. For logs and\ntests; the composer shows nothing either way.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "prewarmed"
+  ]
+}

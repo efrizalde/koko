@@ -14,6 +14,7 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   if (!running || canSteer) rows.push([running ? 'Steer now' : launch ? 'Start in background' : 'Send and open next', ['⌘', '↵']])
   rows.push(['New line', ['⇧', '↵']])
   if (running) rows.push(['Stop when menus are closed', ['Esc']])
+  rows.push(['Paste inline', ['⌘', '⇧', 'V']])
   rows.push(['Stash prompt', ['⌘', '⇧', 'S']])
   if (!launch) {
     rows.push(['Edit last queued message', ['⌘', '⇧', 'E']])

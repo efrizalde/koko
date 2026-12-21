@@ -82,7 +82,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        cmd.envs(env.iter().copied());
+        koko_protocol::process::apply_spawn_env(&mut cmd, env.iter().copied());
         for (key, value) in extra {
             cmd.env(key, value);
         }

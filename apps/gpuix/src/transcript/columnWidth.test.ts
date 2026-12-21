@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   COLUMN_PERCENT_DEFAULT, MESSAGE_COLUMN_DEFAULT, STANDARD_COLUMN, clampColumnPercent,
-  effectiveColumnWidth, isMessageColumnCustomized, normalizeMessageColumn,
+  effectiveColumnWidth, isMessageColumnCustomized, messageRailFits, normalizeMessageColumn,
 } from './columnWidth.ts'
 
 describe('message column width', () => {
@@ -10,6 +10,14 @@ describe('message column width', () => {
     expect(effectiveColumnWidth({ layout: 'wide', percent: 100 })).toBe(STANDARD_COLUMN)
     expect(effectiveColumnWidth({ layout: 'wide', percent: 125 })).toBe(920)
     expect(effectiveColumnWidth({ layout: 'wide', percent: 80 })).toBe(589)
+  })
+
+  test('the rail needs a full gutter on each side of a centred split column', () => {
+    expect(messageRailFits(false, 480, STANDARD_COLUMN)).toBe(true)
+    expect(messageRailFits(true, 480, STANDARD_COLUMN)).toBe(false)
+    expect(messageRailFits(true, 847, STANDARD_COLUMN)).toBe(false)
+    expect(messageRailFits(true, 848, STANDARD_COLUMN)).toBe(true)
+    expect(messageRailFits(true, 848, effectiveColumnWidth(MESSAGE_COLUMN_DEFAULT, 125))).toBe(false)
   })
 
   test('a preview overrides without changing the saved setting', () => {
