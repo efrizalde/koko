@@ -48,7 +48,7 @@ export function parseReleaseHistory(markdown: string): ReleaseEntry[] {
       continue
     }
     if (!current) continue
-    const item = /^-\s+\[([^\]]+)\]\((https?:\/\/[^)]+)\)\s*$/.exec(line.trim())
+    const item = /^-\s+\[(.+)\]\((https?:\/\/[^)]+)\)\s*$/.exec(line.trim())
     if (item) {
       current.entry.links.push({ label: item[1]!, url: item[2]! })
       continue
