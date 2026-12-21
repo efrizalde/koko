@@ -228,6 +228,15 @@ async fn a_second_expiry_in_the_same_turn_surfaces_instead_of_looping() {
     let rows = setup.fixture.store.usage_detail(None).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].usage.input_tokens, 13, "both attempts settle exactly once");
+    // The failure itself carries the same figures, so the thread and the
+    // Usage page agree about what the failed turn spent.
+    let failed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnFailed { usage, cost_usd, .. } => Some((usage, cost_usd)),
+        _ => None,
+    });
+    let (usage, cost) = failed.expect("the turn failed");
+    assert_eq!(usage.expect("reported usage rides the failure").input_tokens, 13);
+    assert_eq!(cost, Some(0.6));
 }
 
 #[cfg(unix)]
@@ -251,6 +260,13 @@ async fn a_login_still_expired_after_the_refresh_fails_the_turn_as_today() {
     let rows = setup.fixture.store.usage_detail(None).unwrap();
     assert_eq!(rows.len(), 1, "the failed attempt's usage still settles");
     assert_eq!(rows[0].usage.input_tokens, 10);
+    let failed = setup.events().into_iter().find_map(|payload| match payload {
+        EventPayload::TurnFailed { usage, cost_usd, .. } => Some((usage, cost_usd)),
+        _ => None,
+    });
+    let (usage, cost) = failed.expect("the turn failed");
+    assert_eq!(usage.expect("reported usage rides the failure").input_tokens, 10);
+    assert_eq!(cost, Some(0.5));
 }
 
 #[cfg(unix)]

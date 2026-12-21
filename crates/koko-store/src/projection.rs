@@ -896,10 +896,11 @@ fn apply_transcript_event(
                     at: ev.at,
                     error: None,
                     problem: None,
+                    partial: false,
                 };
                 settle_summary(out, turn_id, summary);
             }
-            EventPayload::TurnFailed { error, problem } => {
+            EventPayload::TurnFailed { error, problem, usage, cost_usd } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
@@ -910,13 +911,17 @@ fn apply_transcript_event(
                     turn_id,
                     seq: ev.seq,
                     stop_reason: StopReason::Error,
-                    usage: Usage::default(),
-                    cost_usd: None,
+                    // What the attempt reported, when it reported any;
+                    // a failure with nothing reported stays zero and
+                    // unmarked, as before this field existed.
+                    usage: usage.clone().unwrap_or_default(),
+                    cost_usd: *cost_usd,
                     duration_ms,
                     terminal_message_id: None,
                     at: ev.at,
                     error: Some(error.clone()),
                     problem: problem.clone(),
+                    partial: usage.is_some() || cost_usd.is_some(),
                 };
                 settle_summary(out, turn_id, summary);
             }
@@ -1786,7 +1791,7 @@ mod tests {
         let message_id = Uuid::new_v4();
         let started =
             |id| EventPayload::TurnStarted { message_id: id, message: UserMessage::text("look"), interaction_mode: Default::default() };
-        let failed = |error: &str| EventPayload::TurnFailed { error: error.into(), problem: None };
+        let failed = |error: &str| EventPayload::TurnFailed { error: error.into(), problem: None, usage: None, cost_usd: None };
         let project = |events: &[(Uuid, EventPayload)]| {
             let events: Vec<_> = events
                 .iter()
@@ -2769,7 +2774,16 @@ mod rotation_tests {
                         problem: Some(problem.clone()),
                     },
                 ),
-                event(3, Some(turn), EventPayload::TurnFailed { error: format!("{kind:?} detail"), problem: Some(problem.clone()) }),
+                event(
+                    3,
+                    Some(turn),
+                    EventPayload::TurnFailed {
+                        error: format!("{kind:?} detail"),
+                        problem: Some(problem.clone()),
+                        usage: None,
+                        cost_usd: None,
+                    },
+                ),
             ];
             let rows = project_transcript(&events);
             let failed = rows.iter().find_map(|row| match row {
@@ -2794,8 +2808,42 @@ mod rotation_tests {
         let rows = project_transcript(&[event(1, Some(turn), old)]);
         assert!(matches!(&rows[..], [TranscriptEntry::TurnSummary { error: Some(error), problem: None, .. }] if error == "weekly quota"));
         // Absent on the wire when there is none, so old clients see the same JSON as before.
-        let json = serde_json::to_string(&EventPayload::TurnFailed { error: "x".into(), problem: None }).unwrap();
+        let json =
+            serde_json::to_string(&EventPayload::TurnFailed { error: "x".into(), problem: None, usage: None, cost_usd: None }).unwrap();
         assert!(!json.contains("problem"), "{json}");
+        assert!(!json.contains("usage"), "{json}");
+    }
+
+    #[test]
+    fn a_failed_turn_projects_the_usage_it_reported_marked_partial() {
+        let turn = TurnId::from_u128(4);
+        let usage = Usage { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 50, ..Default::default() };
+        let rows = project_transcript(&[event(
+            1,
+            Some(turn),
+            EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: Some(usage.clone()), cost_usd: Some(1.25) },
+        )]);
+        assert!(
+            matches!(
+                &rows[..],
+                [TranscriptEntry::TurnSummary { usage: found, cost_usd: Some(cost), partial: true, .. }]
+                    if *found == usage && *cost == 1.25
+            ),
+            "{rows:?}"
+        );
+        // A failure that reported nothing stays zero and unmarked.
+        let rows = project_transcript(&[event(
+            1,
+            Some(turn),
+            EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None },
+        )]);
+        assert!(
+            matches!(
+                &rows[..],
+                [TranscriptEntry::TurnSummary { usage, cost_usd: None, partial: false, .. }] if usage.is_zero()
+            ),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -2969,7 +3017,11 @@ mod account_switch_tests {
                     interaction_mode: Default::default(),
                 },
             ),
-            event(2, Some(turn), EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None }),
+            event(
+                2,
+                Some(turn),
+                EventPayload::TurnFailed { error: "You've hit your usage limit".into(), problem: None, usage: None, cost_usd: None },
+            ),
             event(
                 3,
                 None,

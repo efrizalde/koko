@@ -291,6 +291,15 @@ pub enum EventPayload {
         /// on. Absent on events from before it existed and when Koko can't tell; `error` is then all there is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<crate::rpc::Problem>,
+        /// What the failed attempt reported spending, in the same shape a
+        /// completed turn carries. Absent when it reported nothing (and on
+        /// events from before it existed): no invented zero. The figures
+        /// are partial, and the recorded usage row stays the total of
+        /// record when late figures arrive after the turn settled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
     },
     ProviderCommandsUpdated {
         commands: Vec<crate::ProviderCommand>,
@@ -743,6 +752,8 @@ mod kind_tests {
             EventPayload::TurnFailed {
                 error: "Invalid API key".into(),
                 problem: Some(crate::rpc::Problem::new(crate::rpc::ProblemKind::SignedOut, "Invalid API key")),
+                usage: None,
+                cost_usd: None,
             },
             EventPayload::ProviderUsageUpdated { usage: Default::default() },
             EventPayload::IdleCompactionStarted {

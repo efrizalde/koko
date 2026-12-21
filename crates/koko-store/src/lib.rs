@@ -4887,7 +4887,7 @@ mod tool_output_allocation_tests {
             },
         );
         append(3, EventPayload::ToolCallOutputDelta { tool_call_id: "interrupted".into(), delta: "partial output".into() });
-        append(4, EventPayload::TurnFailed { error: "interrupted".into(), problem: None });
+        append(4, EventPayload::TurnFailed { error: "interrupted".into(), problem: None, usage: None, cost_usd: None });
 
         let events = store.events_for_thread_through(thread, 4).unwrap();
         let stream: String = events
@@ -5061,7 +5061,9 @@ mod transcript_scan_allocation_tests {
             interaction_mode: Default::default(),
         })
         .unwrap();
-        let failed = serde_json::to_string(&EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }).unwrap();
+        let failed =
+            serde_json::to_string(&EventPayload::TurnFailed { error: "weekly quota".into(), problem: None, usage: None, cost_usd: None })
+                .unwrap();
         let switched = serde_json::to_string(&EventPayload::SessionTransitioned {
             from: ProviderInstance::default_for(ProviderKind::Codex),
             to: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -5764,7 +5766,13 @@ mod orchestration_tests {
         // An ordinary failure clears the policy: it must ask for the reader.
         let failed_turn = TurnId::new_v4();
         started(&store, failed_turn);
-        store.event_append(thread.id, Some(failed_turn), EventPayload::TurnFailed { error: "boom".into(), problem: None }).unwrap();
+        store
+            .event_append(
+                thread.id,
+                Some(failed_turn),
+                EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None },
+            )
+            .unwrap();
         assert_eq!(policy(&store), None);
     }
 
