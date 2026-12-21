@@ -19,6 +19,7 @@ mod outbox;
 mod pins;
 mod pricing;
 mod projection;
+mod quarantine;
 mod reply_preview;
 mod roots;
 mod schedules;
@@ -72,6 +73,7 @@ pub use projection::{
     LARGE_TOOL_OUTPUT_BYTES, TranscriptFold, json_payload_bytes, project_pending_questions, project_provider_usage, project_runtime_tasks,
     project_thread_activity, project_transcript, should_omit_tool_output,
 };
+pub use quarantine::{QUARANTINE_CAUSE_MAX_BYTES, QUARANTINE_RECORDS_PER_THREAD, QuarantinedEventRecord};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -8569,6 +8569,10 @@ impl Orchestrator {
                 let live = live.clone();
                 async move { this.handle_driver_event(thread_id, &live, event).await }
             },
+            |identity, cause, count| {
+                let this = self.clone();
+                async move { this.inner.store.provider_event_quarantine_record(thread_id, &identity, count, &cause) }
+            },
             |transition| self.note_pump_transition(thread_id, transition),
         )
         .await;
