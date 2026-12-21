@@ -5578,9 +5578,10 @@ pub struct GitPushCancelResult {
 }
 method!(GitPushCancel, "git.push_cancel", Some(Scope::OrchestrationOperate), GitPushCancelParams, GitPushCancelResult);
 
-/// Stage or unstage whole files. Paths are repository-relative; the daemon
-/// refuses anything that would escape the checkout. The reply is the fresh
-/// status, so the changes view updates from the same round trip.
+/// Stage or unstage whole files, or one hunk when `patch` is set. Paths are
+/// repository-relative; the daemon refuses anything that would escape the
+/// checkout. The reply is the fresh status, so the changes view updates from
+/// the same round trip.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPathsParams {
     pub thread_id: ThreadId,
@@ -5589,6 +5590,12 @@ pub struct GitPathsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<ProjectRootId>,
     pub paths: Vec<String>,
+    /// One hunk as a self-contained unified patch for the single named path
+    /// (#109). Stage applies it to the index, unstage applies it in reverse.
+    /// The daemon validates that both headers name that path before applying.
+    /// Discard never takes a patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);

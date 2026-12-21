@@ -2734,10 +2734,15 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let result = match method {
-                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
-                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
-                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            let result = match (&p.patch, method) {
+                (Some(_), GitDiscard::NAME) => Err(anyhow::anyhow!("Discard works per file, not per hunk.")),
+                (Some(patch), GitStage::NAME | GitUnstage::NAME) if p.paths.len() == 1 => {
+                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME).await
+                }
+                (Some(_), _) => Err(anyhow::anyhow!("A hunk patch names exactly one file.")),
+                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths).await,
+                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths).await,
+                (None, _) => crate::github::discard_paths(&cwd, &p.paths).await,
             };
             ok(result.map_err(bad)?)
         }

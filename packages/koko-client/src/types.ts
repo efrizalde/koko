@@ -5262,6 +5262,8 @@ export interface GitPathsParams {
   /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_FEATURE`. */
   root_id?: ProjectRootId;
   paths: string[];
+  /** One hunk patch for the single named path. Stage applies it to the index, unstage in reverse. */
+  patch?: string;
 }
 
 export interface GitStashCreateParams {

@@ -2,7 +2,7 @@
 // content lines only, split rows pair removals with additions, and word
 // segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
+import { diffViewport, findInPatch, hunkPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -79,6 +79,23 @@ test('whitespace-only lines inside a mixed hunk read as context', () => {
   expect(whitespaceHiddenLabel(0, 1)).toBe('1 whitespace-only line hidden.')
   expect(whitespaceHiddenLabel(1, 2)).toBe('1 whitespace-only hunk and 2 whitespace-only lines hidden.')
   expect(whitespaceHiddenLabel(0, 0)).toBeNull()
+})
+
+test('a hunk fragment carries the file header and only that hunk', () => {
+  const first = hunkPatch(PATCH, 0)!
+  expect(first).toContain('diff --git a/a.ts b/a.ts')
+  expect(first).toContain('const b = 3')
+  expect(first).not.toContain('indented()')
+  const second = hunkPatch(PATCH, 1)!
+  expect(second).toContain('@@ -10,2 +10,2 @@')
+  expect(second).not.toContain('const b')
+  expect(hunkPatch(PATCH, 2)).toBeNull()
+  // A deleted line that looks like a header stays body, bounded by counts.
+  const tricky = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,1 @@\n--- comment\n keep\n'
+  expect(hunkPatch(tricky, 0)).toContain('--- comment')
+  // Rename and binary patches fall back to whole-file staging.
+  expect(hunkPatch('diff --git a/a.ts b/b.ts\nrename from a.ts\nrename to b.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n', 0)).toBeNull()
+  expect(hunkPatch('diff --git a/a.bin b/a.bin\nBinary files a/a.bin and b/a.bin differ\n', 0)).toBeNull()
 })
 
 test('find counts content lines, not headers', () => {
