@@ -131,9 +131,11 @@ use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod list;
 mod proposal;
 mod shared;
 
+pub(crate) use list::TOOL as SCHEDULE_LIST_TOOL;
 pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 
 /// A run later than this after its due time counts as missed.
