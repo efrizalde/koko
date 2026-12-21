@@ -1,4 +1,4 @@
-import { allowEntry } from "../src/ui/ConnectionGate";
+import { allowEntry, useMachineAccess } from "../src/ui/ConnectionGate";
 import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
@@ -67,6 +67,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
   const reply = thread.latest_reply_preview ?? "";
   const limit = /\b(?:or|atau)\b|(?:^|\n)\s*(?:[-*]|\d+[.)])\s/i.test(reply) ? 4 : 2;
   function open() {
+    if (!allowEntry("thread/[id]")) return;
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
     requestAnimationFrame(() => warmPressedThread(thread.id));
   }
@@ -134,7 +135,7 @@ function FeedComposer({ empty }: { empty: boolean }) {
   );
 }
 
-function Feed() {
+function Feed({ live }: { live: boolean }) {
   const app = useApp();
   const machines = useMachineView();
   const { answering, connected, reconnecting, reachable } = homeReach(app.status, machines.machines);
@@ -256,7 +257,7 @@ function Feed() {
       setRefreshing(false);
     }
   }
-  const welcome = !app.activeId && !reachable;
+  const welcome = !app.activeId;
   const empty = welcome || total === 0;
   useEffect(() => {
     if (empty) {
@@ -323,7 +324,7 @@ function Feed() {
             <Icon name="slider.horizontal.3" size={21} color={colors.ink} />
           </View>
         </MenuButton>}
-        {switchable && !welcome ? (
+        {switchable && live ? (
           <MenuButton label="Switch workspace or open settings" items={[
             ...spaceItems,
             { title: "Settings", icon: "gearshape", onPress: () => router.push("/settings") },
@@ -343,11 +344,11 @@ function Feed() {
             refreshControl={<RefreshControl enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
             contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 18 }}
           >
-            <PalMessage mood={welcome ? "welcome" : reachable ? "empty" : "offline"} />
+            <PalMessage mood={welcome ? "welcome" : live ? "empty" : "offline"} />
             {reconnecting && <T tone="secondary" style={{ textAlign: "center", marginTop: 12 }}>Reconnecting…</T>}
             {!!error && <T tone="negative" style={{ textAlign: "center" }}>{error}</T>}
           </ScrollView>
-          {reachable ? <View style={{ height: COMPOSER_HEIGHT }} /> : (
+          {live ? <View style={{ height: COMPOSER_HEIGHT }} /> : (
             <View style={{ paddingHorizontal: 18 }}>
               <Button capsule role="prominent" onPress={() => router.navigate(welcome ? "/connect" : "/machines")}>
                 {welcome ? "Connect your computer" : "Open machines"}
@@ -464,7 +465,7 @@ function Feed() {
           </View>
         </>
       )}
-      {(!empty || reachable) && <FeedComposer empty={empty} />}
+      {live && <FeedComposer empty={empty} />}
     </View>
   );
 }
@@ -480,7 +481,9 @@ export default function Home() {
   }, []));
   const { regular } = useLayout();
   const app = useApp();
+  const live = useMachineAccess();
   if (!app.ready) return null;
-  if (regular) return <NewThread />;
-  return <Feed />;
+  // Split Home embeds the composer directly, bypassing the stack gate.
+  if (regular && live) return <NewThread />;
+  return <Feed live={live} />;
 }

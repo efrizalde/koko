@@ -104,7 +104,9 @@ test("a QR result updates the existing Connect sheet without pushing or replacin
 test("empty Home uses all section counts, so an empty filter keeps the other filters reachable", () => {
   const home = source("app/index.tsx");
   assert.match(home, /const empty = welcome \|\| total === 0/);
-  assert.match(home, /<PalMessage mood=\{welcome \? "welcome" : reachable \? "empty" : "offline"\}/);
+  assert.match(home, /<PalMessage mood=\{welcome \? "welcome" : live \? "empty" : "offline"\}/);
   assert.match(home, /welcome \? "\/connect" : "\/machines"/);
-  assert.match(home, /\(!empty \|\| reachable\) && <FeedComposer/);
+  assert.match(home, /live && <FeedComposer/);
+  assert.match(home, /if \(regular && live\) return <NewThread/);
+  assert.match(home, /if \(!allowEntry\("new-thread"\)\) return;/);
 });

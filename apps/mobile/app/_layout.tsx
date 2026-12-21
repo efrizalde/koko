@@ -1,4 +1,4 @@
-import { ConnectedEntry, connectionRouter } from "../src/ui/ConnectionGate";
+import { ConnectedEntry, connectionRouter, useMachineAccess } from "../src/ui/ConnectionGate";
 import { requiresConnection } from "../src/state/connectionGate";
 import { Stack } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
@@ -60,7 +60,7 @@ export const unstable_settings = { anchor: "index" };
 function Shell({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const {
-    regular,
+    regular: splitLayout,
     sidebarOpen,
     sidebarWidth,
     setSidebarWidth,
@@ -68,6 +68,8 @@ function Shell({ children }: { children: ReactNode }) {
     resizeMaxWidth,
     resizeAdjustable,
   } = useLayout();
+  const live = useMachineAccess();
+  const regular = splitLayout && live;
   const { width: screenWidth } = useWindowDimensions();
   // In the phone stack the detail fills the screen; in the split it leaves room
   // for the rail. Either way the detail keeps the same tree slot, so the native

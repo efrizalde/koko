@@ -1,4 +1,5 @@
-import { allowEntry } from "../src/ui/ConnectionGate";
+import { requiresConnection } from "../src/state/connectionGate";
+import { allowEntry, useMachineAccess } from "../src/ui/ConnectionGate";
 // Settings. Phone: a grouped list of categories, each its own page. iPad: the
 // same list as a rail beside the selected page.
 import Constants from "expo-constants";
@@ -79,7 +80,9 @@ export default function SettingsScreen() {
   const { colors } = useTheme();
   const { wide, width, regular } = useLayout();
   const insets = useSafeAreaInsets();
-  const [selected, setSelected] = useState<CategoryId>("appearance");
+  const [choice, setSelected] = useState<CategoryId>("appearance");
+  const live = useMachineAccess();
+  const selected = !live && requiresConnection("settings-detail", { category: choice }) ? "appearance" : choice;
   if (!wide)
     return (
       <Page grouped bottomClearance={regular ? 0 : DOCK_CLEARANCE}>

@@ -1,13 +1,20 @@
-import { router, type Stack } from "expo-router";
+import { router, useIsFocused, type Stack } from "expo-router";
 import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
-import { blocksNavigation, requiresConnection } from "../state/connectionGate";
-import { homeReach } from "../state/homeReach";
-import { getState, machineHub, useAppValue } from "../state/runtime";
+import { blocksNavigation, hasMachineAccess, requiresConnection } from "../state/connectionGate";
+import { getState, networkClient, useAppValue, useNetworkLive } from "../state/runtime";
 import { Busy } from "./Busy";
 import { showToast } from "./Toast";
 
 function answering() {
-  return homeReach(getState().status, machineHub().view().machines).answering;
+  const { ready, activeId } = getState();
+  return hasMachineAccess(ready, activeId, networkClient() !== null);
+}
+
+export function useMachineAccess() {
+  const ready = useAppValue(s => s.ready);
+  const activeId = useAppValue(s => s.activeId);
+  const live = useNetworkLive();
+  return hasMachineAccess(ready, activeId, live);
 }
 
 function promptConnection() {
@@ -41,15 +48,25 @@ export const connectionRouter: NonNullable<ComponentProps<typeof Stack>["UNSTABL
 export function ConnectedEntry({ children }: { children: ReactNode }) {
   const ready = useAppValue(s => s.ready);
   const status = useAppValue(s => s.status);
-  const admitted = useRef(false);
+  const activeId = useAppValue(s => s.activeId);
+  const live = useNetworkLive();
+  const focused = useIsFocused();
+  const admitted = useRef<string | null>(null);
   const waiting = !ready || status === "connecting";
-  const allowed = admitted.current || (ready && answering());
+  // Keep the current draft during a drop. Back navigation and a change
+  // of paired computer must pass admission again.
+  const allowed = hasMachineAccess(ready, activeId, live) ||
+    (!!activeId && admitted.current === activeId);
   useEffect(() => {
-    if (allowed) admitted.current = true;
+    if (!focused) {
+      admitted.current = null;
+      return;
+    }
+    if (allowed) admitted.current = activeId;
     else if (!waiting) {
       router.dismissTo("/");
       promptConnection();
     }
-  }, [allowed, waiting]);
+  }, [activeId, allowed, focused, waiting]);
   return allowed ? children : <Busy accessibilityLabel="Connecting" style={{ flex: 1 }} />;
 }
