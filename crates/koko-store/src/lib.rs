@@ -3093,7 +3093,13 @@ impl Store {
                     provider: r
                         .get::<_, String>(2)?
                         .parse()
-                        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(error)))?,
+                        .map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                2,
+                                rusqlite::types::Type::Text,
+                                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+                            )
+                        })?,
                     model: r.get::<_, Option<String>>(3)?,
                     thread_id: r.get::<_, String>(4)?,
                     project: r.get::<_, Option<String>>(13)?,
