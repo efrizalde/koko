@@ -4646,11 +4646,15 @@ export interface MachineUsageStatus {
   reachable: boolean;
   updated_at?: string;
   stale?: boolean;
+  /** This machine's turns left out of the pooled figures as unreadable. */
+  unreadable_turns?: number;
 }
 
 export interface UsageSummaryResult {
   rows: UsageRow[];
   total: UsageRow;
+  /** Turns left out of every figure because this build cannot read them. Totals may be low. */
+  unreadable_turns?: number;
   machines?: MachineUsageStatus[];
 }
 

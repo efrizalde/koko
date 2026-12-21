@@ -465,6 +465,51 @@ fn prepare_connection(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// SQL for a stored turn this build can read: a known agent kind, a real
+/// RFC 3339 timestamp, and canonical turn and thread ids. Anything else
+/// (a newer version's agent, a damaged row) is left out of every figure
+/// and counted apart, never credited to another agent. `prefix` is the
+/// table alias with its dot, or empty.
+fn readable_usage_sql(prefix: &str) -> String {
+    let kinds = ProviderKind::EVERY.iter().map(|kind| format!("'{}'", kind.as_str())).collect::<Vec<_>>().join(", ");
+    let id = |column: &str| {
+        format!(
+            "(length({prefix}{column}) = 36 AND substr({prefix}{column}, 9, 1) = '-' \
+              AND substr({prefix}{column}, 14, 1) = '-' AND substr({prefix}{column}, 19, 1) = '-' \
+              AND substr({prefix}{column}, 24, 1) = '-' AND {prefix}{column} NOT GLOB '*[^0-9a-fA-F-]*')"
+        )
+    };
+    format!(
+        "({prefix}provider_kind IN ({kinds}) AND {timestamp} AND {turn} AND {thread})",
+        timestamp = readable_timestamp_sql(prefix),
+        turn = id("turn_id"),
+        thread = id("thread_id"),
+    )
+}
+
+/// The timestamp half of [`readable_usage_sql`]: SQLite normalizes a day
+/// like February 30 instead of rejecting it, so the stored day must
+/// round-trip, and the stored shape is RFC 3339 with its `T`.
+fn readable_timestamp_sql(prefix: &str) -> String {
+    format!(
+        "(datetime({prefix}at) IS NOT NULL AND substr({prefix}at, 11, 1) = 'T' \
+          AND date(substr({prefix}at, 1, 10)) = substr({prefix}at, 1, 10))"
+    )
+}
+
+/// Why a stored turn cannot be read, for the daemon log.
+fn unreadable_reason(turn_id: &str, thread_id: &str, provider_kind: &str, at: &str) -> String {
+    if provider_kind.parse::<ProviderKind>().is_err() {
+        format!("unknown agent kind '{provider_kind}'")
+    } else if chrono::DateTime::parse_from_rfc3339(at).is_err() {
+        format!("unparseable timestamp '{at}'")
+    } else if turn_id.parse::<uuid::Uuid>().is_err() || turn_id.len() != 36 {
+        format!("malformed turn id '{turn_id}'")
+    } else {
+        format!("malformed thread id '{thread_id}'")
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -2979,8 +3024,39 @@ impl Store {
     /// regroup them without losing the model split. `has_reported_cost`
     /// separates "the agent reported no cost" from "the cost was zero".
     pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
+        Ok(self.usage_detail_counted(since)?.0)
+    }
+
+    /// [`Store::usage_detail`] plus the turns left out as unreadable.
+    /// Each one is logged with its reason, so a damaged store or a newer
+    /// version's rows are diagnosable instead of silently missing.
+    pub fn usage_detail_counted(&self, since: Option<DateTime<Utc>>) -> Result<(Vec<methods::UsageDetailRow>, u64)> {
         self.with(|c| {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            // A damaged timestamp cannot be placed in or out of the range,
+            // so it always counts; the rest count only inside the range.
+            let unreadable_sql = format!(
+                "SELECT turn_id, thread_id, provider_kind, at FROM turn_usage u \
+                 WHERE NOT {readable} AND (NOT {timestamp} OR u.at >= ?1)",
+                readable = readable_usage_sql("u."),
+                timestamp = readable_timestamp_sql("u."),
+            );
+            let mut unreadable_st = c.prepare(&unreadable_sql)?;
+            let unreadable_rows = unreadable_st
+                .query_map([&since], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (turn_id, thread_id, provider_kind, at) in &unreadable_rows {
+                tracing::warn!(
+                    target: "koko::store",
+                    turn_id = %turn_id,
+                    thread_id = %thread_id,
+                    reason = %unreadable_reason(turn_id, thread_id, provider_kind, at),
+                    "usage turn could not be read and is left out of totals"
+                );
+            }
+            let unreadable_turns = unreadable_rows.len() as u64;
             // Codex, Cursor, and Grok Build count cache reads and writes inside
             // `input_tokens`; normalize those rows to fresh input here so every
             // pooled total uses the same token basis. The other agents either
@@ -2992,7 +3068,7 @@ impl Store {
             // Rows stored before the insert guard may hold a negative cost: they read as
             // unreported here too, grouped with missing costs so their tokens price from
             // the rate table instead of netting against real charges in the same bucket.
-            let mut st = c.prepare(
+            let detail_sql = format!(
                 "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
                         SUM(CASE WHEN u.provider_kind IN ('codex', 'cursor', 'grok-build') THEN MAX(u.input_tokens - u.cache_read_tokens - u.cache_write_tokens, 0) ELSE u.input_tokens END),
                         SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
@@ -3002,17 +3078,22 @@ impl Store {
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
                         SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
-                 FROM turn_usage u WHERE u.at >= ?1
+                 FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
                  ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)",
-            )?;
+                readable = readable_usage_sql("u."),
+            );
+            let mut st = c.prepare(&detail_sql)?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
                     day: r.get::<_, String>(0)?,
                     hour: r.get::<_, Option<i64>>(1)?.and_then(|hour| u8::try_from(hour).ok()).filter(|hour| *hour < 24),
-                    provider: r.get::<_, String>(2)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    provider: r
+                        .get::<_, String>(2)?
+                        .parse()
+                        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(error)))?,
                     model: r.get::<_, Option<String>>(3)?,
                     thread_id: r.get::<_, String>(4)?,
                     project: r.get::<_, Option<String>>(13)?,
@@ -3034,7 +3115,7 @@ impl Store {
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
                 })
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            Ok((rows.collect::<Result<Vec<_>, _>>()?, unreadable_turns))
         })
     }
 
@@ -3070,7 +3151,8 @@ impl Store {
                     SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
                     SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
-                 FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
+                 FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
+                readable = readable_usage_sql(""),
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
