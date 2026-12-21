@@ -241,7 +241,13 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         }
     }
     // `gh`'s own stderr is text; its sign-in failure is the one worth a button.
+    // A rate limit first: its text can mention the sign-in command, and
+    // signing in again does not lift it. GitHub context only, so a provider
+    // rate limit in a turn failure is never read as GitHub's.
     let lower = detail.to_ascii_lowercase();
+    if (lower.contains("github") || lower.contains("gh ")) && crate::github::is_gh_rate_limit(&lower) {
+        return Some(crate::github::gh_problem(crate::github::GhErrorKind::RateLimited, detail));
+    }
     if lower.contains("gh auth login") || lower.contains("not logged in to any github hosts") {
         return Some(crate::github::gh_problem(crate::github::GhErrorKind::GhAuth, detail));
     }
