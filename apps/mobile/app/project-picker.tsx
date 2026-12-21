@@ -40,23 +40,23 @@ const Choice = memo(function Choice({ project, selected, query, home }: {
 }) {
   const { colors } = useTheme();
   const title = project?.name ?? "Free chat";
-  const detail = project ? shortPath(project.path, home) : "Start without a project";
+  const detail = project ? shortPath(project.path, home) : "";
   const ranges = query ? searchTextMatch(title, query)?.ranges : undefined;
   const icon = !project ? "text.bubble" : isGroupProject(project) ? "square.stack.3d.up" :
     project.is_git ? "arrow.triangle.branch" : "folder";
   return (
-    <Tap label={title + ", " + detail} selected={selected} feedback="highlight"
+    <Tap label={detail ? title + ", " + detail : "Free chat, start without a project"} selected={selected} feedback="highlight"
       onPress={() => choose(project)}
-      style={[styles.row, selected && { backgroundColor: colors.raised }]}>
-      <View style={[styles.mark, { backgroundColor: selected ? colors.prominent : colors.raised }]}>
-        <Icon name={icon} size={18} color={selected ? colors.onProminent : colors.secondary} />
+      style={[styles.row, selected && { backgroundColor: colors.prominent + "14" }]}>
+      <View style={styles.mark}>
+        <Icon name={icon} size={20} color={selected ? colors.prominent : colors.secondary} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <T variant="callout" numberOfLines={1} style={{ fontWeight: "600" }}>
+        <T variant="callout" numberOfLines={1} style={{ fontWeight: selected ? "600" : "500" }}>
           {ranges ? searchSegments(title, ranges).map((s, i) => s.matched
             ? <Text key={i} style={{ color: colors.accent }}>{s.text}</Text> : s.text) : title}
         </T>
-        <T variant="footnote" tone="secondary" numberOfLines={1} ellipsizeMode="middle">{detail}</T>
+        {!!detail && <T variant="footnote" tone="secondary" numberOfLines={1} ellipsizeMode="middle">{detail}</T>}
       </View>
       {selected && <Icon name="checkmark" size={18} color={colors.prominent} />}
     </Tap>
@@ -99,13 +99,13 @@ const ProjectChoices = memo(function ProjectChoices({ projects, projectId, home 
   return (
     <View style={styles.body}>
       <View style={styles.toolbar}>
-        <View style={{ flex: 1 }}>
-          <SearchField value={query} onChangeText={changeQuery} placeholder="Find by name or path"
-            onSubmit={() => { if (term && shown.length === 1) choose(shown[0]); }} />
-        </View>
-        <Tap label="Add project" onPress={addProject} style={[styles.add, { backgroundColor: colors.raised }]}>
-          <Icon name="folder.badge.plus" size={21} color={colors.ink} />
-        </Tap>
+        <SearchField
+          value={query}
+          onChangeText={changeQuery}
+          placeholder="Search projects"
+          action={{ label: "Add project", icon: "folder.badge.plus", onPress: addProject }}
+          onSubmit={() => { if (term && shown.length === 1) choose(shown[0]); }}
+        />
       </View>
       <FlatList
         ref={list}
@@ -124,7 +124,7 @@ const ProjectChoices = memo(function ProjectChoices({ projects, projectId, home 
           <>
             {!term && <Choice selected={rows[0]?.id !== projectId} home={home} query="" />}
             {!!shown.length && (
-              <View style={[styles.section, { borderTopColor: colors.line, borderTopWidth: term ? 0 : StyleSheet.hairlineWidth }]}>
+              <View style={[styles.section, !term && { marginTop: space.sm, paddingTop: space.md, borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
                 <T variant="footnote" tone="secondary" style={{ fontWeight: "600" }}>
                   {term ? "Results" : "Projects"} · {shown.length}
                 </T>
@@ -147,11 +147,10 @@ const ProjectChoices = memo(function ProjectChoices({ projects, projectId, home 
 });
 
 const styles = StyleSheet.create({
-  body: { flex: 1, alignSelf: "center", width: "100%", maxWidth: 640, paddingHorizontal: space.md },
-  toolbar: { flexDirection: "row", gap: space.sm, paddingHorizontal: 4, paddingTop: 4, paddingBottom: space.md },
-  add: { width: 46, minHeight: 46, alignItems: "center", justifyContent: "center", borderRadius: radius.sm },
-  row: { flexDirection: "row", alignItems: "center", minHeight: 62, paddingHorizontal: 10, paddingVertical: 9, gap: space.md, borderRadius: radius.md },
-  mark: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: radius.sm },
-  section: { marginTop: 4, marginHorizontal: 10, paddingTop: 8, paddingBottom: 4 },
+  body: { flex: 1, alignSelf: "center", width: "100%", maxWidth: 640, paddingHorizontal: space.lg },
+  toolbar: { paddingTop: space.xs, paddingBottom: space.md },
+  row: { flexDirection: "row", alignItems: "center", minHeight: 48, paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.md, borderRadius: radius.md },
+  mark: { width: 20, alignItems: "center", justifyContent: "center" },
+  section: { paddingHorizontal: space.md, paddingBottom: space.xs },
   empty: { alignItems: "center", padding: space.xl },
 });

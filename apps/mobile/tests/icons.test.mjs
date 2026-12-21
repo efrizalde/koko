@@ -132,6 +132,7 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "ellipsis", // More / Thread actions
   "envelope.open", // Mark as read / Mark all as read / Dismiss mentions
   "folder", // Project / Projects
+  "folder.badge.plus", // Add project / Add this folder both add a folder from the computer.
   "folder.badge.gearshape", // Files / Project files / Browse files
   "gearshape", // Settings
   "key.slash", // Revoke / Revoke access
