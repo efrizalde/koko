@@ -173,6 +173,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
   control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
   control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
+  control('pull-quiet-hours', 'notifications', 'pull-requests', 'Quiet hours', 'quiet hours night pause pull request notices checks reviews comments conflicts ready merged closed'),
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),

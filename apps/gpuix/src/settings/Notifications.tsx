@@ -9,16 +9,30 @@ import { setOsBadgeEnabled, useOsBadgeEnabled } from '../shell/osBadge.ts'
 import { setSpokenStatusLevel, useSpokenStatusLevel, type SpokenStatusLevel } from '../shell/turnAnnounce.ts'
 import { Segmented } from '../kit/Segmented.tsx'
 import { toast } from '../shell/toasts.tsx'
-import { Row, Section } from './controls.tsx'
+import { Row, Section, Select } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { updateSettings, useSettings } from './store.ts'
-import { setAutoFollow, useAutoFollow } from '../pulls/follow.ts'
+import { setAutoFollow, setFollowEvent, setQuietHours, useAutoFollow, useFollowEventPrefs, useQuietHours } from '../pulls/follow.ts'
+import { FOLLOW_EVENT_KINDS, type FollowEventKind } from '../pulls/followModel.ts'
+
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }))
+const FOLLOW_EVENT_LABEL: Record<FollowEventKind, string> = {
+  checks: 'Check failures',
+  verdict: 'Reviews',
+  comments: 'Comments',
+  conflict: 'Conflicts',
+  ready: 'Ready to merge',
+  merged: 'Merged',
+  closed: 'Closed',
+}
 
 export function Notifications() {
   const { settings } = useSettings()
   const badge = useOsBadgeEnabled()
   const autoFollow = useAutoFollow()
+  const followEvents = useFollowEventPrefs()
+  const quiet = useQuietHours()
   const spoken = useSpokenStatusLevel()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
   const [busy, setBusy] = useState(false)
@@ -52,7 +66,11 @@ export function Notifications() {
       <Row title="Show terminal notifications" description="When a long command finishes or fails, a program exits, or output stops." shared="terminal_notifications"><Switch aria-label="Show terminal notifications" testId="settings-terminal-notifications" checked={settings?.terminal_notifications ?? true} onCheckedChange={(terminal_notifications) => void updateSettings({ terminal_notifications })} /></Row>
     </Section>
     <Section id="pull-requests" title="Pull requests">
-      <Row searchId="auto-follow-pulls" title="Follow new pull requests" description="Pull requests opened from a thread are followed for check, review, conflict, and merge updates."><Switch aria-label="Follow new pull requests" testId="settings-auto-follow-pulls" checked={autoFollow} onCheckedChange={setAutoFollow} /></Row>
+      <Row key="auto-follow" searchId="auto-follow-pulls" title="Follow new pull requests" description="Pull requests opened from a thread are followed for check, review, conflict, and merge updates."><Switch aria-label="Follow new pull requests" testId="settings-auto-follow-pulls" checked={autoFollow} onCheckedChange={setAutoFollow} /></Row>
+      <Row key="quiet-hours" searchId="pull-quiet-hours" title="Quiet hours" description={quiet.enabled && quiet.start === quiet.end ? 'Pick different start and end hours.' : 'Followed pull request notices wait until quiet hours end.'}><Switch aria-label="Quiet hours" testId="settings-pull-quiet-hours" checked={quiet.enabled} onCheckedChange={(enabled) => setQuietHours({ ...quiet, enabled })} /></Row>
+      {quiet.enabled && <Row key="quiet-from" title="Quiet from"><Select compact label="Quiet from" testId="settings-pull-quiet-from" value={String(quiet.start)} options={HOUR_OPTIONS} onChange={(value) => setQuietHours({ ...quiet, start: Number(value) })} /></Row>}
+      {quiet.enabled && <Row key="quiet-until" title="Quiet until"><Select compact label="Quiet until" testId="settings-pull-quiet-until" value={String(quiet.end)} options={HOUR_OPTIONS} onChange={(value) => setQuietHours({ ...quiet, end: Number(value) })} /></Row>}
+      {FOLLOW_EVENT_KINDS.map((kind) => <Row key={kind} title={FOLLOW_EVENT_LABEL[kind]}><Switch aria-label={FOLLOW_EVENT_LABEL[kind]} testId={`settings-pull-notice-${kind}`} checked={followEvents[kind]} onCheckedChange={(enabled) => setFollowEvent(kind, enabled)} /></Row>)}
     </Section>
     <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { followDelayMs, followEnded, followEvents, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, inQuietHours, quietEndsAt, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -76,4 +76,36 @@ test('auto-follow is on unless turned off, and adds a baseline-free record once'
 
 test('polling backs off from a minute to fifteen', () => {
   expect([0, 1, 2, 3, 4, 9].map(followDelayMs)).toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000])
+})
+
+test('every event kind announces unless turned off, and malformed prefs stay on', () => {
+  const all = { checks: true, verdict: true, comments: true, conflict: true, ready: true, merged: true, closed: true }
+  expect(readFollowEventPrefs(undefined)).toEqual(all)
+  expect(readFollowEventPrefs({ comments: false, checks: 'no', bogus: false })).toEqual({ ...all, comments: false })
+  const events = followEvents(sig(), sig({ review: 'APPROVED', comments: 4 }))
+  expect(events.map(event => event.kind)).toEqual(['verdict', 'comments'])
+  expect(filterFollowEvents(events, readFollowEventPrefs({ comments: false }))).toEqual([{ kind: 'verdict', text: 'Approved' }])
+  expect(filterFollowEvents(events, readFollowEventPrefs({ verdict: false, comments: false }))).toEqual([])
+})
+
+test('quiet hours are off by default and run past midnight', () => {
+  expect(readQuietHours(undefined)).toEqual({ enabled: false, start: 22, end: 7 })
+  expect(readQuietHours({ enabled: true, start: 99, end: -1 })).toEqual({ enabled: true, start: 22, end: 7 })
+  const night = { enabled: true, start: 22, end: 7 }
+  const at = (hour: number, minute = 0) => new Date(2026, 11, 21, hour, minute)
+  expect([at(21, 59), at(22), at(23, 30), at(0), at(6, 59), at(7), at(12)].map(time => inQuietHours(night, time)))
+    .toEqual([false, true, true, true, true, false, false])
+  expect(inQuietHours({ ...night, enabled: false }, at(23))).toBe(false)
+  // Equal start and end is no window, so a stray pick never silences a full day.
+  expect(inQuietHours({ enabled: true, start: 22, end: 22 }, at(22))).toBe(false)
+  const day = { enabled: true, start: 9, end: 17 }
+  expect([at(8), at(9), at(16, 59), at(17)].map(time => inQuietHours(day, time))).toEqual([false, true, true, false])
+})
+
+test('the quiet window ends at the next end hour, so checks resume then', () => {
+  const night = { enabled: true, start: 22, end: 7 }
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 23, 30))).toBe(new Date(2026, 11, 22, 7).getTime())
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 3, 15))).toBe(new Date(2026, 11, 21, 7).getTime())
+  expect(quietEndsAt(night, new Date(2026, 11, 21, 12))).toBeNull()
+  expect(quietEndsAt({ enabled: true, start: 9, end: 17 }, new Date(2026, 11, 21, 10))).toBe(new Date(2026, 11, 21, 17).getTime())
 })
