@@ -17,6 +17,7 @@ describe('parseReleaseHistory', () => {
       '',
       '- [First change](https://example.com/1)',
       '- [Second change](https://example.com/2)',
+      '- [[daemon] fix(usage): bracketed title](https://example.com/3)',
       '',
       '### Stable 0.1.0',
       '',
@@ -29,6 +30,7 @@ describe('parseReleaseHistory', () => {
         links: [
           { label: 'First change', url: 'https://example.com/1' },
           { label: 'Second change', url: 'https://example.com/2' },
+          { label: '[daemon] fix(usage): bracketed title', url: 'https://example.com/3' },
         ],
       },
       { version: '0.1.0', channel: 'Stable', date: null, summary: 'Older notes.', links: [] },
@@ -49,7 +51,10 @@ describe('bundled release history', () => {
 
   test('is newest first with notes for every version', () => {
     expect(RELEASE_HISTORY.length).toBeGreaterThan(1)
-    for (const release of RELEASE_HISTORY) expect(release.summary.length).toBeGreaterThan(0)
+    for (const release of RELEASE_HISTORY) {
+      expect(release.summary.length).toBeGreaterThan(0)
+      expect(release.summary).not.toContain('](http')
+    }
     const versions = RELEASE_HISTORY.map((release) => release.version)
     expect(versions).toEqual([...versions].sort((a, b) => {
       const [x, y] = [a.split('.').map(Number), b.split('.').map(Number)]
