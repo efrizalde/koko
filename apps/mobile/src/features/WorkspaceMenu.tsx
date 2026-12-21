@@ -19,7 +19,9 @@ import { showToast } from "../ui/Toast";
 import { IconButton } from "../ui/primitives";
 import { radius, useTheme } from "../ui/theme";
 import type { Diff, GitStatus, Thread } from "../state/protocol";
-import { activeEnvironment, errorText, refresh, rpc, threadMachine, useApp, useThreadConnection } from "../state/runtime";
+import { activeEnvironment, errorText, refresh, rpc, threadMachine, useApp, useThreadConnection, useThreadValue } from "../state/runtime";
+import type { ThreadState } from "../state/transcript";
+import { goalSupported, openThreadGoal } from "./ThreadGoal";
 import type { PhoneContext } from "../state/problems";
 import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
@@ -38,6 +40,7 @@ const INSPECTOR_TAB: Record<string, InspectorTab> = {
 };
 
 const grouped = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const selectGoal = (state: ThreadState) => state.goal ?? null;
 
 /** `+14,878 −539`; the minus is U+2212 like every diffstat. */
 export function diffLabel(adds: number, dels: number) {
@@ -92,6 +95,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   const menu = useMenuSurface();
   const anchor = useRef<View>(null);
   const threadId = thread?.id;
+  const goal = useThreadValue(threadId ?? "", selectGoal);
   const machineMoves = useThreadMachineItems(thread);
   const connection = useThreadConnection(threadId);
   // Every machine's projects: the thread's own project id may be another machine's checkout (#245).
@@ -270,6 +274,11 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
         { title: "Preview", subtitle: "Dev servers and pages", icon: "globe", onPress: () => navigate("Preview") },
         { title: "Artifacts", icon: "square.stack.3d.down.right", onPress: () => navigate("Artifacts") },
         { title: "Notes", icon: "doc.text", onPress: () => navigate("Notes") },
+        // With a goal set, the goal line under the header is the edit control;
+        // the menu entry exists only while there is no line to tap.
+        ...(!goal && threadId && !thread?.subagent && goalSupported(threadId)
+          ? [{ title: "Set goal…", icon: "target" as const, onPress: () => openThreadGoal(threadId) }]
+          : []),
         {
           title: "Connectors and plugins",
           icon: "puzzlepiece.extension",
