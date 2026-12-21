@@ -5,7 +5,10 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
+import { deflate, inflate } from 'node:zlib'
 import {
+  TRANSCRIPT_CACHE_LIMITS,
   TranscriptCache,
   memoryTranscriptCacheStore,
   sqliteTranscriptCacheStore,
@@ -37,6 +40,35 @@ export function openSqliteStore(file: string): TranscriptCacheStore & { close():
   const store = sqliteTranscriptCacheStore(bunSqlDatabase(db))
   void store.ensure()
   return { ...store, close: () => db.close() }
+}
+
+const compress = promisify(deflate)
+const decompress = promisify(inflate)
+const compressedPrefix = 'z1:'
+
+// Streaming rewrites a whole snapshot every ten seconds. Compress large bodies off the
+// render path, keeping the original size for eviction and the same JSON for older rows.
+export function openTranscriptStore(file: string): TranscriptCacheStore & { close(): void } {
+  const store = openSqliteStore(file)
+  return {
+    ...store,
+    async write(row) {
+      if (row.bytes < 32 * 1024) return store.write(row)
+      const packed = compressedPrefix + (await compress(row.body, { level: 1 })).toString('base64')
+      return store.write(packed.length < row.bytes ? { ...row, body: packed } : row)
+    },
+    async read(machine, thread) {
+      const row = await store.read(machine, thread)
+      if (!row || typeof row.body !== 'string' || !row.body.startsWith(compressedPrefix)) return row
+      try {
+        const packed = Buffer.from(row.body.slice(compressedPrefix.length), 'base64')
+        const maxOutputLength = Math.min(row.bytes, TRANSCRIPT_CACHE_LIMITS.maxBytes)
+        const body = await decompress(packed, { maxOutputLength })
+        if (body.byteLength === row.bytes) return { ...row, body: body.toString('utf8') }
+      } catch { /* Let the shared cache evict the unreadable record as invalid JSON. */ }
+      return row
+    },
+  }
 }
 
 const isThreadState = (data: unknown): data is ThreadState => {
@@ -84,7 +116,7 @@ export function transcriptCache(configDir: () => string): TranscriptCache<Thread
   const automated = process.env.GPUIX_BACKGROUND === '1' || process.env.NODE_ENV === 'test'
   const memory = process.env.KOKO_TRANSCRIPT_CACHE === '0' || (automated && !process.env.KOKO_CLIENT_CONFIG_DIR)
   let store: TranscriptCacheStore
-  try { store = memory ? memoryTranscriptCacheStore() : openSqliteStore(path.join(configDir(), 'transcripts.sqlite')) }
+  try { store = memory ? memoryTranscriptCacheStore() : openTranscriptStore(path.join(configDir(), 'transcripts.sqlite')) }
   catch (error) { console.error('[transcript-cache] Using memory only:', error); store = memoryTranscriptCacheStore() }
   shared = createTranscriptCache(store, error => console.error('[transcript-cache]', error))
   if (process.env.KOKO_TRANSCRIPT_CACHE === '0') {
