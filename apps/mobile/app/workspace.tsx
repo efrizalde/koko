@@ -42,6 +42,8 @@ export default function Workspace() {
     login,
     tab: initialTab,
     reveal,
+    diffTurnId,
+    diffPath,
   } = useLocalSearchParams<{
     threadId?: string;
     projectId?: string;
@@ -50,6 +52,9 @@ export default function Workspace() {
     tab?: string;
     /** A folder Files opens expanded (the outside-change row's repository). */
     reveal?: string;
+    /** A chat file link's Open diff: that turn's changes, landed on this file. */
+    diffTurnId?: string;
+    diffPath?: string;
   }>();
   const app = useApp();
   const snapshot = useThread(threadId ?? "");
@@ -122,7 +127,7 @@ export default function Workspace() {
           contentContainerStyle={{ paddingTop: space.sm, paddingBottom: insets.bottom + space["2xl"], width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignSelf: "center" }}
           keyboardShouldPersistTaps="handled"
         >
-          <Changes threadId={threadId} />
+          <Changes threadId={threadId} turnId={diffTurnId} initialPath={diffPath} />
         </ScrollView>
       ) : tab === "Terminal" && threadId ? (
         <View style={{ flex: 1 }}>
