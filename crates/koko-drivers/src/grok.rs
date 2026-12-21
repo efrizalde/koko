@@ -90,7 +90,10 @@ impl GrokDriver {
                         Some(format!("Grok Build {v} is older than the required {}.{}.{}", MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2));
                 }
                 if ok {
-                    status.models = discover_models(&bin, context).await;
+                    let (models, reason) = discover_models(&bin, context).await;
+                    status.models = models;
+                    // The executable still works: a thread can use Grok's configured model.
+                    status.unavailable_reason = reason;
                 }
             }
             None => {
@@ -101,8 +104,17 @@ impl GrokDriver {
     }
 }
 
-/// Best-effort model list. Falls back to empty if the command is missing or fails.
-async fn discover_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
+/// Best-effort model list, with a short reason when the list is empty so the picker can say why.
+/// The provider stays available either way: a thread can use Grok's configured model.
+async fn discover_models(bin: &std::path::Path, context: &ProbeContext) -> (Vec<ProviderModel>, Option<String>) {
+    discover_models_with_timeout(bin, context, Duration::from_secs(8)).await
+}
+
+async fn discover_models_with_timeout(
+    bin: &std::path::Path,
+    context: &ProbeContext,
+    timeout: Duration,
+) -> (Vec<ProviderModel>, Option<String>) {
     let mut cmd = Command::new(bin).no_window();
     cmd.args(["models"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(cwd) = &context.cwd {
@@ -116,14 +128,45 @@ async fn discover_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<P
         cmd.env("GROK_HOME", grok_home);
     }
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(8), crate::process_tree::output(&mut cmd))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .filter(|o| o.status.success());
-
-    let Some(output) = output else { return Vec::new() };
-    parse_models(&String::from_utf8_lossy(&output.stdout))
+    let output = match tokio::time::timeout(timeout, crate::process_tree::output(&mut cmd)).await {
+        Err(_) => {
+            return (
+                Vec::new(),
+                Some(
+                    "Grok Build's models could not be listed: listing timed out. Start a thread to use its configured model, or refresh models."
+                        .into(),
+                ),
+            );
+        }
+        Ok(Err(_)) => {
+            return (
+                Vec::new(),
+                Some("Grok Build's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+            );
+        }
+        Ok(Ok(output)) => output,
+    };
+    if !output.status.success() {
+        // The exit code is the bounded detail; Grok's own output can carry paths and stays out.
+        let code = output.status.code().map(|code| format!(" (exit code {code})")).unwrap_or_default();
+        return (
+            Vec::new(),
+            Some(format!(
+                "Grok Build's models could not be listed{code}. Check you are signed in, then refresh models, or start a thread to use its configured model."
+            )),
+        );
+    }
+    let models = parse_models(&String::from_utf8_lossy(&output.stdout));
+    if models.is_empty() {
+        return (
+            models,
+            Some(
+                "Grok Build listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        );
+    }
+    (models, None)
 }
 
 /// `GROK_HOME` with a leading `~` expanded, from the provider's own environment or else the daemon's,
