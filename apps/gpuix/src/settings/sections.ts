@@ -170,6 +170,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
   control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
   control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
+  control('notifications-needs-you', 'notifications', 'agent-activity', 'Only when a thread needs you', 'skip finished turns approvals questions failures quiet done'),
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
   control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
   control('skipped-shortcuts', 'keyboard', 'keyboard-shortcuts', 'Some saved shortcuts were skipped', 'keyboard shortcuts config file malformed invalid entries open config dismiss warning'),

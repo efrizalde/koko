@@ -95,6 +95,11 @@ expression: schema_for!(Settings)
       "type": "boolean",
       "default": true
     },
+    "notifications_needs_you_only": {
+      "description": "With `notifications` on, skip plain finished turns and keep only\napprovals, questions, and failures. Off by default.",
+      "type": "boolean",
+      "default": false
+    },
     "terminal_notifications": {
       "description": "Show OS notifications when a terminal command finishes or fails, or\na terminal's program exits (#115). Independent of `notifications`.",
       "type": "boolean",

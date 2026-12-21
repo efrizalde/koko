@@ -4264,6 +4264,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Skip finished-turn alerts, keep approvals, questions, and failures. Absent from an older daemon (off). */
+  notifications_needs_you_only?: boolean;
   /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
   terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
