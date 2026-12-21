@@ -6,35 +6,35 @@
     "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 33 frozen updates.",
     "links": [
       {
-        "label": "[daemon] feat(goal): give each thread a persistent goal",
+        "label": "Give each thread a persistent goal",
         "url": "https://github.com/efrizalde/koko/pull/1000"
       },
       {
-        "label": "[desktop] feat(kit): add the edit menu to combobox and rename fields",
+        "label": "Add the edit menu to combobox and rename fields",
         "url": "https://github.com/efrizalde/koko/pull/1399"
       },
       {
-        "label": "[desktop] feat(keyboard): assignable settle or reopen shortcut",
+        "label": "Assignable settle or reopen shortcut",
         "url": "https://github.com/efrizalde/koko/pull/1408"
       },
       {
-        "label": "[projects] feat(projects): locate a missing project folder",
+        "label": "Locate a missing project folder",
         "url": "https://github.com/efrizalde/koko/pull/1410"
       },
       {
-        "label": "[desktop] feat(keyboard): warn about skipped saved shortcuts",
+        "label": "Warn about skipped saved shortcuts",
         "url": "https://github.com/efrizalde/koko/pull/1413"
       },
       {
-        "label": "[chat] feat(chat): promotion clears the side chat marker",
+        "label": "Promotion clears the side chat marker",
         "url": "https://github.com/efrizalde/koko/pull/1415"
       },
       {
-        "label": "[desktop+mobile] fix(math): keep display delimiters in indented code literal",
+        "label": "Keep display delimiters in indented code literal",
         "url": "https://github.com/efrizalde/koko/pull/1416"
       },
       {
-        "label": "[client] feat(tool-rows): say when an agent read an image",
+        "label": "Say when an agent read an image",
         "url": "https://github.com/efrizalde/koko/pull/1422"
       },
       {
@@ -42,19 +42,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1423"
       },
       {
-        "label": "[client] fix(composer): open composer pickers after full-width punctuation",
+        "label": "Open composer pickers after full-width punctuation",
         "url": "https://github.com/efrizalde/koko/pull/1424"
       },
       {
-        "label": "[daemon] fix(skills): treat trailing frontmatter comments as comments",
+        "label": "Treat trailing frontmatter comments as comments",
         "url": "https://github.com/efrizalde/koko/pull/1425"
       },
       {
-        "label": "[drivers] fix(cursor): say why a session failed to start",
+        "label": "Say why a session failed to start",
         "url": "https://github.com/efrizalde/koko/pull/1426"
       },
       {
-        "label": "[cli] feat(mcp): manage MCP gateway servers from the command line",
+        "label": "Manage MCP gateway servers from the command line",
         "url": "https://github.com/efrizalde/koko/pull/1428"
       },
       {
@@ -62,59 +62,59 @@
         "url": "https://github.com/efrizalde/koko/pull/1429"
       },
       {
-        "label": "[desktop] feat(usage): show cache savings in dollars",
+        "label": "Show cache savings in dollars",
         "url": "https://github.com/efrizalde/koko/pull/1430"
       },
       {
-        "label": "[daemon] fix(git): ignore inherited repository location variables",
+        "label": "Ignore inherited repository location variables",
         "url": "https://github.com/efrizalde/koko/pull/1433"
       },
       {
-        "label": "[daemon] fix(files): save numbered copies of near-limit names",
+        "label": "Save numbered copies of near-limit names",
         "url": "https://github.com/efrizalde/koko/pull/1434"
       },
       {
-        "label": "[drivers] fix(codex): warn in the thread when an MCP server fails to start",
+        "label": "Warn in the thread when an MCP server fails to start",
         "url": "https://github.com/efrizalde/koko/pull/1435"
       },
       {
-        "label": "[client] fix(machines): do not ask a refusing machine to help others",
+        "label": "Do not ask a refusing machine to help others",
         "url": "https://github.com/efrizalde/koko/pull/1436"
       },
       {
-        "label": "[desktop] fix(preview): claim Select All copy on keyboard focus",
+        "label": "Claim Select All copy on keyboard focus",
         "url": "https://github.com/efrizalde/koko/pull/1437"
       },
       {
-        "label": "[desktop] feat(permission-card): show the app in Finder while waiting",
+        "label": "Show the app in Finder while waiting",
         "url": "https://github.com/efrizalde/koko/pull/1438"
       },
       {
-        "label": "[daemon] fix(provider-accounts): poll Pi auth file once more after terminal closes",
+        "label": "Poll Pi auth file once more after terminal closes",
         "url": "https://github.com/efrizalde/koko/pull/1439"
       },
       {
-        "label": "[drivers] fix(grok): say why an empty model list is empty",
+        "label": "Say why an empty model list is empty",
         "url": "https://github.com/efrizalde/koko/pull/1455"
       },
       {
-        "label": "[drivers] feat(grok): compact from the compact action",
+        "label": "Compact from the compact action",
         "url": "https://github.com/efrizalde/koko/pull/1456"
       },
       {
-        "label": "[daemon] fix(acp): record per-turn usage for every ACP agent",
+        "label": "Record per-turn usage for every ACP agent",
         "url": "https://github.com/efrizalde/koko/pull/1457"
       },
       {
-        "label": "[daemon] fix(usage): decode encoded Cursor model selections",
+        "label": "Decode encoded Cursor model selections",
         "url": "https://github.com/efrizalde/koko/pull/1459"
       },
       {
-        "label": "[daemon] fix(schedules): run a claimed prompt-only run after a restart",
+        "label": "Run a claimed prompt-only run after a restart",
         "url": "https://github.com/efrizalde/koko/pull/1460"
       },
       {
-        "label": "[daemon] fix(delegation): a reopened child's second result replaces its queued first",
+        "label": "A reopened child's second result replaces its queued first",
         "url": "https://github.com/efrizalde/koko/pull/1462"
       },
       {
@@ -122,19 +122,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1463"
       },
       {
-        "label": "[daemon] Bound pre-delivery session closes behind the release barrier",
+        "label": "Bound pre-delivery session closes behind the release barrier",
         "url": "https://github.com/efrizalde/koko/pull/1465"
       },
       {
-        "label": "[desktop] fix(release): parse bracketed changelog titles as links",
+        "label": "Parse bracketed changelog titles as links",
         "url": "https://github.com/efrizalde/koko/pull/1477"
       },
       {
-        "label": "[drivers] fix(antigravity): say why an empty model list is empty",
+        "label": "Say why an empty model list is empty",
         "url": "https://github.com/efrizalde/koko/pull/1474"
       },
       {
-        "label": "[daemon] feat(schedules): agents list schedules read-only before proposing",
+        "label": "Agents list schedules read-only before proposing",
         "url": "https://github.com/efrizalde/koko/pull/1475"
       }
     ]
@@ -146,11 +146,11 @@
     "summary": "Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 47 frozen updates.",
     "links": [
       {
-        "label": "[daemon] fix(network): honor HTTP-date Retry-After hints",
+        "label": "Honor HTTP-date Retry-After hints",
         "url": "https://github.com/efrizalde/koko/pull/1346"
       },
       {
-        "label": "[store] fix(schema): apply each migration atomically with its version",
+        "label": "Apply each migration atomically with its version",
         "url": "https://github.com/efrizalde/koko/pull/1349"
       },
       {
@@ -158,23 +158,23 @@
         "url": "https://github.com/efrizalde/koko/pull/1351"
       },
       {
-        "label": "fix(codex): turn off image, goals and user-input tools in helper one-shots",
+        "label": "Turn off image, goals and user-input tools in helper one-shots",
         "url": "https://github.com/efrizalde/koko/pull/1352"
       },
       {
-        "label": "[desktop] feat(diff): rich Markdown preview in the review display",
+        "label": "Rich Markdown preview in the review display",
         "url": "https://github.com/efrizalde/koko/pull/1353"
       },
       {
-        "label": "[drivers] fix(acp): pause the idle watchdog for update-only tools",
+        "label": "Pause the idle watchdog for update-only tools",
         "url": "https://github.com/efrizalde/koko/pull/1362"
       },
       {
-        "label": "[desktop] feat(preview): preview HTML reports as inert text blocks",
+        "label": "Preview HTML reports as inert text blocks",
         "url": "https://github.com/efrizalde/koko/pull/1363"
       },
       {
-        "label": "fix(composer): treat a repeated side question command as one",
+        "label": "Treat a repeated side question command as one",
         "url": "https://github.com/efrizalde/koko/pull/1364"
       },
       {
@@ -182,15 +182,15 @@
         "url": "https://github.com/efrizalde/koko/pull/1365"
       },
       {
-        "label": "[mobile] feat(clock): pause clock timers in the background",
+        "label": "Pause clock timers in the background",
         "url": "https://github.com/efrizalde/koko/pull/1366"
       },
       {
-        "label": "[desktop] feat(editor): restore unsaved file edits after a crash",
+        "label": "Restore unsaved file edits after a crash",
         "url": "https://github.com/efrizalde/koko/pull/1367"
       },
       {
-        "label": "[cli] feat(usage): show cached tokens and partial turns",
+        "label": "Show cached tokens and partial turns",
         "url": "https://github.com/efrizalde/koko/pull/1368"
       },
       {
@@ -198,11 +198,11 @@
         "url": "https://github.com/efrizalde/koko/pull/1369"
       },
       {
-        "label": "[context] feat(meter): mark auto-compaction and read unknown after it",
+        "label": "Mark auto-compaction and read unknown after it",
         "url": "https://github.com/efrizalde/koko/pull/1370"
       },
       {
-        "label": "[access] fix(devices): finish revoked-device writes and restore surfaces",
+        "label": "Finish revoked-device writes and restore surfaces",
         "url": "https://github.com/efrizalde/koko/pull/1371"
       },
       {
@@ -210,23 +210,23 @@
         "url": "https://github.com/efrizalde/koko/pull/1372"
       },
       {
-        "label": "[desktop] feat(diff): keep queued diff comments across restarts",
+        "label": "Keep queued diff comments across restarts",
         "url": "https://github.com/efrizalde/koko/pull/1374"
       },
       {
-        "label": "[desktop] Menus and dialogs dismissed from the keyboard close at once",
+        "label": "Menus and dialogs dismissed from the keyboard close at once",
         "url": "https://github.com/efrizalde/koko/pull/1375"
       },
       {
-        "label": "[desktop] fix(composer): show the large paste notice in the compact tray",
+        "label": "Show the large paste notice in the compact tray",
         "url": "https://github.com/efrizalde/koko/pull/1376"
       },
       {
-        "label": "[desktop+mobile] feat(math): drop empty container rows around same-line nested formulas",
+        "label": "Drop empty container rows around same-line nested formulas",
         "url": "https://github.com/efrizalde/koko/pull/1377"
       },
       {
-        "label": "[desktop] feat(chat): discard a side chat from its pane",
+        "label": "Discard a side chat from its pane",
         "url": "https://github.com/efrizalde/koko/pull/1378"
       },
       {
@@ -234,103 +234,103 @@
         "url": "https://github.com/efrizalde/koko/pull/1379"
       },
       {
-        "label": "[desktop] fix(accessibility): name copy confirmations Copied for screen readers",
+        "label": "Name copy confirmations Copied for screen readers",
         "url": "https://github.com/efrizalde/koko/pull/1380"
       },
       {
-        "label": "[mobile] fix(composer): admit seeded and re-attached files against the attachment budget",
+        "label": "Admit seeded and re-attached files against the attachment budget",
         "url": "https://github.com/efrizalde/koko/pull/1381"
       },
       {
-        "label": "[desktop] fix(composer): keep comparison routes in step with the chip",
+        "label": "Keep comparison routes in step with the chip",
         "url": "https://github.com/efrizalde/koko/pull/1382"
       },
       {
-        "label": "[desktop] feat(pulls): follow pull requests opened from a thread",
+        "label": "Follow pull requests opened from a thread",
         "url": "https://github.com/efrizalde/koko/pull/1384"
       },
       {
-        "label": "[desktop] feat(git): commit the staged set by default and hold git writes per repository",
+        "label": "Commit the staged set by default and hold git writes per repository",
         "url": "https://github.com/efrizalde/koko/pull/1385"
       },
       {
-        "label": "[desktop] Shortcut recorder skips AltGr text it can never match",
+        "label": "Shortcut recorder skips AltGr text it can never match",
         "url": "https://github.com/efrizalde/koko/pull/1386"
       },
       {
-        "label": "[composer] feat(switch): show the handoff being written while a switch executes",
+        "label": "Show the handoff being written while a switch executes",
         "url": "https://github.com/efrizalde/koko/pull/1388"
       },
       {
-        "label": "[mobile] fix(machines): read the reconnect phase on every status surface",
+        "label": "Read the reconnect phase on every status surface",
         "url": "https://github.com/efrizalde/koko/pull/1392"
       },
       {
-        "label": "[desktop] fix(preview): arm Select All copy only in the preview last pressed",
+        "label": "Arm Select All copy only in the preview last pressed",
         "url": "https://github.com/efrizalde/koko/pull/1393"
       },
       {
-        "label": "[mobile] Settle pushed pages on the real transition end",
+        "label": "Settle pushed pages on the real transition end",
         "url": "https://github.com/efrizalde/koko/pull/1394"
       },
       {
-        "label": "[mobile] refactor(schedules): share timing rules with the computer editor",
+        "label": "Share timing rules with the computer editor",
         "url": "https://github.com/efrizalde/koko/pull/1395"
       },
       {
-        "label": "[daemon] fix(accounts): fresh Pi process after terminal sign-in",
+        "label": "Fresh Pi process after terminal sign-in",
         "url": "https://github.com/efrizalde/koko/pull/1396"
       },
       {
-        "label": "[desktop] perf(composer): skip draft writes that change nothing",
+        "label": "Skip draft writes that change nothing",
         "url": "https://github.com/efrizalde/koko/pull/1397"
       },
       {
-        "label": "[desktop] fix(archive): move the Archived count by the whole batch",
+        "label": "Move the Archived count by the whole batch",
         "url": "https://github.com/efrizalde/koko/pull/1398"
       },
       {
-        "label": "[daemon] fix(terminal): mark shell exit when a background job holds the pty",
+        "label": "Mark shell exit when a background job holds the pty",
         "url": "https://github.com/efrizalde/koko/pull/1333"
       },
       {
-        "label": "[desktop] feat(notes): preview Markdown tables, math and Mermaid",
+        "label": "Preview Markdown tables, math and Mermaid",
         "url": "https://github.com/efrizalde/koko/pull/1334"
       },
       {
-        "label": "[agents] Fix missing Antigravity lineage and dismiss completed sidebar rows",
+        "label": "Fix missing Antigravity lineage and dismiss completed sidebar rows",
         "url": "https://github.com/efrizalde/koko/pull/1373"
       },
       {
-        "label": "[desktop] Keep subagent transcript dividers readable in narrow panes",
+        "label": "Keep subagent transcript dividers readable in narrow panes",
         "url": "https://github.com/efrizalde/koko/pull/1383"
       },
       {
-        "label": "[desktop] fix(visuals): occlude floating overlays and fix accent contrast",
+        "label": "Occlude floating overlays and fix accent contrast",
         "url": "https://github.com/efrizalde/koko/pull/1387"
       },
       {
-        "label": "[desktop] Simplify queued message controls and expand Steer on hover",
+        "label": "Simplify queued message controls and expand Steer on hover",
         "url": "https://github.com/efrizalde/koko/pull/1389"
       },
       {
-        "label": "[desktop] feat(terminal): mark an inserted suggestion until it is edited or run",
+        "label": "Mark an inserted suggestion until it is edited or run",
         "url": "https://github.com/efrizalde/koko/pull/1400"
       },
       {
-        "label": "[perf] feat(baselines): surface PSS and idle wakeups as workloads",
+        "label": "Surface PSS and idle wakeups as workloads",
         "url": "https://github.com/efrizalde/koko/pull/1401"
       },
       {
-        "label": "[daemon] refactor(broker): extract borrower lease into broker/lease",
+        "label": "Extract borrower lease into broker/lease",
         "url": "https://github.com/efrizalde/koko/pull/1404"
       },
       {
-        "label": "[mobile] feat(accessibility): speak agent turn status to screen readers",
+        "label": "Speak agent turn status to screen readers",
         "url": "https://github.com/efrizalde/koko/pull/1411"
       },
       {
-        "label": "[daemon] feat(plan): refuse mutating Koko tools in Plan turns",
+        "label": "Refuse mutating Koko tools in Plan turns",
         "url": "https://github.com/efrizalde/koko/pull/1409"
       }
     ]
@@ -346,51 +346,51 @@
         "url": "https://github.com/efrizalde/koko/pull/1332"
       },
       {
-        "label": "[desktop] feat(preview): drag a region into the composer",
+        "label": "Drag a region into the composer",
         "url": "https://github.com/efrizalde/koko/pull/1335"
       },
       {
-        "label": "[desktop] fix(preview): copy the whole file when Select All paints no text",
+        "label": "Copy the whole file when Select All paints no text",
         "url": "https://github.com/efrizalde/koko/pull/1336"
       },
       {
-        "label": "[daemon] fix(delegation): a cancel while starting must not deliver the brief",
+        "label": "A cancel while starting must not deliver the brief",
         "url": "https://github.com/efrizalde/koko/pull/1337"
       },
       {
-        "label": "[daemon] test(security): add native platform credential checks to the security set",
+        "label": "Add native platform credential checks to the security set",
         "url": "https://github.com/efrizalde/koko/pull/1339"
       },
       {
-        "label": "[desktop] fix(accounts): a sign-in nobody cancelled is a failure",
+        "label": "A sign-in nobody cancelled is a failure",
         "url": "https://github.com/efrizalde/koko/pull/1340"
       },
       {
-        "label": "[desktop] fix(preview): announce find count and zoom changes",
+        "label": "Announce find count and zoom changes",
         "url": "https://github.com/efrizalde/koko/pull/1341"
       },
       {
-        "label": "fix(mobile): skip the dead full detent on short question cards",
+        "label": "Skip the dead full detent on short question cards",
         "url": "https://github.com/efrizalde/koko/pull/1342"
       },
       {
-        "label": "[mobile] fix(reconnect): stale approval reads cannot overwrite newer questions",
+        "label": "Stale approval reads cannot overwrite newer questions",
         "url": "https://github.com/efrizalde/koko/pull/1343"
       },
       {
-        "label": "[client] fix(machines): manual refresh attempts a refusing machine, automatic opens do not",
+        "label": "Manual refresh attempts a refusing machine, automatic opens do not",
         "url": "https://github.com/efrizalde/koko/pull/1344"
       },
       {
-        "label": "[desktop] fix(windows): update the WebView2 bootstrapper pin",
+        "label": "Update the WebView2 bootstrapper pin",
         "url": "https://github.com/efrizalde/koko/pull/1345"
       },
       {
-        "label": "[desktop] feat(preview): sync page title and audible state",
+        "label": "Sync page title and audible state",
         "url": "https://github.com/efrizalde/koko/pull/1347"
       },
       {
-        "label": "[release] fix(windows): accept a rotated WebView2 bootstrapper and gate partial releases",
+        "label": "Accept a rotated WebView2 bootstrapper and gate partial releases",
         "url": "https://github.com/efrizalde/koko/pull/1348"
       }
     ]
@@ -402,27 +402,27 @@
     "summary": "Big release: transcript and composer speed, schedules, archive and spaces, mobile navigation and find, terminal and accessibility, account and machine reliability, usage accounting, and git safety across 51 frozen updates.",
     "links": [
       {
-        "label": "[mobile] feat(schedules): finish the editor summary, zone words, and link drafts",
+        "label": "Finish the editor summary, zone words, and link drafts",
         "url": "https://github.com/efrizalde/koko/pull/1237"
       },
       {
-        "label": "[client] fix(composer): keep the unsent draft when a thread moves to another machine",
+        "label": "Keep the unsent draft when a thread moves to another machine",
         "url": "https://github.com/efrizalde/koko/pull/1266"
       },
       {
-        "label": "[performance] Phase 2: speed up transcript updates, reduce replay traffic and fix peer recovery",
+        "label": "Phase 2: speed up transcript updates, reduce replay traffic and fix peer recovery",
         "url": "https://github.com/efrizalde/koko/pull/1267"
       },
       {
-        "label": "[desktop] fix(terminal): announce recalled commands and expose the caret line",
+        "label": "Announce recalled commands and expose the caret line",
         "url": "https://github.com/efrizalde/koko/pull/1268"
       },
       {
-        "label": "[desktop] feat(sidebar): reveal the current thread in the sidebar",
+        "label": "Reveal the current thread in the sidebar",
         "url": "https://github.com/efrizalde/koko/pull/1269"
       },
       {
-        "label": "[desktop] fix(transcript): keep file name visible on long edited paths",
+        "label": "Keep file name visible on long edited paths",
         "url": "https://github.com/efrizalde/koko/pull/1270"
       },
       {
@@ -430,15 +430,15 @@
         "url": "https://github.com/efrizalde/koko/pull/1271"
       },
       {
-        "label": "[mobile] feat(scroller): fade capped dialog and sheet edges, solid material hairline",
+        "label": "Fade capped dialog and sheet edges, solid material hairline",
         "url": "https://github.com/efrizalde/koko/pull/1272"
       },
       {
-        "label": "[desktop] fix(preview): copy the whole file when the painted chunk is hard-wrapped",
+        "label": "Copy the whole file when the painted chunk is hard-wrapped",
         "url": "https://github.com/efrizalde/koko/pull/1279"
       },
       {
-        "label": "[desktop] fix(composer): keep a mid-send draft listed until dispatched",
+        "label": "Keep a mid-send draft listed until dispatched",
         "url": "https://github.com/efrizalde/koko/pull/1280"
       },
       {
@@ -446,75 +446,75 @@
         "url": "https://github.com/efrizalde/koko/pull/1281"
       },
       {
-        "label": "[desktop] fix(spaces): wait for the target chat load on switch",
+        "label": "Wait for the target chat load on switch",
         "url": "https://github.com/efrizalde/koko/pull/1282"
       },
       {
-        "label": "[mobile] Defer thread work until the Android push lands",
+        "label": "Defer thread work until the Android push lands",
         "url": "https://github.com/efrizalde/koko/pull/1283"
       },
       {
-        "label": "[mobile] fix(thread): collapse the question sheet from an Android body pull",
+        "label": "Collapse the question sheet from an Android body pull",
         "url": "https://github.com/efrizalde/koko/pull/1284"
       },
       {
-        "label": "[desktop] fix(preview): name the Linux appearance limit in the menu",
+        "label": "Name the Linux appearance limit in the menu",
         "url": "https://github.com/efrizalde/koko/pull/1285"
       },
       {
-        "label": "[mobile] feat(schedules): review a waiting proposal on its own card",
+        "label": "Review a waiting proposal on its own card",
         "url": "https://github.com/efrizalde/koko/pull/1286"
       },
       {
-        "label": "[mobile] fix(reconnect): classify foreground returns by background time",
+        "label": "Classify foreground returns by background time",
         "url": "https://github.com/efrizalde/koko/pull/1287"
       },
       {
-        "label": "[desktop] fix(archive): drop restored children from the archived list",
+        "label": "Drop restored children from the archived list",
         "url": "https://github.com/efrizalde/koko/pull/1288"
       },
       {
-        "label": "[daemon] fix(accounts): fresh agent process after every sign-in",
+        "label": "Fresh agent process after every sign-in",
         "url": "https://github.com/efrizalde/koko/pull/1289"
       },
       {
-        "label": "[mobile] fix(schedules): show the permission pause reason",
+        "label": "Show the permission pause reason",
         "url": "https://github.com/efrizalde/koko/pull/1290"
       },
       {
-        "label": "[daemon] fix(delegation): name child receipt reasons Koko already classified",
+        "label": "Name child receipt reasons Koko already classified",
         "url": "https://github.com/efrizalde/koko/pull/1291"
       },
       {
-        "label": "fix(remote): hold remote reads and retries for a confirmed wake",
+        "label": "Hold remote reads and retries for a confirmed wake",
         "url": "https://github.com/efrizalde/koko/pull/1292"
       },
       {
-        "label": "[daemon] feat(clone): background clone progress, cancel, and shallow retry",
+        "label": "Background clone progress, cancel, and shallow retry",
         "url": "https://github.com/efrizalde/koko/pull/1293"
       },
       {
-        "label": "[daemon] Name the machines in the drain blocker report",
+        "label": "Name the machines in the drain blocker report",
         "url": "https://github.com/efrizalde/koko/pull/1294"
       },
       {
-        "label": "[git] fix(worktree): accept the first message in a repository with no commit yet",
+        "label": "Accept the first message in a repository with no commit yet",
         "url": "https://github.com/efrizalde/koko/pull/1295"
       },
       {
-        "label": "[desktop] fix(terminal): drop a pending paste on blur or hide",
+        "label": "Drop a pending paste on blur or hide",
         "url": "https://github.com/efrizalde/koko/pull/1296"
       },
       {
-        "label": "[client] fix(machines): pause background sync on permanent refusals",
+        "label": "Pause background sync on permanent refusals",
         "url": "https://github.com/efrizalde/koko/pull/1297"
       },
       {
-        "label": "[client] fix(machines): stop automatic opens dialing a deauthorized machine",
+        "label": "Stop automatic opens dialing a deauthorized machine",
         "url": "https://github.com/efrizalde/koko/pull/1298"
       },
       {
-        "label": "[daemon] fix(accounts): never quote harness output in a sign-in failure",
+        "label": "Never quote harness output in a sign-in failure",
         "url": "https://github.com/efrizalde/koko/pull/1299"
       },
       {
@@ -522,15 +522,15 @@
         "url": "https://github.com/efrizalde/koko/pull/1300"
       },
       {
-        "label": "[Desktop] Keep user bubble footer inside hover area for short messages",
+        "label": "Keep user bubble footer inside hover area for short messages",
         "url": "https://github.com/efrizalde/koko/pull/1301"
       },
       {
-        "label": "[daemon] fix(accounts): stop running turns when an account is withdrawn",
+        "label": "Stop running turns when an account is withdrawn",
         "url": "https://github.com/efrizalde/koko/pull/1302"
       },
       {
-        "label": "[Antigravity] Fix slow CLI account limit reads and manual refresh",
+        "label": "Fix slow CLI account limit reads and manual refresh",
         "url": "https://github.com/efrizalde/koko/pull/1303"
       },
       {
@@ -542,19 +542,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1305"
       },
       {
-        "label": "[desktop] fix(terminal): route wheel from the scrollbar strip to the program",
+        "label": "Route wheel from the scrollbar strip to the program",
         "url": "https://github.com/efrizalde/koko/pull/1316"
       },
       {
-        "label": "[desktop] feat(accessibility): speak agent turn status to screen readers",
+        "label": "Speak agent turn status to screen readers",
         "url": "https://github.com/efrizalde/koko/pull/1317"
       },
       {
-        "label": "[daemon] fix(tests): wait for the full end state in two flaky async tests",
+        "label": "Wait for the full end state in two flaky async tests",
         "url": "https://github.com/efrizalde/koko/pull/1318"
       },
       {
-        "label": "[store] fix(usage): count cached input once for every agent",
+        "label": "Count cached input once for every agent",
         "url": "https://github.com/efrizalde/koko/pull/1319"
       },
       {
@@ -562,15 +562,15 @@
         "url": "https://github.com/efrizalde/koko/pull/1320"
       },
       {
-        "label": "[drivers] fix(usage): do not recount resumed session cost",
+        "label": "Do not recount resumed session cost",
         "url": "https://github.com/efrizalde/koko/pull/1321"
       },
       {
-        "label": "[mobile] feat(thread): find in thread over the full history",
+        "label": "Find in thread over the full history",
         "url": "https://github.com/efrizalde/koko/pull/1322"
       },
       {
-        "label": "fix(git): guard checks ignore settings that hide changes",
+        "label": "Guard checks ignore settings that hide changes",
         "url": "https://github.com/efrizalde/koko/pull/1323"
       },
       {
@@ -578,11 +578,11 @@
         "url": "https://github.com/efrizalde/koko/pull/1324"
       },
       {
-        "label": "[drivers] fix(usage): count subagent and compaction tokens in Claude turns",
+        "label": "Count subagent and compaction tokens in Claude turns",
         "url": "https://github.com/efrizalde/koko/pull/1325"
       },
       {
-        "label": "[daemon] fix(network): treat a zero retry delay as no hint",
+        "label": "Treat a zero retry delay as no hint",
         "url": "https://github.com/efrizalde/koko/pull/1326"
       },
       {
@@ -590,19 +590,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1327"
       },
       {
-        "label": "[desktop] Redesign compaction rows in the chat",
+        "label": "Redesign compaction rows in the chat",
         "url": "https://github.com/efrizalde/koko/pull/1328"
       },
       {
-        "label": "[client] feat(snooze): name the date on far snooze presets",
+        "label": "Name the date on far snooze presets",
         "url": "https://github.com/efrizalde/koko/pull/1329"
       },
       {
-        "label": "[daemon] feat(http): budget small JSON route bodies",
+        "label": "Budget small JSON route bodies",
         "url": "https://github.com/efrizalde/koko/pull/1330"
       },
       {
-        "label": "[desktop] feat(settings): search shortcuts by modifier or key in any order",
+        "label": "Search shortcuts by modifier or key in any order",
         "url": "https://github.com/efrizalde/koko/pull/1331"
       }
     ]
@@ -614,23 +614,23 @@
     "summary": "Hotfix for native subagent lineage and rendering, failed turn timing, icon toggle pairs, model alias changes, and silent turn attention.",
     "links": [
       {
-        "label": "fix(attention): persist a silent turn's policy on the thread",
+        "label": "Persist a silent turn's policy on the thread",
         "url": "https://github.com/efrizalde/koko/pull/1255"
       },
       {
-        "label": "fix(transcript): time a failed turn instead of showing 0s",
+        "label": "Time a failed turn instead of showing 0s",
         "url": "https://github.com/efrizalde/koko/pull/1261"
       },
       {
-        "label": "fix(icons): match solid toggle pairs and fix visually wrong icon mappings",
+        "label": "Match solid toggle pairs and fix visually wrong icon mappings",
         "url": "https://github.com/efrizalde/koko/pull/1262"
       },
       {
-        "label": "fix(settings): stop marking a model alias as a model change",
+        "label": "Stop marking a model alias as a model change",
         "url": "https://github.com/efrizalde/koko/pull/1263"
       },
       {
-        "label": "fix(subagents): native subagent lineage and rendering",
+        "label": "Native subagent lineage and rendering",
         "url": "https://github.com/efrizalde/koko/pull/1264"
       }
     ]
@@ -642,35 +642,35 @@
     "summary": "Desktop side questions with /btw, pull request following, lineage and preview polish, mobile navigation, menu, schedule and reconnect fixes, and daemon handoff, compaction, account and session reliability across 37 frozen updates.",
     "links": [
       {
-        "label": "fix(handoff): carry unanswered attachments across a switch",
+        "label": "Carry unanswered attachments across a switch",
         "url": "https://github.com/efrizalde/koko/pull/1204"
       },
       {
-        "label": "feat(instructions): tell agents their model and effort",
+        "label": "Tell agents their model and effort",
         "url": "https://github.com/efrizalde/koko/pull/1205"
       },
       {
-        "label": "fix(icons): align icon semantics, solid fills, and motion archetypes",
+        "label": "Align icon semantics, solid fills, and motion archetypes",
         "url": "https://github.com/efrizalde/koko/pull/1207"
       },
       {
-        "label": "test(settings): fail when a control lacks a search entry",
+        "label": "Fail when a control lacks a search entry",
         "url": "https://github.com/efrizalde/koko/pull/1208"
       },
       {
-        "label": "feat(menu): fade capped morphing menus at the cut edge",
+        "label": "Fade capped morphing menus at the cut edge",
         "url": "https://github.com/efrizalde/koko/pull/1209"
       },
       {
-        "label": "feat(transcript): reserve exact diagram height when size is known",
+        "label": "Reserve exact diagram height when size is known",
         "url": "https://github.com/efrizalde/koko/pull/1210"
       },
       {
-        "label": "fix(compaction): drop idle compaction after snooze, settle, or model switch",
+        "label": "Drop idle compaction after snooze, settle, or model switch",
         "url": "https://github.com/efrizalde/koko/pull/1211"
       },
       {
-        "label": "fix(preview): copy the whole file after Select All in a long Markdown preview",
+        "label": "Copy the whole file after Select All in a long Markdown preview",
         "url": "https://github.com/efrizalde/koko/pull/1212"
       },
       {
@@ -678,115 +678,115 @@
         "url": "https://github.com/efrizalde/koko/pull/1213"
       },
       {
-        "label": "fix(composer): list a restored draft in the sidebar again",
+        "label": "List a restored draft in the sidebar again",
         "url": "https://github.com/efrizalde/koko/pull/1214"
       },
       {
-        "label": "fix(media): decode encoded media names without spelling a step elsewhere",
+        "label": "Decode encoded media names without spelling a step elsewhere",
         "url": "https://github.com/efrizalde/koko/pull/1215"
       },
       {
-        "label": "fix(schedules): mark waiting proposals and withhold run actions",
+        "label": "Mark waiting proposals and withhold run actions",
         "url": "https://github.com/efrizalde/koko/pull/1216"
       },
       {
-        "label": "fix(accounts): fresh agent process after a terminal sign-in",
+        "label": "Fresh agent process after a terminal sign-in",
         "url": "https://github.com/efrizalde/koko/pull/1217"
       },
       {
-        "label": "feat(spaces): show a delayed switch indicator and roll back on failure",
+        "label": "Show a delayed switch indicator and roll back on failure",
         "url": "https://github.com/efrizalde/koko/pull/1218"
       },
       {
-        "label": "fix(editor): offer Copy contents on the deleted-file notice",
+        "label": "Offer Copy contents on the deleted-file notice",
         "url": "https://github.com/efrizalde/koko/pull/1222"
       },
       {
-        "label": "fix(preview): keep keyboard focus across bookmark actions",
+        "label": "Keep keyboard focus across bookmark actions",
         "url": "https://github.com/efrizalde/koko/pull/1223"
       },
       {
-        "label": "fix(reconnect): probe live sockets short on foreground resume",
+        "label": "Probe live sockets short on foreground resume",
         "url": "https://github.com/efrizalde/koko/pull/1224"
       },
       {
-        "label": "fix(menu): expose checked state on menu rows",
+        "label": "Expose checked state on menu rows",
         "url": "https://github.com/efrizalde/koko/pull/1225"
       },
       {
-        "label": "fix(switch): lapse armed harness switches when the window closes",
+        "label": "Lapse armed harness switches when the window closes",
         "url": "https://github.com/efrizalde/koko/pull/1227"
       },
       {
-        "label": "feat(transcript): count down a provider retry and name automatic compaction",
+        "label": "Count down a provider retry and name automatic compaction",
         "url": "https://github.com/efrizalde/koko/pull/1228"
       },
       {
-        "label": "feat(preview): show page console output in a panel",
+        "label": "Show page console output in a panel",
         "url": "https://github.com/efrizalde/koko/pull/1229"
       },
       {
-        "label": "fix(queue): re-read the queue pause when a turn starts",
+        "label": "Re-read the queue pause when a turn starts",
         "url": "https://github.com/efrizalde/koko/pull/1230"
       },
       {
-        "label": "fix(lineage): keep concurrent agents visible and separate side chats",
+        "label": "Keep concurrent agents visible and separate side chats",
         "url": "https://github.com/efrizalde/koko/pull/1232"
       },
       {
-        "label": "fix(helper): run Antigravity one-shots at the lightest tier",
+        "label": "Run Antigravity one-shots at the lightest tier",
         "url": "https://github.com/efrizalde/koko/pull/1233"
       },
       {
-        "label": "feat(pulls): follow a pull request for updates",
+        "label": "Follow a pull request for updates",
         "url": "https://github.com/efrizalde/koko/pull/1234"
       },
       {
-        "label": "fix(thread): collapse the question sheet from a body pull",
+        "label": "Collapse the question sheet from a body pull",
         "url": "https://github.com/efrizalde/koko/pull/1235"
       },
       {
-        "label": "feat(lineage): show each thread's provider logo in the lineage list",
+        "label": "Show each thread's provider logo in the lineage list",
         "url": "https://github.com/efrizalde/koko/pull/1236"
       },
       {
-        "label": "feat(dictation): keep the composer editable while dictating",
+        "label": "Keep the composer editable while dictating",
         "url": "https://github.com/efrizalde/koko/pull/1238"
       },
       {
-        "label": "feat(rpc): run a resent mutating request at most once",
+        "label": "Run a resent mutating request at most once",
         "url": "https://github.com/efrizalde/koko/pull/1239"
       },
       {
-        "label": "feat(navigation): slide Android pushes like iOS",
+        "label": "Slide Android pushes like iOS",
         "url": "https://github.com/efrizalde/koko/pull/1240"
       },
       {
-        "label": "fix(ws): keep hidden sessions through keepalive frames",
+        "label": "Keep hidden sessions through keepalive frames",
         "url": "https://github.com/efrizalde/koko/pull/1241"
       },
       {
-        "label": "fix(settings): hide device actions on read-only machines",
+        "label": "Hide device actions on read-only machines",
         "url": "https://github.com/efrizalde/koko/pull/1242"
       },
       {
-        "label": "fix(machines): stop alternate-route probing after revocation",
+        "label": "Stop alternate-route probing after revocation",
         "url": "https://github.com/efrizalde/koko/pull/1243"
       },
       {
-        "label": "fix(links): strip hidden tag characters from prompt links",
+        "label": "Strip hidden tag characters from prompt links",
         "url": "https://github.com/efrizalde/koko/pull/1245"
       },
       {
-        "label": "fix(worktrees): undo only the branch a failed create made",
+        "label": "Undo only the branch a failed create made",
         "url": "https://github.com/efrizalde/koko/pull/1252"
       },
       {
-        "label": "feat(composer): ask side questions with /btw while the agent works",
+        "label": "Ask side questions with /btw while the agent works",
         "url": "https://github.com/efrizalde/koko/pull/1253"
       },
       {
-        "label": "fix(account): wait for dialog state in Antigravity test",
+        "label": "Wait for dialog state in Antigravity test",
         "url": "https://github.com/efrizalde/koko/pull/1254"
       }
     ]
@@ -798,11 +798,11 @@
     "summary": "Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.",
     "links": [
       {
-        "label": "feat(transcript): copy a reply while it is still streaming",
+        "label": "Copy a reply while it is still streaming",
         "url": "https://github.com/efrizalde/koko/pull/1160"
       },
       {
-        "label": "feat(composer): remember a queued edit across restarts",
+        "label": "Remember a queued edit across restarts",
         "url": "https://github.com/efrizalde/koko/pull/1161"
       },
       {
@@ -810,59 +810,59 @@
         "url": "https://github.com/efrizalde/koko/pull/1162"
       },
       {
-        "label": "feat(transcript): say when a turn edited files outside the thread folder",
+        "label": "Say when a turn edited files outside the thread folder",
         "url": "https://github.com/efrizalde/koko/pull/1163"
       },
       {
-        "label": "fix(usage): ignore negative reported costs in usage totals",
+        "label": "Ignore negative reported costs in usage totals",
         "url": "https://github.com/efrizalde/koko/pull/1168"
       },
       {
-        "label": "fix(drivers): retry a temporary network-edge 403 in place, not as a login failure",
+        "label": "Retry a temporary network-edge 403 in place, not as a login failure",
         "url": "https://github.com/efrizalde/koko/pull/1169"
       },
       {
-        "label": "fix(rpc): reject invalid Unicode before dispatch instead of timing out",
+        "label": "Reject invalid Unicode before dispatch instead of timing out",
         "url": "https://github.com/efrizalde/koko/pull/1170"
       },
       {
-        "label": "fix(composer): a send that waited on an upload must not clear a newer draft",
+        "label": "A send that waited on an upload must not clear a newer draft",
         "url": "https://github.com/efrizalde/koko/pull/1171"
       },
       {
-        "label": "fix(drivers): keep a model refusal's explanation as transcript text",
+        "label": "Keep a model refusal's explanation as transcript text",
         "url": "https://github.com/efrizalde/koko/pull/1172"
       },
       {
-        "label": "fix(machines): hold device-session page opens until sign-in completes",
+        "label": "Hold device-session page opens until sign-in completes",
         "url": "https://github.com/efrizalde/koko/pull/1173"
       },
       {
-        "label": "feat(mcp-gateway): stop idle local servers after a quiet period and start them again on demand",
+        "label": "Stop idle local servers after a quiet period and start them again on demand",
         "url": "https://github.com/efrizalde/koko/pull/1174"
       },
       {
-        "label": "fix(outbox): never queue an away send blind after a failed outbox read",
+        "label": "Never queue an away send blind after a failed outbox read",
         "url": "https://github.com/efrizalde/koko/pull/1175"
       },
       {
-        "label": "fix(new-chat): keep typed text across an adopted chat id and drop a cleared first-message edit",
+        "label": "Keep typed text across an adopted chat id and drop a cleared first-message edit",
         "url": "https://github.com/efrizalde/koko/pull/1176"
       },
       {
-        "label": "feat(git): tell a deleted working folder apart in git.status and stop re-probing it",
+        "label": "Tell a deleted working folder apart in git.status and stop re-probing it",
         "url": "https://github.com/efrizalde/koko/pull/1177"
       },
       {
-        "label": "fix(transcript): draw merged PR waves after turn timestamp",
+        "label": "Draw merged PR waves after turn timestamp",
         "url": "https://github.com/efrizalde/koko/pull/1179"
       },
       {
-        "label": "fix(drivers): end a turn interrupted when an external SIGTERM stops the agent",
+        "label": "End a turn interrupted when an external SIGTERM stops the agent",
         "url": "https://github.com/efrizalde/koko/pull/1180"
       },
       {
-        "label": "fix(limits): show reported window durations on desktop and mobile",
+        "label": "Show reported window durations on desktop and mobile",
         "url": "https://github.com/efrizalde/koko/pull/1181"
       },
       {
@@ -870,63 +870,63 @@
         "url": "https://github.com/efrizalde/koko/pull/1182"
       },
       {
-        "label": "fix(pulls): tapping the open pull request again does not stack a duplicate page",
+        "label": "Tapping the open pull request again does not stack a duplicate page",
         "url": "https://github.com/efrizalde/koko/pull/1183"
       },
       {
-        "label": "fix(copy): remove dash slop from user-facing text",
+        "label": "Remove dash slop from user-facing text",
         "url": "https://github.com/efrizalde/koko/pull/1184"
       },
       {
-        "label": "feat(preview): keep local bookmarks in the built-in browser",
+        "label": "Keep local bookmarks in the built-in browser",
         "url": "https://github.com/efrizalde/koko/pull/1185"
       },
       {
-        "label": "feat(links): open shareable prompt links as prefilled drafts",
+        "label": "Open shareable prompt links as prefilled drafts",
         "url": "https://github.com/efrizalde/koko/pull/1186"
       },
       {
-        "label": "feat(kit): right-click edit menu for text fields",
+        "label": "Right-click edit menu for text fields",
         "url": "https://github.com/efrizalde/koko/pull/1187"
       },
       {
-        "label": "fix(codex): clamp threads to managed sandbox modes",
+        "label": "Clamp threads to managed sandbox modes",
         "url": "https://github.com/efrizalde/koko/pull/1188"
       },
       {
-        "label": "fix(delegation): retry delivering delegated results when delivery fails",
+        "label": "Retry delivering delegated results when delivery fails",
         "url": "https://github.com/efrizalde/koko/pull/1189"
       },
       {
-        "label": "perf(thread-rows): skip re-rendering rows whose shown fields are unchanged",
+        "label": "Skip re-rendering rows whose shown fields are unchanged",
         "url": "https://github.com/efrizalde/koko/pull/1190"
       },
       {
-        "label": "fix(transcript): keep long wavy event labels inside the column",
+        "label": "Keep long wavy event labels inside the column",
         "url": "https://github.com/efrizalde/koko/pull/1191"
       },
       {
-        "label": "feat(bitbucket): read pipeline check logs and re-run from the pull request",
+        "label": "Read pipeline check logs and re-run from the pull request",
         "url": "https://github.com/efrizalde/koko/pull/1192"
       },
       {
-        "label": "fix(orchestrator): recover a session when the provider rejects one tool call",
+        "label": "Recover a session when the provider rejects one tool call",
         "url": "https://github.com/efrizalde/koko/pull/1193"
       },
       {
-        "label": "fix(transcript): keep quote markers when copying from a quote or callout",
+        "label": "Keep quote markers when copying from a quote or callout",
         "url": "https://github.com/efrizalde/koko/pull/1194"
       },
       {
-        "label": "feat(pulls): open a pull request from a pasted link in search",
+        "label": "Open a pull request from a pasted link in search",
         "url": "https://github.com/efrizalde/koko/pull/1201"
       },
       {
-        "label": "fix(settings): scroll the category menu at short window heights",
+        "label": "Scroll the category menu at short window heights",
         "url": "https://github.com/efrizalde/koko/pull/1202"
       },
       {
-        "label": "fix(chat): stop completed subagent spinners and release side chat loaders",
+        "label": "Stop completed subagent spinners and release side chat loaders",
         "url": "https://github.com/efrizalde/koko/pull/1203"
       }
     ]
@@ -938,51 +938,51 @@
     "summary": "Dock, terminal, icon, model-picker and transcript desktop polish, mobile attachment paging, file sorting and quote-chip persistence, queue pause and fork, Claude usage and Codex account-switch fixes, and permission, steering, loop and compaction reliability across 17 frozen updates.",
     "links": [
       {
-        "label": "feat(dock): share the right panel width across threads",
+        "label": "Share the right panel width across threads",
         "url": "https://github.com/efrizalde/koko/pull/1132"
       },
       {
-        "label": "feat(attachments): page through a message's attachments in the preview",
+        "label": "Page through a message's attachments in the preview",
         "url": "https://github.com/efrizalde/koko/pull/1133"
       },
       {
-        "label": "feat(queue): pause a single queued follow-up",
+        "label": "Pause a single queued follow-up",
         "url": "https://github.com/efrizalde/koko/pull/1134"
       },
       {
-        "label": "fix(permission): refuse Auto on CLI versions that cannot honor it",
+        "label": "Refuse Auto on CLI versions that cannot honor it",
         "url": "https://github.com/efrizalde/koko/pull/1135"
       },
       {
-        "label": "feat(fork): fork from the last reply with /fork",
+        "label": "Fork from the last reply with /fork",
         "url": "https://github.com/efrizalde/koko/pull/1142"
       },
       {
-        "label": "feat(terminal): expose visible output to screen readers",
+        "label": "Expose visible output to screen readers",
         "url": "https://github.com/efrizalde/koko/pull/1143"
       },
       {
-        "label": "feat(icons): default to Line, rename Current and add an animation switch",
+        "label": "Default to Line, rename Current and add an animation switch",
         "url": "https://github.com/efrizalde/koko/pull/1144"
       },
       {
-        "label": "feat(files): sort by name, size or recent with row meta",
+        "label": "Sort by name, size or recent with row meta",
         "url": "https://github.com/efrizalde/koko/pull/1145"
       },
       {
-        "label": "fix(claude): show Claude limit reset times again, and Claude's own wording when unreadable",
+        "label": "Show Claude limit reset times again, and Claude's own wording when unreadable",
         "url": "https://github.com/efrizalde/koko/pull/1146"
       },
       {
-        "label": "feat(model-picker): tag the default model and compact model comparison",
+        "label": "Tag the default model and compact model comparison",
         "url": "https://github.com/efrizalde/koko/pull/1147"
       },
       {
-        "label": "fix(codex): keep account switches moving while background tasks run",
+        "label": "Keep account switches moving while background tasks run",
         "url": "https://github.com/efrizalde/koko/pull/1148"
       },
       {
-        "label": "fix(composer): align compact tray Stop all button with section label",
+        "label": "Align compact tray Stop all button with section label",
         "url": "https://github.com/efrizalde/koko/pull/1149"
       },
       {
@@ -990,11 +990,11 @@
         "url": "https://github.com/efrizalde/koko/pull/1150"
       },
       {
-        "label": "feat(transcript): draw thread events as wavy lines between turns",
+        "label": "Draw thread events as wavy lines between turns",
         "url": "https://github.com/efrizalde/koko/pull/1151"
       },
       {
-        "label": "feat(orchestrator): stop a turn that loops on repeated tool calls",
+        "label": "Stop a turn that loops on repeated tool calls",
         "url": "https://github.com/efrizalde/koko/pull/1152"
       },
       {
@@ -1002,7 +1002,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1157"
       },
       {
-        "label": "feat(compaction): break out of compactions that do not shrink the context",
+        "label": "Break out of compactions that do not shrink the context",
         "url": "https://github.com/efrizalde/koko/pull/1158"
       }
     ]
@@ -1014,19 +1014,19 @@
     "summary": "Icon colour and downloaded-pack fixes, composer and image-viewer polish, rail usage redesign, update safety, mobile full-screen visuals, and privacy masking across 8 frozen updates.",
     "links": [
       {
-        "label": "fix(composer): outline the Attached and Flat styles",
+        "label": "Outline the Attached and Flat styles",
         "url": "https://github.com/efrizalde/koko/pull/1123"
       },
       {
-        "label": "fix(icons): restore packaged artwork and downloaded icon sets",
+        "label": "Restore packaged artwork and downloaded icon sets",
         "url": "https://github.com/efrizalde/koko/pull/1124"
       },
       {
-        "label": "fix(composer): keep the context account picker open on pointer leave",
+        "label": "Keep the context account picker open on pointer leave",
         "url": "https://github.com/efrizalde/koko/pull/1125"
       },
       {
-        "label": "feat(usage): redesign the rail usage card around what is left",
+        "label": "Redesign the rail usage card around what is left",
         "url": "https://github.com/efrizalde/koko/pull/1126"
       },
       {
@@ -1034,15 +1034,15 @@
         "url": "https://github.com/efrizalde/koko/pull/1127"
       },
       {
-        "label": "fix(image-viewer): zoom across the whole window and open every image whole",
+        "label": "Zoom across the whole window and open every image whole",
         "url": "https://github.com/efrizalde/koko/pull/1128"
       },
       {
-        "label": "feat(visual): expand an inline visual to full screen",
+        "label": "Expand an inline visual to full screen",
         "url": "https://github.com/efrizalde/koko/pull/1129"
       },
       {
-        "label": "feat(privacy): mask sensitive details while sharing or recording",
+        "label": "Mask sensitive details while sharing or recording",
         "url": "https://github.com/efrizalde/koko/pull/1130"
       }
     ]
@@ -1054,7 +1054,7 @@
     "summary": "Pickable animated icon sets with downloadable packs on desktop and mobile, smoother composer and transcript, safety and reliability fixes, and 31 frozen updates.",
     "links": [
       {
-        "label": "fix(tools): render Koko tool results",
+        "label": "Render Koko tool results",
         "url": "https://github.com/efrizalde/koko/pull/1061"
       },
       {
@@ -1062,71 +1062,71 @@
         "url": "https://github.com/efrizalde/koko/pull/1078"
       },
       {
-        "label": "fix(transcript): reduce flicker when scrolling long chats",
+        "label": "Reduce flicker when scrolling long chats",
         "url": "https://github.com/efrizalde/koko/pull/1079"
       },
       {
-        "label": "docs(security): record the credential lending policy",
+        "label": "Record the credential lending policy",
         "url": "https://github.com/efrizalde/koko/pull/1086"
       },
       {
-        "label": "feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets",
+        "label": "Pickable Anime, Kawaii, Kubai and Current icon sets",
         "url": "https://github.com/efrizalde/koko/pull/1087"
       },
       {
-        "label": "fix(machines): carry the relay member token on the identity check",
+        "label": "Carry the relay member token on the identity check",
         "url": "https://github.com/efrizalde/koko/pull/1088"
       },
       {
-        "label": "fix(composer): hold every pasted key, not just the first",
+        "label": "Hold every pasted key, not just the first",
         "url": "https://github.com/efrizalde/koko/pull/1089"
       },
       {
-        "label": "feat(claude): show safeguard model switches and restore the selected model",
+        "label": "Show safeguard model switches and restore the selected model",
         "url": "https://github.com/efrizalde/koko/pull/1090"
       },
       {
-        "label": "feat(icons): pickable Anime, Kawaii, Kubai and Current icon sets",
+        "label": "Pickable Anime, Kawaii, Kubai and Current icon sets",
         "url": "https://github.com/efrizalde/koko/pull/1091"
       },
       {
-        "label": "fix(draft): late defaults fill only unchosen new-chat fields",
+        "label": "Late defaults fill only unchosen new-chat fields",
         "url": "https://github.com/efrizalde/koko/pull/1092"
       },
       {
-        "label": "fix(composer): a modified Tab must not accept a completion item",
+        "label": "A modified Tab must not accept a completion item",
         "url": "https://github.com/efrizalde/koko/pull/1093"
       },
       {
-        "label": "fix(terminal): strip charset-designation escapes whole from cleaned text",
+        "label": "Strip charset-designation escapes whole from cleaned text",
         "url": "https://github.com/efrizalde/koko/pull/1094"
       },
       {
-        "label": "feat(permissions): allow canceling pending mid-turn permission changes",
+        "label": "Allow canceling pending mid-turn permission changes",
         "url": "https://github.com/efrizalde/koko/pull/1095"
       },
       {
-        "label": "fix(lists): keep vertical scrolling from opening swipe actions on Android",
+        "label": "Keep vertical scrolling from opening swipe actions on Android",
         "url": "https://github.com/efrizalde/koko/pull/1096"
       },
       {
-        "label": "fix(git): commit an overlapping status refresh when the newer one fails",
+        "label": "Commit an overlapping status refresh when the newer one fails",
         "url": "https://github.com/efrizalde/koko/pull/1097"
       },
       {
-        "label": "fix(composer): refuse an empty image at attach time",
+        "label": "Refuse an empty image at attach time",
         "url": "https://github.com/efrizalde/koko/pull/1098"
       },
       {
-        "label": "fix(usage): never run the usage probe while a login is due for refresh",
+        "label": "Never run the usage probe while a login is due for refresh",
         "url": "https://github.com/efrizalde/koko/pull/1099"
       },
       {
-        "label": "feat(icons): downloadable icon packs with six predownloaded sets",
+        "label": "Downloadable icon packs with six predownloaded sets",
         "url": "https://github.com/efrizalde/koko/pull/1100"
       },
       {
-        "label": "feat(icons): downloadable icon packs with six predownloaded sets",
+        "label": "Downloadable icon packs with six predownloaded sets",
         "url": "https://github.com/efrizalde/koko/pull/1101"
       },
       {
@@ -1134,47 +1134,47 @@
         "url": "https://github.com/efrizalde/koko/pull/1102"
       },
       {
-        "label": "fix(usage): never start Claude Code /usage while its login is due for refresh",
+        "label": "Never start Claude Code /usage while its login is due for refresh",
         "url": "https://github.com/efrizalde/koko/pull/1103"
       },
       {
-        "label": "fix(settings): set aside an unreadable agent account record instead of refusing the whole file",
+        "label": "Set aside an unreadable agent account record instead of refusing the whole file",
         "url": "https://github.com/efrizalde/koko/pull/1104"
       },
       {
-        "label": "fix(sessions): recover a thread whose history holds an image the provider can't read",
+        "label": "Recover a thread whose history holds an image the provider can't read",
         "url": "https://github.com/efrizalde/koko/pull/1105"
       },
       {
-        "label": "feat(mcp-gateway): run browser servers once per thread so chats never share a browser",
+        "label": "Run browser servers once per thread so chats never share a browser",
         "url": "https://github.com/efrizalde/koko/pull/1106"
       },
       {
-        "label": "fix(checkpoints): start a turn without its baseline when the snapshot runs past its budget",
+        "label": "Start a turn without its baseline when the snapshot runs past its budget",
         "url": "https://github.com/efrizalde/koko/pull/1107"
       },
       {
-        "label": "feat(computer): ignore answers to a computer use consent card for its first 750 ms",
+        "label": "Ignore answers to a computer use consent card for its first 750 ms",
         "url": "https://github.com/efrizalde/koko/pull/1108"
       },
       {
-        "label": "feat(safety): confirm catastrophic recursive deletes even in Full access",
+        "label": "Confirm catastrophic recursive deletes even in Full access",
         "url": "https://github.com/efrizalde/koko/pull/1109"
       },
       {
-        "label": "feat(release): gate publishing on branch, tag and environment protections",
+        "label": "Gate publishing on branch, tag and environment protections",
         "url": "https://github.com/efrizalde/koko/pull/1110"
       },
       {
-        "label": "fix(transcript): use the copy glyph on code blocks",
+        "label": "Use the copy glyph on code blocks",
         "url": "https://github.com/efrizalde/koko/pull/1112"
       },
       {
-        "label": "fix(chat): prevent message action overlap and reuse the Codex writer",
+        "label": "Prevent message action overlap and reuse the Codex writer",
         "url": "https://github.com/efrizalde/koko/pull/1113"
       },
       {
-        "label": "feat(release): add Developer ID signing and notarization scripts",
+        "label": "Add Developer ID signing and notarization scripts",
         "url": "https://github.com/efrizalde/koko/pull/1120"
       }
     ]
@@ -1186,15 +1186,15 @@
     "summary": "Unique animated icons across desktop and mobile, compact composer layouts with a legacy style, multi-folder projects end to end, and 39 frozen updates.",
     "links": [
       {
-        "label": "feat(projects): add folders anywhere on the machine to a project (#997, slice 1)",
+        "label": "Add folders anywhere on the machine to a project (#997, slice 1)",
         "url": "https://github.com/efrizalde/koko/pull/1011"
       },
       {
-        "label": "feat(dock): copy selected spreadsheet preview cells",
+        "label": "Copy selected spreadsheet preview cells",
         "url": "https://github.com/efrizalde/koko/pull/1015"
       },
       {
-        "label": "feat(queue): pause queued follow-ups on stop, failure, or usage limit",
+        "label": "Pause queued follow-ups on stop, failure, or usage limit",
         "url": "https://github.com/efrizalde/koko/pull/1016"
       },
       {
@@ -1206,19 +1206,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1018"
       },
       {
-        "label": "feat(composer): keep pasted text, images and files inline as compact chips",
+        "label": "Keep pasted text, images and files inline as compact chips",
         "url": "https://github.com/efrizalde/koko/pull/1019"
       },
       {
-        "label": "fix(editor): keep held-save edges from abandoning drafts",
+        "label": "Keep held-save edges from abandoning drafts",
         "url": "https://github.com/efrizalde/koko/pull/1020"
       },
       {
-        "label": "feat(switch): lapse an armed harness switch when the thread closes",
+        "label": "Lapse an armed harness switch when the thread closes",
         "url": "https://github.com/efrizalde/koko/pull/1021"
       },
       {
-        "label": "feat(helper): bound first-title wait and key refused config by CLI version",
+        "label": "Bound first-title wait and key refused config by CLI version",
         "url": "https://github.com/efrizalde/koko/pull/1023"
       },
       {
@@ -1226,19 +1226,19 @@
         "url": "https://github.com/efrizalde/koko/pull/1024"
       },
       {
-        "label": "feat(update): drain the local daemon before installing",
+        "label": "Drain the local daemon before installing",
         "url": "https://github.com/efrizalde/koko/pull/1025"
       },
       {
-        "label": "perf(gpuix): stop stringifying the drafts twice on every typing pause",
+        "label": "Stop stringifying the drafts twice on every typing pause",
         "url": "https://github.com/efrizalde/koko/pull/1026"
       },
       {
-        "label": "feat(threads): give agents a project's additional folders with enforced access",
+        "label": "Give agents a project's additional folders with enforced access",
         "url": "https://github.com/efrizalde/koko/pull/1027"
       },
       {
-        "label": "feat(dock): word-level changes toggle in the review display",
+        "label": "Word-level changes toggle in the review display",
         "url": "https://github.com/efrizalde/koko/pull/1028"
       },
       {
@@ -1246,59 +1246,59 @@
         "url": "https://github.com/efrizalde/koko/pull/1029"
       },
       {
-        "label": "fix(home): keep Home through the reconnect grace",
+        "label": "Keep Home through the reconnect grace",
         "url": "https://github.com/efrizalde/koko/pull/1030"
       },
       {
-        "label": "fix(provider): overlapping releases must not clear each other's barrier",
+        "label": "Overlapping releases must not clear each other's barrier",
         "url": "https://github.com/efrizalde/koko/pull/1031"
       },
       {
-        "label": "feat(projects): reach a project’s folders from files, search, terminals and new chats",
+        "label": "Reach a project’s folders from files, search, terminals and new chats",
         "url": "https://github.com/efrizalde/koko/pull/1032"
       },
       {
-        "label": "feat(mentions): mention hint on the row, mentions lead triage lists",
+        "label": "Mention hint on the row, mentions lead triage lists",
         "url": "https://github.com/efrizalde/koko/pull/1033"
       },
       {
-        "label": "fix(archive): keep snoozed child threads active when archiving a parent",
+        "label": "Keep snoozed child threads active when archiving a parent",
         "url": "https://github.com/efrizalde/koko/pull/1034"
       },
       {
-        "label": "feat(git): give worktree chats their own worktree of each Git folder and scope Git to one folder",
+        "label": "Give worktree chats their own worktree of each Git folder and scope Git to one folder",
         "url": "https://github.com/efrizalde/koko/pull/1035"
       },
       {
-        "label": "fix(provider): refuse duplicate driver registration",
+        "label": "Refuse duplicate driver registration",
         "url": "https://github.com/efrizalde/koko/pull/1036"
       },
       {
-        "label": "fix(schedules): commit permission-block pause atomically",
+        "label": "Commit permission-block pause atomically",
         "url": "https://github.com/efrizalde/koko/pull/1037"
       },
       {
-        "label": "feat(projects): manage project folders from the command line and document them",
+        "label": "Manage project folders from the command line and document them",
         "url": "https://github.com/efrizalde/koko/pull/1038"
       },
       {
-        "label": "fix(menu): keep submenu rows opaque over the parent picker",
+        "label": "Keep submenu rows opaque over the parent picker",
         "url": "https://github.com/efrizalde/koko/pull/1040"
       },
       {
-        "label": "feat(drivers): name the exact install command when a harness is missing",
+        "label": "Name the exact install command when a harness is missing",
         "url": "https://github.com/efrizalde/koko/pull/1041"
       },
       {
-        "label": "docs(pi-antigravity): document the Pi contract and Antigravity parity bar",
+        "label": "Document the Pi contract and Antigravity parity bar",
         "url": "https://github.com/efrizalde/koko/pull/1042"
       },
       {
-        "label": "feat(composer): step reasoning effort with Control+Shift+comma and period",
+        "label": "Step reasoning effort with Control+Shift+comma and period",
         "url": "https://github.com/efrizalde/koko/pull/1052"
       },
       {
-        "label": "feat(providers): seed the provider catalog on cold start",
+        "label": "Seed the provider catalog on cold start",
         "url": "https://github.com/efrizalde/koko/pull/1053"
       },
       {
@@ -1306,39 +1306,39 @@
         "url": "https://github.com/efrizalde/koko/pull/1054"
       },
       {
-        "label": "fix(keep-awake): hold awake while awaited background work outlives its turn",
+        "label": "Hold awake while awaited background work outlives its turn",
         "url": "https://github.com/efrizalde/koko/pull/1055"
       },
       {
-        "label": "feat(model-picker): explain unknown, fixed, and absent effort tiers",
+        "label": "Explain unknown, fixed, and absent effort tiers",
         "url": "https://github.com/efrizalde/koko/pull/1056"
       },
       {
-        "label": "fix(schedules): answer remote run-now on accept, timeout reads as outcome unknown",
+        "label": "Answer remote run-now on accept, timeout reads as outcome unknown",
         "url": "https://github.com/efrizalde/koko/pull/1057"
       },
       {
-        "label": "feat(worktrees): stream real creation progress to the creating surface",
+        "label": "Stream real creation progress to the creating surface",
         "url": "https://github.com/efrizalde/koko/pull/1058"
       },
       {
-        "label": "feat(composer): hold a new chat in the app when its attachments are too large to queue",
+        "label": "Hold a new chat in the app when its attachments are too large to queue",
         "url": "https://github.com/efrizalde/koko/pull/1059"
       },
       {
-        "label": "fix(schedules): show the late note in past-run history",
+        "label": "Show the late note in past-run history",
         "url": "https://github.com/efrizalde/koko/pull/1060"
       },
       {
-        "label": "feat(icons): unique glyphs and glyph-level press motion",
+        "label": "Unique glyphs and glyph-level press motion",
         "url": "https://github.com/efrizalde/koko/pull/1062"
       },
       {
-        "label": "feat(icons): unique glyph shape per distinct action",
+        "label": "Unique glyph shape per distinct action",
         "url": "https://github.com/efrizalde/koko/pull/1066"
       },
       {
-        "label": "feat(composer): add compact chat layouts and a legacy style",
+        "label": "Add compact chat layouts and a legacy style",
         "url": "https://github.com/efrizalde/koko/pull/1067"
       }
     ]
@@ -3378,7 +3378,7 @@
         "url": "https://github.com/efrizalde/koko/pull/37"
       },
       {
-        "label": "serde_json security update",
+        "label": "Serde_json security update",
         "url": "https://github.com/efrizalde/koko/pull/38"
       },
       {
