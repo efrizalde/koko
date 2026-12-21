@@ -6,7 +6,7 @@
 // keeps the same contract: both line-number gutters, markers, a row
 // click for line comments, long lines horizontally scrollable, and a
 // 600-row cap with an explicit show-all.
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { FONT_MONO, MONO_ADVANCE, over, type Theme } from '../theme.ts'
@@ -21,7 +21,7 @@ import type { DiffSettings } from './diffSettings.ts'
 const SIZE = 13
 const ROW_CAP = 600
 
-export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth, glass = false, bounded: boundedOverride, testId }: {
+export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wordDiff = false, pickLine, t, viewportWidth, glass = false, bounded: boundedOverride, testId, hunkAction }: {
   viewportWidth: number
   path: string
   patch: string
@@ -33,6 +33,8 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   glass?: boolean
   bounded?: boolean
   testId?: string
+  /** Stage or unstage control for a hunk, on its header row in the word layout. */
+  hunkAction?: (hunkIndex: number) => ReactNode
 }) {
   const theme = useMemo(() => {
     const base = desktopDiffTheme(t, false, SIZE, { palette, glass })
@@ -45,7 +47,7 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   // converts vertical wheel ticks to horizontal movement on wide patches.
   // Reserve space for the two line-number gutters, marker and row padding.
   const minWidth = Math.ceil(columns * SIZE * MONO_ADVANCE) + 140
-  if (wordDiff) return <WordUnifiedDiff path={path} patch={patch} palette={palette} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} />
+  if (wordDiff) return <WordUnifiedDiff path={path} patch={patch} palette={palette} pickLine={pickLine} t={t} viewportWidth={viewportWidth} minWidth={minWidth} hunkAction={hunkAction} />
   return <div
     onScrollChange={scrollbar.onScroll}
     onMouseEnter={scrollbar.onMouseEnter}
@@ -62,7 +64,7 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   </div>
 })
 
-const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth, minWidth }: {
+const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pickLine, t, viewportWidth, minWidth, hunkAction }: {
   path: string
   patch: string
   palette?: DiffSettings['palette']
@@ -70,6 +72,7 @@ const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pi
   t: Theme
   viewportWidth: number
   minWidth: number
+  hunkAction?: (hunkIndex: number) => ReactNode
 }) {
   const [expanded, setExpanded] = useState(false)
   const scrollbar = useAutoHideScrollbar(t.variant === 'dark')
@@ -113,7 +116,10 @@ const WordUnifiedDiff = memo(function WordUnifiedDiff({ path, patch, palette, pi
           const segments = hunkWordSegments(hunk.lines)
           return (
             <div key={hi} style={{ display: 'flex', flexDirection: 'column' }}>
-              <Label color={t.textTertiary} size={11} style={{ paddingLeft: 8, paddingTop: 3, paddingBottom: 3, backgroundColor: t.v('--color-background-elevated-secondary') }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
+              <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 8, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary') }}>
+              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1, paddingTop: 3, paddingBottom: 3 }}>{`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${hunk.header ? ` ${hunk.header}` : ''}`}</Label>
+              {hunkAction?.(hi)}
+            </div>
               {shown.map((line, li) => <div key={li}>{row(line, segments)}</div>)}
             </div>
           )

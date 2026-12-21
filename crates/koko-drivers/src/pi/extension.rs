@@ -143,6 +143,7 @@ impl StagedExtension {
     /// Add the supported Pi extension flag and fail-safe initial permission
     /// mode to a command before spawning it.
     pub fn configure(&self, command: &mut Command, bridge: Option<&NativeToolBridge>) {
+        koko_protocol::process::strip_spawn_env(command);
         command.arg("--extension").arg(&self.path);
         command.env("KOKO_PI_PERMISSION_MODE", mode_name(self.mode));
         command.env_remove("KOKO_PI_APP_TOOLS");

@@ -537,7 +537,7 @@ export function MenuItem({
     [menu.register, id, disabled, keepOpen],
   )
   const active = menu.active === id && !disabled
-  const color = destructive ? t.red : t.text
+  const color = disabled ? t.textTertiary : destructive ? t.red : t.text
   const described = menuDescription(description)
   return (
     <div
@@ -574,7 +574,7 @@ export function MenuItem({
         ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
       }}
     >
-      {iconNode ? <div paintTransform={iconMotionTransform?.(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, active)} style={described ? { marginTop: 2 } : undefined} />)}
+      {iconNode ? <div paintTransform={iconMotionTransform?.(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <Icon source={icon} size={16} color={disabled ? t.iconTertiary : destructive ? t.red : ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, active)} style={described ? { marginTop: 2 } : undefined} />)}
       {described ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
           <Label color={color} lineHeight={20} truncate>{label}</Label>

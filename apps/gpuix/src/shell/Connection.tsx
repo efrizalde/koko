@@ -1,30 +1,34 @@
 import { Button } from '../kit/Button.tsx'
 import { useEnvironment } from './environment.ts'
-// Connection chrome (`App.tsx` `ConnectionBanner` and `Welcome` in the desktop):
+import { shieldState, type ShieldState } from './shield.ts'
+// Connection chrome (`App.tsx` `ConnectionShield` and `Welcome` in the desktop):
 //
-// - the banner over the content card while the daemon connection is lost:
-//   "Reconnecting to {env}…" with a spinner, or the error with a Reconnect
-//   button once the transport has given up;
+// - the shield over the whole window while the daemon connection is lost: every
+//   click is stopped (pages, menus, dialogs and settings all read the daemon),
+//   and a centred card says "Reconnecting to {env}…" with a spinner, or the
+//   error with a Reconnect button once the transport has given up;
 // - the Welcome screen while the first connection is made ("Connecting to
 //   {env}"), when the environment is unavailable, and when there is nothing to
 //   open yet ("Add a project to begin").
 //
-// The banner slides in 4px and fades over 200 ms (ease-out) and leaves in 120 ms,
-// both by paint (`Presence`: no layout or render per frame). Under Reduce Motion it
-// only fades. The spinner uses the shared loader clock, which parks while it is not
-// on screen.
+// The shield holds 300 ms before its scrim fades in over 200 ms (a blip never
+// flashes it), the card rises 6px as it fades, and both leave in 150 ms, all by
+// paint (no layout or render per frame). Under Reduce Motion they only fade. The
+// spinner uses the shared loader clock, which parks while it is not on screen.
 import type { PaintTransformProps } from '@gpuix/native/host'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { restartLive } from '../nav/live.ts'
 import { describe } from '../problems/describe.ts'
 import { EASE } from '../motion/kit.tsx'
-import { Presence } from '../motion/Presence.tsx'
+import { usePresence, useReturnFocus, WindowSized } from '../kit/AlertDialog.tsx'
+import { TITLEBAR } from '../nav/TitleBar.tsx'
+import { useWindowControlsLayout } from '../nav/WindowControls.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { useLoopRunning, useLoopVisibility } from '../native/loop-visibility.ts'
 import { ISLAND, NATIVE_PAINT_ANIMATIONS, useLoaderStep } from '../MatrixLoader.tsx'
 import { connect, getClient, getState, resetClient, selectThread, set, useApp } from '../state.ts'
-import { ink, Label, LOGO_SVG, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { ink, Label, LOGO_SVG, REDUCED_MOTION, useMaterial, useTheme } from '../ui.tsx'
 import { isCompleted, useFlow } from '../onboarding/flow.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
@@ -70,74 +74,143 @@ function ContinuousSpinner({ size, color }: { size: number; color: string }) {
   </div>
 }
 
-/** The banner's entrance: 4px down into place over 200 ms ease-out (opacity only under Reduce Motion). */
-const BANNER_ENTER = (): PaintTransformProps | undefined => {
-  if (!PATCHED_NATIVE) return undefined
-  const ease = [...EASE.out] as [number, number, number, number]
-  if (REDUCED_MOTION) return { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.2, ease } }
-  return { initial: { opacity: 0, translateY: -4 }, animate: { opacity: 1, translateY: 0 }, transition: { duration: 0.2, ease } }
-}
-const BANNER_EXIT = { to: { opacity: 0, translateY: -4 }, duration: 0.12, ease: EASE.out } as const
+/** A short blip never flashes the scrim: it holds this long before fading in. Clicks are stopped from the first frame. */
+const REVEAL_DELAY = 0.3
+const FADE_IN = 0.2
+const FADE_OUT = 0.15
+/** Above every other window layer (the thread switcher is 8). */
+const SHIELD_PRIORITY = 9
+const swallow = () => {}
+/** No backing of its own: the scrim paints its true alpha over the window (as toasts and the zoom pill do). */
+const CLEAR = { blur: 0 }
 
-/** Mount once inside the content card; it overlays the top of the card. */
-export function ConnectionBanner() {
+/**
+ * Freezes the window while the daemon connection is lost (`shieldState`): a scrim over everything but the window's own
+ * buttons, with a centred card that says what is happening, or why it stopped and how to reconnect. The title bar stays a
+ * drag region. Mount once at the window root; `paused` holds it back (the first-run flow owns the window then).
+ */
+export function ConnectionShield({ paused = false }: { paused?: boolean }) {
+  const status = useApp((s) => s.status)
+  const loaded = useApp((s) => s.listsLoaded)
+  const state = shieldState(status, loaded)
+  const block = state.block && !paused
+  const presence = usePresence(block, FADE_OUT * 1000)
+  // What the shield said last, so it can finish leaving with its own words.
+  const [card, setCard] = useState(state.card)
+  if (block && state.card !== card) setCard(state.card)
+  useReturnFocus(block && !!card)
+  if (!presence.mounted) return null
+  // The stock native gives an anchored layer an opaque backing, so a card-less click guard there would black out the Welcome screen.
+  if (!card && !PATCHED_NATIVE) return null
+  return <WindowSized>{(size) => <ShieldLayers size={size} card={card} phase={presence.phase} gen={presence.gen} done={presence.done} />}</WindowSized>
+}
+/** The former top banner's name, for the labs that still mount it. */
+export const ConnectionBanner = ConnectionShield
+
+function ShieldLayers({ size, card, phase, gen, done }: {
+  size: { width: number; height: number }
+  card: ShieldState['card']
+  phase: 'enter' | 'exit'
+  gen: number
+  done: (event: { motionGeneration?: number }) => void
+}) {
+  const t = useTheme()
+  const fills = useMaterial()
+  const { leading, trailing } = useWindowControlsLayout()
+  // The reveal belongs to the mount: a later change (failed → reconnecting) swaps the card in place.
+  const first = useRef(gen).current
+  const delay = card === 'failed' ? 0 : REVEAL_DELAY
+  // Without a card (the first connection, under the Welcome screen) the shield only stops clicks. The stock native
+  // cannot show the window through a layer, so there the scrim is the window's own fill instead of a dimming wash.
+  const tint = !card ? 'rgba(0, 0, 0, 0.004)'
+    : !PATCHED_NATIVE ? fills.frame
+    : t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(250, 250, 250, 0.6)'
+  const fade = (lift: boolean): PaintTransformProps | undefined => {
+    if (!PATCHED_NATIVE) return undefined
+    const ease = [...EASE.out] as [number, number, number, number]
+    const away = { opacity: 0, translateY: lift && !REDUCED_MOTION ? 6 : 0, scale: lift && !REDUCED_MOTION ? 0.98 : 1 }
+    const here = { opacity: 1, translateY: 0, scale: 1 }
+    if (phase === 'exit') return { initial: false, animate: away, transition: { duration: FADE_OUT, ease }, generation: gen }
+    return { initial: gen === first ? away : false, animate: here, transition: { duration: FADE_IN, delay: gen === first ? delay : 0, ease }, generation: gen }
+  }
+  const exiting = phase === 'exit' ? { pointerEvents: 'none' as const } : {}
+  // Native web views (previews, pages) draw above the window, so they are dimmed and stopped under the scrim as well:
+  // input only while there is no card, and not once the shield is leaving.
+  const occludeRef = useWebOcclusionRef(0, phase === 'enter', card ? (t.variant === 'dark' ? 0.45 : 0.25) : 0, !card)
+  const stripWidth = Math.max(0, size.width - leading - trailing)
+  return (
+    <>
+      {/* The title bar: it still drags the window, and the window's own buttons stay free. */}
+      <anchored backdrop={CLEAR} position={{ x: leading, y: 0 }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+        <div windowDrag onMouseDown={swallow} onClick={swallow} paintTransform={fade(false)} style={{ width: stripWidth, height: TITLEBAR, backgroundColor: tint, ...exiting }} />
+      </anchored>
+      <anchored backdrop={CLEAR} position={{ x: 0, y: TITLEBAR }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+        <div
+          ref={occludeRef}
+          testId="connection-shield"
+          onMouseDown={swallow}
+          onClick={swallow}
+          paintTransform={fade(false)}
+          {...(PATCHED_NATIVE ? { onMotionComplete: (event: { motionGeneration?: number }) => { if (phase === 'exit' && event.motionGeneration === gen) done(event) } } : {})}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: size.width, height: Math.max(0, size.height - TITLEBAR), paddingBottom: TITLEBAR, backgroundColor: tint, ...exiting }}
+        >
+          {card && <div paintTransform={fade(true)} style={{ display: 'flex' }}><ShieldCard card={card} width={Math.min(400, size.width - 32)} /></div>}
+        </div>
+      </anchored>
+    </>
+  )
+}
+
+/** The card in the middle of the frozen window: a spinner while reconnecting, the reason and Reconnect once it gave up. */
+function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: number }) {
   const { name: NAME, local } = useEnvironment()
   const t = useTheme()
   const g = useGlass()
-  const status = useApp((s) => s.status)
   const detail = useApp((s) => s.statusDetail)
   const rejection = useSyncExternalStore(subscribeSettingsRejection, settingsRejection)
   const failure = rejection ? `Settings file rejected: ${rejection.diagnosis.reason}` : failureLine(detail, NAME, local)
-  const show = status === 'reconnecting' || status === 'failed'
-  const occludeRef = useWebOcclusionRef(10, show)
-  // `Presence` keeps what the banner said last, so it can finish leaving with its own words.
-  const failed = status === 'failed'
+  const failed = card === 'failed'
+  // The card is cut clean out of a web view under it (the scrim only dims one).
+  const occludeRef = useWebOcclusionRef(16)
   return (
     <div
+      ref={occludeRef}
       testId="connection-banner"
       role="status"
-      style={{ position: 'absolute', top: 56, left: 12, right: 12, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}
+      tabIndex={0}
+      autoFocus
+      backdrop={frostBackdrop(g, 'menus', 16)}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 10,
+        width,
+        paddingLeft: 24,
+        paddingRight: 24,
+        paddingTop: 22,
+        paddingBottom: 20,
+        position: 'relative',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: g.on ? g.frostRim : t.border,
+        backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'),
+        ...(g.on ? {} : { boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 40, spreadRadius: -12, color: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.6)' : 'rgba(0, 0, 0, 0.18)' } }),
+      }}
     >
-      <Presence show={show} enter={BANNER_ENTER()} exit={BANNER_EXIT} style={{ flexDirection: 'row' }}>
-      <div
-        ref={occludeRef}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          maxWidth: 576,
-          paddingLeft: 12,
-          paddingRight: 12,
-          paddingTop: 8,
-          paddingBottom: 8,
-          position: 'relative',
-          borderRadius: 10,
-          borderWidth: 1,
-          borderColor: g.on ? g.frostRim : t.border,
-          backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'),
-          ...(g.on ? {} : { boxShadow: { offsetX: 0, offsetY: 20, blurRadius: 25, spreadRadius: -5, color: 'rgba(0, 0, 0, 0.1)' } }),
-        }}
-        backdrop={frostBackdrop(g, 'menus', 10)}
-      >
-        <GlassEdge radius={10} color={g.frostHighlight} />
-        {failed ? (
-          <>
-            <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.red }} />
-            <Label color={t.text} size={13} lineHeight={21} style={{ flexShrink: 1, minWidth: 0 }}>
-              {failure}
-            </Label>
-            <ReconnectButton />
-          </>
-        ) : (
-          <>
-            <Spinner size={12} color={t.text} />
-            <Label color={t.text} size={13} lineHeight={21} style={{ flexShrink: 1, minWidth: 0 }}>
-              {`Reconnecting to ${NAME}…`}
-            </Label>
-          </>
-        )}
+      <GlassEdge radius={16} color={g.frostHighlight} />
+      <div style={{ display: 'flex', width: 28, height: 28, alignItems: 'center', justifyContent: 'center' }}>
+        {failed
+          ? <div style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: t.red }} />
+          : <Spinner size={22} color={t.text} />}
       </div>
-      </Presence>
+      <Label color={t.text} size={15} lineHeight={20} weight={600} style={{ textAlign: 'center' }}>
+        {failed ? `Can’t reach ${NAME}` : `Reconnecting to ${NAME}…`}
+      </Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ textAlign: 'center', width: '100%' }}>
+        {failed ? failure : 'Koko is paused until the connection is back.'}
+      </Label>
+      {failed && <div style={{ display: 'flex', paddingTop: 6 }}><ReconnectButton /></div>}
     </div>
   )
 }

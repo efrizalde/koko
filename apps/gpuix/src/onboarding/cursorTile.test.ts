@@ -13,3 +13,12 @@ test('an automatic SDK update reads as installing, and a failed one as an update
   // No earlier SDK and nothing wrong: Cursor is simply not installed.
   expect(agentFor('cursor', [provider()], [], sdk({ previous_version: null }), true).state).toBe('missing')
 })
+
+test('a running sign-in carries its progress words, and clears them when it ends', () => {
+  const waiting = sdk({ installed: true, account: 'signed_out', signing_in: true, progress_message: 'Waiting for the Cursor sign-in to finish…' })
+  expect(agentFor('cursor', [provider({ available: true })], [], waiting, true)).toMatchObject({ state: 'waiting', progress: 'Waiting for the Cursor sign-in to finish…' })
+  // No message from the daemon: the popover falls back to its generic line.
+  expect(agentFor('cursor', [provider({ available: true })], [], sdk({ installed: true, account: 'signed_out', signing_in: true }), true).progress).toBeNull()
+  // Ended: a stale message never lingers on the tile.
+  expect(agentFor('cursor', [provider({ available: true })], [], sdk({ installed: true, account: 'signed_in', signing_in: false, progress_message: 'Waiting…' }), true).progress).toBeNull()
+})
