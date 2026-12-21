@@ -7584,6 +7584,14 @@ impl Orchestrator {
         if self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active()) {
             return Err(anyhow!("background work is active; stop it before rewinding"));
         }
+        // Queued follow-ups, including ones queued from another device that
+        // this client has not seen, must survive an edit-from-here: a rewind
+        // would leave them to dispatch into the rewound conversation, ahead
+        // of the edited message. Refuse here, where the daemon sees the
+        // whole queue, and let the person handle the queue first (#197).
+        if !self.inner.store.queue_list(Some(thread_id))?.is_empty() {
+            return Err(anyhow!("Queued follow-ups are waiting in this thread. Handle the queue first, then edit."));
+        }
         Ok(thread)
     }
 
@@ -8560,6 +8568,10 @@ impl Orchestrator {
                 let this = self.clone();
                 let live = live.clone();
                 async move { this.handle_driver_event(thread_id, &live, event).await }
+            },
+            |identity, cause, count| {
+                let this = self.clone();
+                async move { this.inner.store.provider_event_quarantine_record(thread_id, &identity, count, &cause) }
             },
             |transition| self.note_pump_transition(thread_id, transition),
         )
