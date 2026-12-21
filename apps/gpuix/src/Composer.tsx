@@ -2384,6 +2384,18 @@ export function ComposerView(input: ComposerViewProps) {
       : [...completion.tokens, ...attachmentRefs.map(({ token }) => ({ token, label: token }))]),
     [completion.tokens, attachmentRefs],
   )
+  // Stable identities for the editor: a fresh wash array busts its decorations memo on every
+  // render while a secret is held, and fresh theme/style objects cost an allocation plus the
+  // native deep compare per keystroke.
+  const secretWash = useMemo(
+    () => secretCatch?.phase === 'detected' ? secretQueue.map(entry => ({ start: entry.match.start, end: entry.match.end })) : null,
+    [secretCatch?.phase, secretQueue],
+  )
+  const editorTheme = useMemo(() => ({ caret: t.text }), [t.text])
+  const editorStyle = useMemo(
+    () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }),
+    [t.text, connected],
+  )
   /** Open the same preview from a draft token or its attachment tile. */
   const openTokenPreview = useCallback((token: string) => {
     const label = token.startsWith('@') ? token.slice(1) : token
@@ -2568,6 +2580,14 @@ export function ComposerView(input: ComposerViewProps) {
     />
   ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
 
+  // The compact strip in prompt order: ordering scans the draft, so it recomputes only when
+  // the text or the attachments move, not on selection, hover or streaming renders.
+  const stripItems = useMemo(() => details ? [] : inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
+    remove: () => removeAttachment(a),
+    label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
+    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
+  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview])
+
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
   // handlers that claimed the press marked it prevented (the editor's secret,
@@ -2698,11 +2718,7 @@ export function ComposerView(input: ComposerViewProps) {
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
           <div style={{ display: 'flex', flexDirection: 'column', ...(legacy ? { paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 } : { padding: 7 }) }}>
             {quoteChips}
-            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
-              remove: () => removeAttachment(a),
-              label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
-              open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
-            }))} />}
+            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={stripItems} />}
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
               {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
@@ -2726,7 +2742,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <TokenTextarea
                   editorRef={tokenEditor}
                   onEditorError={setError}
-                  wash={secretCatch?.phase === 'detected' ? secretQueue.map(entry => ({ start: entry.match.start, end: entry.match.end })) : null}
+                  wash={secretWash}
                   references={tokenReferences}
                   nativeRef={(el) => {
                     editor.current = el
@@ -2859,8 +2875,8 @@ export function ComposerView(input: ComposerViewProps) {
                     }
                   }}
                   onSubmit={() => { void submit() }}
-                  theme={{ caret: t.text }}
-                  style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
+                  theme={editorTheme}
+                  style={editorStyle}
                 />
               </div>
               {!legacy && submitControl}
