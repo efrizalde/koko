@@ -10,7 +10,7 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { HandoffTrailing } from './Handoff.tsx'
 import { migrateThread } from './actions.ts'
-import { migrationTargets } from './migrate.ts'
+import { migrationPathLabel, migrationTargets } from './migrate.ts'
 import { N } from './glyphs.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
@@ -56,6 +56,12 @@ function MigrateBody({ threadId }: { threadId: string }) {
         onClose={close}
       />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 10 }}>
+          <Checkbox checked={archive} onCheckedChange={setArchive} disabled={!!busy} aria-label="Archive the original thread" testId="migrate-archive" />
+          <div onClick={() => !busy && setArchive((a) => !a)} style={{ display: 'flex', cursor: busy ? 'default' : 'pointer' }}>
+            <Label color={muted(t, 1)} size={13}>Archive the original thread</Label>
+          </div>
+        </div>
         <SearchField size="lg" label="Search projects" autoFocus width="100%" value={query} testId="migrate-input" placeholder="Project name or folder" onChange={setQuery} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
           {!thread && <Label color={muted(t, 1)}>This thread is no longer listed.</Label>}
@@ -88,18 +94,12 @@ function MigrateBody({ threadId }: { threadId: string }) {
                 <Icon source={p.kind === 'group' ? N.folders : N.folder} size={16} color={muted(t, 1)} />
                 <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
                   <Label color={t.text} truncate>{p.name}</Label>
-                  <Label color={muted(t, 1)} size={13} truncate>{p.path}</Label>
+                  <Label color={muted(t, 1)} size={13} truncate>{migrationPathLabel(p.path)}</Label>
                 </div>
                 <HandoffTrailing busy={busy === p.id} hover={hover === p.id} />
               </div>
             )
           })}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 10, paddingTop: 4 }}>
-          <Checkbox checked={archive} onCheckedChange={setArchive} disabled={!!busy} aria-label="Archive the original thread" testId="migrate-archive" />
-          <div onClick={() => !busy && setArchive((a) => !a)} style={{ display: 'flex', cursor: busy ? 'default' : 'pointer' }}>
-            <Label color={muted(t, 1)} size={13}>Archive the original thread</Label>
-          </div>
         </div>
         {error && (
           <Label color={t.red} size={13}>

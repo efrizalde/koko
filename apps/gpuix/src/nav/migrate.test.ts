@@ -1,7 +1,7 @@
 // "Migrate to project…": the projects offered and the message the new thread starts with.
 import { expect, test } from 'bun:test'
 import { FREE_CHAT_PROJECT_ID, type Project } from '../../../../packages/koko-client/src/types.ts'
-import { migrationSeed, migrationTargets } from './migrate.ts'
+import { migrationPathLabel, migrationSeed, migrationTargets } from './migrate.ts'
 
 const project = (id: string, name: string, path: string): Project =>
   ({ id, name, path, is_git: true, brief_in_all_threads: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }) as Project
@@ -29,6 +29,13 @@ test('the query matches a name or a folder, ignoring case and spaces around it',
   expect(migrationTargets(projects, { projectId: 'wrong', machine: undefined }, machineOf, '  SITE ').map((p) => p.id)).toEqual(['web'])
   expect(migrationTargets(projects, { projectId: 'wrong', machine: undefined }, machineOf, 'koko').map((p) => p.id)).toEqual(['right'])
   expect(migrationTargets(projects, { projectId: 'wrong', machine: undefined }, machineOf, 'nothing')).toEqual([])
+})
+
+test('a long folder label keeps the end that tells projects apart', () => {
+  const prefix = 'C:/Users/me/Documents/development/demo-projects'
+  expect(migrationPathLabel(`${prefix}/api-server`)).toEndWith('api-server')
+  expect(migrationPathLabel(`${prefix}/docs-site`)).toEndWith('docs-site')
+  expect(migrationPathLabel('C:/dev/koko')).toBe('C:/dev/koko')
 })
 
 test('the seed names both folders and carries the transcript', () => {

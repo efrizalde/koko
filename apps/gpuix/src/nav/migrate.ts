@@ -1,6 +1,7 @@
 // "Migrate to project…" without the app around it: which projects a thread can move to, and the first message the new
 // thread gets (`actions.ts` `migrateThread`, `Migrate.tsx`).
 import { isFreeChatProject, type Project } from '../../../../packages/koko-client/src/types.ts'
+import { truncateMiddle } from '@/lib/truncate'
 
 /** Projects a thread can move to: on its own machine, not the one it is in, not free chat. Filtered by name or folder. */
 export function migrationTargets(projects: readonly Project[], from: { projectId: string; machine: string | undefined }, machineOf: (id: string) => string | undefined, query: string): Project[] {
@@ -11,6 +12,11 @@ export function migrationTargets(projects: readonly Project[], from: { projectId
     machineOf(p.id) === from.machine &&
     (!q || p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q)),
   )
+}
+
+/** A project folder as the picker shows it. Long paths lose their middle, so folders that share a prefix still differ. */
+export function migrationPathLabel(path: string): string {
+  return truncateMiddle(path, 48)
 }
 
 /** The first message of a migrated thread: where the conversation was, where it continues, and the transcript. */
