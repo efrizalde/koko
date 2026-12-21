@@ -146,7 +146,19 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     const region = getActiveRegion()
     // Focus inside this preview is the surer signal: a skill page preview
     // sits outside the dock and conversation regions, and its Select All
-    // still belongs to the preview.
+    // still belongs to the preview. The root's focus event does not fire on
+    // every platform, so ask the renderer where focus sits: the focused
+    // element's bounds inside this root (the root itself, an outline entry)
+    // claim the preview at chord time.
+    const focusedId = renderer?.getFocusedElementId?.()
+    const rootBox = root.current ? renderer?.getElementBounds?.(root.current.id) : null
+    const focusBox = focusedId != null ? renderer?.getElementBounds?.(focusedId) : null
+    if (rootBox && focusBox) {
+      focused.current = focusBox.x >= rootBox.x - 1 && focusBox.y >= rootBox.y - 1
+        && focusBox.x + focusBox.width <= rootBox.x + rootBox.width + 1
+        && focusBox.y + focusBox.height <= rootBox.y + rootBox.height + 1
+      if (focused.current) claimPreviewFocus(copyOwner.current, () => committedRef.current)
+    }
     if (!focused.current && region !== 'dock' && region !== 'conversation') return false
     if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
     if (armPreviewSelectAll(copyOwner.current)) setSelecting(true)
@@ -274,13 +286,13 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
     </div>
   }
 
-  return <div ref={root} tabIndex={0} aria-label={`Preview of ${file}`}
+  return <div ref={root} role="region" tabIndex={0} aria-label={`Preview of ${file}`}
     onMouseDown={() => { claimPreviewSelection(copyOwner.current, () => committedRef.current); setSelecting(true) }}
     onFocus={() => { focused.current = true; claimPreviewFocus(copyOwner.current, () => committedRef.current) }}
     onBlur={() => { focused.current = false }}
     onMouseUp={() => setTimeout(() => { if (!renderer?.getSelectedText?.()) setSelecting(false) }, 0)}
     style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0,
-      focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
+      focusVisible: { outlineWidth: 2, outlineOffset: -2, outlineColor: t.v('--ring') } }}>
     <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} overdraw={selecting ? SELECTION_OVERDRAW : 0} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
       <div ref={column} style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12 }}>
         {doc && <FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} />}
