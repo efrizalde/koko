@@ -1,6 +1,6 @@
 // The local shell owns startup, not the WebSocket transport. Mirrors
 // desktop/src-tauri/src/lib.rs, including the pre-recovery announcement.
-import { safeToRestart, verifiedDaemon, waitForIdle } from './compatibility.ts'
+import { safeToRestart, canReuseDaemon, waitForIdle } from './compatibility.ts'
 import { existsSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -367,23 +367,24 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
       const activity = await deps.rpc<DaemonActivity>(endpoint!, 'daemon.activity', 5000).catch(() => null)
       const idle = safeToRestart(activity)
       let settled = false
+      let canDrain = true
       if (idle) {
         try {
           const report = await deps.rpc<DaemonDrainReport>(endpoint!, 'daemon.drain', 5000, { timeout_ms: 0, reason: 'a desktop update' })
           settled = report.settled === true
         } catch (error) {
-          // Older builds only support the activity snapshot. A lost drain
-          // response, however, may have left admission closed.
-          if (error instanceof UnsupportedMethod) settled = true
+          // An idle snapshot alone cannot rule out a newly admitted turn.
+          // Keep a compatible legacy service until it exits on its own.
+          if (error instanceof UnsupportedMethod) canDrain = false
           else await deps.rpc(endpoint!, 'daemon.drain_cancel', 2000).catch(() => {})
         }
       }
       if (!settled) {
         const compatible = existing.version === version
           ? existing.protocol_version === PROTOCOL_VERSION
-          : verifiedDaemon(version, existing, options.compatibility)
+          : canReuseDaemon(version, existing, options.compatibility)
         if (!compatible) throw Error('Koko needs to restart its background service. Reconnect once running work finishes.')
-        watchIdle(endpoint!)
+        if (canDrain) watchIdle(endpoint!)
         return endpoint!
       }
       try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lastReplyFork } from '../src/forkCommand.ts';
+import { forkDraftRefusal, lastReplyFork } from '../src/forkCommand.ts';
 
 const AT = '2026-09-03T00:00:00Z';
 let seq = 0;
@@ -33,4 +33,11 @@ test('no reply, no answer, and helper threads explain themselves', () => {
   assert.match(lastReplyFork([]).reason, /no reply/);
   assert.match(lastReplyFork([user('t1'), end('t1')]).reason, /no finished answer/);
   assert.match(lastReplyFork(settled('t1'), { subagent: true }).reason, /Helper threads/);
+});
+
+test('menu fork refuses while the draft holds attachments or quotes', () => {
+  assert.match(forkDraftRefusal({ attachments: 1, quotes: 0 }), /attachments/);
+  assert.match(forkDraftRefusal({ attachments: 0, quotes: 2 }), /quotes/);
+  assert.match(forkDraftRefusal({ attachments: 1, quotes: 1 }), /attachments and quotes/);
+  assert.equal(forkDraftRefusal({ attachments: 0, quotes: 0 }), null);
 });

@@ -74,6 +74,9 @@ impl Orchestrator {
         let planned = self.archive_cascade_plan(&root)?;
         self.refuse_stale_archive(thread_id, seen_last_seq)?;
         self.delegation_mark_cancelled(thread_id, true)?;
+        // A thread created without a first message may still hold its
+        // draft's prewarmed session; archiving releases it.
+        self.discard_prewarm(thread_id, "thread archived").await;
         self.archive_single(thread_id).await?;
         let mut archived = Vec::new();
         for child_id in planned {

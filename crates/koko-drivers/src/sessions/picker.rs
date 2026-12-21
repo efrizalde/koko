@@ -505,8 +505,8 @@ mod tests {
             cwd: Some(root.to_path_buf()),
             env: [
                 ("CODEX_HOME".into(), root.display().to_string()),
-                ("KOKO_TEST_CODEX_NAME".into(), root.join("name").display().to_string()),
-                ("KOKO_TEST_CODEX_TRACE".into(), root.join("trace").display().to_string()),
+                ("FIXTURE_CODEX_NAME".into(), root.join("name").display().to_string()),
+                ("FIXTURE_CODEX_TRACE".into(), root.join("trace").display().to_string()),
             ]
             .into(),
         }

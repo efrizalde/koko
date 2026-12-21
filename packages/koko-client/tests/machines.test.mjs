@@ -1804,6 +1804,29 @@ test("a stale mint reply does not overwrite a newer grant", async () => {
   set.dispose();
 });
 
+test("a stale mint refusal does not undo a newer grant", async () => {
+  const { world, set, creds } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  world.on("a", "network.client_grant", () => {
+    // A reauthorization saved a newer token while this mint was in flight, so
+    // its revocation answer describes the older trust state, not the newest.
+    creds.tokens.set("b", "newer");
+    throw new Error("This device was revoked. Pair it again to connect.");
+  });
+  await set.ensureAll();
+  assert.equal(creds.tokens.get("b"), "newer");
+  assert.equal(world.clients.find((c) => c.machineId === "b").token, "newer");
+  assert.equal(set.connection("b").status, "online", "the stale refusal does not mark the machine deauthorized");
+  set.dispose();
+});
+
 test("a confirmed archive updates the startup cache and stale snapshots cannot resurrect it (#909)", async () => {
   const { world, set, cache, storage } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.host(T, "b");

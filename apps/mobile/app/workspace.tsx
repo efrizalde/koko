@@ -1,5 +1,5 @@
 import { isChildThread } from "../../../packages/koko-client/src/subagents";
-import { autoCompactMark } from "../../../packages/koko-client/src/compaction";
+import { autoCompactMark, canCompactThread } from "../../../packages/koko-client/src/compaction";
 import { useSettings } from "../src/state/settings";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
@@ -198,12 +198,14 @@ export default function Workspace() {
                   chevron
                   onPress={() => router.push({ pathname: "/capabilities", params: { threadId: thread.id } })}
                 />
-                <ListRow
-                  title="Compact conversation"
-                  subtitle="The agent summarizes its context to make room"
-                  leading="arrow.down.right.and.arrow.up.left"
-                  onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
-                />
+                {canCompactThread(thread.provider.kind, !!thread.provider_session_id, snapshot.providerCommands ?? []) ? (
+                  <ListRow
+                    title="Compact conversation"
+                    subtitle="The agent summarizes its context to make room"
+                    leading="arrow.down.right.and.arrow.up.left"
+                    onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
+                  />
+                ) : null}
                 <ListRow
                   title="Release agent session"
                   subtitle="Frees resources; your next message resumes it"
