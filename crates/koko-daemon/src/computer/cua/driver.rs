@@ -290,6 +290,7 @@ pub(crate) struct DriverClient {
 impl DriverClient {
     pub(crate) async fn start(installation: &Installation, show_cursor: bool) -> Result<Self> {
         let mut command = Command::new(&installation.binary);
+        koko_protocol::process::strip_spawn_env(&mut command);
         command
             .arg("mcp")
             .envs(DAEMON_ENV.iter().copied())
