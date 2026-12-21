@@ -419,6 +419,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.

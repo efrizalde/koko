@@ -1595,6 +1595,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,
+                    promote_side_chat: false,
                 })
                 .map_err(bad)?;
             ok(thread)

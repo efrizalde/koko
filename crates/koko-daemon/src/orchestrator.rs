@@ -2619,6 +2619,13 @@ impl Orchestrator {
             thread.last_turn_attention = current.last_turn_attention;
             // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
             thread.interaction_mode = current.interaction_mode;
+            // Promotion clears the side chat marker for good; a stale copy
+            // from before it must not bring the marker back.
+            if current.forked_from.as_ref().is_some_and(|lineage| lineage.side_chat == Some(false))
+                && let Some(lineage) = &mut thread.forked_from
+            {
+                lineage.side_chat = Some(false);
+            }
         }
         thread.updated_at = Utc::now();
         // A quiet scheduled check keeps its pre-turn place in the list: the first thread
@@ -3481,7 +3488,8 @@ impl Orchestrator {
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
             && !params.settle
-            && !params.move_out_of_older;
+            && !params.move_out_of_older
+            && !params.promote_side_chat;
         let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
             t.title = title;
@@ -3514,6 +3522,13 @@ impl Orchestrator {
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
+        }
+        if params.promote_side_chat {
+            // Promotion is one way: the conversation keeps its fork lineage,
+            // but it stops listing and navigating as a side chat.
+            if let Some(lineage) = &mut t.forked_from {
+                lineage.side_chat = Some(false);
+            }
         }
         // A layout choice or a tag edit alone is organizing, not activity: publish it
         // without bringing the thread to the top of its list or restarting its
@@ -17175,6 +17190,7 @@ for line in sys.stdin:
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
+                promote_side_chat: false,
             })
             .is_err()
         );
