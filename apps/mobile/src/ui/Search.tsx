@@ -72,9 +72,10 @@ export function SearchField({
             onChangeText("");
             input.current?.focus();
           }}
+          hitSlop={4}
           style={{ alignItems: "center" }}
         >
-          <Icon name="xmark.circle" size={17} color={colors.muted} />
+          <Icon name="xmark" size={16} color={colors.secondary} />
         </Tap>
       ) : (
         <View style={{ width: space.md }} />

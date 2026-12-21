@@ -2,7 +2,7 @@ import { nextHeading } from "../src/state/headingHistory";
 import { newThreadHeadings } from "../src/state/newThreadHeadings";
 import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { ScrollView, View, useWindowDimensions } from "react-native";
+import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion, withSpring } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -433,7 +433,10 @@ function NewThreadScreen() {
                   label={project ? "Change project, " + project.name : "Free chat, choose a project"}
                   value={project?.name ?? (reachable ? "Free chat" : "No computer connected")}
                   chevron={reachable}
-                  onPress={() => router.push(reachable ? "/project-picker" : app.activeId ? "/machines" : "/connect")}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    router.push(reachable ? "/project-picker" : app.activeId ? "/machines" : "/connect");
+                  }}
                 />
                 {reachable ? <MachineChip target={target} /> : null}
                 {reachable && supportsWorktree(project) && (
