@@ -1471,7 +1471,8 @@ export const Composer = memo(function Composer({
         clearSentDraft();
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
-        if (!reduced && !newerDraft)
+        // New threads already transition into the chat as the keyboard closes.
+        if (thread && !reduced && !newerDraft)
           recoil.set(
             withSequence(
               withSpring(0.985, { duration: 100, dampingRatio: 1 }),

@@ -4,7 +4,7 @@ import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-
 import { useCallback, useEffect, useState } from "react";
 import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion, FadeInDown } from "react-native-reanimated";
+import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
@@ -385,8 +385,9 @@ function NewThreadScreen() {
           </Animated.View>
         )}
       </ScrollView>
+      {/* StickyView interpolates the safe area itself. Changing its endpoint on keyboard events causes a jump. */}
       <KeyboardStickyView
-        offset={{ closed: 0, opened: Math.min(insets.bottom, keyboard) }}
+        offset={{ closed: 0, opened: insets.bottom }}
         style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}
       >
         <ChromeBar edge="bottom" style={{ position: "relative", backgroundColor: colors.background }}>
@@ -468,10 +469,8 @@ function NewThreadScreen() {
   );
 }
 
-// The keyboard handles the main movement. Keep the text and controls at full size.
-const composerEntry = FadeInDown.duration(DURATION.enter)
-  .easing(EASE_OUT)
-  .withInitialValues({ opacity: 0, transform: [{ translateY: 8 }] });
+// Only the keyboard moves the composer.
+const composerEntry = FadeIn.duration(DURATION.state).easing(EASE_OUT);
 
 export default function NewThread() {
   return (
