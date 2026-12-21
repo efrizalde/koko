@@ -4236,6 +4236,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// With `notifications` on, skip plain finished turns and keep only
+    /// approvals, questions, and failures. Off by default.
+    pub notifications_needs_you_only: bool,
     /// Show OS notifications when a terminal command finishes or fails, or
     /// a terminal's program exits (#115). Independent of `notifications`.
     pub terminal_notifications: bool,
@@ -5097,6 +5100,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            notifications_needs_you_only: false,
             terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
