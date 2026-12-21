@@ -20,14 +20,14 @@ test('numbering follows both sides through chunks, missing newlines and new hunk
 
 test('OMP excerpts move provider numbers to the gutter without swallowing table pipes', () => {
   const patch = 'diff a.md\n 30|# Title\n 49|\n-50|old\n+50|\n+51|| A | B |\n 51|next'
-  expect(numberedToolRows(patch)?.map(row => [row.kind, row.lineNumber, row.gap, row.text])).toEqual([
-    ['hunk', null, false, 'diff a.md'],
-    ['plain', 30, false, '# Title'],
-    ['plain', 49, true, ''],
-    ['del', 50, false, 'old'],
-    ['add', 50, false, ''],
-    ['add', 51, false, '| A | B |'],
-    ['plain', 51, false, 'next'],
+  expect(numberedToolRows(patch)?.map(row => [row.kind, row.before, row.after, row.gap, row.text])).toEqual([
+    ['hunk', null, null, false, 'diff a.md'],
+    ['plain', 30, 30, false, '# Title'],
+    ['plain', 49, 49, true, ''],
+    ['del', 50, null, false, 'old'],
+    ['add', null, 50, false, ''],
+    ['add', null, 51, false, '| A | B |'],
+    ['plain', 51, 52, false, 'next'],
   ])
   expect(numberedToolRows('@@ -1 +1 @@\n-1|old\n+1|new')).toBeNull()
   expect(numberedToolRows('+1|value\n+normal')).toBeNull()
@@ -36,6 +36,10 @@ test('OMP excerpts move provider numbers to the gutter without swallowing table 
 test('OMP excerpt gaps ignore insertions, replacements and file boundaries', () => {
   const patch = ' 49|a\n+50|b\n+51|c\n+52|d\n 50|e\n-51|f\n+54|g\n 52|h\n 70|i\ndiff b.md\n 99|j'
   const rows = numberedToolRows(patch)!
-  expect(rows.map(row => row.lineNumber)).toEqual([49, 50, 51, 52, 50, 51, 54, 52, 70, null, 99])
-  expect(rows.filter(row => row.gap).map(row => row.lineNumber)).toEqual([70])
+  // Context carries both numbers, so the new column never repeats or goes
+  // backwards after insertions: 49, then additions 50-52, context 50/53.
+  expect(rows.map(row => [row.before, row.after])).toEqual([
+    [49, 49], [null, 50], [null, 51], [null, 52], [50, 53], [51, null], [null, 54], [52, 55], [70, 70], [null, null], [99, 99],
+  ])
+  expect(rows.filter(row => row.gap).map(row => row.before)).toEqual([70])
 })

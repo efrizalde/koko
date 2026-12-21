@@ -38,18 +38,18 @@ export const DiffChunk = memo(function DiffChunk({ text, wrap, start, first = tr
     const { rows } = patchLines(text, start)
     // Keep large runs batched. Long patches use the same native code path as streaming text.
     if (rows.length > 96 || !rows.some(row => row.before !== null || row.after !== null)) {
-      return diffRuns(text.replace(/\n$/, '')).map(run => ({ ...run, before: null, after: null }))
+      return diffRuns(text.replace(/\n$/, '')).map(run => ({ ...run, before: null, after: null, gap: false, sign: '' }))
     }
-    return rows
+    return rows.map(row => ({ ...row, gap: false, sign: '' }))
   }, [text, start, numbered])
   // Allow 7 px per monospace digit, sized once for the entire excerpt.
   const numberWidth = numbered ? runs.reduce((width, row) =>
-    'lineNumber' in row && row.lineNumber !== null ? Math.max(width, String(row.lineNumber).length * 7) : width, 14) : 0
+    Math.max(width, String(row.before ?? '').length * 7, String(row.after ?? '').length * 7), 14) : 0
   return <div testId="code-body" style={{ display: 'flex', flexDirection: 'column', paddingTop: first ? 8 : 0, paddingBottom: last ? 8 : 0, backgroundColor: t.codeSurface, minWidth: 0, borderBottomLeftRadius: last ? CODE.radius : 0, borderBottomRightRadius: last ? CODE.radius : 0, overflow: 'hidden' }}>
     {runs.map((run, i) => {
       const tint = diffTint(t, run.kind)
-      const single = 'lineNumber' in run
-      const numbers = single ? [run.lineNumber] : [run.before, run.after]
+      const single = run.sign !== ''
+      const numbers = [run.before, run.after]
       return <Fragment key={i}>
         {single && run.gap && <div style={{ height: 1, marginTop: 4, marginBottom: 4, backgroundColor: t.borderLight }} />}
         <div testId={`diff-${run.kind}`} style={{ display: 'flex', alignItems: 'flex-start', paddingLeft: tint ? 7.6 : 9.6, paddingRight: 9.6, minWidth: 0, ...(tint ? { backgroundColor: tint, borderLeftWidth: 2, borderColor: diffInk(t, run.kind) } : {}) }}>

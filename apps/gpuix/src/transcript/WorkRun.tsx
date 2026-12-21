@@ -11,7 +11,6 @@ import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { toolLineCounts, toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
 import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
@@ -122,9 +121,14 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
       {shown && (
         <div testId={`work-run-panel-${first.id}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
           {count > 0 && !findInside && (
-            <Button size="sm" variant="ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setShowThoughts(!showThoughts)}>
-              {showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
-            </Button>
+            <div testId="thoughts-toggle" role="button" tabIndex={0} aria-expanded={showThoughts}
+              aria-label={showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}
+              onClick={() => setShowThoughts(!showThoughts)}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setShowThoughts(!showThoughts) } }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, paddingLeft: 2, cursor: 'pointer' }}>
+              <Label color={muted(t)} size={13} lineHeight={MEMBER_LINE} style={{ hover: { color: t.text } }}>{showThoughts ? 'Hide thoughts' : 'Show ' + count + ' thoughts'}</Label>
+              <Chevron open={showThoughts} size={12} color={muted(t, 0.55)} />
+            </div>
           )}
           <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
             <WorkWindow count={rows.length} pageSize={10} matches={(i, seq) => matchesWork(rows[i]!, seq, ctx)}
@@ -300,12 +304,12 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
           void open()
         }
       }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: ink(t, 0.1) } }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } }}
     >
       <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
+      <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
     {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
     </>
@@ -329,9 +333,9 @@ function SkillChip({ name, threadId, failed }: { name: string; threadId: ThreadI
           const k = e.key?.toLowerCase()
           if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); open() }
         } : undefined}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
+        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: failed ? destructive(t, 0.18) : openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
         <Icon source={G.skill} size={13} color={t.v('--color-accent-blue')} />
-        <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
+        <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
       </div>
     </Tip>
   )
@@ -354,9 +358,9 @@ function Chip({ text, mono = false, failed, onClick, testId }: { text: string; m
           onClick()
         }
       } : undefined}
-      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: ink(t, 0.1) } } : {}) }}
+      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } } : {}) }}
     >
-      <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
+      <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
     </div>
   )
 }
