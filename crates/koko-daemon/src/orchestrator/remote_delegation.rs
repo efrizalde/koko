@@ -1411,6 +1411,7 @@ impl Orchestrator {
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
             methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),
             methods::PeerSchedulesSessions::NAME => to_value(Box::pin(self.peer_schedules_sessions(from_value(params)?)).await),
+            methods::PeerSchedulesList::NAME => to_value(Box::pin(self.peer_schedules_list(from_value(params)?)).await),
             PeerFork::NAME => to_value(Box::pin(self.accept_fork(from, from_value(params)?)).await),
             PeerMovePrepare::NAME => to_value(Box::pin(self.accept_move_prepare(from, from_value(params)?)).await),
             PeerMoveCommit::NAME => to_value(Box::pin(self.accept_move_commit(from, from_value(params)?)).await),

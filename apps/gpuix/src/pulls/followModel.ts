@@ -2,6 +2,7 @@
 // the part of a detail read worth announcing about; diffing two signatures
 // gives the changes to notify on, once each. Draft check updates stay quiet,
 // and CI progress with the same failures says nothing again.
+import { errorMessage, problemOf } from '../../../../packages/koko-client/src/problem.ts'
 import { checkBucket } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
 
@@ -121,3 +122,33 @@ export function withAutoFollow(records: FollowRecord[], record: FollowRecord, ca
 
 /** Poll delay after `failures` consecutive failures: 60s, doubling to a 15 minute cap. */
 export const followDelayMs = (failures: number) => Math.min(60_000 * 2 ** Math.max(0, failures), 15 * 60_000)
+
+/**
+ * How long background GitHub polling pauses for a rate-limit failure, or
+ * `null` when the failure is not one. The daemon names the reset or wait in
+ * the retry action's params; older daemons leave only the text, read the
+ * same way. No time named: the 15 minute cap, then the next read re-pauses
+ * if the limit still holds. Polling into an active limit only spends the
+ * budget the user's own agents share.
+ */
+export function githubRateLimitPauseMs(error: unknown, now = Date.now()): number | null {
+  const problem = problemOf(error)
+  const text = problem?.detail ?? errorMessage(error)
+  const named = problem?.subject === 'gh_rate_limit'
+  if (!named && !/api rate limit|rate limit (?:exceeded|reached)|secondary rate limit|rate[- ]limited|HTTP 429|too many requests/i.test(text)) return null
+  const params = problem?.action?.id === 'retry' && problem.action.params && typeof problem.action.params === 'object'
+    ? problem.action.params as Record<string, unknown> : {}
+  const clamp = (ms: number) => Math.min(Math.max(ms, 60_000), 2 * 60 * 60_000)
+  if (typeof params.retry_at_ms === 'number') return clamp(params.retry_at_ms - now)
+  if (typeof params.retry_after_seconds === 'number' && params.retry_after_seconds > 0) return clamp(params.retry_after_seconds * 1000)
+  const reset = /(?:reset at|resets at)\s+(\S+)/i.exec(text)?.[1]
+  const resetAt = reset ? Date.parse(reset.replace(/[).,;]+$/, '')) : Number.NaN
+  if (!Number.isNaN(resetAt)) return clamp(resetAt - now)
+  const wait = /(?:retry after|try again in|wait)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i.exec(text)
+  if (wait) {
+    const unit = wait[2].toLowerCase()
+    const scale = unit.startsWith('h') ? 3600_000 : unit.startsWith('m') ? 60_000 : 1000
+    return clamp(Number(wait[1]) * scale)
+  }
+  return followDelayMs(9)
+}

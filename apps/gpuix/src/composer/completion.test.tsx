@@ -42,9 +42,9 @@ const attachment = (label: string, id: string): AttachmentReference => ({ token:
 let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean, ctrl?: boolean, alt?: boolean, cmd?: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 /** The composer's shape without the native editor: the text is state, the caret sits at its end. */
-function Probe({ initial, projectId, providers }: { initial: string; projectId?: string; providers?: never[] }) {
+function Probe({ initial, caret, projectId, providers }: { initial: string; caret?: number; projectId?: string; providers?: never[] }) {
   const [text, setText] = useState(initial)
-  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
+  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, caret, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
   api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
   return <div testId="probe">{completion.menu(600)}</div>
 }
@@ -74,6 +74,17 @@ test('an attached row is checked while its token stands in the text, and picking
   flushSync(() => api!.setText('x @image1 @im'))
   expect(h.checked(0)).toBe(true)
   expect(h.checked(1)).toBe(false)
+  h.root.unmount()
+})
+
+// The mention picker opens after full-width punctuation, and a pick made right
+// before closing punctuation leaves no stray space before it.
+test('a mention picked after a full-width comma hugs the closing period', () => {
+  const h = harness()
+  h.render(<Probe initial="你好，@im。" caret={6} />)
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('你好，@image1。')
   h.root.unmount()
 })
 

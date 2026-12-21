@@ -32,6 +32,7 @@ import {
   DENSITY_MODES,
 } from "../../state/transcriptDensityModel";
 import { useDiffDisplay } from "../../state/diffDisplay";
+import { useSpokenStatus } from "../../state/turnAnnounce";
 import type { DiffPalette } from "../../state/diffDisplayModel";
 import { ToggleRow } from "./common";
 
@@ -67,6 +68,7 @@ function coverageNote(pack: IconPack): string {
 export function AppearanceSettings() {
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
+  const { spokenStatus, setSpokenStatus } = useSpokenStatus();
   const { textScale, setTextScale } = useTextScale();
   const { mathEnabled, setMathEnabled } = useMathSetting();
   const { iconSet, setIconSet, installedIndex, setInstalledIndex, iconAnimation, setIconAnimation } = useIconSetSetting();
@@ -383,6 +385,18 @@ export function AppearanceSettings() {
       </InsetGroup>
       <SectionFooter inset>
         Applies to diffs on this phone as soon as you change it, without reloading them.
+      </SectionFooter>
+      <SectionHeader title="Accessibility" inset />
+      <InsetGroup>
+        <ToggleRow
+          title="Spoken status"
+          subtitle="A screen reader hears started, needs approval or input, finished, and failed, including background threads."
+          value={spokenStatus}
+          onChange={setSpokenStatus}
+        />
+      </InsetGroup>
+      <SectionFooter inset>
+        Applies on this phone only. Silent without a screen reader.
       </SectionFooter>
     </>
   );

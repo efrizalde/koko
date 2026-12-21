@@ -1381,16 +1381,20 @@ export class MachineSet {
     if (machineId) await Promise.all(targets.map((slot) => this.refreshSlot(slot, manual)));
     else await mapLimit(targets, 4, (slot) => this.refreshSlot(slot, manual).catch(() => {}));
     const offlineWanted = [...this.slots.values()].filter((slot) => !machineId || slot.record.machineId === machineId);
-    await mapLimit(offlineWanted.filter((slot) => manual || !slot.refusal), 4, (s) => this.readOfflineLists(s));
+    await mapLimit(offlineWanted.filter((slot) => manual || !slot.refusal), 4, (s) => this.readOfflineLists(s, manual));
   }
 
-  private async readOfflineLists(slot: Slot): Promise<void> {
+  private async readOfflineLists(slot: Slot, manual = false): Promise<void> {
     // Locally disabling a machine, or a confirmed revocation, stops its mirror recovery and
     // background refresh too, not only its own connection, until it is re-enabled by hand.
-    if (slot.lists || LIVE.has(slot.status) || this.disposed || slot.record.paused || slot.deauthorized || slot.refusal) return;
+    // A permanent refusal stops the background mirror read; a manual refresh may still ask
+    // a healthy member for the snapshot, since that sends nothing to the refusing machine.
+    if (slot.lists || LIVE.has(slot.status) || this.disposed || slot.record.paused || slot.deauthorized || (slot.refusal && !manual)) return;
     for (const source of this.slots.values()) {
       const inner = source.inner;
-      if (!inner || !LIVE.has(source.status) || inner.status !== "open") continue;
+      // A refusing machine is not asked to help either: the pause covers every
+      // background request to it, not only sync aimed at it.
+      if (!inner || source.refusal || !LIVE.has(source.status) || inner.status !== "open") continue;
       try {
         const { snapshot } = await inner.call("network.cached_lists", { machine_id: slot.record.machineId });
         if (!snapshot || snapshot.machine_id !== slot.record.machineId) continue;
@@ -1818,7 +1822,12 @@ export class MachineSet {
       const phase = this.phaseOf(slot);
       if (phase === "reconnecting" && LIVE.has(slot.status)) slot.status = "reconnecting";
       else if (phase === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
-      else if (phase !== "reconnecting" && phase !== "offline") return;
+      else if (phase !== "reconnecting" && phase !== "offline") {
+        // The timer fired before the boundary it was armed for (timer granularity, a clock step):
+        // arm it again for what is left, or no later phase change would ever land.
+        this.armPhaseTimer(slot);
+        return;
+      }
       this.touch(slot, "status");
       this.armPhaseTimer(slot);
     }, Math.max(0, at - this.clock.now()));
@@ -1965,6 +1974,7 @@ export class MachineSet {
       .filter(
         (other) =>
           other !== slot &&
+          !other.refusal &&
           other.record.member &&
           other.route &&
           other.route.kind !== "relay" &&
@@ -2116,6 +2126,7 @@ export class MachineSet {
       const member = route.via ? this.slots.get(route.via) : undefined;
       const mintedHere =
         member?.record.member &&
+        !member.refusal &&
         member.route &&
         member.route.kind !== "relay" &&
         (member.status === "online" || member.status === "needs-update") &&
@@ -2447,7 +2458,7 @@ export class MachineSet {
   private networkSpeaker(): Slot | undefined {
     return [...this.slots.values()]
       // A connection the app owns is the machine the user is at (asked first, above), never a fallback.
-      .filter((slot) => slot.inner && !slot.external && !slot.record.paused && LIVE.has(slot.status) && slot.inner.info?.features?.includes(NETWORK_FEATURES.network))
+      .filter((slot) => slot.inner && !slot.external && !slot.record.paused && !slot.refusal && LIVE.has(slot.status) && slot.inner.info?.features?.includes(NETWORK_FEATURES.network))
       .sort((a, b) => (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))[0];
   }
 
@@ -2458,6 +2469,7 @@ export class MachineSet {
         (slot) =>
           slot !== except &&
           slot.inner &&
+          !slot.refusal &&
           slot.record.member &&
           (slot.status === "online" || slot.status === "relaying") &&
           slot.inner.info?.features?.includes(NETWORK_FEATURES.network) !== false,
@@ -2541,7 +2553,7 @@ export class MachineSet {
     // The authenticated primary may have enabled networking since it opened. Ask it even when
     // every saved record says member:false; only its answer can promote those records.
     const local = this.localId ? this.slots.get(this.localId) : undefined;
-    const source = local?.inner && LIVE.has(local.status) && local.inner.info?.features?.includes(NETWORK_FEATURES.network)
+    const source = local?.inner && !local.refusal && LIVE.has(local.status) && local.inner.info?.features?.includes(NETWORK_FEATURES.network)
       ? local : this.bestMember() ?? this.networkSpeaker();
     if (!source?.inner) return;
     // Only the machine the user is at, or one already known to be in the network, may forget machines. A saved

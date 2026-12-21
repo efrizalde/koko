@@ -20,6 +20,7 @@ import { describe } from '../problems/describe.ts'
 import { EASE } from '../motion/kit.tsx'
 import { Presence } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { useLoopRunning, useLoopVisibility } from '../native/loop-visibility.ts'
 import { ISLAND, NATIVE_PAINT_ANIMATIONS, useLoaderStep } from '../MatrixLoader.tsx'
 import { connect, getClient, getState, resetClient, selectThread, set, useApp } from '../state.ts'
@@ -88,6 +89,7 @@ export function ConnectionBanner() {
   const rejection = useSyncExternalStore(subscribeSettingsRejection, settingsRejection)
   const failure = rejection ? `Settings file rejected: ${rejection.diagnosis.reason}` : failureLine(detail, NAME, local)
   const show = status === 'reconnecting' || status === 'failed'
+  const occludeRef = useWebOcclusionRef(10, show)
   // `Presence` keeps what the banner said last, so it can finish leaving with its own words.
   const failed = status === 'failed'
   return (
@@ -98,6 +100,7 @@ export function ConnectionBanner() {
     >
       <Presence show={show} enter={BANNER_ENTER()} exit={BANNER_EXIT} style={{ flexDirection: 'row' }}>
       <div
+        ref={occludeRef}
         style={{
           display: 'flex',
           alignItems: 'center',

@@ -74,6 +74,32 @@ async fn rewind_refuses_while_the_thread_is_running() {
 }
 
 #[tokio::test]
+async fn rewind_refuses_while_follow_ups_are_queued() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let turn_id = settled_turn(&fixture, &thread, "edit me").await;
+    // Queued behind the settled turn, as another device might leave it:
+    // the editing client may not have seen this row yet (#197).
+    let queued = Uuid::now_v7();
+    fixture
+        .orchestrator
+        .enqueue(methods::QueuedMessage { id: queued, thread_id: thread.id, message: UserMessage::text("queued elsewhere"), paused: false })
+        .unwrap();
+
+    let error = fixture.orchestrator.revert(thread.id, turn_id, false).await.unwrap_err().to_string();
+    assert!(error.contains("Handle the queue first"), "{error}");
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, queued, "the queued follow-up survives the refused edit");
+    assert!(reverted_events(&fixture, &thread).is_empty(), "nothing rewound");
+
+    // Handling the queue first is the way through: emptying it lets the
+    // same edit proceed.
+    fixture.orchestrator.remove_queued(thread.id, queued).unwrap();
+    let result = fixture.orchestrator.revert(thread.id, turn_id, false).await.unwrap();
+    assert_eq!(result.message.unwrap().plain_text(), "edit me");
+}
+
+#[tokio::test]
 async fn file_restore_refuses_while_another_thread_shares_the_folder() {
     let (fixture, _launches) = scripted_claude(None, false);
     git_fixture(&fixture);

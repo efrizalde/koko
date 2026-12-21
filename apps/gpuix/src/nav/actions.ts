@@ -118,6 +118,18 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   })
 }
 
+/** Settle the thread, or reopen it when settled (the assignable shortcut, #1).
+ *  False when settling cannot act, so the chord is not consumed: running,
+ *  waiting, archived, coordinator, pending and busy threads stay active,
+ *  the same guard the row and palette actions apply. */
+export function toggleThreadSettled(thread: StateThread): boolean {
+  const nav = getNav()
+  const settled = !!thread.older_at || !!nav.settled[settlementKey(thread)]
+  if (!settled && (thread.coordinator_project_id || thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'archived' || nav.pending[thread.id] || nav.activity[thread.id])) return false
+  void setThreadSettled(thread, !settled).catch(e => toastProblem(e, { action: settled ? 'reopen the thread' : 'settle the thread', projectId: thread.project_id }))
+  return true
+}
+
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
 function countArchived(projectId: string, by: number) {
   const counts = { ...getState().archivedCounts }

@@ -11,6 +11,7 @@ import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { EASE } from '../motion/kit.tsx'
 import { Presence } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { localClient, selectThread, useApp } from '../state.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -63,6 +64,7 @@ export function MemoryBanner() {
   // A dismissed card stays gone until the warning clears, then re-arms.
   if (!summary && dismissed) setDismissed(false)
   const show = !!summary && !dismissed
+  const occludeRef = useWebOcclusionRef(10, show)
   const rows = memory ? contributorRows(memory, 3) : []
   return (
     <div
@@ -72,6 +74,7 @@ export function MemoryBanner() {
     >
       <Presence show={show} enter={ENTER()} exit={EXIT} style={{ flexDirection: 'row' }}>
         <div
+          ref={occludeRef}
           style={{
             display: 'flex',
             flexDirection: 'column',

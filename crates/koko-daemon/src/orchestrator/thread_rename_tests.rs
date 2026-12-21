@@ -17,6 +17,7 @@ fn title_update(thread_id: Uuid, title: &str) -> methods::ThreadsUpdateParams {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     }
 }
 

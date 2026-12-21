@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { describeProblem, isArchiveNewActivity } from "./problems.ts";
+import { describeProblem, describeTurnFailure, isArchiveNewActivity } from "./problems.ts";
 
 const fail = (problem: object) => ({ message: "x", data: { problem } });
 
@@ -96,5 +96,35 @@ describe("agent update refusals", () => {
     expect(view.body).toContain("not sent");
     expect(view.action?.id).toBe("retry");
     expect(view.retryable).toBe(true);
+  });
+});
+
+describe("turn failure update copy", () => {
+  test("a named missing command keeps its update and restart words", () => {
+    const view = describeTurnFailure(
+      {
+        error: "Unknown command: /compact",
+        problem: {
+          kind: "update_needed",
+          subject: "grok",
+          title: "Update Grok Build",
+          hint: "This Grok Build does not support the compact command. Update Grok Build, then restart this session and compact again.",
+          detail: "Unknown command: /compact",
+        },
+      },
+      { provider: "grok-build" },
+    );
+    expect(view?.title).toBe("Update Grok Build");
+    expect(view?.body).toContain("does not support the compact command");
+    expect(view?.body).toContain("restart this session");
+    expect(view?.action?.id).toBe("update_agent");
+  });
+
+  test("without daemon copy the generic update line stays", () => {
+    const view = describeTurnFailure(
+      { error: "too old", problem: { kind: "update_needed", subject: "grok", detail: "too old" } },
+      { provider: "grok-build" },
+    );
+    expect(view?.body).toContain("older than Koko needs");
   });
 });

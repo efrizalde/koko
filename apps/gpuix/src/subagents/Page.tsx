@@ -14,7 +14,9 @@ import { parentMachineOf } from '../nav/remoteChildren.ts'
 import { openThread } from '../nav/history.ts'
 import { controlSubagent } from '../requests/Activity.tsx'
 import { getThreadOpen, subscribe, useApp, usePaneAccess, PaneProvider, type AppState } from '../state.ts'
-import { Para, muted } from '../transcript/kit.tsx'
+import { Tip } from '../nav/overlay.tsx'
+import { WavyRow } from '../transcript/WavyLine.tsx'
+import { muted } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { copyText } from '../transcript/store.ts'
 import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -111,11 +113,40 @@ export function SubagentDivider({ thread, end = false }: { thread: Thread; end?:
   const parent = useApp(s => s.threads.find(t => t.id === thread.parent_thread_id))
   const childParent = useNav(s => thread.parent_thread_id ? s.children[thread.parent_thread_id] : undefined)
   const openParent = useOpenParent(thread)
-  const name = parent?.title || childParent?.title || 'its parent'
   const phase = subagentThreadPhase(thread)
   if (end && phase === 'working') return null
-  const label = end ? phase === 'done' ? `Result returned to ${name}` : phase === 'failed' ? `Failure reported to ${name}` : 'Stopped' : `Subagent of ${name}`
-  return <div testId={end ? 'subagent-end' : 'subagent-divider'} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingTop: end ? 22 : 8, paddingBottom: end ? 8 : 18 }}><div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} /><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{!end && <ProviderMark kind={thread.provider.kind} size={11} />}<div onClick={openParent} style={{ cursor: openParent ? 'pointer' : 'default', maxWidth: '75%' }}><Para color={phase === 'failed' && end ? t.red : muted(t)} size={11}>{`${label}${!end && thread.subagent?.started_at ? ` · ${clockTime(thread.subagent.started_at)}` : ''}`}</Para></div></div><div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} /></div>
+
+  const name = (parent?.title || childParent?.title)?.trim().replace(/\s+/g, ' ') || 'parent thread'
+  const time = !end && thread.subagent?.started_at ? clockTime(thread.subagent.started_at) : ''
+  const stopped = end && phase === 'stopped'
+  const failed = end && phase === 'failed'
+  const status = !end ? 'Subagent of' : stopped ? 'Stopped' : failed ? 'Failure reported to' : 'Result returned to'
+  const label = stopped ? status : [status, name, time].filter(Boolean).join(' ')
+  const color = failed ? t.red : muted(t)
+  return (
+    <WavyRow testId={end ? 'subagent-end' : 'subagent-divider'} ariaLabel={label} fresh={false}>
+      <Tip label={openParent ? `Open parent: ${name}` : label} rootStyle={{ minWidth: 0, flexShrink: 1 }}>
+        <div
+          role={openParent ? 'button' : undefined}
+          aria-label={openParent ? `${label}. Open parent` : undefined}
+          tabIndex={openParent ? 0 : undefined}
+          onClick={openParent}
+          onKeyDown={openParent ? e => { if (e.key === 'enter' || e.key === 'space') openParent() } : undefined}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flexShrink: 1, height: 22,
+            ...(openParent ? { cursor: 'pointer', borderRadius: 4, hover: { backgroundColor: t.border },
+              focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 2 } } as const : {}),
+          }}
+        >
+          {end ? <Icon source={failed ? T.alert : stopped ? N.stop : N.backToParent} size={13} color={color} />
+            : <ProviderMark kind={thread.provider.kind} size={12} />}
+          <Label color={color} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{status}</Label>
+          {!stopped && <Label color={t.text} size={12} lineHeight={16} weight={500} truncate>{name}</Label>}
+          {!!time && <Label color={muted(t)} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{`· ${time}`}</Label>}
+        </div>
+      </Tip>
+    </WavyRow>
+  )
 }
 
 /** `sa-bar-action`: a bar action that appears because the child changed state fades in from a 2 px blur over 150 ms (`--ease-out`). */

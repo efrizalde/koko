@@ -1,8 +1,62 @@
 # Versions and what shipped
 
+### Stable 0.3.11 · 2026-12-21
+
+Reliability fixes for agents, queues, machines and math rendering, plus faster event reads and Markdown preview across 7 frozen updates.
+
+- [[drivers] fix(acp): restart the session when a silent agent ignores the cancel](https://github.com/efrizalde/koko/pull/1497)
+- [[daemon] fix(queue): refuse a rewind while follow-ups are queued](https://github.com/efrizalde/koko/pull/1499)
+- [[daemon] fix(event-pump): persist quarantined provider events](https://github.com/efrizalde/koko/pull/1500)
+- [[desktop+mobile] fix(math): typeset display formulas in packaged builds and on mobile](https://github.com/efrizalde/koko/pull/1508)
+- [[client] fix(machines): rearm a phase timer that fires before its boundary](https://github.com/efrizalde/koko/pull/1510)
+- [[store] perf(io): reduce event reads and desktop transcript writes](https://github.com/efrizalde/koko/pull/1511)
+- [[desktop] perf(dock): virtualize the Markdown file preview](https://github.com/efrizalde/koko/pull/1513)
+
+### Stable 0.3.10 · 2026-12-21
+
+Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 37 frozen updates.
+
+- [[daemon] feat(goal): give each thread a persistent goal](https://github.com/efrizalde/koko/pull/1000)
+- [[desktop] feat(kit): add the edit menu to combobox and rename fields](https://github.com/efrizalde/koko/pull/1399)
+- [[desktop] feat(keyboard): assignable settle or reopen shortcut](https://github.com/efrizalde/koko/pull/1408)
+- [[projects] feat(projects): locate a missing project folder](https://github.com/efrizalde/koko/pull/1410)
+- [[desktop] feat(keyboard): warn about skipped saved shortcuts](https://github.com/efrizalde/koko/pull/1413)
+- [[chat] feat(chat): promotion clears the side chat marker](https://github.com/efrizalde/koko/pull/1415)
+- [[desktop+mobile] fix(math): keep display delimiters in indented code literal](https://github.com/efrizalde/koko/pull/1416)
+- [[client] feat(tool-rows): say when an agent read an image](https://github.com/efrizalde/koko/pull/1422)
+- [Keep a fully selected draft when dictating](https://github.com/efrizalde/koko/pull/1423)
+- [[client] fix(composer): open composer pickers after full-width punctuation](https://github.com/efrizalde/koko/pull/1424)
+- [[daemon] fix(skills): treat trailing frontmatter comments as comments](https://github.com/efrizalde/koko/pull/1425)
+- [[drivers] fix(cursor): say why a session failed to start](https://github.com/efrizalde/koko/pull/1426)
+- [[cli] feat(mcp): manage MCP gateway servers from the command line](https://github.com/efrizalde/koko/pull/1428)
+- [Read GitHub rate limits as rate limits](https://github.com/efrizalde/koko/pull/1429)
+- [[desktop] feat(usage): show cache savings in dollars](https://github.com/efrizalde/koko/pull/1430)
+- [[daemon] fix(git): ignore inherited repository location variables](https://github.com/efrizalde/koko/pull/1433)
+- [[daemon] fix(files): save numbered copies of near-limit names](https://github.com/efrizalde/koko/pull/1434)
+- [[drivers] fix(codex): warn in the thread when an MCP server fails to start](https://github.com/efrizalde/koko/pull/1435)
+- [[client] fix(machines): do not ask a refusing machine to help others](https://github.com/efrizalde/koko/pull/1436)
+- [[desktop] fix(preview): claim Select All copy on keyboard focus](https://github.com/efrizalde/koko/pull/1437)
+- [[desktop] feat(permission-card): show the app in Finder while waiting](https://github.com/efrizalde/koko/pull/1438)
+- [[daemon] fix(provider-accounts): poll Pi auth file once more after terminal closes](https://github.com/efrizalde/koko/pull/1439)
+- [[drivers] fix(grok): say why an empty model list is empty](https://github.com/efrizalde/koko/pull/1455)
+- [[drivers] feat(grok): compact from the compact action](https://github.com/efrizalde/koko/pull/1456)
+- [[daemon] fix(acp): record per-turn usage for every ACP agent](https://github.com/efrizalde/koko/pull/1457)
+- [[daemon] fix(usage): decode encoded Cursor model selections](https://github.com/efrizalde/koko/pull/1459)
+- [[daemon] fix(schedules): run a claimed prompt-only run after a restart](https://github.com/efrizalde/koko/pull/1460)
+- [[daemon] fix(delegation): a reopened child's second result replaces its queued first](https://github.com/efrizalde/koko/pull/1462)
+- [Usage: count unreadable turns apart, never credit another agent](https://github.com/efrizalde/koko/pull/1463)
+- [[daemon] Bound pre-delivery session closes behind the release barrier](https://github.com/efrizalde/koko/pull/1465)
+- [[desktop] fix(release): parse bracketed changelog titles as links](https://github.com/efrizalde/koko/pull/1477)
+- [[drivers] fix(antigravity): say why an empty model list is empty](https://github.com/efrizalde/koko/pull/1474)
+- [[daemon] feat(schedules): agents list schedules read-only before proposing](https://github.com/efrizalde/koko/pull/1475)
+- [[desktop] fix(transcript): keep inline HTML aligned during fast scrolling](https://github.com/efrizalde/koko/pull/1485)
+- [[desktop] fix(transcript): show tooltips for fork and regenerate](https://github.com/efrizalde/koko/pull/1487)
+- [[desktop] fix(transcript): show “Show more” immediately after sending long messages](https://github.com/efrizalde/koko/pull/1492)
+- [[desktop] fix(transcript): stop inline HTML controls flashing on hover](https://github.com/efrizalde/koko/pull/1496)
+
 ### Stable 0.3.9 · 2026-12-20
 
-Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 36 frozen updates.
+Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 47 frozen updates.
 
 - [[daemon] fix(network): honor HTTP-date Retry-After hints](https://github.com/efrizalde/koko/pull/1346)
 - [[store] fix(schema): apply each migration atomically with its version](https://github.com/efrizalde/koko/pull/1349)
@@ -40,6 +94,21 @@ Usage and context accounting, content search, diff and preview polish, mobile re
 - [[daemon] fix(accounts): fresh Pi process after terminal sign-in](https://github.com/efrizalde/koko/pull/1396)
 - [[desktop] perf(composer): skip draft writes that change nothing](https://github.com/efrizalde/koko/pull/1397)
 - [[desktop] fix(archive): move the Archived count by the whole batch](https://github.com/efrizalde/koko/pull/1398)
+
+- [[daemon] fix(terminal): mark shell exit when a background job holds the pty](https://github.com/efrizalde/koko/pull/1333)
+- [[desktop] feat(notes): preview Markdown tables, math and Mermaid](https://github.com/efrizalde/koko/pull/1334)
+- [[agents] Fix missing Antigravity lineage and dismiss completed sidebar rows](https://github.com/efrizalde/koko/pull/1373)
+- [[desktop] Keep subagent transcript dividers readable in narrow panes](https://github.com/efrizalde/koko/pull/1383)
+- [[desktop] fix(visuals): occlude floating overlays and fix accent contrast](https://github.com/efrizalde/koko/pull/1387)
+- [[desktop] Simplify queued message controls and expand Steer on hover](https://github.com/efrizalde/koko/pull/1389)
+- [[desktop] feat(terminal): mark an inserted suggestion until it is edited or run](https://github.com/efrizalde/koko/pull/1400)
+- [[perf] feat(baselines): surface PSS and idle wakeups as workloads](https://github.com/efrizalde/koko/pull/1401)
+
+- [[daemon] refactor(broker): extract borrower lease into broker/lease](https://github.com/efrizalde/koko/pull/1404)
+
+- [[mobile] feat(accessibility): speak agent turn status to screen readers](https://github.com/efrizalde/koko/pull/1411)
+
+- [[daemon] feat(plan): refuse mutating Koko tools in Plan turns](https://github.com/efrizalde/koko/pull/1409)
 
 ### Stable 0.3.8 · 2026-12-20
 
@@ -169,7 +238,7 @@ Desktop side questions with /btw, pull request following, lineage and preview po
 
 ### Stable 0.3.4 · 2026-12-19
 
-Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 33 frozen updates.
+Mobile streaming copy and draft safety, desktop composer, transcript, preview and settings polish, Bitbucket pipeline logs, outside edit markers, and daemon, driver and usage reliability fixes across 37 frozen updates.
 
 - [feat(transcript): copy a reply while it is still streaming](https://github.com/efrizalde/koko/pull/1160)
 - [feat(composer): remember a queued edit across restarts](https://github.com/efrizalde/koko/pull/1161)

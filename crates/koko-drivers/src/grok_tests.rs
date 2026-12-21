@@ -586,6 +586,8 @@ while True:
         elif scenario == "ignores_cancel":
             # Never answers this prompt, cancelled or not.
             pass
+        elif scenario == "compact_unsupported":
+            send({"id": mid, "error": {"code": -32601, "message": "Unknown command: /compact"}})
         elif scenario == "rate_limit":
             send({"id": mid, "error": {"code": -32003, "message": "Request failed"}})
         else:
@@ -701,6 +703,54 @@ async fn run_fake(fake: Fake<'_>, answer: ApprovalDecision) -> Run {
         .collect();
     let argv = serde_json::from_str(&std::fs::read_to_string(root.path().join("argv.json")).unwrap()).unwrap();
     Run { events: seen, received, argv }
+}
+
+/// The compact action against the fake `grok`.
+#[cfg(unix)]
+async fn run_compact(scenario: &str) -> Run {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake { scenario, mode: PermissionMode::Supervised, resume: None, env: &[], model: None };
+    let SpawnedSession { session, mut events } = spawn_fake(root.path(), &fake).await.unwrap();
+    session.compact().await.unwrap();
+    let mut seen = Vec::new();
+    let turn = async {
+        while let Some(event) = events.recv().await {
+            let done = matches!(event, DriverEvent::TurnCompleted { .. } | DriverEvent::TurnFailed { .. });
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), turn).await.expect("the compaction turn ends");
+    session.close().await.unwrap();
+    let received = std::fs::read_to_string(root.path().join("received.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let argv = serde_json::from_str(&std::fs::read_to_string(root.path().join("argv.json")).unwrap()).unwrap();
+    Run { events: seen, received, argv }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_compact_action_sends_groks_compact_command() {
+    let run = run_compact("compact").await;
+    let prompt = run.received.iter().find(|msg| msg["method"] == "session/prompt").expect("a prompt was sent");
+    assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": "/compact" }]), "{prompt}");
+    assert!(matches!(run.end(), DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", run.end());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_without_the_compact_command_asks_for_an_update_and_a_restart() {
+    let run = run_compact("compact_unsupported").await;
+    let DriverEvent::TurnFailed { problem, .. } = run.end() else { panic!("{:?}", run.end()) };
+    let problem = problem.as_ref().expect("a named problem");
+    assert_eq!((problem.kind, problem.title.as_deref()), (ProblemKind::UpdateNeeded, Some("Update Grok Build")), "{problem:?}");
+    let hint = problem.hint.as_deref().unwrap_or_default();
+    assert!(hint.contains("does not support the compact command") && hint.contains("restart this session"), "{hint}");
 }
 
 #[cfg(unix)]
@@ -949,4 +999,51 @@ async fn a_flooded_backlog_never_stalls_permission_answers_or_cancellation() {
 fn missing_binary_hint_names_the_shell_command_and_keeps_the_website_on_windows() {
     assert_eq!(install_hint_for(false), "Install Grok Build with: curl -fsSL https://x.ai/cli/install.sh | bash, then restart Koko.");
     assert_eq!(install_hint_for(true), "Install Grok Build from https://x.ai/cli, then restart Koko.");
+}
+
+/// An empty Grok model list says why, and the provider stays available for its configured model.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_empty_grok_model_list_says_why() {
+    async fn listing(models_script: &str, timeout: Duration) -> (Vec<ProviderModel>, Option<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("grok");
+        koko_protocol::process::write_executable(&binary, format!("#!/bin/sh\n{models_script}\n")).unwrap();
+        discover_models_with_timeout(&binary, &ProbeContext::default(), timeout).await
+    }
+
+    // Nonzero exit: a reason with the exit code, and Grok's own output stays out.
+    let (models, reason) = listing("echo 'signed out at /home/me/.grok' >&2; exit 3", Duration::from_secs(5)).await;
+    assert!(models.is_empty());
+    let reason = reason.expect("the failed listing is reported");
+    assert!(reason.contains("could not be listed (exit code 3)") && reason.contains("signed in"), "{reason}");
+    assert!(!reason.contains("/home/me"), "{reason}");
+
+    // Timeout: the reason names the timeout.
+    let (models, reason) = listing("sleep 5", Duration::from_millis(50)).await;
+    assert!(models.is_empty());
+    assert!(reason.expect("the timeout is reported").contains("timed out"));
+
+    // Empty success: still a reason, not a silent empty list.
+    let (models, reason) = listing("echo 'Available models:'", Duration::from_secs(5)).await;
+    assert!(models.is_empty());
+    assert!(reason.expect("the empty list is reported").contains("listed no models"));
+
+    // Normal success: models and no reason.
+    let (models, reason) = listing("printf '%s\\n' 'grok-4 (default)' 'grok-code-fast-1'", Duration::from_secs(5)).await;
+    assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["grok-4", "grok-code-fast-1"]);
+    assert_eq!(reason, None);
+
+    // The probe carries the reason while keeping the provider available.
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("grok");
+    koko_protocol::process::write_executable(
+        &binary,
+        "#!/bin/sh\ncase \" $* \" in *\" --version \"*) echo 'grok 1.0.92'; exit 0 ;; esac\nexit 1\n",
+    )
+    .unwrap();
+    let context = ProbeContext { binary: Some(binary), ..ProbeContext::default() };
+    let status = GrokDriver.probe_with_context(&context).await;
+    assert!(status.available && status.models.is_empty());
+    assert!(status.unavailable_reason.expect("the probe reports the empty list").contains("could not be listed"));
 }

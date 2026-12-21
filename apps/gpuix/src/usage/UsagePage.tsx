@@ -18,6 +18,7 @@ import { ActivityChart, dollars, providerColor, providerName } from './ActivityC
 import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
 import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
+import { unreadableTurnsLine } from '../../../../packages/koko-client/src/usageUnreadable.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
 import { getNav, setNav, useNav } from '../nav/store.ts'
@@ -218,6 +219,8 @@ export function UsagePage() {
     </> : undefined
     sections.push({ key: 'chart', content: <ActivityChart emptyMessage={emptyMessage} timeline={data.timeline} providers={providers} period={period} now={data.now}
       total={total} metric={metric} onMetric={setMetric} provider={provider} onProvider={setSelected} /> })
+    const unreadable = unreadableTurnsLine(data.summary.unreadable_turns)
+    if (unreadable) sections.push({ key: 'unreadable', content: <div testId="usage-unreadable"><Label color={t.textSecondary} size={12} lineHeight={19}>{unreadable}</Label></div> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'breakdown', content: <div style={{ ...column, gap: 18, paddingBottom: 10 }}>
@@ -250,7 +253,7 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })

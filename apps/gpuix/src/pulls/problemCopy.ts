@@ -8,7 +8,7 @@ import type { Problem } from '../../../../packages/koko-client/src/types.ts'
 // GitHub-specific recovery when the project's remote confirms that provider.
 export function reviewProblem(error: unknown, remote?: string | null): Problem {
   const problem = ghProblem(error)
-  if ((problem.subject === 'gh' || problem.subject === 'github_remote') && !githubRepo(remote)) {
+  if ((problem.subject === 'gh' || problem.subject === 'gh_rate_limit' || problem.subject === 'github_remote') && !githubRepo(remote)) {
     return { kind: 'internal', retryable: true, detail: problem.detail }
   }
   return problem
