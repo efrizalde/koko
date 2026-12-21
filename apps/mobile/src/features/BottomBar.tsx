@@ -172,11 +172,8 @@ export function BottomBar() {
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
   const { colors, dark } = useTheme();
-  const { solid } = useMaterial();
-  const dockGlass = [
-    StyleSheet.absoluteFill,
-    !dark && !solid && { borderTopColor: "#8DAFD166" },
-  ];
+  const { solid, edge } = useMaterial();
+  const dockGlass = StyleSheet.absoluteFill;
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const collapsed = useActivityDockCollapsed();
@@ -307,9 +304,9 @@ export function BottomBar() {
                   pointerEvents="none"
                   style={[{
                     position: "absolute", start: 0, top: 5, bottom: 5, borderRadius: radius.full,
-                    backgroundColor: dark ? "#192129BA" : "#FFFFFFAF",
-                    borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#BCD2EE",
-                    borderTopColor: dark ? "#FFFFFFBA" : "#BCD2EE",
+                    backgroundColor: solid ? colors.raised : (dark ? "#192129BA" : "#FFFFFFAF"),
+                    borderWidth: 1,
+                    borderColor: solid ? (edge ? colors.muted : colors.line) : (dark ? "#FFFFFF66" : "#BCD2EE"),
                   }, selection]}
                 />
               )}

@@ -73,8 +73,8 @@ function GlassActivitySurface({
     <View pointerEvents="box-none" style={[styles.surface, {
       borderRadius: radius.full,
       borderWidth: 1,
-      borderColor: edge ? colors.muted : solid ? colors.line : dark ? "#C9E5FF68" : "#A2BDDE80",
-      borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#FFFFFF",
+      borderColor: edge ? colors.muted : solid ? colors.line : dark ? "#C9E5FF68" : "#7895B880",
+      borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#7895B880",
       backgroundColor: solid ? colors.surface : blur ? "transparent"
         : sampleBackdrop
           ? (dark ? "#192129" : "#F9FAFC") + ["98", "B6", "D5", "F5"][level]
@@ -95,7 +95,7 @@ function GlassActivitySurface({
           pointerEvents="none"
           colors={blur
             ? dark ? ["#C9E5FF45", "#2937468A", "#192129A6", "#91B7DA40"] : ["#FFFFFFE6", "#F5FAFFAA", "#D7ECFEB0", "#FFFFFFDE"]
-            : dark ? ["#DFEFFF59", "#BEDFFF0C", "#12223821", "#BCDAFF26"] : ["#FFFFFF", "#FFFFFF55", "#B1D4F51F", "#FFFFFFBF"]}
+            : dark ? ["#DFEFFF59", "#BEDFFF0C", "#12223821", "#BCDAFF26"] : ["#DBEAFB80", "#FFFFFF55", "#B1D4F51F", "#FFFFFFBF"]}
           locations={[0, 0.024, 0.98, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}

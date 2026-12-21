@@ -450,6 +450,7 @@ export function MorphingMenu({
           fadeColor={menuFill}
           keyboardShouldPersistTaps="handled"
           bounces={false}
+          overScrollMode="never"
           style={{ maxHeight, borderRadius: MENU_RADIUS }}
           onContentSizeChange={(_, h) => {
             if (h > 0) setInitialHeight((first) => first || h);

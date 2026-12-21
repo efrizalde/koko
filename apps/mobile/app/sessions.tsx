@@ -16,7 +16,6 @@ import { Button, Empty, ErrorBanner, Page } from "../src/ui/primitives";
 import { ProviderMark } from "../src/ui/ProviderMark";
 import { ListSearch } from "../src/ui/Search";
 import { space, useTheme } from "../src/ui/theme";
-import { Working } from "../src/ui/Working";
 
 export default function Sessions() {
   const dockInset = useDockInset(true);
@@ -32,11 +31,12 @@ export default function Sessions() {
   const [sessions, setSessions] = useState<SavedSession[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const agent = providers.find((p) => p.kind === provider);
   const unavailable = agent && !agent.available;
   useEffect(() => {
     if (unavailable) {
+      setBusy(false);
       setSessions([]);
       setCursor(null);
       return;

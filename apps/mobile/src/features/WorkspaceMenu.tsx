@@ -310,7 +310,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           disabled={!thread}
           onPress={() => {
             void reload().catch(() => {});
-            measureTrigger(anchor.current, (origin) => menu.show({ items, origin, sourceIcon: "ellipsis" }));
+            measureTrigger(anchor.current, (origin) => menu.show({ items, origin }));
           }}
         />
       </View>
