@@ -1996,4 +1996,173 @@ mod schedule_tests {
         assert_eq!(seen.unseen_failed_runs, 0);
         assert!(t.fixture.orchestrator.schedule_mark_seen(ScheduleRef { id: Uuid::now_v7() }).is_err());
     }
+
+    #[tokio::test]
+    async fn listing_schedules_is_scoped_brief_and_writes_nothing() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let daily = ScheduleTiming::Daily { time: "09:00".into() };
+        let long_prompt = format!("Check the build {} tail-marker", "and report every failure in detail ".repeat(12));
+        let mine = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Morning check".into(),
+                prompt: long_prompt.clone(),
+                model: Some("model-x".into()),
+                ..t.draft(daily.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        t.fixture.orchestrator.schedule_run_now(mine.id).await.unwrap();
+        // Another project's schedule stays out of this thread's list.
+        let mut other_project = t.fixture.project.clone();
+        other_project.id = Uuid::now_v7();
+        other_project.name = "Elsewhere".into();
+        other_project.path = t.fixture.root.join("elsewhere").to_string_lossy().into_owned();
+        t.fixture.store.project_insert(&other_project).unwrap();
+        let foreign = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Foreign check".into(),
+                project_id: other_project.id,
+                ..t.draft(daily, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        // This thread's own proposal waits, marked as its own.
+        let proposed = propose(&t, &thread, json!({"prompt": "Triage new issues", "timing": {"kind": "weekly", "days": [1, 3], "time": "08:00"}, "time_zone": "UTC"})).unwrap();
+        let waiting_id: ScheduleId = serde_json::from_value(proposed["schedule_id"].clone()).unwrap();
+
+        let before = serde_json::to_value(t.fixture.store.schedules_list(None).unwrap()).unwrap();
+        let listed = t.fixture.orchestrator.execute_schedule_list(&thread, json!({})).await.unwrap();
+        let after = serde_json::to_value(t.fixture.store.schedules_list(None).unwrap()).unwrap();
+        assert_eq!(before, after, "listing writes nothing");
+        assert_eq!(listed["scope"], "this_project");
+        assert_eq!(listed["complete"], true);
+        let rows = listed["schedules"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{listed}");
+        assert!(rows.iter().all(|row| row["schedule_id"] != json!(foreign.id)), "another project is out: {listed}");
+        let row = rows.iter().find(|row| row["schedule_id"] == json!(mine.id)).unwrap();
+        assert_eq!(row["state"], "on");
+        assert_eq!(row["timing"], "every day at 09:00");
+        assert_eq!(row["time_zone"], "UTC");
+        assert!(row["next_run_at"].is_string(), "{row}");
+        assert_eq!(row["kept_on"]["this_computer"], true);
+        assert_eq!(row["model"], "model-x");
+        assert_eq!(row["permission_mode"], "supervised");
+        let brief = row["prompt_brief"].as_str().unwrap();
+        assert!(brief.len() < long_prompt.len() && !brief.contains("tail-marker"), "prompt in brief: {brief}");
+        assert_eq!(row["recent_runs"].as_array().unwrap().len(), 1);
+        assert_eq!(row["recent_runs"][0]["outcome"], "started");
+        let waiting = rows.iter().find(|row| row["schedule_id"] == json!(waiting_id)).unwrap();
+        assert_eq!(waiting["state"], "waiting_for_approval");
+        assert_eq!(waiting["waiting_from_this_thread"], true);
+        assert_eq!(waiting["timing"], "every Monday and Wednesday at 08:00");
+
+        // A thread with no project of its own sees every project.
+        let mut free = thread.clone();
+        free.project_id = FREE_CHAT_PROJECT_ID;
+        let all = t.fixture.orchestrator.execute_schedule_list(&free, json!({})).await.unwrap();
+        assert_eq!(all["scope"], "all_projects");
+        assert_eq!(all["schedules"].as_array().unwrap().len(), 3, "{all}");
+
+        // Where proposing is withheld, listing is too.
+        let mut inbound = thread.clone();
+        inbound.inbound = Some(Box::new(InboundInfo { machine_id: "b".into(), thread_id: Uuid::now_v7(), title: "Elsewhere".into() }));
+        let refused = t.fixture.orchestrator.execute_schedule_list(&inbound, json!({})).await.unwrap_err().to_string();
+        assert!(refused.contains("another machine"), "{refused}");
+        // No arguments of its own: no project can be named past the scope.
+        let named = t.fixture.orchestrator.execute_schedule_list(&thread, json!({"project_id": other_project.id})).await.unwrap_err().to_string();
+        assert!(named.contains("unknown field"), "{named}");
+    }
+
+    /// Two other members: `b` answers `peer.schedules.list`, `c` is offline.
+    struct ListMembers {
+        row: std::sync::Mutex<Option<serde_json::Value>>,
+        asked: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteHub for ListMembers {
+        fn self_id(&self) -> String {
+            "a".into()
+        }
+        fn self_name(&self) -> String {
+            "Mac".into()
+        }
+        fn resolve(&self, query: &str) -> Result<RemoteTarget, String> {
+            self.target(query).ok_or_else(|| "none".into())
+        }
+        fn target(&self, id: &str) -> Option<RemoteTarget> {
+            ["b", "c"].contains(&id).then(|| RemoteTarget {
+                id: id.into(),
+                name: format!("Box {}", id.to_uppercase()),
+                online: id == "b",
+                paused: false,
+                features: Some(vec![features::SCHEDULES_LIST_V1.to_string()]),
+                time_zone: Some("Europe/Berlin".into()),
+            })
+        }
+        fn targets(&self) -> Vec<RemoteTarget> {
+            ["c", "b"].iter().filter_map(|id| self.target(id)).collect()
+        }
+        async fn call(&self, target: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CallFailure> {
+            assert_eq!(method, methods::PeerSchedulesList::NAME);
+            assert_eq!(target, "b", "the offline keeper is named, not asked");
+            self.asked.lock().unwrap().push(params);
+            Ok(self.row.lock().unwrap().clone().unwrap())
+        }
+        fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn kick(&self) {}
+        async fn kicked(&self) {}
+        fn shutdown(&self) -> CancellationToken {
+            CancellationToken::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_names_the_keeper_and_the_one_it_cannot_read() {
+        let hub = Arc::new(ListMembers { row: Default::default(), asked: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let kept_elsewhere = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Kept on Box B".into(),
+                ..t.draft(ScheduleTiming::Daily { time: "07:30".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        // Box B keeps it: this machine's copy goes, its answer carries the row.
+        t.fixture.store.schedule_delete(kept_elsewhere.id).unwrap();
+        let result = PeerSchedulesListResult {
+            schedules: vec![PeerScheduleRow { schedule: kept_elsewhere.clone(), runs: Vec::new(), project_name: project.name.clone() }],
+            truncated: false,
+        };
+        *hub.row.lock().unwrap() = Some(serde_json::to_value(result).unwrap());
+
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let listed = t.fixture.orchestrator.execute_schedule_list(&thread, json!({})).await.unwrap();
+        let rows = listed["schedules"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{listed}");
+        assert_eq!(rows[0]["name"], "Kept on Box B");
+        assert_eq!(rows[0]["kept_on"]["machine_name"], "Box B");
+        assert_eq!(rows[0]["kept_on"]["this_computer"], false);
+        assert_eq!(listed["complete"], false, "an unread keeper means the list is not complete");
+        let unavailable = listed["unavailable"].as_array().unwrap();
+        assert_eq!(unavailable.len(), 1, "{listed}");
+        assert_eq!(unavailable[0]["machine_name"], "Box C");
+        assert!(unavailable[0]["reason"].as_str().unwrap().contains("offline"), "{listed}");
+        // The ask names this project by repository, never another one.
+        let asked = hub.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["repo"]["root_commit"], "abc");
+        assert_eq!(asked[0]["all_projects"], serde_json::Value::Null);
+    }
 }
