@@ -1155,11 +1155,12 @@ function ThreadRowContextMenu({
         />
       )}
       {!thread.coordinator_project_id && (
-        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" icon={N.neverSettle} label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
       <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={A.copyReference} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
       <MenuItem id="handoff" icon={N.handoff} motion="handoff" label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
+      {!thread.coordinator_project_id && !thread.parent_thread_id && <MenuItem id="migrate" testId="thread-menu-migrate" icon={N.migrate} label="Migrate to project…" onSelect={() => setNav({ migrate: { threadId: thread.id } })} />}
       {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
       {!thread.moved && forkTargetsOf(remote).length > 0 && <MenuItem id="move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
       <MenuSeparator />

@@ -43,6 +43,7 @@ import { Draft } from './Draft.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
 import { HandoffDialog } from './nav/Handoff.tsx'
+import { MigrateDialog } from './nav/Migrate.tsx'
 import { startNavHistory } from './nav/history.ts'
 import { startSpaces } from './spaces/current.ts'
 import { startSpaceKeys } from './spaces/keys.ts'
@@ -317,6 +318,7 @@ function Workspace() {
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />
       <HandoffDialog />
+      <MigrateDialog />
       <SessionsDialog />
       <ArchivedDialog />
       <EnvironmentOverlay />
