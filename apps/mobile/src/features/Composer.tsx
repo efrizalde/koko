@@ -1475,8 +1475,8 @@ export const Composer = memo(function Composer({
         if (thread && !reduced && !newerDraft)
           recoil.set(
             withSequence(
-              withSpring(0.985, { duration: 100, dampingRatio: 1 }),
-              withSpring(1, { duration: 300, dampingRatio: 0.8 }),
+              withSpring(0.995, { duration: 85, dampingRatio: 1 }),
+              withSpring(1, { duration: 200, dampingRatio: 0.95 }),
             ),
           );
       }
