@@ -16,7 +16,7 @@ import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
-export function BranchChoices({ thread, machineId, runGit, writable }: Props) {
+export function BranchChoices({ thread, machineId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
   const [branches, setBranches] = useState<BranchInfo[]>([])
   const [name, setName] = useState('')
   useEffect(() => {
@@ -30,11 +30,11 @@ export function BranchChoices({ thread, machineId, runGit, writable }: Props) {
   const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
   return <>
     <MenuSeparator />
-    <MenuLabel>{writable ? 'Switch branch in this checkout' : 'Branches · finish work and commit first'}</MenuLabel>
+    <MenuLabel>{writable ? 'Switch branch in this checkout' : unsupported ? 'Branches · update Koko here to switch' : 'Branches · finish work and commit first'}</MenuLabel>
     <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" />
-    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => runGit(['switch', '-c', query])} />}
+    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
     {matches.map(b => <MenuItem key={b.name} id={`switch:${b.name}`} icon={N.branch} label={b.name} disabled={!writable || b.name.startsWith('-')}
-      onSelect={() => runGit(b.remote ? ['switch', '--track', b.name] : ['switch', b.name])} />)}
+      onSelect={() => onSwitch(b.name, false)} />)}
   </>
 }
 

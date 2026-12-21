@@ -5311,6 +5311,15 @@ export interface GitPushCancelResult {
 
 export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 
+/** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
+export interface GitSwitchBranchParams {
+  thread_id: ThreadId;
+  branch: string;
+  create?: boolean;
+}
+
+export const GIT_SWITCH_BRANCH_FEATURE = "git.switch_branch.v1";
+
 export interface GitCommitResult {
   /** The primary's commit, or the first member committed in a group thread. */
   commit: string;
@@ -7663,6 +7672,7 @@ export interface Methods {
   "git.status": [GitStatusParams, GitStatus];
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
+  "git.switch_branch": [GitSwitchBranchParams, GitStatus];
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];

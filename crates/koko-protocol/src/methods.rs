@@ -5447,6 +5447,21 @@ pub struct GitBranchesResult {
 }
 method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranchesParams, GitBranchesResult);
 
+/// Switch the thread's checkout to `branch`, creating it first when `create`
+/// is set. A remote-tracking name (`origin/feature`) with no local branch
+/// gets a local branch tracking it. Refused while any thread is running in
+/// the same checkout, so a switch never moves files under a running turn,
+/// and refused on a dirty tree. The reply is the fresh status. Daemons
+/// listing [`crate::network::features::GIT_SWITCH_BRANCH_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitSwitchBranchParams {
+    pub thread_id: ThreadId,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
+}
+method!(GitSwitchBranch, "git.switch_branch", Some(Scope::OrchestrationOperate), GitSwitchBranchParams, GitStatus);
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,

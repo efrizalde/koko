@@ -319,6 +319,7 @@ fn main() {
     method::<GitStatusMethod>(&mut methods);
     method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
+    method::<GitSwitchBranch>(&mut methods);
     method::<GitCommit>(&mut methods);
     method::<GitCommitDraft>(&mut methods);
     method::<GitPush>(&mut methods);

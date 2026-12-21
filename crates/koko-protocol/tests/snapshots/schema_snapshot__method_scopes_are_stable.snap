@@ -444,6 +444,8 @@ expression: scopes
   - "orchestration:read"
 - - git.branches
   - "orchestration:read"
+- - git.switch_branch
+  - "orchestration:operate"
 - - git.commit
   - "orchestration:operate"
 - - git.commit_draft
