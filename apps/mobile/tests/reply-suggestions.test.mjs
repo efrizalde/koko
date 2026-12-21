@@ -321,3 +321,9 @@ test("model preferences retain the provider and fall back to local for old or da
   const choice = { provider: "omp", id: "backend/model" };
   assert.deepEqual(parseReplyModel(JSON.parse(JSON.stringify(choice))), choice);
 });
+
+test("local Indonesian choices drop the question frame, completed tests do not ask to rerun", () => {
+  const local = reply => replySuggestionsFor({ reply, status: "idle" }, { max: 4 }).map(s => s.text);
+  assert.deepEqual(local("Mau Android atau iOS dulu?"), ["Pakai Android", "Pakai iOS", "Dua-duanya oke"]);
+  assert.deepEqual(local("All tests passed.").slice(0, 2), ["Show me the diff", "What changed?"]);
+});

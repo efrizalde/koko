@@ -197,8 +197,8 @@ const FOLLOW_UPS = {
     id: ["Perbaiki tes yang gagal", "Tampilkan error-nya", "Jalankan tes lagi", "Tampilkan diff-nya"],
   },
   testsPassed: {
-    en: ["Run the full test suite", "Show me the diff", "Commit this", "Thanks, looks good"],
-    id: ["Jalankan semua tes", "Tampilkan diff-nya", "Commit perubahan ini", "Makasih, sudah bagus"],
+    en: ["Show me the diff", "What changed?", "Commit this", "Thanks, looks good"],
+    id: ["Tampilkan diff-nya", "Apa yang berubah?", "Commit perubahan ini", "Makasih, sudah bagus"],
   },
   pr: {
     en: ["Review the PR", "Check the CI status", "Fix the review comments", "Show me the diff"],
@@ -373,7 +373,7 @@ function lastQuestionFromReply(reply: string): string | null {
   return null;
 }
 
-function isSensitivePrompt(text: string): boolean {
+export function isSensitivePrompt(text: string): boolean {
   if (!text) return false;
   const collapsed = collapse(text);
   return SENSITIVE_PROMPTS.some((pattern) => pattern.test(collapsed));
@@ -744,7 +744,7 @@ function stripQuestionFrame(raw: string): string {
       .replace(/^(?:which|what|mau yang mana|pilih)\b[^,]*,\s*/i, "")
       .replace(/^(?:so|and|ok(?:ay)?|well|then)[,\s]+/i, "")
       .replace(
-        /^(?:should i|shall i|should we|shall we|do you want me to|do you want us to|do you want|would you like me to|would you like|would you prefer|do you prefer|can i|could i|may i|is it better to|is it okay to|is it ok to|which do you prefer|which would you prefer|which one do you prefer|which one|which|what do you prefer|what would you prefer|mau saya|ingin saya|perlu saya|sebaiknya|lebih baik|apakah (?:saya|kita)|boleh saya|bisakah saya|mau yang mana|pilih yang mana|pilih)\s+/i,
+        /^(?:should i|shall i|should we|shall we|do you want me to|do you want us to|do you want|would you like me to|would you like|would you prefer|do you prefer|can i|could i|may i|is it better to|is it okay to|is it ok to|which do you prefer|which would you prefer|which one do you prefer|which one|which|what do you prefer|what would you prefer|mau saya|ingin saya|perlu saya|sebaiknya|lebih baik|apakah (?:saya|kita)|boleh saya|bisakah saya|mau yang mana|pilih yang mana|pilih|mau)\s+/i,
         "",
       )
       .trim();
@@ -802,7 +802,7 @@ function extractChoiceOptions(question: string, replyWithoutFences: string): str
     if (deduped.length >= 2) return deduped;
   }
 
-  const q = question.replace(/\?+\s*$/, "").trim();
+  const q = question.replace(/\?+\s*$/, "").trim().replace(/\s+dulu$/i, "");
   const parts = q.split(/\s+(?:or|atau)\s+/i);
   if (parts.length < 2) return [];
   const left = stripQuestionFrame(parts[0]!);
@@ -1042,7 +1042,7 @@ function applyStyleToText(text: string, style: EffectiveStyle): string {
   return result;
 }
 
-function isValidSuggestionText(text: string): boolean {
+export function isValidSuggestionText(text: string): boolean {
   if (!text || text.length > MAX_SUGGESTION_CHARS) return false;
   if (/\n/.test(text)) return false;
   if (/https?:\/\//i.test(text)) return false;

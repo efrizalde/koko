@@ -1,4 +1,4 @@
-import { BackHandler } from "react-native";
+import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -155,6 +155,18 @@ function Feed() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const scrolled = useRef(false);
+  const cloud = prefs.enabled && prefs.model !== "on-device" && prefs.model.provider === "openrouter";
+  const [visible, setVisible] = useState<Set<string>>(new Set());
+  const [foreground, setForeground] = useState(false);
+  useFocusEffect(useCallback(() => {
+    setForeground(AppState.currentState === "active");
+    const subscription = AppState.addEventListener("change", status => setForeground(status === "active"));
+    return () => { subscription.remove(); setForeground(false); };
+  }, []));
+  const viewability = useRef({ itemVisiblePercentThreshold: 40 }).current;
+  const onVisible = useCallback(({ viewableItems }: { viewableItems: ViewToken<ActivityEntry>[] }) => {
+    setVisible(new Set(viewableItems.map(token => token.item.thread.id)));
+  }, []);
   const feed = useRef<FlatList<ActivityEntry>>(null);
   const anchor = useRef(0);
   const loading = useRef(false);
@@ -330,6 +342,8 @@ function Feed() {
           progressViewOffset={50}
           automaticallyAdjustKeyboardInsets
           ref={feed}
+          viewabilityConfig={viewability}
+          onViewableItemsChanged={onVisible}
           data={data}
           keyExtractor={(e) => e.thread.id}
           initialNumToRender={4}
@@ -352,6 +366,7 @@ function Feed() {
               <>
                 <FeedCard
                   thread={item.thread}
+                  visible={cloud && foreground && visible.has(item.thread.id)}
                   sectionLabel={labels[item.section]}
                   project={all.projectLabelOf(item.thread)}
                   summary={summaries.get(item.thread.id)}

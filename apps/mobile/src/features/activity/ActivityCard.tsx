@@ -2,6 +2,7 @@ import { ProjectMark } from "./ProjectMark";
 import { router } from "expo-router";
 import { ApprovalPanel, AsyncQuestions } from "../Approvals";
 import { secretRequestInput } from "../../../../../packages/koko-client/src/secretRequest";
+import { useGeneratedReplies } from "../../state/useGeneratedReplies";
 import { recordReplyStyleText } from "../../state/replySuggestions";
 // A thread's compact card on Home's activity feed. Requests can be answered, active runs
 // directed or stopped, and settled threads replied to without opening the thread; the
@@ -85,6 +86,7 @@ export type ActivityCardProps = {
   project: string;
   machineName?: string;
   offline?: boolean;
+  visible?: boolean;
   summary?: ListsView["activity"][number];
   /** Opens the thread; used by the card header and full-form requests. */
   onOpen: (thread: Thread) => void;
@@ -496,7 +498,7 @@ function tileFor(
   return { background: colors.raised, icon: "checkmark.circle", color: colors.positive };
 }
 
-export function ActivityCard({ thread, sectionLabel, project, machineName, offline, summary, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
+export function ActivityCard({ thread, visible, sectionLabel, project, machineName, offline, summary, onOpen, suggestions = NO_SUGGESTIONS, onOpenPull }: ActivityCardProps) {
   const { colors } = useTheme();
   const pending = useAppValue((state) =>
     state.approvals.find((approval) => approval.thread_id === thread.id),
@@ -541,16 +543,20 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
   const pendingInteractive = interactivePending !== null;
   const replyCard = !pending && !waiting && (kind === "working" || kind === "settled" || kind === "failed");
 
+  const [mode, setMode] = useState<ComposeMode>("list");
+  const generated = useGeneratedReplies(
+    !!visible && canAct && !pending && !waiting && !working && !running && mode === "list",
+    connection.machineId, thread.id, thread.latest_reply_preview, suggestions,
+  );
   const choices = pendingInteractive
     ? pendingSuggestions(interactivePending, suggestions)
-    : replyCard && canAct
-      ? cleanSuggestions(suggestions)
+    : replyCard && eligible
+      ? cleanSuggestions(generated)
       : [];
   const canCustom = pendingInteractive ? viewAllowsCustom(interactivePending) : true;
   const canEditChoice = pendingInteractive ? viewAllowsEdit(interactivePending) : true;
   const interactionEnabled = pendingInteractive ? online : canAct;
 
-  const [mode, setMode] = useState<ComposeMode>("list");
   const [reviewChoice, setReviewChoice] = useState<{ text: string; index: number; total: number; seq: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
