@@ -321,6 +321,26 @@ pub struct ProviderPumpHealth {
     /// older daemons, which never reported it.
     #[serde(default)]
     pub unrecovered_quarantined: u64,
+    /// Bounded-ingress admission counters for sessions whose driver admits
+    /// events synchronously into a count and byte budgeted queue (#149).
+    /// Zero for drivers without such a queue and absent from older daemons.
+    /// `ingress_accepted` counts admission, `accepted` counts events the
+    /// pump handled; dropped, evicted and terminal-overflow events never
+    /// reached the pump, so they are not in `quarantined`.
+    #[serde(default)]
+    pub ingress_queued: u64,
+    #[serde(default)]
+    pub ingress_queued_bytes: u64,
+    #[serde(default)]
+    pub ingress_accepted: u64,
+    #[serde(default)]
+    pub ingress_coalesced: u64,
+    #[serde(default)]
+    pub ingress_dropped: u64,
+    #[serde(default)]
+    pub ingress_evicted: u64,
+    #[serde(default)]
+    pub ingress_terminal_overflow: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

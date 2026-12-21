@@ -1743,6 +1743,19 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
+    fn event_ingress(&self) -> Option<crate::EventIngressSnapshot> {
+        let snapshot = self.shared.events.snapshot();
+        Some(crate::EventIngressSnapshot {
+            queued: snapshot.queued,
+            queued_bytes: snapshot.queued_bytes,
+            accepted: snapshot.accepted,
+            coalesced: snapshot.coalesced,
+            dropped: snapshot.dropped,
+            evicted: snapshot.evicted,
+            terminal_overflow: snapshot.terminal_overflow,
+        })
+    }
+
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         if !self.steers {
             return Err(if F::STEER_FALLBACK { DriverError::SteerFallback } else { DriverError::Unsupported(crate::NO_STEERING.into()) });
