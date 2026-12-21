@@ -137,3 +137,14 @@ test("result headings count matches and separate failure details", () => {
   })
   assert.deepEqual(failureParts("timeout", 1), { title: "timeout", detail: "" })
 })
+
+test("OMP read selectors keep the preview offset and open the actual file", () => {
+  const path = "C:\\docs\\plan.md"
+  for (const selector of [":38-48", ":38\u201348", ":38:raw", ":raw:38-48"]) {
+    assert.deepEqual(toolPreview(call("read", { path: path + selector }), "test", "", false, true),
+      { kind: "read", path, startLine: 38, text: "test" })
+  }
+  for (const literal of ["https://example.org:443", "a:notes", "C:\\dir\\file"]) {
+    assert.equal(toolPreview(call("read", { path: literal }), "test", "", false, true).path, literal)
+  }
+})

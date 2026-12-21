@@ -2,7 +2,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { useNav } from '../nav/store.ts'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { motion } from '@gpuix/react'
-import { GIT_PUSH_CANCEL_FEATURE, PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { GIT_PUSH_CANCEL_FEATURE, GIT_SWITCH_BRANCH_FEATURE, PROJECT_ROOTS_GIT_FEATURE, type Diff, type GitStash, type GitStatus, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { gitFolders } from './gitFolders.ts'
 import { gitStatusRefreshes } from '../../../../packages/koko-client/src/gitStatusRefresh.ts'
 import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
@@ -403,7 +403,9 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         {web && <MenuItem id="remote" icon={A.openRepositoryEnv} label="Open repository" onSelect={() => openWeb(web)} />}
         {!thread.subagent && <MenuItem id="fork" icon={A.forkWorktreeEnv} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
         <MenuItem id="history" icon={A.showCommitHistory} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
-        {!group && !thread.worktree && !thread.subagent && !folder && <BranchChoices {...props} runGit={runGit} writable={canWrite && !dirty.files && thread.status === 'idle'} />}
+        {!group && !thread.worktree && !thread.subagent && !folder && <BranchChoices {...props} unsupported={!threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_SWITCH_BRANCH_FEATURE)}
+          writable={canWrite && !dirty.files && thread.status === 'idle' && !!threadClientOrNull(threadId, machineId)?.info?.features?.includes(GIT_SWITCH_BRANCH_FEATURE)}
+          onSwitch={(branch, create) => void runGitAction(() => gitCall().call('git.switch_branch', { thread_id: threadId, branch, create }), create ? `Created ${branch}` : `Switched to ${branch}`, 'switch branch', 'Switch branch')} />}
       </Menu>}</>,
       repository: group ? groupRows('repository') : <Repositories {...props} showEmpty={hidden.repository === false} web={web} runGit={runGit} writable={canWrite} />,
       changes: git?.is_git && (changes > 0 || dirty.files > 0 || hidden.changes === false) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}

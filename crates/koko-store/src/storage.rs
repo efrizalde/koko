@@ -671,6 +671,30 @@ impl Store {
         })
     }
 
+    /// The commands the thread's current session last advertised. A session
+    /// transition clears the list, so a stale list from the session before it
+    /// never reads as the current agent's.
+    pub fn provider_commands_latest(&self, thread_id: ThreadId) -> Result<Vec<ProviderCommand>> {
+        self.with(|c| {
+            let latest: Option<(String, String)> = c
+                .query_row(
+                    "SELECT kind, payload FROM events WHERE thread_id = ?1
+                       AND kind IN ('provider_commands_updated', 'session_transitioned')
+                     ORDER BY seq DESC LIMIT 1",
+                    [thread_id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(match latest {
+                Some((kind, payload)) if kind == "provider_commands_updated" => match serde_json::from_str::<EventPayload>(&payload) {
+                    Ok(EventPayload::ProviderCommandsUpdated { commands }) => commands,
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            })
+        })
+    }
+
     /// Compact the database while the daemon keeps serving: `VACUUM INTO` a new
     /// file from a second connection (readers and writers carry on), then,
     /// holding the connection, bring over anything written meanwhile and swap

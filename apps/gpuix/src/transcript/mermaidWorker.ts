@@ -255,6 +255,12 @@ export function normalizePeleSvg(rawSvg: string, width: number, height: number, 
   // Ensure root <svg> has explicit numeric width, height, and clean inline style without custom properties.
   const w = Math.max(1, Math.round(width))
   const h = Math.max(1, Math.round(height))
+  // GPUI decodes file-backed SVGs once at twice their intrinsic size. Give narrow
+  // diagrams enough samples for the full column without changing layout or export
+  // dimensions. Bound the decoded texture to 4096 per side and 4 megapixels.
+  const density = Math.min(Math.max(1, 960 / w), 2048 / Math.max(w, h), Math.sqrt(1_048_576 / (w * h)))
+  const rasterWidth = Math.max(1, Math.round(w * density))
+  const rasterHeight = Math.max(1, Math.round(h * density))
   svg = svg.replace(/^<svg\b([^>]*)>/i, (_full, attrs: string) => {
     const cleaned = attrs
       .replace(/\swidth\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
@@ -265,7 +271,7 @@ export function normalizePeleSvg(rawSvg: string, width: number, height: number, 
     const vb = vbMatch ? vbMatch[1] : `0 0 ${w} ${h}`
     const bg = vars['--pele-bg']!
     const fg = vars['--pele-fg']!
-    return `<svg${cleaned} viewBox="${vb}" width="${w}" height="${h}" color="${fg}" style="background:${bg};font-family:${vars['--pele-font']}">`
+    return `<svg${cleaned} viewBox="${vb}" width="${rasterWidth}" height="${rasterHeight}" color="${fg}" style="background:${bg};font-family:${vars['--pele-font']}">`
   })
 
   return svg

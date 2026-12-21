@@ -41,6 +41,7 @@ test('matching is exact about modifiers, on both platforms', () => {
 test('caps read as macOS glyphs for Kbd to convert', () => {
   expect(chordCaps(parseChord('mod+shift+q')!)).toEqual(['⌘', '⇧', 'Q'])
   expect(chordCaps(parseChord('q')!)).toEqual(['Q'])
+  expect(chordCaps(parseChord('shift+f6')!)).toEqual(['⇧', 'F6'])
 })
 
 test('built-in collisions are named, free chords are not', () => {
@@ -48,6 +49,27 @@ test('built-in collisions are named, free chords are not', () => {
   expect(builtinCollision(parseChord('mod+shift+s')!)).toBe('Stash draft')
   expect(builtinCollision(parseChord('mod+shift+q')!)).toBeNull()
   expect(builtinCollision(parseChord('q')!)).toBeNull()
+})
+
+test('the reference names the window chords the recorder used to miss', () => {
+  expect(builtinCollision(parseChord('mod+z')!)).toBe('Undo')
+  expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
+  expect(builtinCollision(parseChord('f2')!)).toBe('Rename thread')
+  expect(builtinCollision(parseChord('f6')!)).toBe('Next area')
+  expect(builtinCollision(parseChord('shift+f6')!)).toBe('Previous area')
+  expect(chordOwners(parseChord('f6')!).builtins).toEqual(['Next area'])
+  const restore = setKeyPlatform('darwin')
+  try {
+    expect(builtinCollision(parseChord('ctrl+tab')!)).toBe('Next tab')
+    expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBe('Previous tab')
+    expect(builtinCollision(parseChord('mod+tab')!)).toBeNull()
+  } finally { restore() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // Control is the primary key there, so the recorded spelling matches too.
+    expect(builtinCollision(parseChord('mod+tab')!)).toBe('Next tab')
+    expect(builtinCollision(parseChord('mod+shift+tab')!)).toBe('Previous tab')
+  } finally { restoreWin() }
 })
 
 test('the side chat chord requires Shift and leaves the dock shortcut alone', () => {

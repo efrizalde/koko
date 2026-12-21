@@ -32,6 +32,7 @@ import {
   BUSY_RETRY_WINDOW_MS,
   CallScheduler,
   busyDelay,
+  isTaskRead,
   laneFor,
   requestTimeoutFor,
   type CallBudget,
@@ -458,6 +459,8 @@ export class KokoClient {
           reject,
           // Queued past its deadline: never sent, so a plain failure, not an unknown outcome.
           () => this.unanswered(false),
+          // Task reads may use the reserved part of the lane (#434).
+          isTaskRead(method),
         );
       };
       attempt(0);

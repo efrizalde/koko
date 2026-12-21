@@ -1,4 +1,4 @@
-// Shell lab: toasts, the connection banner and an error boundary on a bare card,
+// Shell lab: toasts, the connection shield and an error boundary on a bare card,
 // without a daemon. Driven by scripts/shell-lab-run.ts.
 //   bun scripts/shell-lab.tsx
 import { render } from '@gpuix/react'
@@ -37,9 +37,15 @@ function Lab() {
         <Btn id="t-agent" label="agent toast" onClick={() => toast('Fix the sidebar width', { id: 'a1', description: 'Needs approval: bash: git status', duration: Infinity, action: { label: 'Open thread', onClick: () => {} } })} />
         <Btn id="t-dismiss" label="dismiss a1" onClick={() => toast.dismiss('a1')} />
         <Btn id="t-many" label="five toasts" onClick={() => [1, 2, 3, 4, 5].forEach((n) => toast(`Toast ${n}`, { description: n % 2 ? 'With a description line' : undefined }))} />
-        <Btn id="b-reconnecting" label="banner reconnecting" onClick={() => set({ status: 'reconnecting', statusDetail: 'Connection interrupted' })} />
-        <Btn id="b-failed" label="banner failed" onClick={() => set({ status: 'failed', statusDetail: 'The token was rejected. Reopen koko.' })} />
+        <Btn id="b-reconnecting" label="banner reconnecting" onClick={() => set({ status: 'reconnecting', statusDetail: 'Connection interrupted', listsLoaded: true })} />
+        <Btn id="b-failed" label="banner failed" onClick={() => set({ status: 'failed', statusDetail: 'The token was rejected. Reopen koko.', listsLoaded: true })} />
         <Btn id="b-open" label="banner off" onClick={() => set({ status: 'open', statusDetail: null })} />
+        {/* The shield stops every click while it is up, so the lab steps through the states itself. */}
+        <Btn id="b-sequence" label="reconnecting → failed → open" onClick={() => {
+          set({ status: 'reconnecting', statusDetail: 'Connection interrupted', listsLoaded: true })
+          setTimeout(() => set({ status: 'failed', statusDetail: 'The token was rejected. Reopen koko.' }), 1500)
+          setTimeout(() => set({ status: 'open', statusDetail: null }), 3500)
+        }} />
         <Btn id="boom" label="throw" onClick={() => setArmed(true)} />
         <Btn id="w-connecting" label="welcome connecting" onClick={() => setWelcome('connecting')} />
         <Btn id="w-unavailable" label="welcome unavailable" onClick={() => setWelcome('unavailable')} />

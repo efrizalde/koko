@@ -81,6 +81,7 @@ import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
 import { mergeRestoreText } from '../../../packages/koko-client/src/questionDrafts.ts'
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
+import { forkDraftRefusal } from '../../../packages/koko-client/src/forkCommand.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
@@ -182,6 +183,7 @@ import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
+import { toast } from './shell/toasts.tsx'
 import { undoToast } from './nav/undo.ts'
 import {
   launchNewChat,
@@ -493,6 +495,68 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
     model: choice?.model,
     effort: choice?.effort,
   }
+  // First-turn prewarm (#116): this draft's thread id is chosen now, not at
+  // send, so the daemon can start the provider session the first message
+  // would use while it is being written. The send below carries the same
+  // id, and the daemon adopts the session only when the turn starts exactly
+  // as predicted. A plain local chat only: a Coordinator, a task run, or a
+  // chat on another machine starts cold, as does a daemon too old to honour
+  // client ids. A model comparison starts cold too: each run gets its own
+  // id and worktree. The daemon itself refuses the shapes it cannot predict
+  // (worktrees, group projects, additional folders, a branch switch, a
+  // refused provider).
+  const draftThreadId = useRef(uuidv7())
+  const draftSent = useRef(false)
+  const [draftHasText, setDraftHasText] = useState(false)
+  const prewarmAccount = provider ? draftSendAccount(draft.provider, provider).provider : null
+  const prewarmKey = !coordinator && !extras.task && compareSelections.length <= 1 && !machine.remote && !pane.frozen && provider && draftHasText
+    ? JSON.stringify([status, projectId ?? null, prewarmAccount, pinAccount, mode, choice?.model ?? null, choice?.effort ?? null, useWorktree, draft.baseBranch ?? null])
+    : null
+  useEffect(() => {
+    if (!prewarmKey || !provider || !prewarmAccount) return
+    draftSent.current = false
+    const client = localClient()
+    if (!client || !optimisticCreates(getNav().version)) return
+    const threadId = draftThreadId.current
+    const params = {
+      thread_id: threadId,
+      ...(projectId ? { project_id: projectId } : {}),
+      provider: prewarmAccount,
+      pin_account: pinAccount,
+      permission_mode: mode,
+      model: choice?.model,
+      effort: choice?.effort,
+      use_worktree: useWorktree,
+      base_branch: draft.baseBranch ?? undefined,
+    }
+    // Settle first: picking through models or modes must not spawn a
+    // process per click. Then refresh while composing, so a long first
+    // message does not outlive the daemon's expiry. Every failure is
+    // silent: prewarm is only a head start.
+    const timer = setTimeout(() => { void client.call('threads.prewarm', params).catch(() => {}) }, 400)
+    const refresh = setInterval(() => { void client.call('threads.prewarm', params).catch(() => {}) }, 120_000)
+    return () => { clearTimeout(timer); clearInterval(refresh) }
+    // The key carries every parameter the call sends.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prewarmKey])
+  useEffect(() => {
+    // Switching to a model comparison releases any session warmed for the
+    // single chat, after the same settle the prewarm itself uses.
+    if (compareSelections.length <= 1 || draftSent.current) return
+    const timer = setTimeout(() => {
+      const client = localClient()
+      if (client) void client.call('threads.prewarm_cancel', { thread_id: draftThreadId.current }).catch(() => {})
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [compareSelections.length])
+  useEffect(() => () => {
+    // Leaving the draft without sending releases its session now instead
+    // of at the daemon's expiry. A send in flight keeps it: the daemon
+    // adopts or discards it as the first turn starts.
+    if (draftSent.current) return
+    const client = localClient()
+    if (client) void client.call('threads.prewarm_cancel', { thread_id: draftThreadId.current }).catch(() => {})
+  }, [])
 
   return (
     <ComposerView
@@ -503,6 +567,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       above={tray}
       launch
       allowEmptySend={!!extras.task}
+      onEmptyChange={(empty) => setDraftHasText(!empty)}
       onEmptyDown={extras.onEmptyDown}
       focusRef={extras.focusRef}
       mode={mode}
@@ -590,7 +655,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         if (machine.show && machine.chosen) chooseMachine(machine.key, machine.chosen.machineId, pane.id, undefined, { manual: false })
         // Enter starts the chat on this frame (`composer/newChats.ts`): the thread id is ours, the page switches and the
         // prompt flies into its bubble while the daemon makes the thread behind it.
-        const threadId = uuidv7()
+        const threadId = draftThreadId.current
+        draftSent.current = true
+        draftThreadId.current = uuidv7()
         const owner = activeEnvironment()
         const live = () => localClient() === client && owner === activeEnvironment()
         // A daemon before 0.15.0 ignores the client's ids and names the thread itself: it gets the awaited create.
@@ -1113,6 +1180,8 @@ export function ComposerView(input: ComposerViewProps) {
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
+  // The paste-inline shortcut (Shift with the paste chord) is landing: its insert stays in the draft.
+  const pasteInlinePending = useRef(false)
   const machines = useMachines()
   // The pasted-secret catcher (`composer/SecretCatch.tsx`): every recognized key in a paste queues here and
   // resolves one at a time from the head; while any key is held, nothing is saved as a draft or sent. The ref
@@ -1343,14 +1412,24 @@ export function ComposerView(input: ComposerViewProps) {
   const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles, stableRequestStop)
   const openDraftSessions = useCallback(() => openSessionScope(props.projectId, props.listsOn?.id), [props.projectId, props.listsOn?.id])
   const commands = useMemo(
-    () => props.thread ? threadCommands : [
+    // Menu fork checks the draft like the typed command: attachments or
+    // quotes would be stranded in this draft, so refuse before the slash
+    // token leaves it and leave the draft untouched.
+    () => props.thread ? threadCommands.map((command) => command.name === 'fork' && !command.insert ? {
+      ...command,
+      canRun: () => {
+        const refusal = forkDraftRefusal({ attachments: attachments.length, quotes: quotes.length })
+        if (refusal) { toast.warning("Can't fork yet", { description: refusal }); return false }
+        return !command.canRun || command.canRun()
+      },
+    } : command) : [
       { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: openDraftSessions },
       { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: openDraftSessions },
       { name: 'attach', hint: 'Attach files or images', icon: G.paperclip, run: runAddFiles },
       { name: 'settings', hint: 'Open settings', icon: N.settings, run: () => setNav({ settingsOpen: true }) },
       { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
     ],
-    [props.thread, threadCommands, openDraftSessions, runAddFiles],
+    [props.thread, threadCommands, openDraftSessions, runAddFiles, attachments.length, quotes.length],
   )
   const completion = useCompletion({
     draftKey: props.draftKey,
@@ -1655,17 +1734,19 @@ export function ComposerView(input: ComposerViewProps) {
   pasteAttachmentsRef.current = pasteAttachments
   /** The text half of a paste: both clipboard flavors are read, and links the plain text shows come back as
    * Markdown when the HTML flavor agrees with it (`composer/pasteRich.ts`); otherwise the plain text lands as
-   * it always did. The insert goes through `edit`, so the secret scan, large-paste handling, and thread-link
-   * chips in `onChange` run exactly as for a native paste. */
-  const pasteText = (at: { start: number; end: number }) => {
+   * it always did. With Shift (`inline`) the plain text lands as-is and stays inline however large it is,
+   * instead of attaching as a file. The insert goes through `edit`, so the secret scan, large-paste
+   * handling, and thread-link chips in `onChange` run exactly as for a native paste. */
+  const pasteText = (at: { start: number; end: number }, inline = false) => {
     const before = textNow.current
     pastePending.current = true
     void readClipboardPaste().then(({ text, html }) => {
-      const insert = restorePastedLinks(text, html) ?? text
+      const insert = inline ? text : restorePastedLinks(text, html) ?? text
       if (!insert) { pastePending.current = false; return }
       // Typing while the clipboard was read moves the target: land at the caret as it stands now.
       const target = textNow.current === before ? at : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
-      if (!edit(target.start, target.end, insert)) pastePending.current = false
+      pasteInlinePending.current = inline
+      if (!edit(target.start, target.end, insert)) { pastePending.current = false; pasteInlinePending.current = false }
     }, (error) => { pastePending.current = false; setError(problemLine(error, { action: 'paste' })) })
   }
   const pasteTextRef = useRef(pasteText)
@@ -1723,7 +1804,7 @@ export function ComposerView(input: ComposerViewProps) {
     focusEditor()
     if (pasteAttachmentsRef.current()) return true
     const sel = tokenEditor.current?.selection()
-    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }, !!e.modifiers?.shift)
     return true
   }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
 
@@ -2315,6 +2396,18 @@ export function ComposerView(input: ComposerViewProps) {
       : [...completion.tokens, ...attachmentRefs.map(({ token }) => ({ token, label: token }))]),
     [completion.tokens, attachmentRefs],
   )
+  // Stable identities for the editor: a fresh wash array busts its decorations memo on every
+  // render while a secret is held, and fresh theme/style objects cost an allocation plus the
+  // native deep compare per keystroke.
+  const secretWash = useMemo(
+    () => secretCatch?.phase === 'detected' ? secretQueue.map(entry => ({ start: entry.match.start, end: entry.match.end })) : null,
+    [secretCatch?.phase, secretQueue],
+  )
+  const editorTheme = useMemo(() => ({ caret: t.text }), [t.text])
+  const editorStyle = useMemo(
+    () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }),
+    [t.text, connected],
+  )
   /** Open the same preview from a draft token or its attachment tile. */
   const openTokenPreview = useCallback((token: string) => {
     const label = token.startsWith('@') ? token.slice(1) : token
@@ -2499,6 +2592,14 @@ export function ComposerView(input: ComposerViewProps) {
     />
   ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
 
+  // The compact strip in prompt order: ordering scans the draft, so it recomputes only when
+  // the text or the attachments move, not on selection, hover or streaming renders.
+  const stripItems = useMemo(() => details ? [] : inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
+    remove: () => removeAttachment(a),
+    label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
+    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
+  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview])
+
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
   // handlers that claimed the press marked it prevented (the editor's secret,
@@ -2629,11 +2730,7 @@ export function ComposerView(input: ComposerViewProps) {
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
           <div style={{ display: 'flex', flexDirection: 'column', ...(legacy ? { paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 } : { padding: 7 }) }}>
             {quoteChips}
-            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
-              remove: () => removeAttachment(a),
-              label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
-              open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
-            }))} />}
+            {!details && attachments.length > noticeIds.size && <AttachmentStrip items={stripItems} />}
             {/* Four compact rows. Larger batches scroll independently of the editor. */}
             <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 112, overflowY: 'scroll' }}>
               {/* A pending paste notice always shows, compact tray or not: the conversion is never silent and the inline undo stays one click away. Its file is left out of the strip and tray above, so it has one row and one remove control. */}
@@ -2657,7 +2754,7 @@ export function ComposerView(input: ComposerViewProps) {
                 <TokenTextarea
                   editorRef={tokenEditor}
                   onEditorError={setError}
-                  wash={secretCatch?.phase === 'detected' ? secretQueue.map(entry => ({ start: entry.match.start, end: entry.match.end })) : null}
+                  wash={secretWash}
                   references={tokenReferences}
                   nativeRef={(el) => {
                     editor.current = el
@@ -2676,6 +2773,8 @@ export function ComposerView(input: ComposerViewProps) {
                     const selection = readSelection()
                     setFeedback(pastePending.current ? 'Pasted text' : null)
                     pastePending.current = false
+                    const pasteInline = pasteInlinePending.current
+                    pasteInlinePending.current = false
                     if (approvalDigit.current && e.value === approvalDigit.current) setText('')
                     else {
                       const next = e.value ?? ''
@@ -2690,8 +2789,8 @@ export function ComposerView(input: ComposerViewProps) {
                         if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ match, phase: 'detected' as const }))])
                       }
                       // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
-                      // when both apply, and IME composition text is never converted.
-                      const large = !hits.length && !selection?.composing ? scanLargePaste(next, inserted) : null
+                      // when both apply, IME composition text is never converted, and the paste-inline shortcut stays inline.
+                      const large = !hits.length && !selection?.composing ? scanLargePaste(next, inserted, pasteInline) : null
                       if (large) {
                         setFeedback(null)
                         void addPastedText(next, large)
@@ -2717,12 +2816,12 @@ export function ComposerView(input: ComposerViewProps) {
                     if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
                       if (pasteAttachments()) { e.preventDefault(); return }
                       // An ordinary paste reads both clipboard flavors so links come back as Markdown
-                      // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
-                      // rich editor, and an IME composition keeps the native path too.
-                      if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
+                      // (`composer/pasteRich.ts`); with Shift it is the plain-text paste that also stays
+                      // inline however large it is, and an IME composition keeps the native path too.
+                      if (!tokenEditor.current?.selection().composing) {
                         e.preventDefault()
                         const sel = tokenEditor.current?.selection()
-                        pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+                        pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }, !!e.modifiers?.shift)
                         return
                       }
                       pastePending.current = true
@@ -2788,8 +2887,8 @@ export function ComposerView(input: ComposerViewProps) {
                     }
                   }}
                   onSubmit={() => { void submit() }}
-                  theme={{ caret: t.text }}
-                  style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
+                  theme={editorTheme}
+                  style={editorStyle}
                 />
               </div>
               {!legacy && submitControl}
