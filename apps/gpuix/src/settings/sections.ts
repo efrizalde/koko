@@ -176,7 +176,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
-  control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
+  control('update-track', 'about', 'about-app', 'Update channel', 'dev stable track beta early nightly'),
 ]
 
 export type SettingsControlId = typeof SETTINGS_CONTROLS[number]['id']

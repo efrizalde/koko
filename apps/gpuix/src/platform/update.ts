@@ -43,8 +43,10 @@
 //
 // Update tracks: the local daemon's `update_track` setting picks the feed.
 // Stable reads `latest.json` of the latest GitHub release. Dev also reads
-// `latest-dev.json` on the rolling `dev-feed` prerelease, which every
-// `vX.Y.Z-dev.N` release replaces, and takes the newer of the two, so a stable
+// `latest-nightly.json` on the fixed `dev-feed` prerelease, which the
+// publisher replaces with each nightly's manifest (GitHub's
+// `releases/latest/download` only ever names the stable release, so the dev
+// subscription needs that fixed tag), and takes the newer of the two, so a stable
 // release that overtakes the dev line reaches Dev as well. Versions compare as
 // semver, so switching Dev → Stable never offers a downgrade: the dev build
 // stays until a stable release is newer. The last track a local daemon reported

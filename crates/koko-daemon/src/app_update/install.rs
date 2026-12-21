@@ -22,6 +22,10 @@ pub const PACKAGE: &str = "koko-gpuix";
 /// A test keeps the two in step.
 pub const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERDN0JGNkFEN0U3OTRBNTEKUldSUlNubCtyZlo3M05OcGJqQ0ducnN5Ukd6NUhvRHo2MkZkNVVoejNUemxCZElxUE01ME9MeHkK";
 pub const STABLE_FEED: &str = "https://github.com/efrizalde/koko/releases/latest/download/latest.json";
+/// The dev subscription: the fixed `dev-feed` prerelease carries the newest nightly manifest as
+/// `latest-nightly.json`, replaced by the publisher on each nightly. `releases/latest/download`
+/// only names the stable release, so Dev cannot subscribe through it.
+pub const DEV_FEED: &str = "https://github.com/efrizalde/koko/releases/download/dev-feed/latest-nightly.json";
 
 pub const DEVELOPMENT: &str = "Development build; rebuild it instead.";
 pub const NOT_INSTALLED: &str = "This copy of Koko can't update itself. Update it the way it was installed.";
@@ -195,7 +199,7 @@ pub fn feeds(env: &dyn Fn(&str) -> Option<String>) -> Result<Feeds> {
             if env("KOKO_UPDATE_PUBKEY").is_some_and(|value| !value.is_empty()) {
                 bail!("KOKO_UPDATE_PUBKEY requires a loopback KOKO_UPDATE_FEED");
             }
-            Ok(Feeds { stable: STABLE_FEED.into(), dev: None, pubkey: PUBKEY.into() })
+            Ok(Feeds { stable: STABLE_FEED.into(), dev: Some(DEV_FEED.into()), pubkey: PUBKEY.into() })
         }
     }
 }

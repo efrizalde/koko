@@ -25,7 +25,7 @@ const root = mkdtempSync(path.join(tmpdir(), 'koko-update-track-'))
 const key = testKey()
 const installed = fakeBundle(path.join(root, 'Applications'), '0.9.1')
 const devArchive = archive(fakeBundle(path.join(root, 'next'), '0.9.2-dev.1', 1024 * 1024), path.join(root, 'next.tar.gz'))
-// latest.json still names the installed version; latest-dev.json names the dev build.
+// latest.json still names the installed version; latest-nightly.json names the dev build.
 const stable = await serveFeed({ version: '0.9.1', archive: devArchive, signature: key.signFile(devArchive, 'gpuix.app.tar.gz'), ms: 300 })
 const dev = await serveFeed({ version: '0.9.2-dev.1', archive: devArchive, signature: key.signFile(devArchive, 'gpuix.app.tar.gz'), ms: 1200, notes: '- Try the new things first.' })
 const version = () => readFileSync(path.join(installed, 'Contents/Resources/version'), 'utf8')
