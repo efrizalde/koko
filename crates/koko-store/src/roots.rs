@@ -70,7 +70,7 @@ impl Store {
                 let root_id = root.id.to_string();
                 if live.contains(&root.id) {
                     tx.execute(
-                        "UPDATE project_roots SET alias = ?2, access = ?3, position = ?4, is_git = ?5, git_top_level = ?6, status = ?7
+                        "UPDATE project_roots SET alias = ?2, access = ?3, position = ?4, is_git = ?5, git_top_level = ?6, status = ?7, path = ?8
                          WHERE id = ?1",
                         params![
                             root_id,
@@ -79,7 +79,8 @@ impl Store {
                             position as i64,
                             root.is_git,
                             root.git_top_level,
-                            status_str(root.status)
+                            status_str(root.status),
+                            root.path
                         ],
                     )?;
                 } else {
@@ -281,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_root_keeps_its_path_and_takes_new_alias_access_and_order() {
+    fn a_kept_root_takes_its_new_path_alias_access_and_order() {
         let (store, project) = store_with_project();
         let a = root("api", "/srv/api");
         let b = root("specs", "/design/specs");
@@ -295,7 +296,8 @@ mod tests {
         assert_eq!(read.roots[0].id, b.id);
         assert_eq!(
             (read.roots[1].alias.as_str(), read.roots[1].access, read.roots[1].path.as_str()),
-            ("backend", RootAccess::ReadWrite, "/srv/api")
+            // Locate: the daemon validated the new home, the store records it under the same id.
+            ("backend", RootAccess::ReadWrite, "/elsewhere")
         );
     }
 

@@ -151,6 +151,10 @@ pub mod features {
     /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
     /// Git folder (#997).
     pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
+    /// `projects.roots.apply` honors a kept folder id with a new path as Locate: the same folder
+    /// record points at the folder's new home (#997). Clients hide Locate without it, because an
+    /// older daemon ignores the new path and keeps the missing one.
+    pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
