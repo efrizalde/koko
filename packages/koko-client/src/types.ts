@@ -2850,6 +2850,35 @@ export interface ThreadsCreateParams {
   fresh_base?: boolean;
 }
 
+export interface ThreadsPrewarmParams {
+  /** The client-chosen id the later `threads.create` will carry. */
+  thread_id: ThreadId;
+  pin_account?: boolean;
+  /** Omit for a free chat, as in `threads.create`. */
+  project_id?: ProjectId;
+  provider: ProviderInstance;
+  model?: string;
+  effort?: string;
+  permission_mode?: PermissionMode;
+  use_worktree?: boolean;
+  base_branch?: string;
+}
+
+export interface ThreadsPrewarmResult {
+  /** A session is starting (or already warm) for this draft. */
+  prewarmed: boolean;
+  /** Why nothing was started. For logs; the composer shows nothing either way. */
+  reason?: string;
+}
+
+export interface ThreadsPrewarmCancelParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsPrewarmCancelResult {
+  released: boolean;
+}
+
 export interface ThreadsGetParams {
   thread_id: ThreadId;
   /** Newest entries, 1..500. Omit for the complete transcript. */
@@ -4148,6 +4177,8 @@ export interface BackgroundSettings {
   save_power_on_battery: boolean;
   /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
   keep_awake_while_working: boolean;
+  /** Start a new local chat's provider session while its first message is written; adopted only when the first turn starts exactly as predicted. */
+  prewarm_first_turn: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */
@@ -7578,6 +7609,8 @@ export interface Methods {
   "threads.search": [ThreadsSearchParams, ThreadsSearchResult];
   "threads.read": [{ thread_id: ThreadId; before_seq?: EventSeq | null; through_seq?: EventSeq | null; limit?: number; message_seq?: EventSeq | null; text_offset?: number | null }, ThreadsReadResult];
   "threads.create": [ThreadsCreateParams, Thread];
+  "threads.prewarm": [ThreadsPrewarmParams, ThreadsPrewarmResult];
+  "threads.prewarm_cancel": [ThreadsPrewarmCancelParams, ThreadsPrewarmCancelResult];
   "threads.workspace_skip": [ThreadsWorkspaceSkipParams, ThreadsWorkspaceSkipResult];
   "threads.get": [ThreadsGetParams, ThreadsGetResult];
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];

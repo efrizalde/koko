@@ -129,7 +129,8 @@ expression: schema_for!(Settings)
         "terminal_idle_minutes": 60,
         "daemon_idle_exit_minutes": 0,
         "save_power_on_battery": false,
-        "keep_awake_while_working": false
+        "keep_awake_while_working": false,
+        "prewarm_first_turn": true
       }
     },
     "access": {
@@ -600,6 +601,11 @@ expression: schema_for!(Settings)
           "description": "Keep the host awake while any agent turn is running on it, via the OS\npower assertion APIs. The hold releases when the last turn settles,\nnever blocks sleep the user asks for, and never wakes a sleeping\nmachine. Off by default: it spends battery to protect unattended work.",
           "type": "boolean",
           "default": false
+        },
+        "prewarm_first_turn": {
+          "description": "Start the provider session for a new local chat while its first\nmessage is being written, so sending does not pay the full startup\ncost. The session is adopted only when the first turn starts exactly\nas predicted; it counts against `max_idle_sessions` and expires when\nthe draft is abandoned.",
+          "type": "boolean",
+          "default": true
         }
       }
     },

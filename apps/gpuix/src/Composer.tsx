@@ -493,6 +493,68 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
     model: choice?.model,
     effort: choice?.effort,
   }
+  // First-turn prewarm (#116): this draft's thread id is chosen now, not at
+  // send, so the daemon can start the provider session the first message
+  // would use while it is being written. The send below carries the same
+  // id, and the daemon adopts the session only when the turn starts exactly
+  // as predicted. A plain local chat only: a Coordinator, a task run, or a
+  // chat on another machine starts cold, as does a daemon too old to honour
+  // client ids. A model comparison starts cold too: each run gets its own
+  // id and worktree. The daemon itself refuses the shapes it cannot predict
+  // (worktrees, group projects, additional folders, a branch switch, a
+  // refused provider).
+  const draftThreadId = useRef(uuidv7())
+  const draftSent = useRef(false)
+  const [draftHasText, setDraftHasText] = useState(false)
+  const prewarmAccount = provider ? draftSendAccount(draft.provider, provider).provider : null
+  const prewarmKey = !coordinator && !extras.task && compareSelections.length <= 1 && !machine.remote && !pane.frozen && provider && draftHasText
+    ? JSON.stringify([status, projectId ?? null, prewarmAccount, pinAccount, mode, choice?.model ?? null, choice?.effort ?? null, useWorktree, draft.baseBranch ?? null])
+    : null
+  useEffect(() => {
+    if (!prewarmKey || !provider || !prewarmAccount) return
+    draftSent.current = false
+    const client = localClient()
+    if (!client || !optimisticCreates(getNav().version)) return
+    const threadId = draftThreadId.current
+    const params = {
+      thread_id: threadId,
+      ...(projectId ? { project_id: projectId } : {}),
+      provider: prewarmAccount,
+      pin_account: pinAccount,
+      permission_mode: mode,
+      model: choice?.model,
+      effort: choice?.effort,
+      use_worktree: useWorktree,
+      base_branch: draft.baseBranch ?? undefined,
+    }
+    // Settle first: picking through models or modes must not spawn a
+    // process per click. Then refresh while composing, so a long first
+    // message does not outlive the daemon's expiry. Every failure is
+    // silent: prewarm is only a head start.
+    const timer = setTimeout(() => { void client.call('threads.prewarm', params).catch(() => {}) }, 400)
+    const refresh = setInterval(() => { void client.call('threads.prewarm', params).catch(() => {}) }, 120_000)
+    return () => { clearTimeout(timer); clearInterval(refresh) }
+    // The key carries every parameter the call sends.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prewarmKey])
+  useEffect(() => {
+    // Switching to a model comparison releases any session warmed for the
+    // single chat, after the same settle the prewarm itself uses.
+    if (compareSelections.length <= 1 || draftSent.current) return
+    const timer = setTimeout(() => {
+      const client = localClient()
+      if (client) void client.call('threads.prewarm_cancel', { thread_id: draftThreadId.current }).catch(() => {})
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [compareSelections.length])
+  useEffect(() => () => {
+    // Leaving the draft without sending releases its session now instead
+    // of at the daemon's expiry. A send in flight keeps it: the daemon
+    // adopts or discards it as the first turn starts.
+    if (draftSent.current) return
+    const client = localClient()
+    if (client) void client.call('threads.prewarm_cancel', { thread_id: draftThreadId.current }).catch(() => {})
+  }, [])
 
   return (
     <ComposerView
@@ -503,6 +565,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       above={tray}
       launch
       allowEmptySend={!!extras.task}
+      onEmptyChange={(empty) => setDraftHasText(!empty)}
       onEmptyDown={extras.onEmptyDown}
       focusRef={extras.focusRef}
       mode={mode}
@@ -590,7 +653,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         if (machine.show && machine.chosen) chooseMachine(machine.key, machine.chosen.machineId, pane.id, undefined, { manual: false })
         // Enter starts the chat on this frame (`composer/newChats.ts`): the thread id is ours, the page switches and the
         // prompt flies into its bubble while the daemon makes the thread behind it.
-        const threadId = uuidv7()
+        const threadId = draftThreadId.current
+        draftSent.current = true
+        draftThreadId.current = uuidv7()
         const owner = activeEnvironment()
         const live = () => localClient() === client && owner === activeEnvironment()
         // A daemon before 0.15.0 ignores the client's ids and names the thread itself: it gets the awaited create.

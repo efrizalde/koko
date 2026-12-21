@@ -192,6 +192,8 @@ fn main() {
     method::<ThreadsSearch>(&mut methods);
     method::<ThreadsRead>(&mut methods);
     method::<ThreadsCreate>(&mut methods);
+    method::<ThreadsPrewarm>(&mut methods);
+    method::<ThreadsPrewarmCancel>(&mut methods);
     method::<ThreadsGet>(&mut methods);
     method::<ThreadsToolOutput>(&mut methods);
     method::<ThreadsFind>(&mut methods);

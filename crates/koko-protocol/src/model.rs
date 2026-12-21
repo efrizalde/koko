@@ -5153,6 +5153,12 @@ pub struct BackgroundSettings {
     /// never blocks sleep the user asks for, and never wakes a sleeping
     /// machine. Off by default: it spends battery to protect unattended work.
     pub keep_awake_while_working: bool,
+    /// Start the provider session for a new local chat while its first
+    /// message is being written, so sending does not pay the full startup
+    /// cost. The session is adopted only when the first turn starts exactly
+    /// as predicted; it counts against `max_idle_sessions` and expires when
+    /// the draft is abandoned.
+    pub prewarm_first_turn: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -5164,6 +5170,7 @@ impl Default for BackgroundSettings {
             daemon_idle_exit_minutes: 0,
             save_power_on_battery: false,
             keep_awake_while_working: false,
+            prewarm_first_turn: true,
         }
     }
 }
