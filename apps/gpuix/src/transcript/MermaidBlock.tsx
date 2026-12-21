@@ -106,9 +106,9 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>
       {showImage && width >= 344 && <>
-        <Tip label="Zoom out" side="top" size={24}><IconButton testId="diagram-zoom-out" label="Zoom out" icon={MINUS} size="sm" onClick={() => controller.step(-1)} /></Tip>
-        <Tip label="Reset zoom" side="top" size={24}><IconButton testId="diagram-fit" label="Reset zoom" icon={N.refresh} size="sm" onClick={() => controller.fit()} /></Tip>
-        <Tip label="Zoom in" side="top" size={24}><IconButton testId="diagram-zoom-in" label="Zoom in" icon={PLUS} size="sm" onClick={() => controller.step(1)} /></Tip>
+        <Tip label="Zoom out" side="top" size={24}><IconButton testId="diagram-zoom-out" label="Zoom out" icon={MINUS} motion="zoomOut" size="sm" onClick={() => controller.step(-1)} /></Tip>
+        <Tip label="Reset zoom" side="top" size={24}><IconButton testId="diagram-fit" label="Reset zoom" icon={N.refresh} motion="zoomReset" size="sm" onClick={() => controller.fit()} /></Tip>
+        <Tip label="Zoom in" side="top" size={24}><IconButton testId="diagram-zoom-in" label="Zoom in" icon={PLUS} motion="zoomIn" size="sm" onClick={() => controller.step(1)} /></Tip>
       </>}
       {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={A.openDiagram} motion="openDiagram" size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
       {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} motion="copyImage" size="sm" onClick={copyDiagramImage} /></Tip>}
