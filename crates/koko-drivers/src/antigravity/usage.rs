@@ -349,7 +349,8 @@ pub(crate) fn models_signed_out(stdout: &[u8], stderr: &[u8]) -> bool {
 async fn models_say_signed_out(binary: &Path, env: &BTreeMap<String, String>, home: &Path) -> bool {
     let mut command = crate::binary::command(binary).no_window();
     command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
-    command.arg("models").current_dir(home).envs(env);
+    command.arg("models").current_dir(home);
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     super::account::print_home(&mut command, env);
     crate::no_browser::quiet(&mut command, env);
     match crate::process_tree::output_within(&mut command, MODELS_CHECK_TIMEOUT, models_signed_out).await {
@@ -362,7 +363,8 @@ async fn models_say_signed_out(binary: &Path, env: &BTreeMap<String, String>, ho
 async fn run_agy(binary: &Path, env: &BTreeMap<String, String>, home: &Path, args: &[&str]) -> AgyUsage {
     let mut command = crate::binary::command(binary).no_window();
     command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
-    command.args(args).current_dir(home).envs(env);
+    command.args(args).current_dir(home);
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     super::account::print_home(&mut command, env);
     crate::no_browser::quiet(&mut command, env);
     let Ok(output) = crate::process_tree::output_within(&mut command, AGY_USAGE_TIMEOUT, agy_signed_out).await else {

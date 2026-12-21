@@ -22,7 +22,7 @@ import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { FieldShell, TextField } from '../kit/Field.tsx'
 import { isSecretElicitationField } from '../../../../packages/koko-client/src/elicitationSecrets.ts'
-import { Label } from '../ui.tsx'
+import { Label, proseDirectionStyle } from '../ui.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
 import { Icon, ICONS } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
@@ -564,7 +564,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     >
       {asyncQuestion ? (
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
-          <text style={{ color: k.t.text, fontSize: 14, fontWeight: 600, lineHeight: 20, marginTop: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+          <text style={{ color: k.t.text, fontSize: 14, fontWeight: 600, lineHeight: 20, marginTop: 2, flexGrow: 1, flexShrink: 1, minWidth: 0, ...(reviewing ? {} : proseDirectionStyle(split.title)) }}>
             {reviewing ? 'Review your answers' : split.title}
           </text>
           {count > 1 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>{`${count} requests`}</Label>}
@@ -593,8 +593,8 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
           {specs.map((s, index) => (
             <div key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, paddingTop: 4, paddingBottom: 4 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-                <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0 }}>{splitQuestion(s.title, s.header).title}</text>
-                <text style={{ color: k.t.text, fontSize: 13, lineHeight: 18, minWidth: 0, userSelect: 'text' }}>{s.secret ? 'Hidden answer' : answersFor(s).join('\n')}</text>
+                <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0, ...proseDirectionStyle(splitQuestion(s.title, s.header).title) }}>{splitQuestion(s.title, s.header).title}</text>
+                <text style={{ color: k.t.text, fontSize: 13, lineHeight: 18, minWidth: 0, userSelect: 'text', ...(s.secret ? {} : proseDirectionStyle(answersFor(s).join('\n'))) }}>{s.secret ? 'Hidden answer' : answersFor(s).join('\n')}</text>
                 {attachmentsFor(s).length > 0 && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0 }}>{`With ${attachmentsFor(s).map((item) => item.name).join(', ')}`}</text>}
               </div>
               <IconButton icon={A.editAnswer} label={`Edit answer to ${splitQuestion(s.title, s.header).title}`} size="sm" onClick={() => goto(index)} />

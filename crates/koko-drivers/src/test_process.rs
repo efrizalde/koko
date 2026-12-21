@@ -1,5 +1,8 @@
 //! Tiny native child used by protocol tests, including on machines without Unix utilities.
 //! It uses only std and is compiled once, with the same rustc as this test run.
+//!
+//! Its `FIXTURE_*` variables travel through the account and session env maps, so they must
+//! not use the `KOKO_` prefix: provider children have every `KOKO_*` key stripped.
 use koko_protocol::process::NoWindow;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -27,19 +30,19 @@ pub fn binary() -> &'static Path {
 
 pub fn echo() -> tokio::process::Command {
     let mut command = tokio::process::Command::new(binary()).no_window();
-    command.env("KOKO_TEST_ECHO", "1");
+    command.env("FIXTURE_ECHO", "1");
     command
 }
 
 pub fn sleep() -> tokio::process::Command {
     let mut command = tokio::process::Command::new(binary()).no_window();
-    command.env("KOKO_TEST_SLEEP", "1");
+    command.env("FIXTURE_SLEEP", "1");
     command
 }
 
 /// OMP RPC fixture: emits a terminal turn and answers the follow-up state reads.
 pub fn omp() -> tokio::process::Command {
     let mut command = tokio::process::Command::new(binary()).no_window();
-    command.env("KOKO_TEST_OMP", "1");
+    command.env("FIXTURE_OMP", "1");
     command
 }

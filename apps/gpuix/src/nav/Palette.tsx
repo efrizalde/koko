@@ -82,7 +82,8 @@ import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
-import { setThreadSettled } from './actions.ts'
+import { setThreadSettled, wakeThread } from './actions.ts'
+import { isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { chordCaps, commandChord } from './keybindings.ts'
 import { SWITCHER_COMMAND, switchToPreviousThread, switcherList } from './threadSwitcher.ts'
@@ -324,6 +325,22 @@ function PaletteDialog() {
             group: 'Suggested' as const,
             icon: <Icon source={selectedSettled ? N.backToParent : N.circleCheck} size={15} color={muted(t, 1)} />,
             run: () => void setThreadSettled(selectedThread, !selectedSettled).catch((e) => toastProblem(e, { action: selectedSettled ? 'reopen the thread' : 'settle the thread', projectId: selectedThread.project_id })),
+          }]
+        : []),
+      // Snooze the open thread from the palette too (#47): the same dialog the
+      // shortcut opens, so presets, custom times and advance-to-next match
+      // every other entry point. A snoozed thread wakes in one step instead.
+      ...(selectedThread && page === 'home' && selectedThread.status !== 'archived'
+        ? [{
+            id: 'snooze-thread',
+            label: isSnoozed(selectedThread) ? 'Wake thread' : 'Snooze thread',
+            keywords: 'snooze wake later remind tomorrow sleep defer thread',
+            group: 'Suggested' as const,
+            icon: <Icon source={isSnoozed(selectedThread) ? N.wake : N.moon} size={15} color={muted(t, 1)} />,
+            meta: isSnoozed(selectedThread) ? undefined : kbd(shortcutCaps(SHORTCUT.snooze)),
+            run: () => isSnoozed(selectedThread)
+              ? void wakeThread(selectedThread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: selectedThread.project_id }))
+              : showDialog({ kind: 'snooze', threadId: selectedThread.id }),
           }]
         : []),
       ...(selectedId && canMark && page === 'home'

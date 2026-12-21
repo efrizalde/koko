@@ -127,9 +127,7 @@ async fn discover_once(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     #[cfg(unix)]
     command.process_group(0);
 
