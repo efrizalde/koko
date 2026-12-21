@@ -3,7 +3,7 @@
     "version": "0.3.10",
     "channel": "Stable",
     "date": "2026-12-21",
-    "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 32 frozen updates.",
+    "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 33 frozen updates.",
     "links": [
       {
         "label": "[daemon] feat(goal): give each thread a persistent goal",
@@ -132,6 +132,10 @@
       {
         "label": "[drivers] fix(antigravity): say why an empty model list is empty",
         "url": "https://github.com/efrizalde/koko/pull/1474"
+      },
+      {
+        "label": "[daemon] feat(schedules): agents list schedules read-only before proposing",
+        "url": "https://github.com/efrizalde/koko/pull/1475"
       }
     ]
   },
