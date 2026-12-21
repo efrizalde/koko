@@ -23,6 +23,8 @@
 //! `session_meta` carries what `session/new` and `session/load` need (an appended system prompt).
 
 mod code_span;
+#[cfg(all(test, unix))]
+mod compact_tests;
 mod content;
 pub(crate) mod diff;
 #[cfg(all(test, unix))]
@@ -580,6 +582,9 @@ struct Shared {
     idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
+    /// The agent's latest advertised commands include `compact`, so the compact
+    /// action can send it even when the flavor names no fixed command.
+    compact_advertised: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -596,6 +601,7 @@ impl Shared {
             woke: tokio::sync::Notify::new(),
             idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
+            compact_advertised: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1102,6 +1108,12 @@ impl<F: AcpFlavor> Connection<F> {
                 // The agent's config options are its state, whenever they change.
                 if let SessionUpdate::ConfigOptionUpdate(update) = &n.update {
                     shared.lock_config().options = update.config_options.clone();
+                }
+                if let SessionUpdate::AvailableCommandsUpdate(update) = &n.update {
+                    shared.compact_advertised.store(
+                        update.available_commands.iter().any(|command| command.name == "compact"),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                 }
                 if loading.load(std::sync::atomic::Ordering::Relaxed) {
                     if let Ok(mut last) = last_replay.lock() {
@@ -1769,7 +1781,11 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
     }
 
     async fn compact(&self) -> Result<()> {
-        match F::COMPACT {
+        // A flavor's fixed command wins. A generic agent compacts through the
+        // `compact` command it advertised, under that name; one that advertised
+        // none (or withdrew it mid-session) stays unsupported.
+        let advertised = self.shared.compact_advertised.load(std::sync::atomic::Ordering::Relaxed);
+        match F::COMPACT.or(advertised.then_some("/compact")) {
             Some(command) => self.send_message(&uuid::Uuid::now_v7().to_string(), &UserMessage::text(command)).await,
             None => Err(DriverError::Unsupported(crate::NO_COMPACTION.into())),
         }
