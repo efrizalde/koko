@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -132,6 +132,7 @@ export function AndroidHeader({
 }
 
 export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const focused = useRouteFocused(props);
   const [open, setOpen] = useState(true);
@@ -254,6 +255,9 @@ export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
               releaseVelocity={releaseVelocity}
               style={{ flex: 1 }}
             >
+              {props.route.name === "connect" && (
+                <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.background + "99" }]} />
+              )}
               <GestureDetector gesture={gesture}>
                 <View collapsable={false}>
                   <SheetGrabber />

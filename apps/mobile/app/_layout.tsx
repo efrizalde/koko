@@ -291,7 +291,7 @@ function Navigation() {
           name="connect"
           options={{
             title: "Connect a computer",
-            ...(Platform.OS === "android" ? sheet : { presentation: "modal" as const }),
+            ...sheet,
           }}
         />
         <Stack.Screen

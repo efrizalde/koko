@@ -6,9 +6,11 @@ const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf
 
 test("phone lists clear floating controls and the new-thread viewport ends above its keyboard toolbar", () => {
   const dock = source("src/features/BottomBar.tsx");
+  // A normal-flow dock disappearing under a sheet shifted the welcome CTA into the system bar.
+  assert.match(dock, /position: "absolute", left: 0, right: 0, bottom: 0/);
+  assert.doesNotMatch(dock, /const floating = pathname/);
   for (const route of ["settings", "pulls"]) {
     assert.ok(dock.includes(`"/${route}"`));
-    assert.match(dock, /const floating = pathname !== "\/" \|\| paired/);
     assert.match(source(`app/${route}.tsx`), /(?:bottomClearance=|paddingBottom:)[^}]*DOCK_CLEARANCE/);
   }
   const composer = source("app/new-thread.tsx");
@@ -81,4 +83,28 @@ test("Android uses the shared back glyph and keeps sheet dismissal separate", ()
 
 test("schedule errors use the app dialog host", () => {
   assert.match(source("app/schedules.tsx"), /import { Alert } from "..\/src\/ui\/Alert"/);
+});
+
+test("a QR result updates the existing Connect sheet without pushing or replacing it", () => {
+  const sheet = source("app/connect.tsx");
+  const scanner = source("src/features/PairingScanner.tsx");
+  assert.match(sheet, /<PairingScanner onScan=\{receive\} onManual=\{manual\}/);
+  assert.doesNotMatch(sheet, /router\.(?:push|replace|navigate)\(/);
+  assert.doesNotMatch(scanner, /router\./);
+  assert.match(scanner, /handled\.current = true;\s*haptics\.success\(\);\s*onScan\(value\)/);
+  assert.match(sheet, /setExpected\(parsed\?\.environmentId\)/);
+  assert.match(sheet, /setAllowLanCleartext\(false\)/);
+  assert.match(sheet, /hardwareBackPress/);
+  // Toggling pointerEvents on the flattened fields container reparented native text views mid-submit.
+  assert.doesNotMatch(sheet, /pointerEvents=\{busy/);
+  assert.equal(sheet.match(/editable=\{!busy\}/g)?.length, 4);
+  assert.match(source("app/scan-pairing.tsx"), /<Redirect.*"\/connect".*scan: "1"/);
+});
+
+test("empty Home uses all section counts, so an empty filter keeps the other filters reachable", () => {
+  const home = source("app/index.tsx");
+  assert.match(home, /const empty = welcome \|\| total === 0/);
+  assert.match(home, /<PalMessage mood=\{welcome \? "welcome" : reachable \? "empty" : "offline"\}/);
+  assert.match(home, /welcome \? "\/connect" : "\/machines"/);
+  assert.match(home, /\(!empty \|\| reachable\) && <FeedComposer/);
 });

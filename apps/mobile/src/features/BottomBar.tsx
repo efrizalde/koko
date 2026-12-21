@@ -36,7 +36,6 @@ import { useLayout } from "../state/layout";
 import { Icon, Tap, type IconName } from "../ui/primitives";
 import { useMaterial } from "../ui/useMaterial";
 import { radius, useTheme } from "../ui/theme";
-import { useAppValue } from "../state/runtime";
 
 export type BottomBarSection = {
   title: string;
@@ -139,8 +138,6 @@ function DockTab({
 export function BottomBar() {
   const { regular } = useLayout();
   const pathname = usePathname();
-  const paired = useAppValue(state => !!state.activeId);
-  const floating = pathname !== "/" || paired;
   const navigation = useNavigationContainerRef();
   // A dock press starts a new section. Preserve the existing Home key and
   // scroll position, but discard the previous section and its detail pages.
@@ -247,24 +244,21 @@ export function BottomBar() {
     <View
       pointerEvents="box-none"
       style={{
-        ...(floating ? { position: "absolute" as const, left: 0, right: 0, bottom: 0 } : {}),
+        position: "absolute", left: 0, right: 0, bottom: 0,
         paddingTop: DOCK_MARGIN,
         paddingBottom: insets.bottom + DOCK_MARGIN,
         paddingHorizontal: DOCK_EDGE,
-        backgroundColor: floating ? "transparent" : colors.background,
       }}
     >
-      {floating && (
-        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <LinearGradient
-            colors={[`${colors.background}00`, `${colors.background}B8`, colors.background]}
-            locations={[0, 0.48, 1]}
-            style={{ height: DOCK_CLEARANCE - DOCK_MARGIN, marginTop: DOCK_MARGIN }}
-          />
-          {/* Finish the fade before Android's system buttons, even in three-button mode. */}
-          <View style={{ flex: 1, backgroundColor: colors.background }} />
-        </View>
-      )}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <LinearGradient
+          colors={[`${colors.background}00`, `${colors.background}B8`, colors.background]}
+          locations={[0, 0.48, 1]}
+          style={{ height: DOCK_CLEARANCE - DOCK_MARGIN, marginTop: DOCK_MARGIN }}
+        />
+        {/* Finish the fade before Android's system buttons, even in three-button mode. */}
+        <View style={{ flex: 1, backgroundColor: colors.background }} />
+      </View>
       <View
         accessibilityRole="tablist"
         accessibilityLabel="Sections"
