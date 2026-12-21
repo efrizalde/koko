@@ -81,6 +81,7 @@ import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
 import { mergeRestoreText } from '../../../packages/koko-client/src/questionDrafts.ts'
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
+import { forkDraftRefusal } from '../../../packages/koko-client/src/forkCommand.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
@@ -182,6 +183,7 @@ import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
+import { toast } from './shell/toasts.tsx'
 import { undoToast } from './nav/undo.ts'
 import {
   launchNewChat,
@@ -1410,14 +1412,24 @@ export function ComposerView(input: ComposerViewProps) {
   const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles, stableRequestStop)
   const openDraftSessions = useCallback(() => openSessionScope(props.projectId, props.listsOn?.id), [props.projectId, props.listsOn?.id])
   const commands = useMemo(
-    () => props.thread ? threadCommands : [
+    // Menu fork checks the draft like the typed command: attachments or
+    // quotes would be stranded in this draft, so refuse before the slash
+    // token leaves it and leave the draft untouched.
+    () => props.thread ? threadCommands.map((command) => command.name === 'fork' && !command.insert ? {
+      ...command,
+      canRun: () => {
+        const refusal = forkDraftRefusal({ attachments: attachments.length, quotes: quotes.length })
+        if (refusal) { toast.warning("Can't fork yet", { description: refusal }); return false }
+        return !command.canRun || command.canRun()
+      },
+    } : command) : [
       { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: openDraftSessions },
       { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: openDraftSessions },
       { name: 'attach', hint: 'Attach files or images', icon: G.paperclip, run: runAddFiles },
       { name: 'settings', hint: 'Open settings', icon: N.settings, run: () => setNav({ settingsOpen: true }) },
       { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
     ],
-    [props.thread, threadCommands, openDraftSessions, runAddFiles],
+    [props.thread, threadCommands, openDraftSessions, runAddFiles, attachments.length, quotes.length],
   )
   const completion = useCompletion({
     draftKey: props.draftKey,
