@@ -1,3 +1,5 @@
+import { BackHandler } from "react-native";
+import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LinearGradient } from "expo-linear-gradient";
@@ -62,8 +64,8 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
   const reply = thread.latest_reply_preview ?? "";
   const limit = /\b(?:or|atau)\b|(?:^|\n)\s*(?:[-*]|\d+[.)])\s/i.test(reply) ? 4 : 2;
   function open() {
-    warmPressedThread(thread.id);
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
+    requestAnimationFrame(() => warmPressedThread(thread.id));
   }
   return (
     <ActivityCard
@@ -76,7 +78,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" 
 
 // Keyboard and dock changes should update only the floating controls.
 function FeedComposer() {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
   const collapsed = useActivityDockCollapsed();
@@ -108,6 +110,8 @@ function FeedComposer() {
             }}
             style={{
               minHeight: COMPOSER_HEIGHT,
+              // Protect the placeholder from moving text under clear glass.
+              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
               paddingHorizontal: 16,
               flexDirection: "row",
               gap: 10,
@@ -311,7 +315,7 @@ function Feed() {
       {!reachable && (
         <Tap
           label="Open connections"
-          onPress={() => router.push("/settings")}
+          onPress={() => router.push(app.activeId ? "/machines" : "/connect")}
           style={{ minHeight: 44, justifyContent: "center" }}
         >
           <T tone="accent" style={{ textAlign: "center" }}>
@@ -403,6 +407,14 @@ function Feed() {
 }
 
 export default function Home() {
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (router.canGoBack()) return false;
+      confirm({ title: "Exit Koko?", confirm: "Exit", destructive: false, onConfirm: () => BackHandler.exitApp() });
+      return true;
+    });
+    return () => subscription.remove();
+  }, []));
   const { regular } = useLayout();
   const app = useApp();
   const { machines } = useMachineView();

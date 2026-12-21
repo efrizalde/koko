@@ -102,7 +102,7 @@ export function MachineTitle() {
     </View>
   );
   const shownStatus = displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
-  if (!items.length)
+  if (!items.length || shownStatus === "failed" || shownStatus === "closed" || shownStatus === "idle")
     return (
       <Tap
         label={`Machine: ${active.name}, ${connectionLabel(shownStatus)}. Open machines`}

@@ -14,7 +14,7 @@ import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Keyboard, Platform, View, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, useReducedMotion, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
 import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
 import { Composer } from "../../src/features/Composer";
@@ -53,7 +53,7 @@ import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
 import { useLists } from "../../src/state/useLists";
 import { markThreadContent } from "../../src/state/devTiming";
-import { useSyncIndicator } from "../../src/state/useSyncIndicator";
+
 import { NEW_CHAT_FAILED, type NewChat } from "../../../../packages/koko-client/src/newChat";
 import { partToken } from "../../../../packages/koko-client/src/composerTokens";
 import { newThreadId } from "../../src/state/ids";
@@ -167,6 +167,23 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
       >
         <Icon name="arrow.down.to.line" size={16} />
       </Tap>
+    </Animated.View>
+  );
+}
+
+function ConversationSkeleton() {
+  const { colors } = useTheme();
+  const reduced = useReducedMotion();
+  return (
+    <Animated.View accessible accessibilityLabel="Loading conversation" accessibilityState={{ busy: true }}
+      style={[{ gap: 12 }, !reduced && {
+        animationName: { from: { opacity: 0.42 }, to: { opacity: 1 } },
+        animationIterationCount: "infinite", animationDirection: "alternate", animationDuration: 780,
+      }]}>
+      <View style={{ alignSelf: "flex-end", width: "66%", height: 54, borderRadius: 20, backgroundColor: colors.raised }} />
+      {[86, 96, 58, 78, 90, 40].map((width, i) => (
+        <View key={width} style={{ width: `${width}%`, marginTop: i % 3 === 0 ? 18 : 0, height: 13, borderRadius: 7, backgroundColor: colors.raised }} />
+      ))}
     </Animated.View>
   );
 }
@@ -417,7 +434,7 @@ function ThreadScreenBody() {
     })();
   }, [id, expansions]);
   // Only a thread with no copy on the phone waits on screen, and only a load slower than 400 ms shows it (#248).
-  const syncing = useSyncIndicator(!snapshot.loaded && connection.open);
+  const showSkeleton = !snapshot.loaded && connection.open;
   // Reading position (#397): remember where the reader left this thread on
   // this device, scoped to the machine/account that owns it, and restore it
   // on return only while the tail is unchanged. Capture runs on scroll and
@@ -1042,10 +1059,11 @@ function ThreadScreenBody() {
                 }}
               />
             ) : (
-              syncing && <Working label="Loading conversation" active={focused} />
+              showSkeleton && <ConversationSkeleton />
             )}
           </View>
         ) : (
+          <Animated.View style={{ flex: 1 }} entering={FadeIn.duration(180)}>
           <LegendList
             key={id}
             ref={list}
@@ -1207,6 +1225,7 @@ function ThreadScreenBody() {
               </View>
             }
           />
+          </Animated.View>
         )}
         <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
           <ThreadHeader thread={thread} threadId={id} onFind={openFind} />

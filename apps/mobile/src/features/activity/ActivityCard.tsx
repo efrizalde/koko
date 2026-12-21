@@ -406,34 +406,70 @@ function ComposerBlock({
   busy: boolean;
   disabled: boolean;
 }) {
+  const { colors } = useTheme();
+  const canSend = !!value.trim();
   return (
-    <View style={{ gap: space.sm }}>
-      <Field
-        label={label}
-        hideLabel
-        value={value}
-        onChangeText={onChangeText}
-        multiline
-        autoFocus={!disabled && !busy}
-        editable={!busy && !disabled}
-        placeholder={placeholder}
-        style={{ minHeight: 76, maxHeight: 160, textAlignVertical: "top" }}
-      />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <MiniIconButton name="xmark" label="Cancel" onPress={onCancel} disabled={busy} />
-        <View style={{ flex: 1 }} />
-        <Button
-          role="prominent"
-          size="medium"
-          icon="arrow.up"
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <View
+        style={{
+          flex: 1,
+          minHeight: 40,
+          flexDirection: "row",
+          alignItems: "center",
+          borderRadius: radius.full,
+          borderWidth: 1,
+          borderColor: colors.muted,
+          backgroundColor: colors.raised,
+          paddingRight: 3,
+        }}
+      >
+        <View style={{ flex: 1 }}>
+          <Field
+            label={label}
+            hideLabel
+            value={value}
+            onChangeText={onChangeText}
+            multiline
+            autoFocus={!disabled && !busy}
+            editable={!busy && !disabled}
+            placeholder={placeholder}
+            style={{
+              minHeight: 38,
+              maxHeight: 160,
+              paddingHorizontal: 14,
+              paddingVertical: 6,
+              borderWidth: 0,
+              borderRadius: radius.full,
+              backgroundColor: "transparent",
+              textAlignVertical: "center",
+            }}
+          />
+        </View>
+        <Tap
           label={submitAccessibleLabel}
-          busy={busy}
-          disabled={disabled || !value.trim()}
           onPress={onSubmit}
+          disabled={disabled || busy || !canSend}
+          feedback="scale"
+          hitSlop={5}
+          style={{
+            width: 34,
+            height: 34,
+            minWidth: 34,
+            minHeight: 34,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.full,
+            backgroundColor: colors.prominent,
+          }}
         >
-          Send
-        </Button>
+          {busy ? (
+            <Busy size="small" color={colors.onProminent} accessibilityLabel={submitAccessibleLabel} />
+          ) : (
+            <Icon name="arrow.up" size={18} color={colors.onProminent} />
+          )}
+        </Tap>
       </View>
+      <MiniIconButton name="xmark" label="Cancel" onPress={onCancel} disabled={busy} />
     </View>
   );
 }
