@@ -716,9 +716,12 @@ async fn checkout_root(path: &Path) -> Option<PathBuf> {
 fn running_paths(thread: &Thread) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from(&thread.cwd)];
     paths.extend(thread.roots.iter().map(|root| PathBuf::from(&root.effective_path)));
-    paths.extend(thread.members.iter().map(|member| {
-        PathBuf::from(member.worktree.as_ref().map(|worktree| &worktree.path).unwrap_or(&member.source_path))
-    }));
+    paths.extend(
+        thread
+            .members
+            .iter()
+            .map(|member| PathBuf::from(member.worktree.as_ref().map(|worktree| &worktree.path).unwrap_or(&member.source_path))),
+    );
     paths
 }
 
@@ -2526,7 +2529,6 @@ mod commit_push_tests {
             .unwrap()
         }
         let dir = repo("switch-guard");
-        git(&dir, &["branch", "other"]);
         for sub in ["sub/a", "sub/b"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
             std::fs::write(dir.join(sub).join("keep.txt"), "keep\n").unwrap();
@@ -2534,6 +2536,7 @@ mod commit_push_tests {
         std::fs::write(dir.join(".gitignore"), "nested/\n").unwrap();
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-q", "-m", "subs"]);
+        git(&dir, &["branch", "other"]);
         // A nested repository and the thread's own worktree are other checkouts.
         let nested = dir.join("nested");
         std::fs::create_dir_all(&nested).unwrap();

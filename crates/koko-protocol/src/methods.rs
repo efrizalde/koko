@@ -9099,6 +9099,7 @@ registry!(
     GitStatusMethod,
     GitLog,
     GitBranches,
+    GitSwitchBranch,
     GitCommit,
     GitCommitDraft,
     GitPush,
