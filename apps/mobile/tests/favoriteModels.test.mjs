@@ -128,7 +128,7 @@ test("a toggle made while the saved list loads merges instead of replacing it", 
   ]);
 });
 
-const { favoriteEntries, removeFavoriteModel } = await import("../src/state/favoriteModelsModel.ts");
+const { favoriteEntries, removeFavoriteModel, searchFavoriteEntries } = await import("../src/state/favoriteModelsModel.ts");
 
 test("favorites from other agents and accounts resolve, unavailable ones stay listed", () => {
   const agents = [
@@ -159,4 +159,28 @@ test("favorites from other agents and accounts resolve, unavailable ones stay li
   // Unstarring works for any agent's favorite and leaves the rest in order.
   assert.deepEqual(removeFavoriteModel(favorites, favorites[1]).map((f) => f.id), ["opus", "gone-model", "opus", "mystery"]);
   assert.deepEqual(removeFavoriteModel(favorites, favorites[0]).length, 4);
+});
+
+test("cross-agent favorite search folds accents and capital I", () => {
+  const entries = favoriteEntries(
+    [
+      { kind: "codex", id: "cafe-model" },
+      { kind: "other-agent", id: "city-model" },
+      { kind: "codex", id: "plain" },
+    ],
+    [
+      { kind: "codex", display_name: "Codex", available: true, instances: ["default"], models: [
+        { id: "cafe-model", display_name: "Café Model" },
+        { id: "plain", display_name: "Plain" },
+      ] },
+      { kind: "other-agent", display_name: "İstanbul Agent", available: true, instances: ["default"], models: [
+        { id: "city-model", display_name: "City" },
+      ] },
+    ],
+  );
+  const ids = (query) => searchFavoriteEntries(entries, query).map((e) => e.favorite.id);
+  assert.deepEqual(ids("cafe"), ["cafe-model"]);
+  assert.deepEqual(ids("istanbul"), ["city-model"], "capital I folds the same in the agent name");
+  assert.deepEqual(ids(""), ["cafe-model", "city-model", "plain"]);
+  assert.deepEqual(ids("missing"), []);
 });
