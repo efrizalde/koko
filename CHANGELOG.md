@@ -1,5 +1,41 @@
 # Versions and what shipped
 
+### Stable 0.3.10 · 2026-12-21
+
+Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 31 frozen updates.
+
+- [[daemon] feat(goal): give each thread a persistent goal](https://github.com/efrizalde/koko/pull/1000)
+- [[desktop] feat(kit): add the edit menu to combobox and rename fields](https://github.com/efrizalde/koko/pull/1399)
+- [[desktop] feat(keyboard): assignable settle or reopen shortcut](https://github.com/efrizalde/koko/pull/1408)
+- [[projects] feat(projects): locate a missing project folder](https://github.com/efrizalde/koko/pull/1410)
+- [[desktop] feat(keyboard): warn about skipped saved shortcuts](https://github.com/efrizalde/koko/pull/1413)
+- [[chat] feat(chat): promotion clears the side chat marker](https://github.com/efrizalde/koko/pull/1415)
+- [[desktop+mobile] fix(math): keep display delimiters in indented code literal](https://github.com/efrizalde/koko/pull/1416)
+- [[client] feat(tool-rows): say when an agent read an image](https://github.com/efrizalde/koko/pull/1422)
+- [Keep a fully selected draft when dictating](https://github.com/efrizalde/koko/pull/1423)
+- [[client] fix(composer): open composer pickers after full-width punctuation](https://github.com/efrizalde/koko/pull/1424)
+- [[daemon] fix(skills): treat trailing frontmatter comments as comments](https://github.com/efrizalde/koko/pull/1425)
+- [[drivers] fix(cursor): say why a session failed to start](https://github.com/efrizalde/koko/pull/1426)
+- [[cli] feat(mcp): manage MCP gateway servers from the command line](https://github.com/efrizalde/koko/pull/1428)
+- [Read GitHub rate limits as rate limits](https://github.com/efrizalde/koko/pull/1429)
+- [[desktop] feat(usage): show cache savings in dollars](https://github.com/efrizalde/koko/pull/1430)
+- [[daemon] fix(git): ignore inherited repository location variables](https://github.com/efrizalde/koko/pull/1433)
+- [[daemon] fix(files): save numbered copies of near-limit names](https://github.com/efrizalde/koko/pull/1434)
+- [[drivers] fix(codex): warn in the thread when an MCP server fails to start](https://github.com/efrizalde/koko/pull/1435)
+- [[client] fix(machines): do not ask a refusing machine to help others](https://github.com/efrizalde/koko/pull/1436)
+- [[desktop] fix(preview): claim Select All copy on keyboard focus](https://github.com/efrizalde/koko/pull/1437)
+- [[desktop] feat(permission-card): show the app in Finder while waiting](https://github.com/efrizalde/koko/pull/1438)
+- [[daemon] fix(provider-accounts): poll Pi auth file once more after terminal closes](https://github.com/efrizalde/koko/pull/1439)
+- [[drivers] fix(grok): say why an empty model list is empty](https://github.com/efrizalde/koko/pull/1455)
+- [[drivers] feat(grok): compact from the compact action](https://github.com/efrizalde/koko/pull/1456)
+- [[daemon] fix(acp): record per-turn usage for every ACP agent](https://github.com/efrizalde/koko/pull/1457)
+- [[daemon] fix(usage): decode encoded Cursor model selections](https://github.com/efrizalde/koko/pull/1459)
+- [[daemon] fix(schedules): run a claimed prompt-only run after a restart](https://github.com/efrizalde/koko/pull/1460)
+- [[daemon] fix(delegation): a reopened child's second result replaces its queued first](https://github.com/efrizalde/koko/pull/1462)
+- [Usage: count unreadable turns apart, never credit another agent](https://github.com/efrizalde/koko/pull/1463)
+- [[daemon] Bound pre-delivery session closes behind the release barrier](https://github.com/efrizalde/koko/pull/1465)
+- [[desktop] fix(release): parse bracketed changelog titles as links](https://github.com/efrizalde/koko/pull/1477)
+
 ### Stable 0.3.9 · 2026-12-20
 
 Usage and context accounting, content search, diff and preview polish, mobile reconnect and schedules, composer and archive fixes across 47 frozen updates.
