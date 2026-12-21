@@ -54,6 +54,10 @@ test("a same-line nested formula leaves no empty quote or bullet row", () => {
   );
 });
 
+test("accent and argument commands keep their argument in inline math", () => {
+  assert.equal(rewriteInlineMath("so $\\hat{x} + \\binom{n}{k}$ holds"), "so `x̂ + (n choose k)` holds");
+});
+
 test("indented code is not a formula, as inline math already reads it", () => {
   const source = "text\n\n    $$x$$\n\nafter";
   assert.deepEqual(splitMath(source), [{ kind: "markdown", text: source }]);
