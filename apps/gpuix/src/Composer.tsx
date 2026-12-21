@@ -1113,6 +1113,8 @@ export function ComposerView(input: ComposerViewProps) {
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
+  // The paste-inline shortcut (Shift with the paste chord) is landing: its insert stays in the draft.
+  const pasteInlinePending = useRef(false)
   const machines = useMachines()
   // The pasted-secret catcher (`composer/SecretCatch.tsx`): every recognized key in a paste queues here and
   // resolves one at a time from the head; while any key is held, nothing is saved as a draft or sent. The ref
@@ -1655,17 +1657,19 @@ export function ComposerView(input: ComposerViewProps) {
   pasteAttachmentsRef.current = pasteAttachments
   /** The text half of a paste: both clipboard flavors are read, and links the plain text shows come back as
    * Markdown when the HTML flavor agrees with it (`composer/pasteRich.ts`); otherwise the plain text lands as
-   * it always did. The insert goes through `edit`, so the secret scan, large-paste handling, and thread-link
-   * chips in `onChange` run exactly as for a native paste. */
-  const pasteText = (at: { start: number; end: number }) => {
+   * it always did. With Shift (`inline`) the plain text lands as-is and stays inline however large it is,
+   * instead of attaching as a file. The insert goes through `edit`, so the secret scan, large-paste
+   * handling, and thread-link chips in `onChange` run exactly as for a native paste. */
+  const pasteText = (at: { start: number; end: number }, inline = false) => {
     const before = textNow.current
     pastePending.current = true
     void readClipboardPaste().then(({ text, html }) => {
-      const insert = restorePastedLinks(text, html) ?? text
+      const insert = inline ? text : restorePastedLinks(text, html) ?? text
       if (!insert) { pastePending.current = false; return }
       // Typing while the clipboard was read moves the target: land at the caret as it stands now.
       const target = textNow.current === before ? at : (tokenEditor.current?.selection() ?? { start: textNow.current.length, end: textNow.current.length })
-      if (!edit(target.start, target.end, insert)) pastePending.current = false
+      pasteInlinePending.current = inline
+      if (!edit(target.start, target.end, insert)) { pastePending.current = false; pasteInlinePending.current = false }
     }, (error) => { pastePending.current = false; setError(problemLine(error, { action: 'paste' })) })
   }
   const pasteTextRef = useRef(pasteText)
@@ -1723,7 +1727,7 @@ export function ComposerView(input: ComposerViewProps) {
     focusEditor()
     if (pasteAttachmentsRef.current()) return true
     const sel = tokenEditor.current?.selection()
-    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+    pasteTextRef.current(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }, !!e.modifiers?.shift)
     return true
   }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
 
@@ -2676,6 +2680,8 @@ export function ComposerView(input: ComposerViewProps) {
                     const selection = readSelection()
                     setFeedback(pastePending.current ? 'Pasted text' : null)
                     pastePending.current = false
+                    const pasteInline = pasteInlinePending.current
+                    pasteInlinePending.current = false
                     if (approvalDigit.current && e.value === approvalDigit.current) setText('')
                     else {
                       const next = e.value ?? ''
@@ -2690,8 +2696,8 @@ export function ComposerView(input: ComposerViewProps) {
                         if (fresh.length) setSecretQueue([...queue, ...fresh.map(match => ({ match, phase: 'detected' as const }))])
                       }
                       // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
-                      // when both apply, and IME composition text is never converted.
-                      const large = !hits.length && !selection?.composing ? scanLargePaste(next, inserted) : null
+                      // when both apply, IME composition text is never converted, and the paste-inline shortcut stays inline.
+                      const large = !hits.length && !selection?.composing ? scanLargePaste(next, inserted, pasteInline) : null
                       if (large) {
                         setFeedback(null)
                         void addPastedText(next, large)
@@ -2717,12 +2723,12 @@ export function ComposerView(input: ComposerViewProps) {
                     if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
                       if (pasteAttachments()) { e.preventDefault(); return }
                       // An ordinary paste reads both clipboard flavors so links come back as Markdown
-                      // (`composer/pasteRich.ts`); with Shift it stays the native plain-text paste, as in the
-                      // rich editor, and an IME composition keeps the native path too.
-                      if (!e.modifiers?.shift && !tokenEditor.current?.selection().composing) {
+                      // (`composer/pasteRich.ts`); with Shift it is the plain-text paste that also stays
+                      // inline however large it is, and an IME composition keeps the native path too.
+                      if (!tokenEditor.current?.selection().composing) {
                         e.preventDefault()
                         const sel = tokenEditor.current?.selection()
-                        pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length })
+                        pasteText(sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }, !!e.modifiers?.shift)
                         return
                       }
                       pastePending.current = true
