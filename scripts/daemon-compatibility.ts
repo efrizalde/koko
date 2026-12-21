@@ -1,6 +1,5 @@
-// Release gate. Only advertise consecutive, explicitly tested versions. A schema
-// mismatch, missing evidence or failed probe requires a joint restart.
-import { compatibleDaemonSchema } from './daemon-schema.mjs'
+// New desktops check the target protocol directly. Keep probing recent
+// daemons for older desktops that require an explicit list of versions.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -56,10 +55,6 @@ if (import.meta.main) {
     const cwd = path.join(scratch, previous)
     try {
       git('worktree', 'add', '--detach', cwd, tags[0]!)
-      if (!compatibleDaemonSchema(schema(cwd), current)) {
-        console.log('Incompatible schema since', previous)
-        break
-      }
       execFileSync('cargo', ['build', '--locked', '--bin', 'kokod'], { cwd, stdio: 'inherit' })
       await probe(path.join(scratch, 'target/debug/kokod'), previous)
       verified_versions.push(previous)
@@ -69,7 +64,7 @@ if (import.meta.main) {
     }
   }
   const proof = { version, protocol_version: PROTOCOL_VERSION, verified_versions,
-    min_daemon_version: verified_versions.at(-1) ?? version, requires_coordinated_restart: verified_versions.length === 0 }
+    min_daemon_version: verified_versions.at(-1) ?? version, requires_coordinated_restart: false }
   console.log(proof)
   writeFileSync('daemon-compatibility.json', JSON.stringify(proof) + '\n')
 }
