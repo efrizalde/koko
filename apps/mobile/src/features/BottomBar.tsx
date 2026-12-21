@@ -5,7 +5,7 @@
 // top-level section screens of the phone layout; detail screens, sheets and
 // the tablet sidebar keep their own chrome.
 import { ActivitySurface } from "../ui/ActivitySurface";
-import { DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
+import { DOCK_CLEARANCE, DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect } from "react";
@@ -106,10 +106,8 @@ function DockGlyph({
   selected: boolean;
   size?: number;
 }) {
-  const { colors, dark } = useTheme();
-  return (
-    <Icon name={icon} size={size} color={selected ? (dark ? colors.prominent : colors.ink) : colors.ink} />
-  );
+  const { colors } = useTheme();
+  return <Icon name={icon} size={size} color={selected ? colors.prominent : colors.ink} />;
 }
 
 function DockTab({
@@ -230,12 +228,17 @@ export function BottomBar() {
         backgroundColor: floating ? "transparent" : colors.background,
       }}
     >
-      <LinearGradient
-        pointerEvents="none"
-        colors={[`${colors.background}00`, `${colors.background}66`, colors.background]}
-        locations={[0, 0.55, 1]}
-        style={StyleSheet.absoluteFill}
-      />
+      {floating && (
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <LinearGradient
+            colors={[`${colors.background}00`, `${colors.background}B8`, colors.background]}
+            locations={[0, 0.56, 1]}
+            style={{ height: DOCK_CLEARANCE }}
+          />
+          {/* Finish the fade before Android's system buttons, even in three-button mode. */}
+          <View style={{ flex: 1, backgroundColor: colors.background }} />
+        </View>
+      )}
       <View
         accessibilityRole="tablist"
         accessibilityLabel="Sections"
@@ -276,8 +279,8 @@ export function BottomBar() {
                   style={[{
                     position: "absolute", start: 0, top: 5, bottom: 5, borderRadius: radius.full,
                     backgroundColor: dark ? "#192129BA" : "#FFFFFFAF",
-                    borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#FFFFFF",
-                    borderTopColor: dark ? "#FFFFFFBA" : "#FFFFFF",
+                    borderWidth: 1, borderColor: dark ? "#FFFFFF66" : "#BCD2EE",
+                    borderTopColor: dark ? "#FFFFFFBA" : "#BCD2EE",
                   }, selection]}
                 />
               )}
@@ -352,7 +355,7 @@ export function BottomBar() {
             <Icon
               name="magnifyingglass"
               size={26}
-              color={searchSelected ? colors.accent : colors.ink}
+              color={searchSelected ? colors.prominent : colors.ink}
             />
           </Tap>
         </Animated.View>

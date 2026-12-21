@@ -4,6 +4,17 @@ import test from "node:test";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 
+test("phone lists clear floating controls and the new-thread viewport ends above its keyboard toolbar", () => {
+  const dock = source("src/features/BottomBar.tsx");
+  for (const route of ["settings", "pulls"]) {
+    assert.ok(dock.includes(`pathname === "/${route}"`));
+    assert.match(source(`app/${route}.tsx`), /(?:bottomClearance=|paddingBottom:)[^}]*DOCK_CLEARANCE/);
+  }
+  const composer = source("app/new-thread.tsx");
+  assert.match(composer, /marginBottom: chrome.bottom \+ Math.max\(0, keyboard - insets.bottom\)/);
+  assert.doesNotMatch(composer, /paddingBottom: chrome.bottom/);
+});
+
 test("Menu is a selected stack destination with customized sections and permanent Settings", () => {
   const dock = source("src/features/BottomBar.tsx");
   const screen = source("app/menu.tsx");

@@ -396,13 +396,16 @@ function NewThreadScreen() {
         </View>
       )}
       <ScrollView
+        // Limit the viewport itself. Padding alone lets long titles scroll
+        // behind the starters and project selector on short screens.
+        style={{ flex: 1, marginBottom: chrome.bottom + Math.max(0, keyboard - insets.bottom) }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
         contentContainerStyle={{
           flexGrow: 1,
           justifyContent: outgoing ? "flex-start" : "center",
-          paddingTop: space.xl,
-          paddingBottom: chrome.bottom + space.lg + Math.max(0, keyboard - insets.bottom),
+          paddingTop: keyboard > 0 ? space.xs : space.xl,
+          paddingBottom: space.lg,
           width: "100%",
           maxWidth: CONTENT_MAX_WIDTH,
           alignSelf: "center",
@@ -520,7 +523,7 @@ function NewThreadScreen() {
         offset={{ closed: 0, opened: Math.min(insets.bottom, keyboard) }}
         style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}
       >
-        <ChromeBar edge="bottom" style={{ position: "relative" }}>
+        <ChromeBar edge="bottom" style={{ position: "relative", backgroundColor: colors.background }}>
           <View
             style={{
               width: "100%",
