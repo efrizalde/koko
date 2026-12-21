@@ -23,7 +23,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { appEntrypoints, resourceUrlPlugin } from './resource-urls.ts'
+import { appEntrypoints, copyMathJax, resourceUrlPlugin } from './resource-urls.ts'
 import { installerName, nsisIncludes, VC_RUNTIME_DLLS, vcRuntimeCandidates, versionQuad } from '../packaging/windows/lib.ts'
 import { webView2Bootstrapper } from '../packaging/windows/webview2.ts'
 import { writePackagedReleaseTag } from '../packaging/release-tag.ts'
@@ -60,7 +60,8 @@ cpSync(addon, path.join(payload, 'gpuix-native.win32-x64-msvc.node'))
 if (webview) cpSync(webview, path.join(payload, 'koko-webview.dll'))
 // Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden web view document).
 if (webview) cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(payload, 'mermaid.min.js'))
-if (webview) cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(payload, 'mathjax-tex-svg.js'))
+// MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker, no web view needed).
+copyMathJax(root, payload)
 writeFileSync(path.join(payload, 'version'), version)
 writePackagedReleaseTag(payload, version)
 cpSync(icon, path.join(payload, 'icon.ico'))
