@@ -79,6 +79,7 @@ mod oversized;
 mod pick_request;
 mod picker_refusals;
 mod pins;
+mod prewarm;
 mod project_map;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
@@ -701,6 +702,9 @@ struct Inner {
     mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
+    /// Draft sessions started before their first message was sent
+    /// (`prewarm.rs`), by the client-chosen thread id they predict.
+    prewarms: Mutex<HashMap<ThreadId, prewarm::Prewarm>>,
     retained_sessions: Mutex<RetainedSessions>,
     /// Successful terminal sign-ins per account: a process started before one may never
     /// re-read the credentials it wrote, so the count joins the session identity and the
@@ -825,6 +829,18 @@ struct Inner {
 
 struct PlanApprovalFlip {
     thread_was_plan: bool,
+}
+
+/// A spawned session that is not installed yet (`spawn_detached`): the
+/// process is up and its provider events are buffered in `events`.
+struct DetachedSession {
+    live: Arc<LiveSession>,
+    events: tokio::sync::mpsc::Receiver<DriverEvent>,
+    brief_revision: Option<i64>,
+    lead_settings: Option<EffectiveCoordinatorSettings>,
+    /// Whether the spawn's instructions carried the model identity line.
+    /// Recorded at install, so a discarded prewarm writes no thread state.
+    instructions_carry_identity: bool,
 }
 
 struct LiveSession {
@@ -2001,6 +2017,7 @@ impl Orchestrator {
                 mcp_gateway,
                 computer,
                 sessions: Mutex::new(HashMap::new()),
+                prewarms: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
                 terminal_sign_ins: std::sync::Mutex::new(HashMap::new()),
                 releasing: std::sync::Mutex::new(HashMap::new()),
@@ -2219,6 +2236,11 @@ impl Orchestrator {
                 activity.idle += 1;
             }
         }
+        // Prewarmed draft sessions are live processes kept warm, and count
+        // against the same cap (`prewarm.rs`).
+        let prewarms = self.prewarm_count().await;
+        activity.live += prewarms;
+        activity.idle += prewarms;
         Ok(activity)
     }
 
@@ -2248,6 +2270,9 @@ impl Orchestrator {
         // Never in the way of the idle sweep: it logs its own failures and closes in the background.
         self.close_quiet_retained_sessions(now).await;
         self.inbound_sweep().await;
+        // Abandoned drafts release their prewarmed sessions here, and a
+        // setting turned off releases them all (`prewarm.rs`).
+        self.expire_prewarms(policy, saving_power, now, wall_now).await;
         let (idle_limit, cap, idle_reason) = if saving_power {
             (Some(BackgroundSettings::BATTERY_SESSION_IDLE), None, SessionReleaseReason::Power)
         } else {
@@ -2273,15 +2298,22 @@ impl Orchestrator {
                 _ => fresh.push((thread_id, live, last_activity)),
             }
         }
-        if let Some(cap) = cap
-            && fresh.len() > cap
-        {
-            let excess = fresh.len() - cap;
-            planned.extend(
-                fresh
-                    .drain(..excess)
-                    .map(|(thread_id, live, last_activity)| (thread_id, live, SessionReleaseReason::Capacity, last_activity)),
-            );
+        if let Some(cap) = cap {
+            // Prewarmed draft sessions count against the same warm cap,
+            // and go first: a draft that may never send never evicts a
+            // real thread's parked session.
+            let warm = fresh.len() + self.prewarm_count().await;
+            if warm > cap {
+                let released = self.trim_prewarms(warm - cap).await;
+                let excess = (warm - cap).saturating_sub(released);
+                if excess > 0 {
+                    planned.extend(
+                        fresh
+                            .drain(..excess.min(fresh.len()))
+                            .map(|(thread_id, live, last_activity)| (thread_id, live, SessionReleaseReason::Capacity, last_activity)),
+                    );
+                }
+            }
         }
         if planned.is_empty() {
             return Ok(Vec::new());
@@ -2369,6 +2401,8 @@ impl Orchestrator {
                     return Ok::<_, anyhow::Error>(None);
                 }
             }
+            // Prewarmed draft sessions hold the old executable too.
+            self.discard_prewarms_for_kind(kind).await;
             // Resume the persisted conversation with the new executable on the next send.
             for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
                 let live = self.inner.sessions.lock().await.remove(&thread.id);
@@ -2494,6 +2528,7 @@ impl Orchestrator {
         // when the daemon stops is recorded at the next start as outcome
         // unknown, not as a failure this shutdown invented.
         self.begin_shutdown();
+        self.close_all_prewarms().await;
         self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
@@ -3323,6 +3358,10 @@ impl Orchestrator {
         let ev = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() })?;
         let mut thread = Thread { last_seq: ev.seq, ..thread };
         self.inner.store.thread_upsert(&thread)?;
+        // A prewarm that predicted a different start than the row that
+        // landed is released now; an identical one waits for the first
+        // turn to adopt it.
+        self.discard_mismatched_prewarm(&thread).await;
         if let Some(message) = params.message {
             let retryable = params.message_id.is_some();
             self.send_with_id(thread.id, params.message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable, None).await?;
@@ -3565,6 +3604,7 @@ impl Orchestrator {
     /// (`archive_cascade.rs`), which leaves active children alone.
     pub async fn archive_thread_for_cleanup(&self, thread_id: ThreadId) -> Result<()> {
         self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        self.discard_prewarm(thread_id, "thread archived").await;
         // The parent goes first (flagged, then archived with its session closed) so
         // it cannot delegate more; then the cascade, rescanned until nothing runs.
         let _stopping = self.delegation_flag_stopping(thread_id);
@@ -5270,7 +5310,7 @@ impl Orchestrator {
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
         self.prepare_for_computer(&thread, &message).await;
-        let (live, session_reused) = match self.ensure_session(&thread).await {
+        let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
             Ok(live) => live,
             Err(error) => {
                 // A resent turn that Stop already ended has nothing left to fail.
@@ -5319,6 +5359,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "session_ready",
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
         );
@@ -5378,6 +5421,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "checkpoint_ready",
             phase_ms = checkpoint_started.elapsed().as_millis() as u64,
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
@@ -5622,6 +5668,9 @@ impl Orchestrator {
             turn_id = %turn_id,
             provider = %thread.provider.kind,
             session_reused,
+            prewarm = prewarm_outcome.label(),
+            prewarm_age_ms = prewarm_outcome.age_ms(),
+            prewarm_miss_reason = prewarm_outcome.miss_reason(),
             phase = "prompt_sent",
             elapsed_ms = startup_started.elapsed().as_millis() as u64,
         );
@@ -7637,8 +7686,17 @@ impl Orchestrator {
     }
 
     async fn ensure_session(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool)> {
+        let (live, reused, _) = self.ensure_session_reporting(thread).await?;
+        Ok((live, reused))
+    }
+
+    /// [`Self::ensure_session`], also reporting how a prewarmed draft
+    /// session (`prewarm.rs`) related to this start, for the turn-startup
+    /// timing log.
+    async fn ensure_session_reporting(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool, prewarm::PrewarmOutcome)> {
         let migrated = self.migrate_cursor_model(thread.clone())?;
         let thread = &migrated;
+        let mut prewarm_outcome = prewarm::PrewarmOutcome::None;
         let expected = self.session_identity(thread)?;
         let current = self.inner.sessions.lock().await.get(&thread.id).cloned();
         // A released session still in the map (its close failed, or a late
@@ -7661,10 +7719,10 @@ impl Orchestrator {
             // way: retire it (background work keeps it retained) and rebuild.
             if !live.catalog_broken.load(Ordering::Relaxed) {
                 if identity.as_deref().is_none_or(|identity| identity == expected) {
-                    return Ok((live, true));
+                    return Ok((live, true, prewarm_outcome));
                 }
                 if self.switch_live_target(thread, &live, identity.as_deref()).await? {
-                    return Ok((live, true));
+                    return Ok((live, true, prewarm_outcome));
                 }
             }
             self.retire_or_close_session(thread.id, live, identity.unwrap_or_default()).await?;
@@ -7705,7 +7763,7 @@ impl Orchestrator {
                     let _ = live.session.close().await;
                     return Err(error);
                 }
-                return Ok((live, true));
+                return Ok((live, true, prewarm_outcome));
             }
             live.mark_released();
             self.revoke_native_session(&live);
@@ -7722,6 +7780,21 @@ impl Orchestrator {
             // clear reason instead of hanging every later send behind it.
             Self::wait_for_release(waiting, RELEASE_WAIT).await?;
         }
+        // A prewarmed draft session (`prewarm.rs`) is adopted only for the
+        // first turn it predicted: no native session to resume, no rewind
+        // to fork, and a start identical to the prediction. Anything else
+        // discards it and starts normally below.
+        if thread.provider_session_id.is_none() && !self.inner.pending_rewinds.lock().await.contains_key(&thread.id) {
+            let (adopted, outcome) = self.adopt_prewarm(thread).await;
+            prewarm_outcome = outcome;
+            if let Some(live) = adopted {
+                return Ok((live, true, prewarm_outcome));
+            }
+        } else if self.inner.prewarms.lock().await.contains_key(&thread.id) {
+            let this = self.clone();
+            let thread_id = thread.id;
+            tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
+        }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
         let native_fork = rewind.is_some()
             && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
@@ -7731,7 +7804,7 @@ impl Orchestrator {
                 if native_fork {
                     let _ = self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "");
                 }
-                Ok((live, false))
+                Ok((live, false, prewarm_outcome))
             }
             Err(error) if native_fork => {
                 // The provider could not fork its session at the boundary.
@@ -7758,7 +7831,7 @@ impl Orchestrator {
                         problem: None,
                     },
                 )?;
-                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
+                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false, prewarm_outcome)).map_err(|_| error)
             }
             Err(error) => Err(error),
         }
@@ -7870,15 +7943,17 @@ impl Orchestrator {
     }
 
     async fn spawn_session(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {
-        // Seed the pump's recent-removed set from the stored log, so output
-        // a resumed session replays for a rewound turn is still recognised
-        // after a daemon restart. Best effort: the transcript fold over the
-        // stored log remains the durable guard.
-        match self.inner.store.removed_turn_ids_for_thread(thread.id) {
-            Ok(removed) if !removed.is_empty() => self.record_removed_turns(thread.id, &removed),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(thread_id = %thread.id, %error, "could not seed rewound turns for this session"),
-        }
+        let detached = self.spawn_detached(thread, rewind, true).await?;
+        self.install_session(thread, detached).await
+    }
+
+    /// Spawn a session without installing it: no live-session record, no
+    /// entry in the session map, and no event pump, so provider events wait
+    /// in the driver's channel. A prewarmed draft session (`prewarm.rs`)
+    /// sits detached until its first turn adopts it through
+    /// [`Self::install_session`]; `announce` is false there, because a
+    /// notice has no thread to land in yet.
+    async fn spawn_detached(&self, thread: &Thread, rewind: Option<RewindPoint>, announce: bool) -> Result<DetachedSession> {
         let driver = self
             .inner
             .drivers
@@ -7940,7 +8015,7 @@ impl Orchestrator {
         // describes a tool `agy` cannot call. The driver puts the guide at the top of the
         // conversation's first prompt either way.
         let antigravity_tools = if thread.provider.kind == ProviderKind::Antigravity && self.inner.native_tools.is_some() {
-            self.antigravity_tools_ready(thread).await
+            self.antigravity_tools_ready(thread, announce).await
         } else {
             false
         };
@@ -8139,7 +8214,26 @@ impl Orchestrator {
             steers: SteerTracker::default(),
             pump_health: Default::default(),
         });
+        Ok(DetachedSession { live, events, brief_revision, lead_settings, instructions_carry_identity })
+    }
+
+    /// Install a detached session as `thread`'s live session: record its
+    /// identity, enter it in the session map, and start its event pump.
+    /// Buffered provider events (a prewarm's session binding) are pumped in
+    /// order from here, exactly as a session spawned for the turn would
+    /// deliver them.
+    async fn install_session(&self, thread: &Thread, detached: DetachedSession) -> Result<Arc<LiveSession>> {
+        let DetachedSession { live, events, brief_revision, lead_settings, instructions_carry_identity } = detached;
         self.identity_spawned(thread, &live, instructions_carry_identity);
+        // Seed the pump's recent-removed set from the stored log, so output
+        // a resumed session replays for a rewound turn is still recognised
+        // after a daemon restart. Best effort: the transcript fold over the
+        // stored log remains the durable guard.
+        match self.inner.store.removed_turn_ids_for_thread(thread.id) {
+            Ok(removed) if !removed.is_empty() => self.record_removed_turns(thread.id, &removed),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(thread_id = %thread.id, %error, "could not seed rewound turns for this session"),
+        }
         let recorded = (|| -> Result<()> {
             self.inner.store.meta_set_many(&[
                 (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
@@ -8232,7 +8326,7 @@ impl Orchestrator {
     /// Whether an Antigravity session can use Koko's tools: the setting is on and the
     /// `koko` entry in `agy`'s MCP servers is present and Koko's (re-added when it
     /// is missing or points at a command that is gone). When it cannot, the thread says why.
-    async fn antigravity_tools_ready(&self, thread: &Thread) -> bool {
+    async fn antigravity_tools_ready(&self, thread: &Thread, announce: bool) -> bool {
         let settings = self.inner.settings.get();
         if !settings.antigravity.koko_tools {
             return false;
@@ -8240,6 +8334,12 @@ impl Orchestrator {
         match crate::antigravity_mcp::turn_on(&settings).await {
             Ok(()) => true,
             Err(error) => {
+                // A prewarm has no thread row to carry the notice; the real
+                // first turn re-checks and announces there if it still fails.
+                if !announce {
+                    tracing::debug!(thread_id = %thread.id, %error, "Antigravity tools are not ready for a prewarmed session");
+                    return false;
+                }
                 let _ = self.emit(
                     thread.id,
                     None,
@@ -17893,4 +17993,5 @@ for line in sys.stdin:
     include!("orchestrator/model_identity_tests.rs");
     include!("orchestrator/keep_awake_work_tests.rs");
     include!("orchestrator/queue_hold_tests.rs");
+    include!("orchestrator/prewarm_tests.rs");
 }

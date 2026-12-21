@@ -2276,6 +2276,69 @@ pub struct ThreadRootChoice {
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
+/// A draft's predicted first turn, named the way `threads.create` names it:
+/// the project, provider, model, effort, and mode the composer displays,
+/// never a path or provider options. The daemon derives the session start
+/// from its own state exactly as the first turn would, and starts it early
+/// only when that start can be predicted exactly (a local project or free
+/// chat, no worktree or branch switch to prepare, a usable provider). The
+/// session is adopted only when the real first turn's start is identical;
+/// any difference discards it and starts normally. `thread_id` is the
+/// client-chosen id the later `threads.create` will carry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmParams {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub pin_account: bool,
+    /// Omit for a free chat, as in `threads.create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub provider: ProviderInstance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmResult {
+    /// A session is starting (or already warm) for this draft.
+    pub prewarmed: bool,
+    /// Why nothing was started, when `prewarmed` is false. For logs and
+    /// tests; the composer shows nothing either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+method!(ThreadsPrewarm, "threads.prewarm", Some(Scope::OrchestrationOperate), ThreadsPrewarmParams, ThreadsPrewarmResult);
+
+/// Release a draft's prewarmed session (the draft was abandoned or its
+/// parameters changed). A session already adopted by its thread is not
+/// touched.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelResult {
+    pub released: bool,
+}
+
+method!(
+    ThreadsPrewarmCancel,
+    "threads.prewarm_cancel",
+    Some(Scope::OrchestrationOperate),
+    ThreadsPrewarmCancelParams,
+    ThreadsPrewarmCancelResult
+);
+
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
 /// Params of the transient `threads.workspace_progress` notification, sent while
@@ -8977,6 +9040,8 @@ registry!(
     ThreadsSearch,
     ThreadsRead,
     ThreadsCreate,
+    ThreadsPrewarm,
+    ThreadsPrewarmCancel,
     ThreadsGet,
     ThreadsToolOutput,
     ThreadsFind,

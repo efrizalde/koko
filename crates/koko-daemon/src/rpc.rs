@@ -759,6 +759,23 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
         }
+        ThreadsPrewarm::NAME => {
+            let p: ThreadsPrewarmParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some() {
+                let target = p.project_id.unwrap_or_else(free_chat_project_id);
+                require_project(&ctx.principal, target)?;
+            }
+            ok(state.orchestrator.prewarm_thread(p).await)
+        }
+        ThreadsPrewarmCancel::NAME => {
+            let p: ThreadsPrewarmCancelParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some()
+                && let Some(project_id) = state.orchestrator.prewarm_project(p.thread_id).await
+            {
+                require_project(&ctx.principal, project_id)?;
+            }
+            ok(ThreadsPrewarmCancelResult { released: state.orchestrator.cancel_prewarm(p.thread_id).await })
+        }
         ThreadsWorkspaceSkip::NAME => {
             let p: ThreadsWorkspaceSkipParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;

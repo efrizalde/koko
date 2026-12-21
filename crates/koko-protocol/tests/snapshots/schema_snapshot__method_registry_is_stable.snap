@@ -88,6 +88,8 @@ expression: names
 - threads.search
 - threads.read
 - threads.create
+- threads.prewarm
+- threads.prewarm_cancel
 - threads.get
 - threads.tool_output
 - threads.find
