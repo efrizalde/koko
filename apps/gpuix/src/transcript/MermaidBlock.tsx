@@ -30,7 +30,7 @@ import { T } from './glyphs.ts'
 import { usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { mermaidAvailable, renderMermaid, type DiagramImage } from './mermaid.ts'
-import { diagramBody, diagramImageHeight, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize, type DiagramStatus } from './mermaidFallback.ts'
+import { diagramBody, diagramDisplaySize, diagramLabel, diagramNote, diagramPlaceholderHeight, knownDiagramSize, rememberDiagramSize, type DiagramStatus } from './mermaidFallback.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 const CANVAS = { top: 8, side: 16, bottom: 16, estimateMaxHeight: 384 }
@@ -91,10 +91,12 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
     return () => clearTimeout(timer)
   }, [body])
   const inner = Math.max(40, width - 2 * CANVAS.side)
-  const imageHeight = image ? diagramImageHeight(inner, image) : 0
+  // Inline fit is the natural size, capped at the column: a narrow diagram is
+  // centered at its own scale instead of stretched to fill, labels staying
+  // near body size. Zoom still scales from this fit.
+  const display = image ? diagramDisplaySize(inner, image) : { width: inner, height: 0 }
   const showImage = body === 'image'
-  // Fit is the column width, including for SVGs narrower than the column.
-  const viewport = { width: inner, height: imageHeight }
+  const viewport = display
   const { node, origin } = useZoomOrigin(showImage)
   const controller = useZoomController({ image: image ? viewport : null, viewport, origin, scaleFactor: 1, fitRange: { min: 1, max: 3 }, reduced: REDUCED_MOTION, scheduleFrame: onFrame })
   useEffect(() => controller.reset(), [controller, code])
@@ -115,14 +117,14 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       <CopyAction code text={code} testId="code-copy" />
     </div>
     {body === 'image'
-      ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
-        <div ref={node} style={{ position: 'relative', width: inner, height: imageHeight, flexShrink: 0, overflow: 'hidden', borderRadius: 6 }}>
+      ? <div testId="diagram-canvas" role="img" aria-label="Mermaid diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
+        <div ref={node} style={{ position: 'relative', width: display.width, height: display.height, flexShrink: 0, overflow: 'hidden', borderRadius: 6 }}>
           <ZoomSurface inline testId="diagram-image" controller={controller} src={image!.path} label="Mermaid diagram" radius={6} outline={outline} />
         </div>
       </div>
       : body === 'placeholder'
         ? <div testId="diagram-placeholder" role="status" aria-label="Rendering diagram" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: inner, height: diagramPlaceholderHeight(inner, CANVAS.estimateMaxHeight, knownDiagramSize(code)), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: knownDiagramSize(code) ? diagramDisplaySize(inner, knownDiagramSize(code)!).width : inner, height: diagramPlaceholderHeight(inner, CANVAS.estimateMaxHeight, knownDiagramSize(code)), borderRadius: 6, borderWidth: 1, borderColor: outline }}>
             {labelled && <Label color={muted(t)}>{diagramLabel('loading')}</Label>}
           </div>
         </div>

@@ -652,8 +652,9 @@ answers / Dismiss), never sent automatically and never duplicating
 text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
-Preview/Source switch, expand, and copy. Diagrams fill the column at
-their original aspect ratio. Pinch or use modifier-scroll to zoom,
+Preview/Source switch, expand, and copy. Diagrams keep their natural size inline, centered and shrunk only
+when wider than the column, so a narrow flowchart never stretches
+its labels past body size. Pinch or use modifier-scroll to zoom,
 double-click to toggle between fit and 200%, and drag to pan. Plain
 scrolling moves the conversation. The header shows zoom and reset
 buttons when space permits. Other pictures keep their own size until

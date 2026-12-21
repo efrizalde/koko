@@ -22,9 +22,15 @@ export function diagramBody(status: DiagramStatus, source: boolean): DiagramBody
 }
 export type DiagramSize = { width: number; height: number }
 
-/** The height the picture itself takes in the card: the full column at its own ratio. */
+/** The size the picture takes in the card: its natural size, shrunk only when it
+ * outgrows the column. Stretching a narrow diagram to the full column doubles its
+ * label size against the surrounding text and inflates its height. */
+export function diagramDisplaySize(innerWidth: number, size: DiagramSize): DiagramSize {
+  const width = Math.min(innerWidth, size.width)
+  return { width, height: width * size.height / size.width }
+}
 export function diagramImageHeight(innerWidth: number, size: DiagramSize): number {
-  return innerWidth * size.height / size.width
+  return diagramDisplaySize(innerWidth, size).height
 }
 
 /** Sizes of diagrams already drawn this session, by source. Layout does not depend on theme, so a
