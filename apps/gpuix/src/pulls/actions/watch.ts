@@ -13,6 +13,7 @@ import { goPage } from '../../nav/history.ts'
 import { toast } from '../../shell/toasts.tsx'
 import { isWindowFocused } from '../../shell/window.ts'
 import { prCall } from '../client.ts'
+import { githubRateLimitPauseMs } from '../followModel.ts'
 import { focusActions } from './store.ts'
 
 const MAX_REPOS = 16
@@ -35,6 +36,8 @@ const announced = new Set<string>()
 const targets = new Map<string, ActionsFocus>()
 type ActionsFocus = ActionsRepo & { runId: number }
 let timer: ReturnType<typeof setTimeout> | null = null
+/** Background reads pause until this time while a GitHub rate limit holds. */
+let rateLimitedUntil = 0
 let stops: (() => void)[] = []
 
 function start() {
@@ -82,11 +85,12 @@ export function observe(repo: ActionsRepo, runs: readonly WorkflowRun[], viewer?
 function schedule() {
   stop()
   if (!isWindowVisible() || ![...repos.values()].some(w => w.pending)) return
-  timer = setTimeout(() => { timer = null; void pollDue(false) }, IDLE_REFRESH_MS)
+  timer = setTimeout(() => { timer = null; void pollDue(false) }, Math.max(IDLE_REFRESH_MS, rateLimitedUntil - Date.now()))
 }
 
 /** Read every repository with a pending run whose last read is older than the interval (or any, once the window is shown). */
 async function pollDue(shown: boolean) {
+  if (Date.now() < rateLimitedUntil) { schedule(); return }
   const due = [...repos.values()].filter(w => w.pending && (shown || Date.now() - w.readAt >= IDLE_REFRESH_MS - 1000))
   for (const w of due) {
     const member = w.repo.repo ? { repo: w.repo.repo } : {}
@@ -96,7 +100,14 @@ async function pollDue(shown: boolean) {
         prCall(w.repo.projectId, 'git.branches', { project_id: w.repo.projectId, ...member }).catch(() => null),
       ])
       observe(w.repo, listed.runs, listed.viewer, branches ? branches.current ?? null : undefined)
-    } catch { /* offline or signed out: try again at the next interval */ }
+    } catch (error) {
+      const pause = githubRateLimitPauseMs(error)
+      if (pause !== null) {
+        rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + pause)
+        break
+      }
+      /* offline or signed out: try again at the next interval */
+    }
   }
   schedule()
 }
@@ -122,5 +133,6 @@ function announce(repo: ActionsRepo, run: WorkflowRun) {
 /** For tests: forget everything. */
 export function resetWatch() {
   stop(); for (const s of stops) s(); stops = []
+  rateLimitedUntil = 0
   repos.clear(); started.clear(); announced.clear(); targets.clear()
 }

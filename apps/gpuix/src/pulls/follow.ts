@@ -19,7 +19,7 @@ import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
 import { getState, machineOfProjectId } from '../state.ts'
-import { followDelayMs, followEnded, followEvents, followKey, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowTarget } from './followModel.ts'
+import { followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowTarget } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
@@ -32,6 +32,8 @@ const dueAt = new Map<string, number>()
 const unreachable = new Set<string>()
 const targets = new Map<string, FollowTarget>()
 let timer: ReturnType<typeof setTimeout> | null = null
+/** Background reads pause until this time while a GitHub rate limit holds. */
+let rateLimitedUntil = 0
 let polling = false
 let started = false
 
@@ -131,11 +133,11 @@ function schedule() {
   stop()
   if (!started || !isWindowVisible() || !read().length) return
   const next = Math.min(...read().map(record => dueAt.get(followKey(record)) ?? 0))
-  timer = setTimeout(() => { timer = null; void poll() }, Math.max(0, next - Date.now()))
+  timer = setTimeout(() => { timer = null; void poll() }, Math.max(0, Math.max(next, rateLimitedUntil) - Date.now()))
 }
 
 async function poll() {
-  if (polling || !isWindowVisible() || !read().length) { schedule(); return }
+  if (polling || !isWindowVisible() || !read().length || Date.now() < rateLimitedUntil) { schedule(); return }
   // Before the daemon connects there is nothing to read; the next schedule
   // after connection (a minute on) picks the follows up.
   if (getState().status !== 'open') {
@@ -161,7 +163,15 @@ async function check(record: FollowRecord) {
     detail = await prCall(record.projectId, 'github.pr.detail', {
       project_id: record.projectId, number: record.number, ...(record.repo ? { repo: record.repo } : {}),
     }, record.machine)
-  } catch {
+  } catch (error) {
+    const pause = githubRateLimitPauseMs(error)
+    if (pause !== null) {
+      // One limit pauses every follow until it resets; it is not an
+      // unreachable repository, so nothing announces.
+      rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + pause)
+      dueAt.set(key, rateLimitedUntil)
+      return
+    }
     const count = (failures.get(key) ?? 0) + 1
     failures.set(key, count)
     dueAt.set(key, Date.now() + followDelayMs(count))

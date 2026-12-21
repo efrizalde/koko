@@ -150,12 +150,13 @@ async fn an_acp_agent_runs_a_recorded_turn_and_its_requests_follow_the_permissio
         "--- /tmp/koko-acp-outside.txt\n+++ /tmp/koko-acp-outside.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n",
         "{edit}"
     );
-    // A generic agent's prompt usage isn't trusted as the turn's (only GLM's is, below).
+    // A generic agent's standard prompt usage is the turn's, with no per-agent allowlist: ACP's
+    // input counts the 100 cached tokens Koko keeps apart.
     let usage = events.iter().find_map(|event| match &event.payload {
         EventPayload::TurnCompleted { usage, .. } => Some(usage.clone()),
         _ => None,
     });
-    assert_eq!(usage.map(|usage| usage.input_tokens), Some(0));
+    assert_eq!(usage.map(|usage| (usage.input_tokens, usage.cache_read_tokens, usage.output_tokens)), Some((20, 100, 30)));
 
     // Full access: nothing asks, and the agent gets "allow once", never a lasting grant.
     std::fs::remove_file(fixture.root.join("acp-received.jsonl")).unwrap();
@@ -177,7 +178,7 @@ async fn an_acp_agent_runs_a_recorded_turn_and_its_requests_follow_the_permissio
 #[cfg(unix)]
 #[tokio::test]
 async fn a_v1_glm_agent_records_its_prompts_usage_as_the_turns() {
-    // GLM reports each prompt's own usage (T3 Code's `reportsPerTurnPromptUsage`); the V1 types drop it.
+    // The prompt answer reports the prompt's own usage; the V1 types drop it, the wire keeps it.
     let (fixture, echo, cache) = acp_fixture(include_str!("acp_fixtures/echo-agent.json"), "glm-acp-agent");
     let thread = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::FullAccess)).await.unwrap();
     acp_turn(&fixture, &thread, "hello", false).await;
@@ -200,7 +201,7 @@ async fn a_v1_glm_agent_records_its_prompts_usage_as_the_turns() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_acp_v2_agent_runs_the_recorded_turn_through_the_same_session() {
-    // Named as GLM, the agent T3 Code trusts to report each prompt's own usage.
+    // A V2 agent: `idle` settles the turn with its usage.
     let (fixture, echo, cache) = acp_fixture(include_str!("acp_fixtures/echo-agent-v2.json"), "glm-acp-agent");
 
     let supervised = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::Supervised)).await.unwrap();

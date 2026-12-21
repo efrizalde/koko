@@ -1917,17 +1917,22 @@ impl Orchestrator {
         // time by steering or a duplicate queue entry.
         match self.inner.store.queue_list(Some(parent_id)) {
             Ok(queued) => {
-                let queued_tasks: HashSet<Uuid> = queued
+                // Match the whole outcome, not just the task: a reopened
+                // child finishes again under the same task id, and its new
+                // outcome must replace the earlier one still sitting in the
+                // queue (queue_agent_results merges by task) instead of
+                // being dropped as already landed.
+                let queued_items: Vec<&AgentResultItem> = queued
                     .iter()
                     .filter_map(|queued| match queued.message.parts.as_slice() {
-                        [ContentPart::AgentResults { items }] => Some(items.iter().map(|item| item.task_id)),
+                        [ContentPart::AgentResults { items }] => Some(items.iter()),
                         _ => None,
                     })
                     .flatten()
                     .collect();
                 let mut landed = Vec::new();
                 items.retain(|pending| {
-                    let is_queued = queued_tasks.contains(&pending.item.task_id);
+                    let is_queued = queued_items.contains(&&pending.item);
                     if is_queued {
                         landed.push(pending.item.task_id);
                     }

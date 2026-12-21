@@ -111,6 +111,7 @@ impl Pair {
             from_thread: self.parent.id,
             from_title: self.parent.title.clone(),
             tags: Vec::new(),
+            goal: None,
             items: vec![HistoryItem { role: HistoryRole::User, text: "an earlier question".into(), at: None, tool: None }],
             omitted: 0,
         }

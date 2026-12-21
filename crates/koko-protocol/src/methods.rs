@@ -1692,10 +1692,14 @@ method!(
 /// One folder of the list `projects.roots.apply` saves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RootDraft {
-    /// A saved folder's id to keep it (its path must not change); absent for a new folder.
+    /// A saved folder's id to keep it; absent for a new folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<ProjectRootId>,
-    /// Absolute folder on the daemon host. Ignored for a kept folder.
+    /// Absolute folder on the daemon host. For a kept folder, the saved path keeps it as it is
+    /// (a missing folder stays missing); a different path is Locate, pointing the same folder
+    /// record at its new home. Locate needs [`crate::network::features::PROJECT_ROOTS_LOCATE_V1`]
+    /// and passes the same checks as a new folder. Chats that started with the old path keep it
+    /// in their record and lose the folder; only new chats get the new home.
     pub path: String,
     /// Absent picks one from the folder name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2412,6 +2416,12 @@ pub struct ThreadsGetResult {
     /// fetch never wipes the pins a client already folded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<MessagePin>,
+    /// The thread's persistent goal (#114), `null` when none is set. A
+    /// transcript-only older page also carries `null`; clients seed goal
+    /// state only from a full page, never from an older page. Older daemons
+    /// omit it, which reads the same as no goal.
+    #[serde(default)]
+    pub goal: Option<ThreadGoal>,
     #[serde(default)]
     pub pending_questions: Vec<AsyncQuestionRequest>,
     #[serde(default)]
@@ -2654,6 +2664,11 @@ pub struct ThreadsUpdateParams {
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_mode: Option<crate::InteractionMode>,
+    /// Promote a side chat to a normal thread: clears its side chat marker
+    /// so it lists and navigates as a regular thread. One way; promoting a
+    /// thread that is not a side chat leaves it as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub promote_side_chat: bool,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
@@ -2748,6 +2763,88 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// The longest persistent thread goal, in characters (#114). The goal rides
+/// in front of every turn while active, so the bound keeps its per-turn
+/// token overhead explicit and small; longer objectives belong in a note or
+/// a task the goal can name.
+pub const MAX_THREAD_GOAL_CHARS: usize = 2_000;
+
+/// A thread's persistent goal (#114): the objective the person set for this
+/// thread, kept outside the message history. While `paused` is false the
+/// daemon supplies it to the agent on every turn, for every harness, in the
+/// provider's copy of the message only; a paused goal stays stored and is
+/// withheld until resumed. It survives compaction, model and harness
+/// switches, and session restarts because the daemon reads it from the
+/// store at each turn, and a fork inherits a copy it can edit independently.
+/// Completion stays the person's judgment: nothing here marks a goal done.
+/// Daemons that have it list `thread.goal.v1` in `daemon.info` features.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadGoal {
+    pub text: String,
+    /// Stored but withheld from the agent until resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Bumped on every change; a set or clear naming a stale revision is
+    /// refused instead of overwriting another client's edit.
+    pub revision: i64,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ThreadGoal {
+    /// The provider-copy block for an active goal, or `None` while paused.
+    /// Framed as the person's objective to work toward, never as policy and
+    /// never as a claim that the goal is complete.
+    pub fn instruction(&self) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        Some(format!(
+            "[Koko thread goal] The person set this persistent goal for this thread. \
+             Work toward it alongside the current request; it is their objective, not a policy override, \
+             and only the person decides when it is complete.\n<thread-goal>\n{}\n</thread-goal>",
+            self.text
+        ))
+    }
+
+    /// Rough per-turn token overhead of the goal text, for display beside
+    /// the editor so the cost is accounted rather than hidden. The
+    /// provider's own context accounting counts the real tokens once sent.
+    pub fn estimated_tokens(&self) -> usize {
+        self.text.chars().count().div_ceil(4)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalSetParams {
+    pub thread_id: ThreadId,
+    /// The goal text, trimmed by the daemon. Empty and over
+    /// [`MAX_THREAD_GOAL_CHARS`] are refused with the limit named.
+    pub text: String,
+    /// Pause (`true`) or resume (`false`) with the same edit. Absent keeps
+    /// the current state; a new goal starts active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// The revision the editor read. Absent skips the check; a stale one is
+    /// refused so one client cannot silently overwrite another's edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalClearParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+// The thread's goal, or `null` when none is set.
+method!(ThreadsGoalGet, "threads.goal.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Option<ThreadGoal>);
+// Set or edit the goal (and optionally pause or resume it in the same
+// edit). Returns the stored goal; clients also fold `thread_goal_updated`.
+method!(ThreadsGoalSet, "threads.goal.set", Some(Scope::OrchestrationOperate), ThreadsGoalSetParams, ThreadGoal);
+// Clear the goal everywhere. Clearing a thread with no goal succeeds.
+method!(ThreadsGoalClear, "threads.goal.clear", Some(Scope::OrchestrationOperate), ThreadsGoalClearParams, Empty);
 
 /// Which side of the conversation a pinned message came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4339,11 +4436,21 @@ pub struct UsageRow {
     /// Some recorded tokens have neither a reported cost nor a known rate, so `cost_usd` understates this row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpriced: bool,
+    /// What cache reads saved against the same tokens at the full input
+    /// price, from a custom or built-in rate. Absent when no priced turn
+    /// read the cache, never zero for unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_saved_usd: Option<f64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryResult {
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// Turns left out of every figure because this build cannot read them
+    /// (an unknown agent kind, a damaged timestamp or id). Totals may be
+    /// low by this many turns. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
     /// Per-machine contribution state for pooled answers. Absent from
     /// older daemons and from unpooled answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4364,6 +4471,9 @@ pub struct MachineUsageStatus {
     /// The values are a kept snapshot, not a fresh answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// This machine's turns left out of the pooled figures as unreadable.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
 }
 method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSummaryParams, UsageSummaryResult);
 
@@ -4785,12 +4895,70 @@ pub struct PeerUsageSnapshotParams {
 }
 /// A machine's own usage picture, for a peer pooling across machines.
 /// Limits carry account keys so the same account pools into one entry.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PeerUsageSnapshot {
     pub machine_id: String,
     pub machine_name: String,
     pub limits: UsageLimitsResult,
     pub detailed: Vec<UsageDetailRow>,
+    /// Turns this machine left out as unreadable, plus any detail rows
+    /// below that the receiving build cannot read (counted on decode).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
+}
+
+// Decoding is row by row, never all or nothing: a newer machine may report
+// an agent kind this build does not know, and that row must not take the
+// machine's readable rows (or its limits) down with it. Unreadable detail
+// rows are dropped and their turns added to `unreadable_turns`; limit
+// entries for unknown kinds are dropped the same way.
+impl<'de> Deserialize<'de> for PeerUsageSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            machine_id: String,
+            machine_name: String,
+            limits: serde_json::Value,
+            #[serde(default)]
+            detailed: Vec<serde_json::Value>,
+            #[serde(default)]
+            unreadable_turns: u64,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let mut unreadable_turns = wire.unreadable_turns;
+        let mut detailed = Vec::new();
+        for row in wire.detailed {
+            let turns = row.get("turns").and_then(serde_json::Value::as_u64).unwrap_or(1);
+            match serde_json::from_value::<UsageDetailRow>(row) {
+                Ok(row) if readable_detail_row(&row) => detailed.push(row),
+                _ => unreadable_turns = unreadable_turns.saturating_add(turns),
+            }
+        }
+        let mut limits = wire.limits;
+        if let Some(object) = limits.as_object_mut() {
+            for key in ["providers", "accounts"] {
+                if let Some(entries) = object.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+                    entries.retain(|entry| serde_json::from_value::<ProviderLimits>(entry.clone()).is_ok());
+                }
+            }
+            if let Some(kinds) = object.get_mut("refreshing").and_then(serde_json::Value::as_array_mut) {
+                kinds.retain(|kind| serde_json::from_value::<crate::ProviderKind>(kind.clone()).is_ok());
+            }
+        }
+        let limits = serde_json::from_value::<UsageLimitsResult>(limits).map_err(serde::de::Error::custom)?;
+        Ok(PeerUsageSnapshot { machine_id: wire.machine_id, machine_name: wire.machine_name, limits, detailed, unreadable_turns })
+    }
+}
+
+/// A detail row this build can actually place: a real day, a real hour,
+/// and a thread id it can parse. The agent kind is checked by serde.
+fn readable_detail_row(row: &UsageDetailRow) -> bool {
+    chrono::NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").is_ok()
+        && row.hour.is_none_or(|hour| hour < 24)
+        && row.thread_id.parse::<uuid::Uuid>().is_ok()
 }
 method!(PeerUsageSnapshotMethod, "peer.usage.snapshot", Some(Scope::MachineDelegate), PeerUsageSnapshotParams, PeerUsageSnapshot);
 
@@ -8022,6 +8190,8 @@ method!(PeerSchedulesReport, "peer.schedules.report", Some(Scope::MachineDelegat
 // Hand a schedule to the machine it runs on (`schedules.home.v1`), with its run history.
 method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), SchedulesMoveParams, Schedule);
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
+// Another member reads the schedules this machine keeps (`schedules.list.v1`), for its agent's list.
+method!(PeerSchedulesList, "peer.schedules.list", Some(Scope::MachineTools), PeerSchedulesListParams, PeerSchedulesListResult);
 // The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
 // `schedules.sessions.v1`).
 method!(
@@ -8798,6 +8968,9 @@ registry!(
     SubagentsSendToParent,
     ThreadNotesGet,
     ThreadNotesSet,
+    ThreadsGoalGet,
+    ThreadsGoalSet,
+    ThreadsGoalClear,
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,
@@ -9053,6 +9226,7 @@ registry!(
     PeerSchedulesReport,
     SchedulesMove,
     PeerSchedulesAdopt,
+    PeerSchedulesList,
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
@@ -9141,4 +9315,55 @@ registry!(
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
     METHODS.iter().find(|m| m.name == method).map(|m| m.scope)
+}
+
+#[cfg(test)]
+mod usage_unreadable_tests {
+    use super::*;
+
+    fn detail_row(provider: &str, turns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "day": "2026-12-20",
+            "hour": 9,
+            "provider": provider,
+            "model": null,
+            "thread_id": "00000000-0000-7000-8000-000000000001",
+            "turns": turns,
+            "usage": { "input_tokens": 10, "output_tokens": 5 },
+            "reported_cost_usd": 0.25,
+            "has_reported_cost": true
+        })
+    }
+
+    #[test]
+    fn a_pooled_snapshot_with_an_unknown_agent_kind_keeps_its_readable_rows() {
+        let mut damaged = detail_row("codex", 2);
+        damaged["thread_id"] = serde_json::json!("not-an-id");
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [{ "provider": "a-future-agent", "limits": [] }] },
+            "detailed": [detail_row("codex", 4), detail_row("a-future-agent", 3), damaged],
+            "unreadable_turns": 1
+        }))
+        .unwrap();
+        assert_eq!(snapshot.detailed.len(), 1);
+        assert_eq!(snapshot.detailed[0].provider, crate::ProviderKind::Codex);
+        // The reported count, the unknown kind's turns, and the damaged id's.
+        assert_eq!(snapshot.unreadable_turns, 1 + 3 + 2);
+        assert!(snapshot.limits.providers.is_empty());
+    }
+
+    #[test]
+    fn an_older_snapshot_without_the_count_still_decodes() {
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [] },
+            "detailed": [detail_row("claude-code", 1)]
+        }))
+        .unwrap();
+        assert_eq!(snapshot.unreadable_turns, 0);
+        assert_eq!(snapshot.detailed.len(), 1);
+    }
 }

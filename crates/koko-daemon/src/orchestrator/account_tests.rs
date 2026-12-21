@@ -321,7 +321,8 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await
         .unwrap();
     assert_eq!(result.permission_mode, PermissionMode::Supervised);
@@ -356,6 +357,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
+            promote_side_chat: false,
         })
         .await
         .unwrap();
@@ -379,6 +381,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
+            promote_side_chat: false,
         })
         .await
         .unwrap();
@@ -613,7 +616,8 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await;
     assert!(rejected.is_err());
     let state = fixture.orchestrator.thread_target(thread.id).unwrap();
@@ -741,7 +745,8 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
-})
+                promote_side_chat: false,
+            })
                 .await
                 .unwrap();
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, old_mode);
@@ -868,7 +873,8 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
-})
+        promote_side_chat: false,
+    })
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Auto);

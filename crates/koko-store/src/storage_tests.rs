@@ -907,6 +907,54 @@ fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() 
 }
 
 #[test]
+fn unreadable_turns_are_counted_apart_and_never_credited_to_another_agent() {
+    let store = Store::open_in_memory().unwrap();
+    let thread = fixture(&store);
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap().and_hms_opt(9, 30, 0).unwrap().and_utc();
+    store
+        .usage_insert(&crate::TurnUsageRow {
+            turn_id: Uuid::now_v7(),
+            thread_id: thread.id,
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            usage: Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() },
+            cost_usd: Some(0.1),
+            duration_ms: 1,
+            at,
+            partial: false,
+        })
+        .unwrap();
+    // Rows this build cannot read: a newer version's agent kind, a damaged
+    // timestamp, and a malformed thread id. Each carries tokens that must
+    // not land under Claude Code or anywhere else.
+    let raw = |turn_id: String, thread_id: String, kind: &str, at: &str| {
+        store
+            .with(|c| {
+                Ok(c.execute(
+                    "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, input_tokens, output_tokens, \
+                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at) \
+                     VALUES (?1, ?2, ?3, 1000, 1000, 0, 0, 9.0, 1, ?4)",
+                    rusqlite::params![turn_id, thread_id, kind, at],
+                )?)
+            })
+            .unwrap();
+    };
+    raw(Uuid::now_v7().to_string(), thread.id.to_string(), "a-future-agent", &at.to_rfc3339());
+    raw(Uuid::now_v7().to_string(), thread.id.to_string(), "codex", "not-a-timestamp");
+    raw(Uuid::now_v7().to_string(), "not-an-id".into(), "codex", &at.to_rfc3339());
+
+    let (detail, unreadable) = store.usage_detail_counted(None).unwrap();
+    assert_eq!(unreadable, 3);
+    assert_eq!(detail.len(), 1);
+    assert_eq!(detail[0].provider, ProviderKind::ClaudeCode);
+    assert_eq!((detail[0].turns, detail[0].usage.input_tokens), (1, 10));
+
+    let rows = store.usage_summary(None, methods::UsageGroup::Provider).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].key.as_str(), rows[0].turns, rows[0].usage.input_tokens), ("claude-code", 1, 10));
+}
+
+#[test]
 fn late_usage_adds_onto_the_settled_turn_row_and_keeps_the_partial_marker() {
     let store = Store::open_in_memory().unwrap();
     let thread = fixture(&store);

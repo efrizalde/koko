@@ -88,6 +88,15 @@ pub enum EventPayload {
     ThreadNotesUpdated {
         notes: crate::methods::ThreadNotes,
     },
+    /// The thread's persistent goal was set, edited, paused, resumed or
+    /// cleared (#114); `goal` is the whole current record, `None` after a
+    /// clear. Emitted with no turn id: the goal is the person's objective
+    /// for the thread, never a transcript message, so clients fold it into
+    /// thread state and render no row for it.
+    ThreadGoalUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<crate::methods::ThreadGoal>,
+    },
     /// A message another thread sent this one is waiting for the user to
     /// deliver or dismiss. Emitted on the recipient thread.
     ThreadMessageHeld {
@@ -590,6 +599,7 @@ impl EventPayload {
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
+            Self::ThreadGoalUpdated { .. } => "thread_goal_updated",
             Self::ThreadMessageHeld { .. } => "thread_message_held",
             Self::ThreadMessageResolved { .. } => "thread_message_resolved",
             Self::ThreadMessageUpdated { .. } => "thread_message_updated",

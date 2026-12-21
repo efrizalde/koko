@@ -1250,6 +1250,8 @@ fn apply_transcript_event(
             | EventPayload::MessageQueueMerged { .. }
             | EventPayload::MessagePinUpdated { .. }
             | EventPayload::ThreadNotesUpdated { .. }
+            // The goal is thread state the header shows, never a transcript row.
+            | EventPayload::ThreadGoalUpdated { .. }
             | EventPayload::ThreadMessageHeld { .. }
             | EventPayload::ThreadMessageResolved { .. }
             | EventPayload::ThreadMessageUpdated { .. }

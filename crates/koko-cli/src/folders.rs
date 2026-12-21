@@ -42,6 +42,15 @@ pub enum FoldersCmd {
         #[arg(value_enum)]
         access: AccessArg,
     },
+    /// Point a folder at its new home, keeping its name and access.
+    Locate {
+        /// A project id, name or path.
+        project: String,
+        /// The folder's alias or id.
+        folder: String,
+        /// The folder's new home (relative paths are resolved against this directory).
+        path: PathBuf,
+    },
     /// Remove a folder from the project. Its files are not touched.
     Remove {
         /// A project id, name or path.
@@ -112,6 +121,27 @@ pub async fn run(client: &Client, project_id: ProjectId, cmd: FoldersCmd, json: 
                 }
             }
             apply(client, project_id, project.roots_revision, drafts).await?
+        }
+        FoldersCmd::Locate { folder, path, .. } => {
+            require_feature(client, features::PROJECT_ROOTS_LOCATE_V1).await?;
+            let id = find(&project.roots, &folder)?.id;
+            let here = std::env::current_dir()?;
+            let path = absolute(&here, &path);
+            let others: Vec<String> = project.roots.iter().filter(|root| root.id != id).map(|root| root.path.clone()).collect();
+            let preview = client
+                .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id, paths: vec![path], draft: Some(others) })
+                .await?;
+            if let Some(problem) = preview.candidates.first().and_then(|candidate| candidate.problem.as_ref()) {
+                bail!("Nothing was changed. {}", problem.message);
+            }
+            let canonical = preview.candidates.into_iter().next().and_then(|candidate| candidate.canonical);
+            let mut drafts = kept(&project.roots);
+            for draft in &mut drafts {
+                if draft.id == Some(id) {
+                    draft.path = canonical.clone().unwrap_or_else(|| draft.path.clone());
+                }
+            }
+            apply(client, project_id, preview.revision, drafts).await?
         }
         FoldersCmd::Remove { folder, .. } => {
             let id = find(&project.roots, &folder)?.id;
