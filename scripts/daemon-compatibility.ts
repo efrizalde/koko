@@ -1,5 +1,6 @@
 // Release gate. Only advertise consecutive, explicitly tested versions. A schema
-// change (even additive), missing evidence or failed probe requires a joint restart.
+// mismatch, missing evidence or failed probe requires a joint restart.
+import { compatibleDaemonSchema } from './daemon-schema.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -55,8 +56,8 @@ if (import.meta.main) {
     const cwd = path.join(scratch, previous)
     try {
       git('worktree', 'add', '--detach', cwd, tags[0]!)
-      if (!Bun.deepEquals(current, schema(cwd))) {
-        console.log('Schema changed since', previous)
+      if (!compatibleDaemonSchema(schema(cwd), current)) {
+        console.log('Incompatible schema since', previous)
         break
       }
       execFileSync('cargo', ['build', '--locked', '--bin', 'kokod'], { cwd, stdio: 'inherit' })

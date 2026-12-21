@@ -57,6 +57,9 @@ const TOAST_ENTER = (): PaintTransformProps | undefined => PATCHED_NATIVE && !RE
   : undefined
 const TOAST_EXIT = { to: TOAST_HIDDEN, duration: 0.25, ease: EASE.smoothOut } as const
 
+const WAITING = 'Waiting for running tasks to finish…'
+const RESTART = 'Koko will restart. If tasks need to finish first, Koko will wait.'
+
 function useUpdateLabel() {
   const phase = useAppUpdate(s => s.phase)
   const progress = useAppUpdate(s => s.progress)
@@ -67,12 +70,13 @@ function useUpdateLabel() {
   const manual = useAppUpdate(s => s.manual)
   // Downloading does not disable installing: choosing it queues behind the download already running.
   const busy = phase === 'installing' || phase === 'checking'
-  const label = manual ? 'Download update'
+  const waiting = useAppUpdate(s => s.waitingForIdle)
+  const label = waiting ? 'Waiting…' : manual ? 'Download update'
     : phase === 'installing' ? (progress === null ? 'Updating…' : `Updating… ${Math.round(progress * 100)}%`)
     : downloading ? (progress === null ? 'Downloading…' : `Downloading… ${Math.round(progress * 100)}%`)
     : downloaded ? 'Install and restart'
     : errorKind === 'install' ? 'Retry update' : 'Update and restart'
-  return { busy, label, errorKind, manual, downloading, downloaded }
+  return { busy, waiting, label, errorKind, manual, downloading, downloaded }
 }
 
 export function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
@@ -118,7 +122,7 @@ export function RailUpdateButton() {
   const t = useTheme()
   const c = useControls()
   const version = useAppUpdate(s => s.version)
-  const { busy, label, errorKind, manual, downloading } = useUpdateLabel()
+  const { busy, waiting, label, errorKind, manual, downloading } = useUpdateLabel()
   const progress = useAppUpdate(s => s.progress)
   const { rows, starting } = useUpdateRows()
   const [open, setOpen] = useState(false)
@@ -130,10 +134,10 @@ export function RailUpdateButton() {
   const short = version?.replace(/^v/, '')
   const both = rows.length > 0
   const anyBusy = (app && (busy || downloading)) || rows.some((row) => row.busy || starting.includes(row.kind))
-  const tip = both ? 'Updates available' : downloading ? label : busy ? label : `Koko v${short} is ready`
+  const tip = waiting ? WAITING : both ? 'Updates available' : downloading ? label : busy ? label : `Koko v${short} is ready`
   const idle = idleKinds(rows, starting)
   // The capsule's word: Restart, or Download for a deb or rpm install, Retry after a failed install, the percent while installing.
-  const capsuleText = busy || downloading ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
+  const capsuleText = waiting ? 'Waiting' : busy || downloading ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
   return <div style={{ display: 'flex', position: 'relative' }}>
     <Tip label={tip} side="right" sideOffset={6} size={36} disabled={open}>
       <div testId="rail-update" role="button" aria-label={name} aria-expanded={open} tabIndex={0}
@@ -166,11 +170,11 @@ export function RailUpdateButton() {
         <Label color={t.text} size={13} lineHeight={18} weight={600}>Updates</Label>
         {rows.length > 1 && <UpdateAllButton disabled={idle.length === 0} onClick={() => void updateHarnesses(idle)} />}
       </div>}
-      {app && <UpdateListRow testId="rail-update-app" label={`Koko v${short} is ready`} name="Koko"
+      {app && <UpdateListRow testId="rail-update-app" label={waiting ? WAITING : `Koko v${short} is ready`} name="Koko"
         tile={<UpdateTile><svg source={LOGO_SVG} style={{ width: 18, height: 18, color: t.text, pointerEvents: 'none' }} /></UpdateTile>}
-        tip={manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : 'Restarts Koko. Running tasks continue.'}
+        tip={waiting ? WAITING : manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : RESTART}
         onOpen={() => { setOpen(false); openUpdateDetails() }}
-        capsule={<UpdateCapsule testId="rail-update-install" label={label} busy={busy} onClick={() => void installAppUpdate()}>{capsuleText}</UpdateCapsule>}
+        capsule={<UpdateCapsule testId="rail-update-install" label={waiting ? WAITING : label} busy={busy && !waiting} disabled={waiting} onClick={() => void installAppUpdate()}>{capsuleText}</UpdateCapsule>}
         menu={<MenuItem id="details" testId="rail-update-details-menu" label="See What’s New" onSelect={() => { setOpen(false); openUpdateDetails() }} />} />}
       {rows.map((row) => <HarnessUpdateRow key={row.kind} row={row} starting={starting} />)}
     </PopupLayer>}
@@ -208,7 +212,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
         <Label color={muted(t, 1)} size={14} lineHeight={22} style={{ lineClamp: 3 }}>{release.summary}</Label>
         <Button testId="update-announcement-details" variant="ghost" iconAfter={ICON.arrowRight} onClick={openUpdateDetails} style={{ alignSelf: 'flex-start', marginTop: 8, marginLeft: -12 }}>See what’s new</Button>
         {(downloading || installing) && <div testId="update-announcement-progress" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-          <Label color={muted(t, 1)} size={12}>{waiting ? 'Waiting for running work to finish…' : installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
+          <Label color={muted(t, 1)} size={12}>{waiting ? WAITING : installing && !downloading ? 'Installing…' : percent === null ? 'Downloading the update…' : percent >= 100 ? 'Verifying the download…' : `Downloading the update… ${percent}%`}</Label>
           {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
         </div>}
         {!downloading && !installing && downloaded && !manual && <Label color={muted(t, 1)} size={12} lineHeight={19}>Downloaded and verified. Install it whenever you can restart.</Label>}
@@ -258,7 +262,7 @@ function UpdateDetails({ version, notes }: { version: string; notes: string | nu
   const phase = useAppUpdate(s => s.phase)
   const progress = useAppUpdate(s => s.progress)
   const error = useAppUpdate(s => s.error)
-  const { label, manual, downloading, downloaded } = useUpdateLabel()
+  const { label, manual, downloading, downloaded, waiting } = useUpdateLabel()
   return <Dialog onClose={closeUpdateDetails} width={576} radius={24} testId="update-details">
     <div style={{ display: 'flex', flexDirection: 'column', position: 'relative', maxHeight: size.height - 32, minHeight: 0 }}>
       <ReleaseArtwork />
@@ -276,11 +280,11 @@ function UpdateDetails({ version, notes }: { version: string; notes: string | nu
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 8, flexShrink: 0 }}>
         {phase === 'installing' || downloading
           ? <div testId="update-progress" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Label color={muted(t, 1)} size={12}>{phase === 'installing' && !downloading ? 'Finishing installation…' : progress === 1 ? 'Verifying the download…' : 'Downloading the update…'}</Label>
+            <Label color={muted(t, 1)} size={12}>{waiting ? WAITING : phase === 'installing' && !downloading ? 'Finishing installation…' : progress === 1 ? 'Verifying the download…' : 'Downloading the update…'}</Label>
             {progress !== null && <div style={{ height: 4, borderRadius: 2, backgroundColor: ink(t, 0.12), overflow: 'hidden' }}><div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 4, backgroundColor: t.text }} /></div>}
           </div>
           : manual ? <Label color={muted(t, 1)} size={12} lineHeight={19} style={{ userSelect: 'text' }}>{manualUpdateText(manual)}</Label>
-          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? 'Downloaded and verified. Installing restarts Koko. Running tasks continue.' : 'Installing restarts Koko. Running tasks continue.'}</Label>}
+          : <Label color={muted(t, 1)} size={12} lineHeight={19}>{downloaded ? `Downloaded and verified. ${RESTART}` : RESTART}</Label>}
         {error && <Label color={t.red} size={12} lineHeight={19}>{error}</Label>}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 20, flexShrink: 0 }}>
