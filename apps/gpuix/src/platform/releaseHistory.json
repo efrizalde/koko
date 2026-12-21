@@ -1,5 +1,141 @@
 [
   {
+    "version": "0.3.10",
+    "channel": "Stable",
+    "date": "2026-12-21",
+    "summary": "Thread goals, usage accounting fixes, keyboard and preview polish, GitHub rate limit handling, Grok and Cursor fixes, and a repaired in-app changelog across 32 frozen updates.",
+    "links": [
+      {
+        "label": "[daemon] feat(goal): give each thread a persistent goal",
+        "url": "https://github.com/efrizalde/koko/pull/1000"
+      },
+      {
+        "label": "[desktop] feat(kit): add the edit menu to combobox and rename fields",
+        "url": "https://github.com/efrizalde/koko/pull/1399"
+      },
+      {
+        "label": "[desktop] feat(keyboard): assignable settle or reopen shortcut",
+        "url": "https://github.com/efrizalde/koko/pull/1408"
+      },
+      {
+        "label": "[projects] feat(projects): locate a missing project folder",
+        "url": "https://github.com/efrizalde/koko/pull/1410"
+      },
+      {
+        "label": "[desktop] feat(keyboard): warn about skipped saved shortcuts",
+        "url": "https://github.com/efrizalde/koko/pull/1413"
+      },
+      {
+        "label": "[chat] feat(chat): promotion clears the side chat marker",
+        "url": "https://github.com/efrizalde/koko/pull/1415"
+      },
+      {
+        "label": "[desktop+mobile] fix(math): keep display delimiters in indented code literal",
+        "url": "https://github.com/efrizalde/koko/pull/1416"
+      },
+      {
+        "label": "[client] feat(tool-rows): say when an agent read an image",
+        "url": "https://github.com/efrizalde/koko/pull/1422"
+      },
+      {
+        "label": "Keep a fully selected draft when dictating",
+        "url": "https://github.com/efrizalde/koko/pull/1423"
+      },
+      {
+        "label": "[client] fix(composer): open composer pickers after full-width punctuation",
+        "url": "https://github.com/efrizalde/koko/pull/1424"
+      },
+      {
+        "label": "[daemon] fix(skills): treat trailing frontmatter comments as comments",
+        "url": "https://github.com/efrizalde/koko/pull/1425"
+      },
+      {
+        "label": "[drivers] fix(cursor): say why a session failed to start",
+        "url": "https://github.com/efrizalde/koko/pull/1426"
+      },
+      {
+        "label": "[cli] feat(mcp): manage MCP gateway servers from the command line",
+        "url": "https://github.com/efrizalde/koko/pull/1428"
+      },
+      {
+        "label": "Read GitHub rate limits as rate limits",
+        "url": "https://github.com/efrizalde/koko/pull/1429"
+      },
+      {
+        "label": "[desktop] feat(usage): show cache savings in dollars",
+        "url": "https://github.com/efrizalde/koko/pull/1430"
+      },
+      {
+        "label": "[daemon] fix(git): ignore inherited repository location variables",
+        "url": "https://github.com/efrizalde/koko/pull/1433"
+      },
+      {
+        "label": "[daemon] fix(files): save numbered copies of near-limit names",
+        "url": "https://github.com/efrizalde/koko/pull/1434"
+      },
+      {
+        "label": "[drivers] fix(codex): warn in the thread when an MCP server fails to start",
+        "url": "https://github.com/efrizalde/koko/pull/1435"
+      },
+      {
+        "label": "[client] fix(machines): do not ask a refusing machine to help others",
+        "url": "https://github.com/efrizalde/koko/pull/1436"
+      },
+      {
+        "label": "[desktop] fix(preview): claim Select All copy on keyboard focus",
+        "url": "https://github.com/efrizalde/koko/pull/1437"
+      },
+      {
+        "label": "[desktop] feat(permission-card): show the app in Finder while waiting",
+        "url": "https://github.com/efrizalde/koko/pull/1438"
+      },
+      {
+        "label": "[daemon] fix(provider-accounts): poll Pi auth file once more after terminal closes",
+        "url": "https://github.com/efrizalde/koko/pull/1439"
+      },
+      {
+        "label": "[drivers] fix(grok): say why an empty model list is empty",
+        "url": "https://github.com/efrizalde/koko/pull/1455"
+      },
+      {
+        "label": "[drivers] feat(grok): compact from the compact action",
+        "url": "https://github.com/efrizalde/koko/pull/1456"
+      },
+      {
+        "label": "[daemon] fix(acp): record per-turn usage for every ACP agent",
+        "url": "https://github.com/efrizalde/koko/pull/1457"
+      },
+      {
+        "label": "[daemon] fix(usage): decode encoded Cursor model selections",
+        "url": "https://github.com/efrizalde/koko/pull/1459"
+      },
+      {
+        "label": "[daemon] fix(schedules): run a claimed prompt-only run after a restart",
+        "url": "https://github.com/efrizalde/koko/pull/1460"
+      },
+      {
+        "label": "[daemon] fix(delegation): a reopened child's second result replaces its queued first",
+        "url": "https://github.com/efrizalde/koko/pull/1462"
+      },
+      {
+        "label": "Usage: count unreadable turns apart, never credit another agent",
+        "url": "https://github.com/efrizalde/koko/pull/1463"
+      },
+      {
+        "label": "[daemon] Bound pre-delivery session closes behind the release barrier",
+        "url": "https://github.com/efrizalde/koko/pull/1465"
+      },
+      {
+        "label": "[desktop] fix(release): parse bracketed changelog titles as links",
+        "url": "https://github.com/efrizalde/koko/pull/1477"
+      },
+      {
+        "label": "[drivers] fix(antigravity): say why an empty model list is empty",
+        "url": "https://github.com/efrizalde/koko/pull/1474"
+      }
+    ]
+  },
+  {
     "version": "0.3.9",
     "channel": "Stable",
     "date": "2026-12-20",
