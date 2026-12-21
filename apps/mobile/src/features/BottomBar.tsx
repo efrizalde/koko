@@ -34,6 +34,7 @@ import {
 } from "../state/bottomBarModel";
 import { useLayout } from "../state/layout";
 import { Icon, Tap, type IconName } from "../ui/primitives";
+import { useMaterial } from "../ui/useMaterial";
 import { radius, useTheme } from "../ui/theme";
 import { useAppValue } from "../state/runtime";
 
@@ -171,6 +172,11 @@ export function BottomBar() {
   const params = useGlobalSearchParams<{ category?: string }>();
   const { prefs } = useBottomBarPrefs();
   const { colors, dark } = useTheme();
+  const { solid } = useMaterial();
+  const dockGlass = [
+    StyleSheet.absoluteFill,
+    !dark && !solid && { borderTopColor: "#8DAFD166" },
+  ];
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const collapsed = useActivityDockCollapsed();
@@ -283,7 +289,7 @@ export function BottomBar() {
           ]}
         >
           <View style={{ flex: 1, borderRadius: radius.full, overflow: "hidden" }}>
-            <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
+            <ActivitySurface variant="glass" style={dockGlass} />
             <Animated.View
               style={[
                 {
@@ -374,7 +380,7 @@ export function BottomBar() {
               justifyContent: "center",
             }}
           >
-            <ActivitySurface variant="glass" style={StyleSheet.absoluteFill} />
+            <ActivitySurface variant="glass" style={dockGlass} />
             <Icon
               name="magnifyingglass"
               size={26}

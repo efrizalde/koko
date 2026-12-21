@@ -7,7 +7,7 @@ import { recordReplyStyleText } from "../../state/replySuggestions";
 // header and full-form requests still route through `onOpen`.
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, StyleSheet, View } from "react-native";
+import { Keyboard, Pressable, StyleSheet, View } from "react-native";
 import { canSteer, isSteerTurnEnded } from "../../../../../packages/koko-client/src/steering.ts";
 import {
   clearStopPending,
@@ -49,7 +49,7 @@ import {
   type Tone,
 } from "../../ui/primitives";
 import { StatusGlyph } from "../../ui/TaskGlyphs";
-import { radius, space, useTheme, type Colors } from "../../ui/theme";
+import { radius, space, useTheme, useType, type Colors } from "../../ui/theme";
 import { openPullPage } from "../openPull";
 import {
   activitySummaryLine,
@@ -184,6 +184,7 @@ function MiniIconButton({
       feedback="scale"
       hitSlop={6}
       style={{
+        backgroundColor: colors.raised,
         width: 36,
         height: 36,
         minWidth: 36,
@@ -193,7 +194,7 @@ function MiniIconButton({
         borderRadius: radius.full,
       }}
     >
-      <Icon name={name} size={16} color={color ?? colors.secondary} />
+      <Icon name={name} size={name === "xmark" ? 20 : 16} color={color ?? colors.ink} />
     </Tap>
   );
 }
@@ -265,7 +266,7 @@ function SuggestionBlock({
       </View>
       {short.length > 0 && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 }}>
             {short.map(({ text }) => (
               <Tap key={text} label={"Suggested reply: " + text} hint="Sends this reply"
                 disabled={disabled || busy} onPress={() => onPickShort(text)}
@@ -408,6 +409,7 @@ function ComposerBlock({
   disabled: boolean;
 }) {
   const { colors } = useTheme();
+  const typography = useType();
   const canSend = !!value.trim();
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -435,6 +437,7 @@ function ComposerBlock({
             editable={!busy && !disabled}
             placeholder={placeholder}
             style={{
+              ...typography.subhead,
               minHeight: 38,
               maxHeight: 160,
               paddingHorizontal: 14,
@@ -470,7 +473,7 @@ function ComposerBlock({
           )}
         </Tap>
       </View>
-      <MiniIconButton name="xmark" label="Cancel" onPress={onCancel} disabled={busy} />
+      <MiniIconButton name="xmark" label={`Close ${label.toLowerCase()}`} onPress={onCancel} disabled={busy} />
     </View>
   );
 }
@@ -937,7 +940,9 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
   const stopDisabled = !canAct || stopping || queuedAction;
 
   return (
-    <View
+    <Pressable
+      accessible={false}
+      onPress={() => onOpen(thread)}
       style={{
         padding: 14,
         borderRadius: radius.lg,
@@ -951,7 +956,7 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       <Tap
         label={`${title}. ${eyebrow}. ${statusWord}`}
         hint="Opens the thread"
-        feedback="highlight"
+        feedback="none"
         onPress={() => onOpen(thread)}
         style={{ flexDirection: "row", alignItems: "center", gap: space.md, borderRadius: radius.md }}
       >
@@ -1132,7 +1137,7 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
         <>
           {!online && (kind === "working" || kind === "settled" || kind === "failed") ? (
             <Tap label="Reconnect to reply" onPress={() => router.push("/machines")}
-              style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
+              style={{ alignSelf: "flex-end", minHeight: 44, justifyContent: "center" }}>
               <T variant="footnote" tone="accent">Reconnect to reply</T>
             </Tap>
           ) : null}
@@ -1203,6 +1208,26 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
               </View>
             ) : (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                {showPr ? (
+                  <Tap
+                    label="View pull request"
+                    hint="Opens the linked pull request"
+                    onPress={openPr}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      paddingHorizontal: space.xs,
+                      borderRadius: radius.full,
+                    }}
+                  >
+                    <Icon name="arrow.triangle.pull" size={15} color={colors.secondary} />
+                    <T variant="label" tone="secondary">
+                      View PR
+                    </T>
+                  </Tap>
+                ) : null}
+                <View style={{ flex: 1 }} />
                 {eligible && !showSuggestions ? (
                   <Tap
                     label="Reply"
@@ -1223,26 +1248,6 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
                     </T>
                   </Tap>
                 ) : null}
-                <View style={{ flex: 1 }} />
-                {showPr ? (
-                  <Tap
-                    label="View pull request"
-                    hint="Opens the linked pull request"
-                    onPress={openPr}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      paddingHorizontal: space.xs,
-                      borderRadius: radius.full,
-                    }}
-                  >
-                    <Icon name="arrow.triangle.pull" size={15} color={colors.secondary} />
-                    <T variant="label" tone="secondary">
-                      View PR
-                    </T>
-                  </Tap>
-                ) : null}
               </View>
             )
           ) : null}
@@ -1250,6 +1255,6 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       ) : null}
 
       {error ? <ErrorBanner error={error} /> : null}
-    </View>
+    </Pressable>
   );
 }

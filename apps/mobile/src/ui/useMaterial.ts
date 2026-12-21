@@ -8,7 +8,7 @@ const levelKey = "koko.material.level";
 const defaults = { reduceTransparency: false, increaseContrast: false };
 const MaterialContext = createContext({
   ...surfaceMaterial(defaults, "adaptive"),
-  level: 3,
+  level: 2,
   setLevel: (_value: number) => {},
   setMode: (_mode: MaterialMode) => {},
 });
@@ -28,7 +28,7 @@ export function MaterialProvider({ children }: { children: ReactNode }) {
   const [mode, update] = useState<MaterialMode>("adaptive");
   const changed = useRef(false);
   const writes = useRef(Promise.resolve());
-  const [level, updateLevel] = useState(3);
+  const [level, updateLevel] = useState(2);
   const touchedLevel = useRef(false);
   useEffect(() => {
     if (Platform.OS === "web") return;
@@ -96,3 +96,4 @@ export function MaterialProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ ...surfaceMaterial(settings, mode), setMode, level, setLevel }), [settings, mode, setMode, level, setLevel]);
   return createElement(MaterialContext.Provider, { value }, children);
 }
+

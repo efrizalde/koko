@@ -240,7 +240,7 @@ function Feed() {
       setRefreshing(false);
     }
   }
-  const filters: Filter[] = ["all", "active", "working", "settled"];
+  const filters: Filter[] = ["all", "pinned", "active", "working", "settled"];
   if (!filters.includes(filter)) filters.unshift(filter);
   return (
     <View style={{ flex: 1, backgroundColor: colors.page, paddingTop: insets.top }}>
@@ -393,7 +393,20 @@ function Feed() {
             locations={[0, 0.63, 1]}
             style={{ position: "absolute", left: 0, right: 0, height: 56 }}
           />
-          <ActivityPills options={filters.map(key => ({ value: key, label: labels[key], count: key === "all" ? undefined : sections[key].count }))} value={filter} onChange={key => key === filter ? reset() : setFilter(key)} />
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ flexGrow: 1 }}>
+            <View style={{ flexGrow: 1, minWidth: 32 + filters.length * 96 }}>
+              <ActivityPills
+                options={filters.map(key => ({
+                  value: key,
+                  label: labels[key],
+                  count: key === "all" ? undefined : sections[key].count,
+                }))}
+                value={filter}
+                onChange={key => key === filter ? reset() : setFilter(key)}
+              />
+            </View>
+          </ScrollView>
         </View>
       </View>
       <FeedComposer />
