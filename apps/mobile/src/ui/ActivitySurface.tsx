@@ -66,6 +66,8 @@ function GlassActivitySurface({
   const target = useContext(GlassTarget);
   // Never re-sample a scrolling Android feed. Its floating controls use
   // a persistent rim and tint. Only isolated overlays request native blur.
+  // Floating dark controls use a single rim without a second highlight inside it.
+  const uniformRim = dark && !sampleBackdrop;
   const density = [0.18, 0.46, 0.73, 1][level];
   const blur = allowBlur && (Platform.OS === "ios" ||
     (sampleBackdrop && Platform.OS === "android" && Number(Platform.Version) >= 31 && !!target));
@@ -74,7 +76,7 @@ function GlassActivitySurface({
       borderRadius: radius.full,
       borderWidth: 1,
       borderColor: edge ? colors.muted : solid ? colors.line : dark ? "#C9E5FF68" : "#7895B880",
-      borderTopColor: edge ? colors.muted : solid ? colors.line : dark ? "#D9ECFFA1" : "#7895B880",
+      borderTopColor: dark && sampleBackdrop && !edge && !solid ? "#D9ECFFA1" : undefined,
       backgroundColor: solid ? colors.surface : blur ? "transparent"
         : sampleBackdrop
           ? (dark ? "#192129" : "#F9FAFC") + ["98", "B6", "D5", "F5"][level]
@@ -93,10 +95,12 @@ function GlassActivitySurface({
       {allowBlur && (
         <LinearGradient
           pointerEvents="none"
-          colors={blur
+          colors={uniformRim
+            ? blur ? ["#2937468A", "#192129A6"] : ["#BEDFFF0C", "#12223821"]
+            : blur
             ? dark ? ["#C9E5FF45", "#2937468A", "#192129A6", "#91B7DA40"] : ["#FFFFFFE6", "#F5FAFFAA", "#D7ECFEB0", "#FFFFFFDE"]
             : dark ? ["#DFEFFF59", "#BEDFFF0C", "#12223821", "#BCDAFF26"] : ["#DBEAFB80", "#FFFFFF55", "#B1D4F51F", "#FFFFFFBF"]}
-          locations={[0, 0.024, 0.98, 1]}
+          locations={uniformRim ? [0, 1] : [0, 0.024, 0.98, 1]}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
           style={[StyleSheet.absoluteFill, { opacity: density }]}
