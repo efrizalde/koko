@@ -81,19 +81,26 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
         // A negative reported cost is no reported cost: price from the rate
         // table below, or read as unpriced, never subtract from the total.
         let has_reported_cost = row.has_reported_cost && row.reported_cost_usd >= 0.0;
+        let reference = match (params.api_equivalent, row.provider, mapped) {
+            (true, ProviderKind::Antigravity, "(default)" | "gemini-pro-orchestrator-neon") => "gemini-4-neon",
+            _ => mapped,
+        };
         let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
             Some(price) => (price.cost(&row.usage), row.usage != Usage::default(), false),
             None if has_reported_cost && !pi_zero => (row.reported_cost_usd, false, false),
             None => {
                 // Antigravity doesn't itemize planner/executor usage. The desktop
                 // names Neon as the reference rate, not the model of every call.
-                let reference = match (params.api_equivalent, row.provider, mapped) {
-                    (true, ProviderKind::Antigravity, "(default)" | "gemini-pro-orchestrator-neon") => "gemini-4-neon",
-                    _ => mapped,
-                };
                 let estimate = koko_store::estimate_model_cost(Some(reference), &row.usage);
                 (estimate.cost_usd.unwrap_or_default(), estimate.cost_usd.is_some(), estimate.unpriced)
             }
+        };
+        // Savings price from the same rate the cost would: a custom price
+        // first, else the built-in list rate. A reported cost alone has no
+        // rate split, so it never invents a figure.
+        let cache_saved = match pricing.price_for(mapped) {
+            Some(price) => price.cache_saved(&row.usage),
+            None => koko_store::model_cache_saved(Some(reference), &row.usage),
         };
         let key = match params.group_by {
             UsageGroup::Provider => Cow::Borrowed(row.provider.as_str()),
@@ -116,6 +123,9 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
             bucket.cost_usd += cost;
             bucket.cost_estimated |= estimated;
             bucket.unpriced |= unpriced;
+            if let Some(saved) = cache_saved {
+                *bucket.cache_saved_usd.get_or_insert(0.0) += saved;
+            }
         }
     }
     let rows = rows.into_iter().map(|((key, provider), row)| UsageRow { key: key.into_owned(), provider, ..row }).collect();
@@ -447,6 +457,28 @@ mod tests {
         assert!((rows[0].cost_usd - 0.325_429_6).abs() < 1e-9, "{}", rows[0].cost_usd);
         assert!(rows[0].cost_estimated && !rows[0].unpriced);
         assert!(total.cost_estimated && !total.unpriced);
+        // 726,016 cache reads at $0.1 against the $2 input rate.
+        let saved = rows[0].cache_saved_usd.expect("priced cache reads show savings");
+        assert!((saved - 726_016.0 * 1.9 / 1_000_000.0).abs() < 1e-9, "{saved}");
+        assert_eq!(total.cache_saved_usd, rows[0].cache_saved_usd);
+    }
+
+    #[test]
+    fn cache_savings_stay_absent_without_a_priced_cache_read() {
+        // Reported cost, unknown model: no rate split, no figure.
+        let mut reported = detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-b"), "t1", 100, 10, Some(1.0));
+        reported.usage.cache_read_tokens = 500_000;
+        // Priced model, no cache reads: absent, not zero.
+        let priced = detail("2026-12-10", ProviderKind::Codex, Some("gpt-6.2-sol"), "t2", 100, 10, None);
+        // Custom price with a cache rate prices the saving.
+        let mut custom = detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-a"), "t3", 0, 0, None);
+        custom.usage.cache_read_tokens = 1_000_000;
+        let (rows, total) = summarize(&[reported, priced, custom], &pricing(), UsageGroup::Model);
+        let saved = |key: &str| rows.iter().find(|row| row.key == key).unwrap().cache_saved_usd;
+        assert_eq!(saved("model-b"), None);
+        assert_eq!(saved("gpt-6.2-sol"), None);
+        assert_eq!(saved("model-a"), Some(2.7), "1M reads at $0.3 against $3 input");
+        assert_eq!(total.cache_saved_usd, Some(2.7));
     }
 
     #[test]
@@ -512,7 +544,14 @@ mod tests {
 
     fn machine(id: &str, reachable: bool, accounts: Vec<ProviderLimits>) -> MachineLimits {
         MachineLimits {
-            status: MachineUsageStatus { machine_id: id.into(), name: id.into(), reachable, updated_at: None, stale: !reachable },
+            status: MachineUsageStatus {
+                machine_id: id.into(),
+                name: id.into(),
+                reachable,
+                updated_at: None,
+                stale: !reachable,
+                unreadable_turns: 0,
+            },
             result: UsageLimitsResult {
                 providers: Vec::new(),
                 refreshing: Vec::new(),

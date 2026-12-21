@@ -18,11 +18,13 @@ import {
   draftFromProject,
   draftPaths,
   moveRoot,
+  relocateRoot,
   removeRoot,
   saveBlocker,
   setRootAccess,
   setRootAlias,
   supportsProjectRoots,
+  supportsProjectRootsLocate,
   withIssues,
   writableCount,
   type DraftRoot,
@@ -45,7 +47,7 @@ import { Rise } from '../motion/kit.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { isPrimary } from '../platform/keys.ts'
-import { pickFoldersDialog } from '../platform/os.ts'
+import { pickFolderDialog, pickFoldersDialog } from '../platform/os.ts'
 import { problemLine } from '../problems/describe.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfProjectId, projectClient, useApp } from '../state.ts'
@@ -80,8 +82,10 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
   const hostId = machineOfProjectId(project.id) ?? 'local'
   const [client] = useState(() => { try { return projectClient(project.id) } catch { return null } })
   const supported = supportsProjectRoots(client?.info?.features)
+  const canLocate = supportsProjectRootsLocate(client?.info?.features)
   const [draft, setDraft] = useState<RootsDraft>(() => draftFromProject(project, hostId))
   const [mode, setMode] = useState<'list' | 'browse'>('list')
+  const [locateKey, setLocateKey] = useState<string | null>(null)
   const [busy, setBusy] = useState<'adding' | 'saving' | null>(null)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
@@ -107,6 +111,32 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
     } finally {
       if (ticket === generation.current) setBusy(null)
     }
+  }
+
+  const previewLocate = async (key: string, path: string) => {
+    if (!client) return
+    const ticket = ++generation.current
+    setBusy('adding'); setError('')
+    try {
+      const others = draft.rows.filter((row) => row.key !== key && !row.problem).map((row) => row.path)
+      const result = await client.call('projects.roots.preview', { project_id: project.id, paths: [path], draft: others })
+      if (ticket !== generation.current) return
+      const candidate = result.candidates[0]
+      if (candidate) setDraft((current) => relocateRoot(current, key, candidate))
+    } catch (e) {
+      if (ticket === generation.current) setError(problemLine(e, { action: 'check that folder' }))
+    } finally {
+      if (ticket === generation.current) setBusy(null)
+    }
+  }
+
+  const locate = async (row: DraftRoot) => {
+    if (busy) return
+    if (!local) { setLocateKey(row.key); return setMode('browse') }
+    try {
+      const path = await pickFolderDialog()
+      if (path) await previewLocate(row.key, path)
+    } catch { setLocateKey(row.key); setMode('browse') }
   }
 
   const addFolders = async () => {
@@ -155,8 +185,13 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
         project={project}
         already={draft.rows.map((row) => row.path)}
         client={client}
-        onCancel={() => setMode('list')}
-        onAdd={(paths) => { setMode('list'); void preview(paths) }}
+        locateAlias={locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
+        onCancel={() => { setLocateKey(null); setMode('list') }}
+        onAdd={(paths) => {
+          setMode('list')
+          if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
+          else void preview(paths)
+        }}
       />
     )
   }
@@ -190,6 +225,7 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
                 onAccess={(access) => setDraft((d) => setRootAccess(d, row.key, access))}
                 onMove={(by) => setDraft((d) => moveRoot(d, row.key, by))}
                 onRemove={() => setDraft((d) => removeRoot(d, row.key))}
+                onLocate={canLocate && row.missing && !row.problem ? () => void locate(row) : undefined}
               />
             </Rise>
           ))}
@@ -252,7 +288,7 @@ function MainRow({ name, path, isGit }: { name: string; path: string; isGit: boo
   )
 }
 
-function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onMove, onRemove }: {
+function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onMove, onRemove, onLocate }: {
   row: DraftRoot
   local: boolean
   first: boolean
@@ -262,6 +298,7 @@ function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onM
   onAccess: (access: RootAccess) => void
   onMove: (by: -1 | 1) => void
   onRemove: () => void
+  onLocate?: () => void
 }) {
   const t = useTheme()
   const c = useControls()
@@ -271,7 +308,7 @@ function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onM
   const showOrder = hover || focused
   const path = local ? tildify(row.path, homedir()) : row.path
   const flagged = !!row.problem || row.missing
-  const sub = row.problem?.message ?? (row.missing ? 'Missing on this computer. Remove it, or restore the folder and reopen.' : null)
+  const sub = row.problem?.message ?? (row.missing ? (onLocate ? 'Missing on this computer. Locate its new home, or remove it.' : 'Missing on this computer. Remove it, or restore the folder and reopen.') : null)
   return (
     <div
       testId={`folders-row-${row.alias}`}
@@ -302,6 +339,9 @@ function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onM
         {!row.isGit && !flagged && row.access === 'read_write' && <Label color={t.textTertiary} size={12} lineHeight={16}>{PLAIN_FOLDER_NOTE}</Label>}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, paddingTop: 2 }}>
+        {onLocate && (
+          <Button testId={`folders-locate-${row.key}`} variant="ghost" size="sm" onClick={onLocate}>Locate…</Button>
+        )}
         {!row.problem && (
           <Segmented
             aria-label={`Access for ${row.alias}. ${ACCESS_HINT[row.access]}`}
@@ -328,10 +368,11 @@ function FolderRow({ row, local, first, last, aliasError, onAlias, onAccess, onM
  * it. Selections persist across folders and drives; "Add N folders" previews them all at once. Used for other computers
  * and wherever the system picker can't return several folders.
  */
-function FolderBrowser({ project, already, client, onCancel, onAdd }: {
+function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd }: {
   project: Project
   already: string[]
   client: NonNullable<ReturnType<typeof projectClient>>
+  locateAlias?: string
   onCancel: () => void
   onAdd: (paths: string[]) => void
 }) {
@@ -361,8 +402,8 @@ function FolderBrowser({ project, already, client, onCancel, onAdd }: {
   return (
     <div onKeyDown={(e) => { if (e.key === 'enter' && isPrimary(e.modifiers) && count) onAdd(selected) }} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <Label color={t.text} size={17} lineHeight={22} weight={600}>{`Add folders to ${project.name}`}</Label>
-        <Label color={t.textSecondary} size={13} lineHeight={19}>Tick the folders to add. Open a folder to look inside it; ticks stay while you move around.</Label>
+        <Label color={t.text} size={17} lineHeight={22} weight={600}>{locateAlias ? `Locate ${locateAlias}` : `Add folders to ${project.name}`}</Label>
+        <Label color={t.textSecondary} size={13} lineHeight={19}>{locateAlias ? 'Tick the folder in its new home. Its name and access stay the same.' : 'Tick the folders to add. Open a folder to look inside it; ticks stay while you move around.'}</Label>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <IconButton size="sm" icon={A.parentFolder} motion="parentFolder" label="Parent folder" disabled={!listing?.parent} onClick={() => listing?.parent && setAt(listing.parent)} />
@@ -399,8 +440,8 @@ function FolderBrowser({ project, already, client, onCancel, onAdd }: {
       {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         <Button testId="folders-browse-cancel" variant="secondary" onClick={onCancel}>Back</Button>
-        <Button testId="folders-browse-add" variant="primary" kbd="⌘↵" disabled={!count} onClick={() => onAdd(selected)}>
-          {count ? `Add ${count} ${count === 1 ? 'folder' : 'folders'}` : 'Add folders'}
+        <Button testId="folders-browse-add" variant="primary" kbd="⌘↵" disabled={locateAlias ? count !== 1 : !count} onClick={() => onAdd(selected)}>
+          {locateAlias ? 'Use this folder' : count ? `Add ${count} ${count === 1 ? 'folder' : 'folders'}` : 'Add folders'}
         </Button>
       </div>
     </div>

@@ -532,27 +532,6 @@ impl Store {
         })
     }
 
-    /// Undo a claim whose launch was never accepted (#299): drop the run and put its due time back, in one
-    /// transaction, only while the schedule is still enabled with no due time. Returns whether it did.
-    pub fn schedule_restore_due(&self, run_id: ScheduleRunId, schedule_id: ScheduleId, due: DateTime<Utc>) -> Result<bool> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let restored = tx.execute(
-                "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
-                params![schedule_id.to_string(), ts(due)],
-            )?;
-            if restored != 1 {
-                return Ok(false);
-            }
-            tx.execute(
-                "DELETE FROM schedule_runs WHERE id = ?1 AND schedule_id = ?2",
-                params![run_id.to_string(), schedule_id.to_string()],
-            )?;
-            tx.commit()?;
-            Ok(true)
-        })
-    }
-
     /// Runs a daemon claimed but did not finish starting, with their message ids.
     pub fn schedule_runs_starting(&self) -> Result<Vec<(ScheduleRun, Uuid)>> {
         self.with(|c| {

@@ -8,6 +8,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useInlineRename } from '../platform/inlineRename.ts'
 import { CONTROL } from '../kit/controls.ts'
@@ -577,6 +578,8 @@ export const ProjectHeader = memo(function ProjectHeader({
   })
   const renaming = renameRequested || rename.open
   useSidebarRowLease(renaming)
+  const renameInput = useRef<PublicInstance | null>(null)
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: `rename-project-${project.id}`, elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
   // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
   // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
   // before the tooltip delay elapses. The row's aria-label always carries the full name.
@@ -625,7 +628,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           onMouseMove={trackProjectDrag}
           onMouseUp={endProjectPending}
           onMouseLeave={(e) => { if (!leftSource(e, renderer)) return; trackProjectDrag(e, true); endProjectPending() }}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming) menu.onAuxClick(e) }}
           onFileDragChange={(e) => setFileOver(hasDraft && !renaming && !!e.hovered)}
           onFileDrop={(e) => {
             setFileOver(false)
@@ -651,7 +654,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           }}
         >
           <div style={markSlot}><ProjectMark project={project} open={open} /></div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={rename.open ? renameEditMenu.onAuxClick : undefined}>
             {rename.open ? (
               <input
                 autoFocus
@@ -662,9 +665,9 @@ export const ProjectHeader = memo(function ProjectHeader({
                 onChange={(e) => rename.change(e.value ?? '')}
                 onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                 onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                ref={ownerRef} testId={`rename-project-${project.id}`}
+                ref={(el) => { ownerRef(el); renameInput.current = el }} testId={`rename-project-${project.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : (
@@ -698,6 +701,7 @@ export const ProjectHeader = memo(function ProjectHeader({
           {!renaming && collapsedThreads && <CollapsedStatus threads={collapsedThreads} />}
         </div>
         <ProjectActions id={project.id} hasCoordinator={hasCoordinator} open={open} hover={hover} />
+        {renameEditMenu.menu}
       </div>
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
@@ -859,6 +863,11 @@ export const ThreadRow = memo(function ThreadRow({
   const [tagging, setTagging] = useState(false)
   const [tagText, setTagText] = useState('')
   useSidebarRowLease(renaming || tagging)
+  const { renderer } = useGpuix()
+  const fieldInput = useRef<PublicInstance | null>(null)
+  const focusField = () => { if (fieldInput.current) renderer?.focusElement?.(fieldInput.current.id) }
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: `rename-${thread.id}`, elementId: () => fieldInput.current?.id ?? null, focus: focusField })
+  const tagsEditMenu = useEditMenu({ value: tagText, testId: `tags-${thread.id}`, elementId: () => fieldInput.current?.id ?? null, focus: focusField })
   // A row hovered for a moment fetches its thread's first page, so the click draws it at once (#248).
   useEffect(() => {
     if (!hover) return
@@ -869,7 +878,6 @@ export const ThreadRow = memo(function ThreadRow({
   const machines = useContext(SidebarMachines)
   const machineName = remote.machineId ? machines?.get(remote.machineId) : undefined
   const machineGlyph = machineName && remote.machineId && activityProject === undefined ? glyphOfMachine(remote.machineId) : undefined
-  const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
   const startTagging = () => { setTagText(formatThreadTags(thread.tags)); setTagging(true) }
   const rowFocus = useRowFocus(kb, thread.id, {
@@ -920,7 +928,7 @@ export const ThreadRow = memo(function ThreadRow({
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming && !tagging) menu.onAuxClick(e) }}
           onFileDragChange={(e) => setFileOver(!renaming && !tagging && !!e.hovered)}
           onFileDrop={(e) => {
             setFileOver(false)
@@ -953,7 +961,7 @@ export const ThreadRow = memo(function ThreadRow({
               ? <CoordinatorMark />
               : <ProviderMark kind={thread.provider.kind} size={12} />)}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={renaming ? renameEditMenu.onAuxClick : tagging ? tagsEditMenu.onAuxClick : undefined}>
             {tagging ? (
               <input
                 autoFocus
@@ -963,11 +971,11 @@ export const ThreadRow = memo(function ThreadRow({
                 onChange={(e) => setTagText(e.value ?? '')}
                 onSubmit={commitTags}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); commitTags() }}
+                onBlur={() => { editableFocus.onBlur(); if (!tagsEditMenu.isOpen()) commitTags() }}
                 onKeyDown={(e) => {
                   if (e.key === 'escape') setTagging(false)
                 }}
-                ref={ownerRef} testId={`tags-${thread.id}`}
+                ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`tags-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 13 }}
               />
             ) : renaming ? (
@@ -979,9 +987,9 @@ export const ThreadRow = memo(function ThreadRow({
                 onChange={(e) => rename.change(e.value ?? '')}
                 onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); void rename.submit('blur') }}
+                onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
                 onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
-                ref={ownerRef} testId={`rename-${thread.id}`}
+                ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`rename-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : thread.coordinator_project_id ? (
@@ -1081,6 +1089,8 @@ export const ThreadRow = memo(function ThreadRow({
         </div>
       </div>
       {nested && <TreeLines shape={tree} />}
+      {renameEditMenu.menu}
+      {tagsEditMenu.menu}
       {menu.at && (
         <ThreadRowContextMenu
           at={menu.at}

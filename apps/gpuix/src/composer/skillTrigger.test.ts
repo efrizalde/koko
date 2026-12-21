@@ -9,6 +9,13 @@ describe('desktop $ skill trigger', () => {
       expect(skillTriggerAt(text, text.length)).toBeNull()
   })
 
+  test('opens after full-width punctuation and opening brackets, bracketed prices stay closed', () => {
+    for (const text of ['你好，$review', '你好。$review', '（$review', '($review'])
+      expect(skillTriggerAt(text, text.length)).toEqual({ start: text.indexOf('$'), query: 'review' })
+    for (const text of ['($20', '（$20', '$review，', '，$review。'])
+      expect(skillTriggerAt(text, text.length)).toBeNull()
+  })
+
   test('a bare dollar opens the full list and letter-led names filter', () => {
     expect(skillTriggerAt('$', 1)).toEqual({ start: 0, query: '' })
     expect(skillTriggerAt('$review', 7)).toEqual({ start: 0, query: 'review' })

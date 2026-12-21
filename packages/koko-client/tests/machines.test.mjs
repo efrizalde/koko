@@ -1987,3 +1987,87 @@ test("a late failure from before a resume does not re-pause", async () => {
   assert.equal(slot.refusal, undefined, "the pre-resume failure is ignored");
   set.dispose();
 });
+
+test("a refusing machine is not asked to help other machines in the background", async () => {
+  const { world, set, clock, creds } = setup({
+    records: [
+      rec("b", [tailnet(T)], { signingKey: "key-b" }),
+      rec("c", []),
+      rec("d", []),
+    ],
+    credentials: { b: "tok-b", c: "tok-c" },
+  });
+  world.host(T, "b");
+  world.on("b", "projects.list", () => ({ projects: [] }));
+  world.on("b", "threads.list", () => {
+    throw Object.assign(new Error("method not found: threads.list"), { code: -32601 });
+  });
+  let statusReads = 0;
+  let cachedReads = 0;
+  let grants = 0;
+  world.on("b", "network.status", () => {
+    statusReads++;
+    return { enabled: true, self_machine: card("b"), members: [card("b"), card("c"), card("d")] };
+  });
+  world.on("b", "network.cached_lists", () => {
+    cachedReads++;
+    return {};
+  });
+  world.on("b", "network.client_grant", () => {
+    grants++;
+    return { token: "tok-d", scopes: [], routes: [] };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("b").error.code, "version_mismatch");
+  const before = { statusReads, cachedReads, grants };
+  // Member sync, mirror recovery for c, and a token mint for d would all
+  // normally ask the one live member, b. While b permanently refuses, none
+  // of them may send it a background request.
+  creds.tokens.delete("d");
+  await clock.advance(61_000);
+  await set.syncMembers();
+  await set.refresh();
+  await set.networkChanged();
+  assert.deepEqual({ statusReads, cachedReads, grants }, before);
+  set.dispose();
+});
+
+test("manual refresh of a refusing machine may still read its mirror from a healthy member", async () => {
+  const { world, set } = setup({
+    records: [
+      rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }),
+      rec("b", [tailnet(T)], { signingKey: "key-b" }),
+    ],
+    credentials: { a: "tok-a", b: "tok-b" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(T, "b", { failure: "version" });
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  let cachedReads = 0;
+  world.on("a", "network.cached_lists", () => {
+    cachedReads++;
+    return {
+      snapshot: {
+        machine_id: "b",
+        fetched_at: "2026-10-28T09:00:00Z",
+        stale: true,
+        projects: [project("p", "x", "r1")],
+        threads: [thread("t", "p", "2026-10-28T09:00:00Z")],
+      },
+    };
+  });
+  await set.ensureAll();
+  assert.equal(set.connection("b").error.code, "version_mismatch");
+  assert.equal(cachedReads, 0, "background mirror recovery pauses with the refusal");
+  await set.refresh();
+  assert.equal(cachedReads, 0);
+  // By hand: the dial refuses again, then the mirror snapshot is read from a.
+  // Nothing extra is sent to b, and the pause itself stays.
+  await set.refresh("b", { manual: true });
+  assert.equal(cachedReads, 1);
+  assert.equal(set.merged().threads.all.length, 1);
+  assert.equal(set.connection("b").error.code, "version_mismatch");
+  set.dispose();
+});

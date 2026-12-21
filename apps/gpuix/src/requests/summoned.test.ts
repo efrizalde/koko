@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { isStale } from './progress.ts'
 import { codeRuns } from './summoned.tsx'
 import { loginView } from './Login.tsx'
-import { permissionView } from './Permission.tsx'
+import { permissionShowsFinder, permissionView, permissionWaitHint } from './Permission.tsx'
 
 describe('summoned cards', () => {
   test('splits backticked runs as code', () => {
@@ -25,6 +25,16 @@ describe('summoned cards', () => {
     expect(permissionView('waiting')).toBe('wait')
     expect(permissionView('not_granted')).toBe('off')
     expect(permissionView('done')).toBe('done')
+  })
+
+  test('shows the app in Finder again while an added app is waited on', () => {
+    const added = { needs_app_added: true, app_path: '/Applications/Anamorphia Gallery.app', detects: true }
+    expect(permissionShowsFinder(added)).toBe(true)
+    expect(permissionWaitHint(added)).toBe('Drag it from Finder into the list, or use +.')
+    expect(permissionShowsFinder({ needs_app_added: true, app_path: null })).toBe(false)
+    expect(permissionShowsFinder({ needs_app_added: false, app_path: added.app_path })).toBe(false)
+    expect(permissionWaitHint({ needs_app_added: false, app_path: null, detects: true })).toBe('Koko checks every 2 s and continues on its own.')
+    expect(permissionWaitHint({ needs_app_added: false, app_path: null, detects: false })).toBe('Turn it on, then choose I’ve granted it.')
   })
 
   test('drops a progress update older than the one kept', () => {
