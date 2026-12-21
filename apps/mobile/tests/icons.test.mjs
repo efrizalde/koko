@@ -119,6 +119,7 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "magnifyingglass", // Search within a list of models or within a thread.
   "archivebox", // Archive / Archive thread
   "arrow.clockwise", // Refresh changes / Reload page
+  "arrow.down.circle", // Download a file / Export thread as a ZIP
   "arrow.up.doc", // Create a draft pull request / Create pull request…
   "arrow.up.right", // Open in Claude / Open on GitHub / Open repository
   "arrow.uturn.backward", // Undo / Move to To do / To do

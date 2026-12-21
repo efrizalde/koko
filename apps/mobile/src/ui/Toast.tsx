@@ -179,7 +179,7 @@ export function dismissToast() {
   emit();
 }
 
-/** Mount once at the root. */
+/** Also mounted inside native preview modals, above the root window. */
 export function ToastHost({ aboveDock = false }: { aboveDock?: boolean }) {
   const notice = useSyncExternalStore(
     (listener) => {
@@ -188,7 +188,7 @@ export function ToastHost({ aboveDock = false }: { aboveDock?: boolean }) {
     },
     () => current,
   );
-  useEffect(() => () => clearTimeout(timer), []);
+  // The notice owns its timeout. Closing a preview must not cancel it for the root.
   if (!notice) return null;
   return (
     <View pointerEvents="box-none" style={{ position: "absolute", top: 0, bottom: 0, start: 0, end: 0 }}>

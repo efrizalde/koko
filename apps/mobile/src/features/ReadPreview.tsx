@@ -3,6 +3,7 @@
 // file screen, both addressed to the thread's own machine through its
 // authorized routes. Images are drawn by the work row so they share its tile
 // layout and lightbox.
+import { DownloadButton } from "./Download";
 import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { router } from "expo-router";
@@ -99,14 +100,16 @@ export function ReadFiles({ files, threadId }: { files: ReadFilePreview[]; threa
           </>
         );
         return open ? (
-          <Tap
-            key={`${file.assetId ?? file.path ?? file.name}:${index}`}
-            label={`Open ${file.name}`}
-            onPress={open}
-            style={[styles.line, { paddingHorizontal: 2, minHeight: 44 }]}
-          >
-            {content}
-          </Tap>
+          <View key={`${file.assetId ?? file.path ?? file.name}:${index}`} style={styles.line}>
+            <Tap label={`Open ${file.name}`} onPress={open} style={[styles.line, { flex: 1, minHeight: 44 }]}>
+              {content}
+            </Tap>
+            {file.assetId ? (
+              <DownloadButton name={file.name} assetId={file.assetId} owner={{ threadId }} />
+            ) : file.path ? (
+              <DownloadButton name={file.name} threadId={threadId} path={file.path} />
+            ) : null}
+          </View>
         ) : (
           <View key={`${file.name}:${index}`} style={[styles.line, { paddingHorizontal: 2, minHeight: 44 }]}>
             {content}
