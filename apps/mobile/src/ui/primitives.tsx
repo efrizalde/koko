@@ -272,9 +272,9 @@ export function Tap({
               ? 0.38
               : mode === "opacity" && active
                 ? 0.72
-              : mode === "scale" && hovered && !pressed
-                ? 0.9
-                : 1,
+                : mode === "scale" && hovered && !pressed
+                  ? 0.9
+                  : 1,
             transform: [
               {
                 scale: mode === "scale" && pressed && !reduced ? 0.96 : 1,

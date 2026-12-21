@@ -6,7 +6,7 @@ import { recordReplyStyleText } from "../../state/replySuggestions";
 // header and full-form requests still route through `onOpen`.
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, ScrollView, StyleSheet, View } from "react-native";
+import { Keyboard, StyleSheet, View } from "react-native";
 import { canSteer, isSteerTurnEnded } from "../../../../../packages/koko-client/src/steering.ts";
 import {
   clearStopPending,
@@ -256,28 +256,27 @@ function SuggestionBlock({
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Icon name="sparkles" size={14} color={dark ? colors.prominent : colors.positive} />
-        <T variant="footnote" tone="secondary" style={{ flex: 1 }}>Suggested replies</T>
+        <T variant="caption" tone="secondary" style={{ flex: 1 }}>Suggested replies</T>
         {busy && <Busy size="small" color={colors.secondary} accessibilityLabel="Sending" />}
         {showCustom && !short.length && (
           <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} />
         )}
       </View>
       {short.length > 0 && (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-            style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 7, alignItems: "center" }}>
-            {short.map(({ text, index }) => (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {short.map(({ text }) => (
               <Tap key={text} label={"Suggested reply: " + text} hint="Sends this reply"
                 disabled={disabled || busy} onPress={() => onPickShort(text)}
                 style={{
-                  minHeight: 38, paddingHorizontal: 13, borderRadius: radius.full,
-                  backgroundColor: dark && index === 0 ? "#304127" : colors.raised,
+                  flexShrink: 1, minHeight: 40, paddingHorizontal: 12, paddingVertical: 6,
+                  alignItems: "center", borderRadius: radius.full, backgroundColor: colors.raised,
                   borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
                 }}>
-                <T variant="footnote" style={{ fontWeight: "600", color: dark && index === 0 ? colors.prominent : colors.ink }}>{text}</T>
+                <T variant="footnote" style={{ fontWeight: "500", textAlign: "center" }}>{text}</T>
               </Tap>
             ))}
-          </ScrollView>
+          </View>
           {showCustom && (
             <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} color={colors.ink} />
           )}
@@ -903,7 +902,7 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
   return (
     <View
       style={{
-        padding: space.lg,
+        padding: 14,
         borderRadius: radius.lg,
         borderCurve: "continuous",
         backgroundColor: colors.card,
@@ -921,10 +920,10 @@ export function ActivityCard({ thread, sectionLabel, project, machineName, offli
       >
         <CardTile icon={tile.icon} color={tile.color} background={tile.background} working={tile.working} />
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <T variant="footnote" tone={eyebrowTone} numberOfLines={1} style={{ fontWeight: "500" }}>
+          <T variant="caption" tone={eyebrowTone} numberOfLines={1} style={{ fontWeight: "500" }}>
             {eyebrow}
           </T>
-          <T variant="headline" numberOfLines={2}>
+          <T variant="callout" style={{ fontWeight: "600" }} numberOfLines={2}>
             {title}
           </T>
         </View>

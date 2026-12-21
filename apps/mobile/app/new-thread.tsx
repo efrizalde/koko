@@ -33,7 +33,8 @@ import { optimisticThread } from "../../../packages/koko-client/src/newChat";
 import { isSubagentThread } from "../../../packages/koko-client/src/subagents";
 import { useLayout } from "../src/state/layout";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../src/ui/ChromeBar";
-import { ListRow, SectionHeader } from "../src/ui/List";
+import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
+import { Brand } from "../src/ui/Brand";
 import { Button, Icon, IconButton, T, Tap, type IconName } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
 import { useSendTransition } from "../src/components/liquid/SendTransition";
@@ -399,6 +400,7 @@ function NewThreadScreen() {
         keyboardDismissMode="interactive"
         contentContainerStyle={{
           flexGrow: 1,
+          justifyContent: outgoing ? "flex-start" : "center",
           paddingTop: space.xl,
           paddingBottom: chrome.bottom + space.lg + Math.max(0, keyboard - insets.bottom),
           width: "100%",
@@ -413,12 +415,13 @@ function NewThreadScreen() {
               threadId={outgoing.threadId}
             />
           </View>
-        ) : (
+        ) : keyboard > 0 && (pickup || showOverview) && !reconnecting ? null : (
           <Animated.View
             entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
-            style={{ flexGrow: 1, justifyContent: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
+            style={{ alignItems: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
           >
-            <T variant="largeTitle" accessibilityRole="header" style={{ textAlign: "center" }}>
+            {!regular && <Brand size={48} />}
+            <T variant="title" accessibilityRole="header" style={{ textAlign: "center", marginTop: space.xs }}>
               What are we building?
             </T>
             {!reachable && (
@@ -479,39 +482,37 @@ function NewThreadScreen() {
           </View>
         )}
         {pickup && (
-          <View>
-            {recent.length > 0 && (
-              <>
-                <SectionHeader
-                  title="Continue"
-                  action={{ title: "See all", label: "See all threads", onPress: () => router.push("/library") }}
-                  inset
-                  first
-                />
-                {pickupThreads.map((thread, index) => {
-                  const working = threadHasActivity(thread, lists.activity);
-                  const home = lists.machineOfThread(thread.id);
-                  return (
-                    <ListRow
-                      key={thread.id}
-                      dimmed={home?.offline}
-                      trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
-                      title={thread.title || "Untitled thread"}
-                      meta={
-                        home?.offline
-                          ? relativeTime(restoredSortTime(thread))
-                          : bucketWord(threadBucket(thread, signals, isWorking)) ??
-                            (working ? "Working" : relativeTime(restoredSortTime(thread)))
-                      }
-                      label={`${thread.title || "Untitled thread"}, ${home?.offline ? "Offline" : bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
-                      separator={index < pickupThreads.length - 1}
-                      onPress={() => open(thread)}
-                      onPressIn={() => warmPressedThread(thread.id)}
-                    />
-                  );
-                })}
-              </>
-            )}
+          <View style={{ paddingHorizontal: gutter(width) }}>
+            <SectionHeader
+              title="Continue"
+              action={{ title: "See all", label: "See all threads", onPress: () => router.push("/library") }}
+              first
+            />
+            <InsetGroup>
+              {pickupThreads.map((thread) => {
+                const working = threadHasActivity(thread, lists.activity);
+                const home = lists.machineOfThread(thread.id);
+                return (
+                  <ListRow
+                    key={thread.id}
+                    compact
+                    titleLines={2}
+                    dimmed={home?.offline}
+                    trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
+                    title={thread.title || "Untitled thread"}
+                    meta={
+                      home?.offline
+                        ? relativeTime(restoredSortTime(thread))
+                        : bucketWord(threadBucket(thread, signals, isWorking)) ??
+                          (working ? "Working" : relativeTime(restoredSortTime(thread)))
+                    }
+                    label={`${thread.title || "Untitled thread"}, ${home?.offline ? "Offline" : bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
+                    onPress={() => open(thread)}
+                    onPressIn={() => warmPressedThread(thread.id)}
+                  />
+                );
+              })}
+            </InsetGroup>
           </View>
         )}
       </ScrollView>
@@ -535,12 +536,14 @@ function NewThreadScreen() {
                 horizontal
                 keyboardShouldPersistTaps="always"
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ paddingHorizontal: space.md, gap: space.sm }}
+                contentContainerStyle={{ flexGrow: 1, paddingHorizontal: gutter(width), gap: space.sm }}
                 style={{ flexGrow: 0 }}
               >
                 {STARTERS.map(item => (
                   <Tap key={item.title} label={item.title} onPress={() => setPrompt(project && item.projectPrompt ? item.projectPrompt : item.prompt)}
-                    style={{ flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 12, borderRadius: radius.full, backgroundColor: colors.raised }}>
+                    style={{ minWidth: (Math.min(CONTENT_MAX_WIDTH, width) - 2 * (gutter(width) + space.sm)) / STARTERS.length,
+                      flexDirection: "row", gap: 6, alignItems: "center", justifyContent: "center",
+                      paddingHorizontal: 12, borderRadius: radius.full, backgroundColor: colors.raised }}>
                     <Icon name={item.icon} size={15} color={colors.secondary} />
                     <T variant="footnote">{item.title}</T>
                   </Tap>
