@@ -58,6 +58,19 @@ import { showToast } from "./Toast";
 import { seedComposerText, setDraft } from "../state/draft";
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
 import { failedToast } from "./failedToast";
+import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
+
+/**
+ * A block of prose follows most of its own words: mostly Arabic or Hebrew
+ * prose reads right to left inside its own box, even when it opens with an
+ * English term. Left-to-right and undecided prose gets no style, so it
+ * renders exactly as before. The box around it never flips.
+ */
+function proseDirection(text: string) {
+  return majorityDirection(text) === "rtl"
+    ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+    : null;
+}
 
 export function openLink(url: string) {
   if (/^(https?:|mailto:)/i.test(url))
@@ -133,6 +146,7 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                   fontSize: scaleFont(15, textScale),
                   backgroundColor: colors.code,
                   color: colors.ink,
+                  writingDirection: "ltr",
                 }}
               >
                 {`\u2009${part.slice(1, -1)}\u2009`}
@@ -596,7 +610,7 @@ function MarkdownBody({
             : renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1),
         )}
         {!!tail.held && (
-          <T key="held" variant="prose" selectable>
+          <T key="held" variant="prose" selectable style={proseDirection(tail.held)}>
             {tail.held}
           </T>
         )}
@@ -852,6 +866,7 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
         tone={level >= 4 ? "secondary" : "ink"}
         style={[
           { marginTop: 12 },
+          proseDirection(para.replace(/^#{1,6}\s/, "")),
           level === 2 ? { fontSize: 19, lineHeight: 24 } : null,
           level >= 4 ? { fontWeight: "600" } : null,
         ]}
@@ -870,20 +885,24 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
         }}
       />
     );
-  if (/^>/.test(para))
+  if (/^>/.test(para)) {
+    const quoted = para.replace(/^> ?/gm, "");
+    const rtl = proseDirection(quoted);
     return (
       <View
         style={{
-          borderStartWidth: 2,
           borderColor: colors.line,
-          paddingStart: 16,
+          ...(rtl
+            ? { borderEndWidth: 2, paddingEnd: 16 }
+            : { borderStartWidth: 2, paddingStart: 16 }),
         }}
       >
-        <T variant="prose" tone="secondary" selectable>
-          <Inline text={para.replace(/^> ?/gm, "")} />
+        <T variant="prose" tone="secondary" selectable style={rtl}>
+          <Inline text={quoted} />
         </T>
       </View>
     );
+  }
   if (/^(?:[-*+] |\d+\. )/m.test(para))
     return (
       <View style={{ gap: 8 }}>
@@ -892,12 +911,15 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
           // Checklist items (`- [ ] item`) show a checkbox instead of a bullet.
           const task = match ? /^\[( |x|X)\]\s+(.*)$/.exec(match[3]!) : null;
           const checked = task ? task[1] !== " " : false;
+          const itemText = task ? task[2]! : (match?.[3] ?? line);
+          const rtl = proseDirection(itemText);
+          const indent = match ? Math.min(match[1]!.length * 4, 32) : 0;
           return (
             <View
               key={i}
               style={{
-                flexDirection: "row",
-                paddingStart: match ? Math.min(match[1]!.length * 4, 32) : 0,
+                flexDirection: rtl ? "row-reverse" : "row",
+                ...(rtl ? { paddingEnd: indent } : { paddingStart: indent }),
                 gap: 10,
               }}
             >
@@ -925,12 +947,15 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
                 variant="prose"
                 selectable
                 tone={checked ? "secondary" : "ink"}
-                style={{
-                  flex: 1,
-                  textDecorationLine: checked ? "line-through" : "none",
-                }}
+                style={[
+                  {
+                    flex: 1,
+                    textDecorationLine: checked ? "line-through" : "none",
+                  },
+                  rtl,
+                ]}
               >
-                <Inline text={task ? task[2]! : (match?.[3] ?? line)} checklist={!!task} />
+                <Inline text={itemText} checklist={!!task} />
               </T>
             </View>
           );
@@ -938,7 +963,7 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
       </View>
     );
   return (
-    <T variant="prose" selectable>
+    <T variant="prose" selectable style={proseDirection(para)}>
       <Inline text={para} />
     </T>
   );
