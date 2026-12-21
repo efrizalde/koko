@@ -615,7 +615,10 @@ paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
 changes a row's pause, and rows whose pause states differ do not
-merge.
+merge. Editing an earlier message refuses while follow-ups are queued,
+including ones queued from another device: the daemon names the queue,
+the person handles it first, and no queued row is discarded or sent
+into the rewound conversation ahead of the edited message.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines

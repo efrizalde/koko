@@ -301,8 +301,8 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
     /// The turn's end for a prompt whose agent went silent for `silent_for`
     /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
-    /// the agent was silent. The prompt is cancelled first, so the next message
-    /// goes to the same session.
+    /// the agent was silent. The prompt is cancelled first; the next message goes
+    /// to the same session when the agent settles, and restarts it when it does not.
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
         let silent = idle_words(silent_for);
         let problem =
