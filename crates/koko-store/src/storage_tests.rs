@@ -865,6 +865,229 @@ fn rowless_uploads_follow_the_same_rules_and_staged_files_are_left_alone() {
 }
 
 #[test]
+fn upload_scan_reads_history_while_the_writer_is_in_use() {
+    let (dir, store) = on_disk();
+    let kept = upload(&dir, &store, b"kept", DAY * 2);
+    let orphan = upload(&dir, &store, b"orphan", DAY * 2);
+    store
+        .with(|c| {
+            c.execute_batch("CREATE TABLE extras (key TEXT PRIMARY KEY, payload BLOB) WITHOUT ROWID")?;
+            let mut blob = vec![0xff, 0];
+            blob.extend_from_slice(kept.to_string().to_uppercase().as_bytes());
+            c.execute("INSERT INTO extras VALUES ('k', ?1)", [blob])?;
+            Ok(())
+        })
+        .unwrap();
+    let mut candidates = store.asset_candidates(store.media_dir().unwrap(), DAY).unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let writer = store.conn.lock().unwrap();
+        let tx = writer.unchecked_transaction().unwrap();
+        tx.execute("INSERT INTO extras VALUES ('pending', NULL)", []).unwrap();
+        scope.spawn(|| {
+            done.send(store.exclude_referenced(&mut candidates)).unwrap();
+        });
+        // Bound a regression without deadlocking the worker on the writer.
+        let scanned = result.recv_timeout(std::time::Duration::from_secs(5));
+        drop(tx);
+        drop(writer);
+        scanned.expect("history scan waited for the live connection").unwrap();
+    });
+    assert_eq!(candidates.into_keys().collect::<Vec<_>>(), [orphan]);
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 1);
+    assert!(store.asset_get(kept).unwrap().is_some());
+}
+
+#[test]
+fn upload_watch_protects_late_sends_and_updates_without_blocking_other_cleanup() {
+    let (dir, store) = on_disk();
+    let thread = fixture(&store);
+    let sent = upload(&dir, &store, b"sent", DAY * 2);
+    let updated = upload(&dir, &store, b"updated", DAY * 2);
+    let orphan = upload(&dir, &store, b"unused", DAY * 2);
+    store
+        .with(|c| {
+            c.execute_batch(
+                "CREATE TABLE extras (key TEXT PRIMARY KEY, payload BLOB) WITHOUT ROWID;
+                         INSERT INTO extras VALUES ('k', NULL)",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mut candidates = store.asset_candidates(store.media_dir().unwrap(), DAY).unwrap();
+    let watch = AssetWatch::start(&store, candidates.keys().copied().collect()).unwrap();
+    store.exclude_referenced(&mut candidates).unwrap();
+    store
+        .event_append(
+            thread.id,
+            Some(Uuid::now_v7()),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(sent), interaction_mode: Default::default() },
+        )
+        .unwrap();
+    store
+        .with(|c| {
+            c.execute("UPDATE extras SET payload = ?1", [updated.to_string().to_uppercase().into_bytes()])?;
+            Ok(())
+        })
+        .unwrap();
+    for id in [sent, updated] {
+        assert_eq!(watch.remove(id, &candidates[&id], DAY).unwrap(), None);
+        assert!(candidates[&id][0].exists());
+    }
+    assert_eq!(watch.remove(orphan, &candidates[&orphan], DAY).unwrap(), Some(6));
+    drop(watch);
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 0);
+}
+
+#[test]
+fn upload_watch_defers_on_external_writes_and_schema_changes() {
+    let (dir, store) = on_disk();
+    let id = upload(&dir, &store, b"uncertain", DAY * 2);
+    let files = [dir.path().join("assets").join(id.to_string())];
+    let watch = AssetWatch::start(&store, HashSet::from([id])).unwrap();
+    let other = Connection::open(dir.path().join("state.sqlite")).unwrap();
+    other.execute("INSERT INTO meta VALUES ('other', ?1)", [id.to_string()]).unwrap();
+    assert_eq!(watch.remove(id, &files, DAY).unwrap(), None);
+    drop(watch);
+    other.execute("DELETE FROM meta WHERE key = 'other'", []).unwrap();
+    let watch = AssetWatch::start(&store, HashSet::from([id])).unwrap();
+    store
+        .with(|c| {
+            c.execute_batch("CREATE TABLE future (value TEXT)")?;
+            c.execute("INSERT INTO future VALUES (?1)", [id.to_string()])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(watch.remove(id, &files, DAY).unwrap(), None);
+    assert!(files[0].exists());
+}
+
+#[test]
+fn upload_scan_failure_leaves_no_triggers_and_no_partial_deletions() {
+    let (dir, mut store) = on_disk();
+    let id = upload(&dir, &store, b"safe", DAY * 2);
+    let original = store.path.replace(dir.path().join("missing.sqlite"));
+    assert!(store.asset_sweep(DAY).is_err());
+    assert!(!dir.path().join("missing.sqlite").exists());
+    store.path = original;
+    // A read error after the watch was installed must also unwind it.
+    store
+        .with(|c| {
+            c.execute_batch(
+                "CREATE TABLE broken (raw TEXT);
+                         INSERT INTO broken VALUES ('bad json');
+                         ALTER TABLE broken ADD COLUMN parsed TEXT AS (json(raw)) VIRTUAL;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(store.asset_sweep(DAY).unwrap_err().to_string().contains("malformed JSON"));
+    assert!(store.asset_get(id).unwrap().is_some());
+    assert!(dir.path().join("assets").join(id.to_string()).exists());
+    store
+        .with(|c| {
+            assert_eq!(c.query_row("SELECT COUNT(*) FROM sqlite_temp_master WHERE type='trigger'", [], |r| r.get::<_, i64>(0))?, 0);
+            c.execute_batch("DROP TABLE broken")?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 1);
+}
+
+#[test]
+fn oversized_concurrent_writes_defer_upload_cleanup() {
+    let (dir, store) = on_disk();
+    let id = upload(&dir, &store, b"keep", DAY * 2);
+    let watch = AssetWatch::start(&store, HashSet::from([id])).unwrap();
+    store
+        .with(|c| {
+            c.execute("INSERT INTO meta VALUES ('large', zeroblob(2000000))", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let path = dir.path().join("assets").join(id.to_string());
+    assert_eq!(watch.remove(id, &[path], DAY).unwrap(), None);
+    drop(watch);
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 1);
+}
+
+/// Exercise a 1.5 GB scan without requiring that much disk space.
+/// cargo test -p koko-store --lib measure_upload_sweep -- --ignored --nocapture
+#[test]
+#[ignore]
+fn measure_upload_sweep() {
+    use std::time::{Duration, Instant};
+    let (dir, store) = on_disk();
+    for _ in 0..16 {
+        upload(&dir, &store, b"discarded", DAY * 2);
+    }
+    let kept = upload(&dir, &store, b"keep", DAY * 2);
+    store
+        .with(|c| {
+            c.execute_batch(
+                "CREATE TABLE history (id INTEGER PRIMARY KEY, payload BLOB AS (zeroblob(1000000)) VIRTUAL);
+                         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 1500)
+                         INSERT INTO history(id) SELECT x FROM n",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let start = Instant::now();
+    let (done, result) = std::sync::mpsc::channel();
+    let mut slowest = Duration::ZERO;
+    let mut samples = 0;
+    std::thread::scope(|scope| {
+        let worker = store.clone();
+        scope.spawn(move || done.send(worker.asset_sweep(DAY)).unwrap());
+        loop {
+            let requested = Instant::now();
+            assert!(store.asset_get(kept).unwrap().is_some());
+            store
+                .with(|c| {
+                    c.execute("INSERT OR REPLACE INTO meta VALUES ('probe', ?1)", [kept.to_string()])?;
+                    Ok(())
+                })
+                .unwrap();
+            slowest = slowest.max(requested.elapsed());
+            samples += 1;
+            match result.recv_timeout(Duration::from_millis(20)) {
+                Ok(report) => {
+                    assert_eq!(report.unwrap().removed_files, 16);
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+    });
+    eprintln!("sweep {:?}, {samples} read/write pairs, slowest {slowest:?}", start.elapsed());
+}
+
+#[test]
+fn upload_watch_rechecks_age_and_handles_private_memory_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap().with_media_dir(dir.path().join("assets"));
+    let id = upload(&dir, &store, b"renewed", DAY * 2);
+    let files = [dir.path().join("assets").join(id.to_string())];
+    let watch = AssetWatch::start(&store, HashSet::from([id])).unwrap();
+    age_file(&files[0], std::time::Duration::ZERO);
+    assert_eq!(watch.remove(id, &files, DAY).unwrap(), None);
+    age_file(&files[0], DAY * 2);
+    store
+        .with(|c| {
+            c.execute("UPDATE assets SET created_at = 'unknown'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(watch.remove(id, &files, DAY).unwrap(), None);
+    drop(watch);
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 0);
+    upload(&dir, &store, b"orphan", DAY * 2);
+    assert_eq!(store.asset_sweep(DAY).unwrap().removed_files, 1);
+    assert!(files[0].exists());
+}
+
+#[test]
 fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() {
     let store = Store::open_in_memory().unwrap();
     let thread = fixture(&store);

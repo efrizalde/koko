@@ -11,7 +11,7 @@ import { VisualCard, VisualSlot } from './Visual.tsx'
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
 
-test('scrolling hides the page and rejects queued placements until fresh visible bounds arrive', () => {
+test('an inactive slot hides the page and rejects queued placements until fresh visible bounds arrive', () => {
   const observers: ((error: null, event: unknown) => void)[] = []
   const root = createRoot({
     applyBatch: () => [],

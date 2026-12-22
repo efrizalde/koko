@@ -42,7 +42,7 @@ export function Check({ checked, size = 24 }: { checked: boolean; size?: number 
             justifyContent: "center",
           }}
         >
-          <Icon name="checkmark" size={Math.round(size * 0.6)} color="#FFFFFF" />
+          <Icon name="checkmark" size={Math.round(size * 0.6)} color={colors.onAccent} />
         </Animated.View>
       )}
     </View>

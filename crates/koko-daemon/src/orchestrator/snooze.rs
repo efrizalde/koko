@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn only_blocking_or_incoming_events_wake_a_snooze() {
-        assert!(wakes_snoozed(&EventPayload::TurnFailed { error: "boom".into(), problem: None }));
+        assert!(wakes_snoozed(&EventPayload::TurnFailed { error: "boom".into(), problem: None, usage: None, cost_usd: None }));
         // A reply completing in the background, an archive and a plain update
         // never wake: the deadline (or a manual Wake) still governs.
         assert!(!wakes_snoozed(&EventPayload::ThreadArchived));
