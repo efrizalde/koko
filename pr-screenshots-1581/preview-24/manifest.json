@@ -1,0 +1,366 @@
+[
+  {
+    "screen": "activity",
+    "theme": "light",
+    "alt": "Koko Mobile · Full Home in light mode",
+    "png": "png/activity-light.png",
+    "webp": "webp/activity-light.webp"
+  },
+  {
+    "screen": "activity",
+    "theme": "dark",
+    "alt": "Koko Mobile · Full Home in dark mode",
+    "png": "png/activity-dark.png",
+    "webp": "webp/activity-dark.webp"
+  },
+  {
+    "screen": "approvals",
+    "theme": "light",
+    "alt": "Koko Mobile · Minima feed and inline approval in light mode",
+    "png": "png/approvals-light.png",
+    "webp": "webp/approvals-light.webp"
+  },
+  {
+    "screen": "approvals",
+    "theme": "dark",
+    "alt": "Koko Mobile · Minima feed and inline approval in dark mode",
+    "png": "png/approvals-dark.png",
+    "webp": "webp/approvals-dark.webp"
+  },
+  {
+    "screen": "minima",
+    "theme": "light",
+    "alt": "Koko Mobile · Minima in light mode",
+    "png": "png/minima-light.png",
+    "webp": "webp/minima-light.webp"
+  },
+  {
+    "screen": "minima",
+    "theme": "dark",
+    "alt": "Koko Mobile · Minima in dark mode",
+    "png": "png/minima-dark.png",
+    "webp": "webp/minima-dark.webp"
+  },
+  {
+    "screen": "working",
+    "theme": "light",
+    "alt": "Koko Mobile · Working filter in light mode",
+    "png": "png/working-light.png",
+    "webp": "webp/working-light.webp"
+  },
+  {
+    "screen": "working",
+    "theme": "dark",
+    "alt": "Koko Mobile · Working filter in dark mode",
+    "png": "png/working-dark.png",
+    "webp": "webp/working-dark.webp"
+  },
+  {
+    "screen": "reply",
+    "theme": "light",
+    "alt": "Koko Mobile · Inline reply in light mode",
+    "png": "png/reply-light.png",
+    "webp": "webp/reply-light.webp"
+  },
+  {
+    "screen": "reply",
+    "theme": "dark",
+    "alt": "Koko Mobile · Inline reply in dark mode",
+    "png": "png/reply-dark.png",
+    "webp": "webp/reply-dark.webp"
+  },
+  {
+    "screen": "new-thread",
+    "theme": "light",
+    "alt": "Koko Mobile · New thread in light mode",
+    "png": "png/new-thread-light.png",
+    "webp": "webp/new-thread-light.webp"
+  },
+  {
+    "screen": "new-thread",
+    "theme": "dark",
+    "alt": "Koko Mobile · New thread in dark mode",
+    "png": "png/new-thread-dark.png",
+    "webp": "webp/new-thread-dark.webp"
+  },
+  {
+    "screen": "projects",
+    "theme": "light",
+    "alt": "Koko Mobile · Project picker in light mode",
+    "png": "png/projects-light.png",
+    "webp": "webp/projects-light.webp"
+  },
+  {
+    "screen": "projects",
+    "theme": "dark",
+    "alt": "Koko Mobile · Project picker in dark mode",
+    "png": "png/projects-dark.png",
+    "webp": "webp/projects-dark.webp"
+  },
+  {
+    "screen": "models",
+    "theme": "light",
+    "alt": "Koko Mobile · Model picker in light mode",
+    "png": "png/models-light.png",
+    "webp": "webp/models-light.webp"
+  },
+  {
+    "screen": "models",
+    "theme": "dark",
+    "alt": "Koko Mobile · Model picker in dark mode",
+    "png": "png/models-dark.png",
+    "webp": "webp/models-dark.webp"
+  },
+  {
+    "screen": "permissions",
+    "theme": "light",
+    "alt": "Koko Mobile · Permissions in light mode",
+    "png": "png/permissions-light.png",
+    "webp": "webp/permissions-light.webp"
+  },
+  {
+    "screen": "permissions",
+    "theme": "dark",
+    "alt": "Koko Mobile · Permissions in dark mode",
+    "png": "png/permissions-dark.png",
+    "webp": "webp/permissions-dark.webp"
+  },
+  {
+    "screen": "chat",
+    "theme": "light",
+    "alt": "Koko Mobile · Chat in light mode",
+    "png": "png/chat-light.png",
+    "webp": "webp/chat-light.webp"
+  },
+  {
+    "screen": "chat",
+    "theme": "dark",
+    "alt": "Koko Mobile · Chat in dark mode",
+    "png": "png/chat-dark.png",
+    "webp": "webp/chat-dark.webp"
+  },
+  {
+    "screen": "workspace",
+    "theme": "light",
+    "alt": "Koko Mobile · Thread details in light mode",
+    "png": "png/workspace-light.png",
+    "webp": "webp/workspace-light.webp"
+  },
+  {
+    "screen": "workspace",
+    "theme": "dark",
+    "alt": "Koko Mobile · Thread details in dark mode",
+    "png": "png/workspace-dark.png",
+    "webp": "webp/workspace-dark.webp"
+  },
+  {
+    "screen": "queue",
+    "theme": "light",
+    "alt": "Koko Mobile · Queue in light mode",
+    "png": "png/queue-light.png",
+    "webp": "webp/queue-light.webp"
+  },
+  {
+    "screen": "queue",
+    "theme": "dark",
+    "alt": "Koko Mobile · Queue in dark mode",
+    "png": "png/queue-dark.png",
+    "webp": "webp/queue-dark.webp"
+  },
+  {
+    "screen": "library",
+    "theme": "light",
+    "alt": "Koko Mobile · Thread search in light mode",
+    "png": "png/library-light.png",
+    "webp": "webp/library-light.webp"
+  },
+  {
+    "screen": "library",
+    "theme": "dark",
+    "alt": "Koko Mobile · Thread search in dark mode",
+    "png": "png/library-dark.png",
+    "webp": "webp/library-dark.webp"
+  },
+  {
+    "screen": "tasks",
+    "theme": "light",
+    "alt": "Koko Mobile · Tasks in light mode",
+    "png": "png/tasks-light.png",
+    "webp": "webp/tasks-light.webp"
+  },
+  {
+    "screen": "tasks",
+    "theme": "dark",
+    "alt": "Koko Mobile · Tasks in dark mode",
+    "png": "png/tasks-dark.png",
+    "webp": "webp/tasks-dark.webp"
+  },
+  {
+    "screen": "task",
+    "theme": "light",
+    "alt": "Koko Mobile · Task detail in light mode",
+    "png": "png/task-light.png",
+    "webp": "webp/task-light.webp"
+  },
+  {
+    "screen": "task",
+    "theme": "dark",
+    "alt": "Koko Mobile · Task detail in dark mode",
+    "png": "png/task-dark.png",
+    "webp": "webp/task-dark.webp"
+  },
+  {
+    "screen": "notes",
+    "theme": "light",
+    "alt": "Koko Mobile · Notes in light mode",
+    "png": "png/notes-light.png",
+    "webp": "webp/notes-light.webp"
+  },
+  {
+    "screen": "notes",
+    "theme": "dark",
+    "alt": "Koko Mobile · Notes in dark mode",
+    "png": "png/notes-dark.png",
+    "webp": "webp/notes-dark.webp"
+  },
+  {
+    "screen": "note",
+    "theme": "light",
+    "alt": "Koko Mobile · Note detail in light mode",
+    "png": "png/note-light.png",
+    "webp": "webp/note-light.webp"
+  },
+  {
+    "screen": "note",
+    "theme": "dark",
+    "alt": "Koko Mobile · Note detail in dark mode",
+    "png": "png/note-dark.png",
+    "webp": "webp/note-dark.webp"
+  },
+  {
+    "screen": "menu",
+    "theme": "light",
+    "alt": "Koko Mobile · Menu in light mode",
+    "png": "png/menu-light.png",
+    "webp": "webp/menu-light.webp"
+  },
+  {
+    "screen": "menu",
+    "theme": "dark",
+    "alt": "Koko Mobile · Menu in dark mode",
+    "png": "png/menu-dark.png",
+    "webp": "webp/menu-dark.webp"
+  },
+  {
+    "screen": "settings",
+    "theme": "light",
+    "alt": "Koko Mobile · Settings in light mode",
+    "png": "png/settings-light.png",
+    "webp": "webp/settings-light.webp"
+  },
+  {
+    "screen": "settings",
+    "theme": "dark",
+    "alt": "Koko Mobile · Settings in dark mode",
+    "png": "png/settings-dark.png",
+    "webp": "webp/settings-dark.webp"
+  },
+  {
+    "screen": "appearance",
+    "theme": "light",
+    "alt": "Koko Mobile · Appearance in light mode",
+    "png": "png/appearance-light.png",
+    "webp": "webp/appearance-light.webp"
+  },
+  {
+    "screen": "appearance",
+    "theme": "dark",
+    "alt": "Koko Mobile · Appearance in dark mode",
+    "png": "png/appearance-dark.png",
+    "webp": "webp/appearance-dark.webp"
+  },
+  {
+    "screen": "suggestions",
+    "theme": "light",
+    "alt": "Koko Mobile · Suggestions in light mode",
+    "png": "png/suggestions-light.png",
+    "webp": "webp/suggestions-light.webp"
+  },
+  {
+    "screen": "suggestions",
+    "theme": "dark",
+    "alt": "Koko Mobile · Suggestions in dark mode",
+    "png": "png/suggestions-dark.png",
+    "webp": "webp/suggestions-dark.webp"
+  },
+  {
+    "screen": "providers",
+    "theme": "light",
+    "alt": "Koko Mobile · Suggestion provider in light mode",
+    "png": "png/providers-light.png",
+    "webp": "webp/providers-light.webp"
+  },
+  {
+    "screen": "providers",
+    "theme": "dark",
+    "alt": "Koko Mobile · Suggestion provider in dark mode",
+    "png": "png/providers-dark.png",
+    "webp": "webp/providers-dark.webp"
+  },
+  {
+    "screen": "limits",
+    "theme": "light",
+    "alt": "Koko Mobile · Limits in light mode",
+    "png": "png/limits-light.png",
+    "webp": "webp/limits-light.webp"
+  },
+  {
+    "screen": "limits",
+    "theme": "dark",
+    "alt": "Koko Mobile · Limits in dark mode",
+    "png": "png/limits-dark.png",
+    "webp": "webp/limits-dark.webp"
+  },
+  {
+    "screen": "usage",
+    "theme": "light",
+    "alt": "Koko Mobile · Usage in light mode",
+    "png": "png/usage-light.png",
+    "webp": "webp/usage-light.webp"
+  },
+  {
+    "screen": "usage",
+    "theme": "dark",
+    "alt": "Koko Mobile · Usage in dark mode",
+    "png": "png/usage-dark.png",
+    "webp": "webp/usage-dark.webp"
+  },
+  {
+    "screen": "welcome",
+    "theme": "light",
+    "alt": "Koko Mobile · Welcome in light mode",
+    "png": "png/welcome-light.png",
+    "webp": "webp/welcome-light.webp"
+  },
+  {
+    "screen": "welcome",
+    "theme": "dark",
+    "alt": "Koko Mobile · Welcome in dark mode",
+    "png": "png/welcome-dark.png",
+    "webp": "webp/welcome-dark.webp"
+  },
+  {
+    "screen": "pair",
+    "theme": "light",
+    "alt": "Koko Mobile · Pair a computer in light mode",
+    "png": "png/pair-light.png",
+    "webp": "webp/pair-light.webp"
+  },
+  {
+    "screen": "pair",
+    "theme": "dark",
+    "alt": "Koko Mobile · Pair a computer in dark mode",
+    "png": "png/pair-dark.png",
+    "webp": "webp/pair-dark.webp"
+  }
+]
