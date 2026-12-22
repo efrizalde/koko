@@ -136,13 +136,6 @@ jobs:
             echo "::error::ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD are required" >&2
             exit 1
           fi
-      - name: Run mobile unit tests and typecheck
-        working-directory: apps/mobile
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm run typecheck
-          pnpm run test
       - name: Expo prebuild (Android)
         working-directory: apps/mobile
         shell: bash

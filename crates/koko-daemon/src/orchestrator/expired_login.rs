@@ -265,8 +265,12 @@ impl Orchestrator {
         // failure path it queues for the next turn instead of vanishing
         // with the exited provider.
         self.queue_held_input(thread_id, &wait);
-        self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
-        let _ = self.emit(thread_id, Some(turn.id), EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem });
+        let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
+        let _ = self.emit(
+            thread_id,
+            Some(turn.id),
+            EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem, usage, cost_usd },
+        );
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id) {
             thread.status = ThreadStatus::Failed;
             let _ = self.update_thread(thread);
@@ -277,13 +281,16 @@ impl Orchestrator {
 
     /// Record a failed attempt's usage and cost exactly once, merging what
     /// the turn carried from an earlier attempt with this failure's own.
+    /// Returns the figures the failure event carries: the same merged
+    /// delta the row records, or nothing when the attempt reported
+    /// nothing worth showing (all zero, no cost).
     pub(super) fn record_failed_accounting(
         &self,
         thread_id: ThreadId,
         turn_id: TurnId,
         carried: Option<PendingTurnCompletion>,
         accounting: Option<Box<koko_drivers::TurnAccounting>>,
-    ) {
+    ) -> (Option<Usage>, Option<f64>) {
         let mut usage = Usage::default();
         let mut cost_usd = None;
         let mut duration_ms = 0;
@@ -307,9 +314,12 @@ impl Orchestrator {
             reported = true;
         }
         if !reported {
-            return;
+            return (None, None);
         }
-        let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return };
+        // The event carries what was reported; an all-zero usage or a
+        // zero cost is nothing reported, not a measurement.
+        let shown = ((!usage.is_zero()).then(|| usage.clone()), cost_usd.filter(|cost| *cost > 0.0));
+        let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return shown };
         if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
             turn_id,
             thread_id,
@@ -323,5 +333,6 @@ impl Orchestrator {
         }) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not record a failed attempt's usage");
         }
+        shown
     }
 }

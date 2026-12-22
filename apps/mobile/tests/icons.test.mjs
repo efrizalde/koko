@@ -116,8 +116,10 @@ test("one glyph, one meaning: the registry covers every glyph exactly once", () 
 // list: a new multi-title icon fails here until its titles are shown to be
 // one meaning, or the distinct action gets its own glyph shape.
 const SAME_MEANING_MULTI_TITLE = new Set([
+  "magnifyingglass", // Search within a list of models or within a thread.
   "archivebox", // Archive / Archive thread
   "arrow.clockwise", // Refresh changes / Reload page
+  "arrow.down.circle", // Download a file / Export thread as a ZIP
   "arrow.up.doc", // Create a draft pull request / Create pull request…
   "arrow.up.right", // Open in Claude / Open on GitHub / Open repository
   "arrow.uturn.backward", // Undo / Move to To do / To do
@@ -141,7 +143,6 @@ const SAME_MEANING_MULTI_TITLE = new Set([
   "paperplane", // Send to agent… / Deliver all
   "pencil", // Edit / Edit from here
   "person.2", // Agent / Agents / Models and configuration
-  "person.crop.circle", // Account / Accounts
   "play.fill", // Run now / Run in terminal
   "point.topleft.down.to.point.bottomright.curvepath", // Commit changes
   "puzzlepiece.extension", // Connectors and plugins …

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { splitTaskBody, STATUS_LABEL } from '@/state/tasksModel'
 import { PR_STATE_WORDS, resolvePrStateKind } from '../../../../packages/koko-client/src/pullRequests.ts'
+import { planReader, planStepLabel } from '../../../../packages/koko-client/src/plan.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { GitStatus, Project, TaskItem, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { useRuntimeTasks } from '../dock/Activity.tsx'
@@ -33,36 +34,12 @@ import { A } from '../motion/actionGlyphs.ts'
 interface Props { thread: Thread; machineId?: string; scope: string }
 interface Step { text: string; status: string; duration?: number; onClick?: () => void }
 
-function latestPlan(blocks: Block[]) {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i]!
-    if (block.kind === 'session_cleared') break
-    if (block.kind !== 'tool' || block.origin.kind !== 'root' || block.call.parent_id || block.isError) continue
-    if (!/^(?:update[_-]?plan|plan|todo(?:[_-]?write)?)$/i.test(block.call.name)) continue
-    const input = block.call.input
-    if (!input || typeof input !== 'object') continue
-    const { plan, todos, entries } = input as Record<string, unknown>
-    const items = plan ?? todos ?? entries
-    if (Array.isArray(items)) return items as unknown[]
-  }
-}
-
-function planSteps(items: unknown[]): Step[] {
-  const steps: Step[] = []
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue
-    const { step, content, text, status, durationMs } = item as Record<string, unknown>
-    const label = step ?? content ?? text
-    if (typeof label !== 'string' || !label.trim()) continue
-    const state = String(status).toLowerCase().replace(/[_-]/g, '')
-    steps.push({ text: label.trim(), status: state === 'inprogress' || state === 'running' ? 'Running' : state === 'completed' || state === 'done' ? 'Done' : 'Pending', duration: typeof durationMs === 'number' ? durationMs : undefined })
-  }
-  return steps
-}
+const PLAN_WORDS = { pending: 'Pending', running: 'Running', done: 'Done' } as const
 
 export function TasksDetails(props: Props) {
-  const plan = useApp(s => s.open.thread?.id === props.thread.id ? latestPlan(s.open.blocks) : undefined)
-  const steps = useMemo(() => plan && planSteps(plan), [plan])
+  const readPlan = useMemo(planReader, [])
+  const plan = useApp(s => s.open.thread?.id === props.thread.id ? readPlan(s.open.blocks) : null)
+  const steps = useMemo(() => plan?.steps.map((step): Step => ({ text: planStepLabel(step), status: PLAN_WORDS[step.status], duration: step.durationMs })), [plan])
   if (steps?.length) return <Steps scope={props.scope} steps={steps} />
   return <RuntimeSteps {...props} />
 }

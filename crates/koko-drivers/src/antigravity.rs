@@ -670,11 +670,25 @@ impl AgentDriver for AntigravityDriver {
     /// The catalog is the last good read only: a helper call never spends
     /// part of its budget listing models first.
     async fn one_shot(&self, _cwd: &Path, prompt: &str, binary: Option<&PathBuf>, env: &BTreeMap<String, String>) -> Result<String> {
+        self.one_shot_model(_cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        _cwd: &Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::Antigravity, binary)?;
         let scratch = Scratch::new()?;
         let work_dir = scratch.work_dir();
         std::fs::create_dir_all(&work_dir)?;
-        let (model, effort) = one_shot_model(&self.last_good(&ModelsKey::new(&bin, env)));
+        let (model, effort) = match requested {
+            Some(model) => (Some(model.to_owned()), None),
+            None => one_shot_model(&self.last_good(&ModelsKey::new(&bin, env))),
+        };
         let mut command = Command::new(&bin).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
         command.current_dir(&work_dir).args(one_shot_args(model.as_deref(), effort.as_deref(), &scratch.log_file()));

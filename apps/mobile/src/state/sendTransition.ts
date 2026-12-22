@@ -23,7 +23,14 @@ export type OutgoingSend = {
   sources: Record<string, SendSource>;
   receipt?: SendReceipt;
   received?: boolean;
+  /** Navigation is complete even if the destination is still waiting for history. */
+  opened?: boolean;
 };
+
+export function markDraftOpened(send: OutgoingSend | null, id: number): OutgoingSend | null {
+  if (send?.id !== id || send.sourceThreadId !== DRAFT_SEND_THREAD || !send.receipt || send.opened) return send;
+  return { ...send, opened: true };
+}
 
 export function outgoingBlock(send: OutgoingSend) {
   return {

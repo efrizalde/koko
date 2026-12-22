@@ -60,6 +60,7 @@ import {
   radius,
   space,
   useType,
+  inputSelection,
   useTheme,
 } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
@@ -130,7 +131,7 @@ function Followup({ task, run }: { task: TaskItem; run: TaskRun }) {
         accessibilityLabel={placeholder.replace(/…$/, "")}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         value={text}
         onChangeText={setText}
         multiline
@@ -296,7 +297,7 @@ function TaskPage() {
 
   if (!task)
     return (
-      <View style={{ flex: 1, backgroundColor: colors.grouped, ...page }}>
+      <View style={{ flex: 1, backgroundColor: colors.page, ...page }}>
         <Stack.Screen options={{ title: "" }} />
         {missing ? (
           <Empty
@@ -384,7 +385,7 @@ function TaskPage() {
   const bar = !editing;
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen
         options={{ title: task.key, headerStyle: { backgroundColor: colors.grouped } }}
       />
@@ -419,7 +420,7 @@ function TaskPage() {
               accessibilityLabel="Title"
               placeholder="Task title"
               placeholderTextColor={colors.muted}
-              selectionColor={colors.accent}
+              {...inputSelection(colors)}
               value={draft.title}
               onChangeText={(title) => setDraft((d) => ({ ...d, title }))}
               multiline
@@ -431,7 +432,7 @@ function TaskPage() {
               accessibilityLabel="Description, Markdown"
               placeholder={"Describe the task. Add acceptance criteria as a checklist:\n- [ ] Done when…"}
               placeholderTextColor={colors.muted}
-              selectionColor={colors.accent}
+              {...inputSelection(colors)}
               value={draft.body}
               onChangeText={(body) => setDraft((d) => ({ ...d, body }))}
               multiline

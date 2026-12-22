@@ -905,6 +905,7 @@ fn tickets() -> &'static Mutex<HashMap<String, Ticket>> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish(
     store: &koko_store::Store,
+    events: &crate::bounded_broadcast::Sender<ThreadEvent>,
     paths: &crate::config::Paths,
     thread_id: ThreadId,
     turn_id: TurnId,
@@ -934,7 +935,9 @@ pub(crate) async fn publish(
     let measured = heights.iter().map(|entry| entry.height).max().unwrap_or(0);
     let height = if height == 0 && measured == 0 { DEFAULT_HEIGHT } else { height.max(measured).clamp(MIN_HEIGHT, MAX_FIT_HEIGHT) };
     let visual = HtmlVisual { id: uuid::Uuid::now_v7(), title: title.trim().to_owned(), height, heights, ask };
-    let event = store.visual_publish(thread_id, turn_id, &visual, &source)?;
+    let event = store.visual_publish_publishing(thread_id, turn_id, &visual, &source, |event| {
+        let _ = events.send(event.clone());
+    })?;
     prerender(paths.root.clone(), thread_id, visual.id, source);
     Ok(event)
 }
@@ -1373,24 +1376,27 @@ mod tests {
         let thread = scratch_thread(&store);
         let root = std::env::temp_dir().join(format!("koko-visual-publish-{}", uuid::Uuid::now_v7()));
         let started = Instant::now();
-        let event = publish(&store, &scratch_paths(root.clone()), thread.id, uuid::Uuid::now_v7(), "<p>Hello</p>", "Hello", 300, None)
-            .await
-            .unwrap();
+        let (events, _) = crate::bounded_broadcast::channel(8, 1024 * 1024);
+        let event =
+            publish(&store, &events, &scratch_paths(root.clone()), thread.id, uuid::Uuid::now_v7(), "<p>Hello</p>", "Hello", 300, None)
+                .await
+                .unwrap();
         let EventPayload::HtmlPublished { visual } = event.payload else { panic!("expected a published visual") };
         assert!(visual.heights.is_empty());
         assert!(started.elapsed() < Duration::from_secs(2), "A missing browser never delays publishing");
         let json = serde_json::to_value(&visual).unwrap();
         assert!(json.get("heights").is_none(), "Empty heights stay off the wire");
         let paths = scratch_paths(root.clone());
-        let auto = publish(&store, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 0, None).await.unwrap();
+        let auto = publish(&store, &events, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 0, None).await.unwrap();
         let EventPayload::HtmlPublished { visual } = auto.payload else { panic!("expected a published visual") };
         assert_eq!(visual.height, DEFAULT_HEIGHT, "no height and no measurement: the default first paint");
-        let tall = publish(&store, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 12_000, None).await.unwrap();
+        let tall = publish(&store, &events, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 12_000, None).await.unwrap();
         let EventPayload::HtmlPublished { visual } = tall.payload else { panic!("expected a published visual") };
         assert_eq!(visual.height, 12_000);
-        let refused = publish(&store, &paths, thread.id, uuid::Uuid::now_v7(), "<style>body{height:100vh}</style>", "Hi", 0, None).await;
+        let refused =
+            publish(&store, &events, &paths, thread.id, uuid::Uuid::now_v7(), "<style>body{height:100vh}</style>", "Hi", 0, None).await;
         assert!(refused.unwrap_err().to_string().contains("viewport height units"));
-        assert!(publish(&store, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 20_001, None).await.is_err());
+        assert!(publish(&store, &events, &paths, thread.id, uuid::Uuid::now_v7(), "<p>Hi</p>", "Hi", 20_001, None).await.is_err());
         let _ = std::fs::remove_dir_all(root);
     }
     /// Needs the preview browser (`koko html preview` installs it) under `KOKO_VISUAL_LIVE_ROOT`.

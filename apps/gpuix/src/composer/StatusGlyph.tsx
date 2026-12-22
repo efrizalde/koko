@@ -52,6 +52,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
   })
   const activity = last?.at
   const turn = last?.kind === 'turn_end' ? last.usage : null
+  const turnPartial = last?.kind === 'turn_end' && !!last.partial
   const settings = useComposer(s => s.settings)
   const env = settings?.providers[provider.kind]?.env
   const kind = provider.kind
@@ -193,7 +194,7 @@ export function StatusGlyph({ provider, running, draft = false }: { provider: Pr
                 </div>
               })}
               <Label size={12} color={t.textSecondary}>Preview limits here. Switch accounts in the model picker.</Label>
-            </div> : <UsagePopover draft={draft} turn={turn} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} meter={meter} autoMark={autoMark} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
+            </div> : <UsagePopover draft={draft} turn={turn} turnPartial={turnPartial} usage={usage} kind={kind} window={window} compactAt={compactAt} cache={cache} remaining={remaining} limits={limitsFor(viewed)} accountName={multi ? viewedName : null} accountColor={(viewed ?? account)?.color ?? null} meter={meter} autoMark={autoMark} refresh={thread && refreshAt !== null ? { point: refreshAt, tick, disabled: !!running || rotating, onRefresh: () => void refreshContext(thread.id, (thread as StateThread).machineId) } : undefined} />}
           </HoverScopeProvider>
         </PopupLayer>
       )}</PopupPresence>
@@ -219,6 +220,7 @@ function useOpenClock(): number {
 function UsagePopover({
   draft,
   turn,
+  turnPartial,
   usage,
   kind,
   window,
@@ -234,6 +236,8 @@ function UsagePopover({
 }: {
   draft: boolean
   turn?: Usage | null
+  /** The last turn failed after reporting these figures, so they may be incomplete. */
+  turnPartial?: boolean
   usage?: ProviderUsage
   kind: ProviderInstance['kind']
   window: PromptCacheWindow | null
@@ -317,7 +321,7 @@ function UsagePopover({
         }) : <Caption color={muted}>Account limits haven’t been reported yet.</Caption>}
       </div>
       {tokens && (tokens.input > 0 || tokens.output > 0) && <div testId="composer-last-turn" style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, marginTop: 12, borderTopWidth: 1, borderColor: t.borderLight }}>
-        <Heading label="Last turn" muted={muted}><Label color={muted} size={12}>Tokens</Label></Heading>
+        <Heading label="Last turn" muted={muted}><Label color={muted} size={12}>{turnPartial ? 'Tokens, partial' : 'Tokens'}</Label></Heading>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
           {([['Input', tokens.input], ['Output', tokens.output]] as const).map(([label, value]) =>
             <div key={label} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1 }}>

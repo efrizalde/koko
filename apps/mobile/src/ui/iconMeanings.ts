@@ -14,7 +14,7 @@ import type { IconName } from "./icons";
 export const iconMeanings: Record<IconName, string> = {
   "archivebox": "Archive a thread",
   "arrow.clockwise": "Refresh or reload",
-  "arrow.down.circle": "Export or download a thread",
+  "arrow.down.circle": "Download a file or export a thread",
   "arrow.down.right.and.arrow.up.left": "Compact the conversation",
   "arrow.left": "Go back (Android header)",
   "arrow.triangle.branch": "Branch or worktree object",

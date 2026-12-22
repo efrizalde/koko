@@ -79,5 +79,5 @@ export function newChatFromMessage(text: string, source: QuoteSource) {
     quotedFrom: { thread_id: source.threadId, seq: source.seq, role: source.role },
   });
   holdQuote("new", text, source);
-  router.navigate("/");
+  router.navigate("/new-thread");
 }

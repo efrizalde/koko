@@ -1,7 +1,7 @@
-import { LinearGradient } from "expo-linear-gradient";
+import { useDockInset } from "../src/ui/useDockInset";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, View, useWindowDimensions } from "react-native";
+import { Platform, View, useWindowDimensions } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useSharedValue,
@@ -332,6 +332,7 @@ function UndoBar({ bottom }: { bottom: number }) {
 }
 
 export default function Notes() {
+  const dockInset = useDockInset();
   const { projectId } = useLocalSearchParams<{ projectId?: string }>();
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
@@ -364,7 +365,7 @@ export default function Notes() {
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
-      offset.set(event.contentOffset.y);
+      offset.set(event.contentOffset.y + (event.contentInset?.top ?? 0));
     },
   });
 
@@ -389,8 +390,11 @@ export default function Notes() {
 
   const reload = useCallback(async () => {
     setRefreshing(true);
-    await loadNotes();
-    setRefreshing(false);
+    try {
+      await loadNotes();
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   const newNote = useCallback(
@@ -533,15 +537,15 @@ export default function Notes() {
   const nothing = loaded && !unsupported && !hasNotes;
   const noMatch = searching && !rows.some((r) => r.kind === "note" || r.kind === "gallery");
   // Android draws edge to edge: keep the last row clear of the gesture bar and fade what scrolls under it.
-  const edge = Platform.OS === "android" ? 24 : 0;
+  const edge = dockInset ? 0 : 24;
   // iOS 26 puts the header search bar at the bottom: the toast sits above it.
-  const toastLift = Platform.OS === "ios" ? 56 : 0;
+  const toastLift = dockInset ? dockInset - insets.bottom : (Platform.OS === "ios" ? 56 : 0);
 
   const scopeBar =
     loaded && !unsupported ? <ScopeBar scope={scope} onChange={setScope} chips={chips} /> : null;
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen
         options={{
           title: "Notes",
@@ -580,16 +584,11 @@ export default function Notes() {
           keyboardDismissMode="on-drag"
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{
-            paddingBottom: insets.bottom + space.xl + edge + (undo ? 72 : 0),
+            paddingBottom: (dockInset || insets.bottom + space.xl + edge) + (undo ? 72 : 0),
             maxWidth: CONTENT_MAX_WIDTH,
             width: "100%",
             alignSelf: "center",
           }}
-          refreshControl={
-            Platform.OS === "ios" ? (
-              <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} />
-            ) : undefined
-          }
           // iOS keeps search in the navigation bar, so the bar leads the list.
           ListHeaderComponent={Platform.OS === "ios" ? scopeBar : undefined}
           renderItem={({ item }) => {
@@ -664,7 +663,7 @@ export default function Notes() {
                 title="Connect your computer"
                 detail="Notes live on your computer and sync with this phone."
                 action={
-                  <Button onPress={() => router.push(app.activeId ? "/settings" : "/connect")}>
+                  <Button onPress={() => router.push(app.activeId ? "/machines" : "/connect")}>
                     {app.activeId ? "Open connections" : "Connect your computer"}
                   </Button>
                 }
@@ -706,13 +705,6 @@ export default function Notes() {
           }
         />
       </PullRefresh>
-      {edge > 0 && (
-        <LinearGradient
-          pointerEvents="none"
-          colors={[`${colors.background}00`, colors.background]}
-          style={{ position: "absolute", start: 0, end: 0, bottom: 0, height: insets.bottom + edge }}
-        />
-      )}
       <UndoBar bottom={toastLift} />
     </View>
   );

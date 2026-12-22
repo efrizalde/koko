@@ -560,7 +560,7 @@ async fn the_broker_being_offline_falls_back_with_the_right_message_and_a_held_l
             .unwrap()
             .into_iter()
             .find_map(|event| match event.payload {
-                EventPayload::TurnFailed { error, problem } => Some((error, problem)),
+                EventPayload::TurnFailed { error, problem, .. } => Some((error, problem)),
                 _ => None,
             })
             .unwrap();
