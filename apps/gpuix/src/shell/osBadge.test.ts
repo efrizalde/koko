@@ -132,6 +132,40 @@ test('a refused update resends once when the window regains focus', () => {
   expect(fake.applied).toEqual([0, 1, 1, 1])
 })
 
+test('ordinary refreshes skip a refused unchanged count, one focus regain resends it once', () => {
+  const fake = fakeWatcher()
+  fake.setApplyOk(false)
+  fake.setThreads([thread('a', { status: 'failed' })])
+  fake.watcher.refresh()
+  expect(fake.applied).toEqual([0, 1])
+  // Thread and signal bursts recompute the same count. None of them resend
+  // a count the platform already refused.
+  fake.watcher.refresh()
+  fake.watcher.refresh()
+  fake.watcher.refresh()
+  expect(fake.applied).toEqual([0, 1])
+  // One focus regain resends exactly once, even while still refused.
+  fake.regainFocus()
+  expect(fake.applied).toEqual([0, 1, 1])
+  // Ordinary refreshes stay quiet again after that resend.
+  fake.watcher.refresh()
+  expect(fake.applied).toEqual([0, 1, 1])
+
+  // The toggle forces a resend even when the count itself did not move:
+  // a refused clear to 0 goes out again when the badge is turned off.
+  const toggled = fakeWatcher()
+  toggled.setThreads([thread('a', { status: 'failed' })])
+  toggled.watcher.refresh()
+  toggled.setApplyOk(false)
+  toggled.setThreads([])
+  toggled.watcher.refresh()
+  expect(toggled.applied).toEqual([0, 1, 0])
+  toggled.watcher.refresh()
+  expect(toggled.applied).toEqual([0, 1, 0])
+  toggled.setEnabled(false)
+  expect(toggled.applied).toEqual([0, 1, 0, 0])
+})
+
 test('a refused clear to zero resends 0 on focus regain', () => {
   const fake = fakeWatcher()
   fake.setThreads([thread('a', { status: 'failed' })])

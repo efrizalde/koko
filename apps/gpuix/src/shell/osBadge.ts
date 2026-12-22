@@ -75,20 +75,27 @@ export interface BadgeWatcherDeps {
  * session bus) is remembered as unapplied, not applied. The next focus
  * regain recomputes from the model and resends once, so an early failure
  * heals instead of leaving a stale icon until the count happens to move.
- * Every send is synchronous, so no failure can arrive late and no
- * sequencing between an older failure and a newer success is needed.
+ * Ordinary refreshes do not resend a refused count that has not moved:
+ * sends are synchronous and can block, so thread and signal bursts must
+ * not each pay for the same refusal. Only a focus regain, the toggle, or
+ * a genuinely changed count sends again. Every send is synchronous, so
+ * no failure can arrive late and no sequencing between an older failure
+ * and a newer success is needed.
  */
 export function createBadgeWatcher(deps: BadgeWatcherDeps) {
   // The last count the platform accepted; null before the first send.
   let applied: number | null = null
+  // The last count the platform refused; ordinary refreshes skip it.
+  let attempted: number | null = null
   let unapplied = false
   let timer: ReturnType<typeof setTimeout> | null = null
-  const refresh = () => {
+  const refresh = (force = false) => {
     const count = deps.enabled() ? badgeCount(deps.threads(), deps.signals()) : 0
     // Back at what the icon already shows: nothing is owed any more.
-    if (count === applied) { unapplied = false; return }
-    if (deps.apply(count)) { applied = count; unapplied = false }
-    else unapplied = true
+    if (count === applied) { unapplied = false; attempted = null; return }
+    if (!force && count === attempted) return
+    if (deps.apply(count)) { applied = count; unapplied = false; attempted = null }
+    else { unapplied = true; attempted = count }
   }
   // State changes arrive in bursts (a busy agent's event stream); one
   // trailing recompute per burst is plenty for a badge.
@@ -98,16 +105,16 @@ export function createBadgeWatcher(deps: BadgeWatcherDeps) {
   }
   const stops = [
     deps.subscribe(schedule),
-    deps.subscribeEnabled(refresh),
-    deps.subscribeFocus(() => { if (unapplied) refresh() }),
+    deps.subscribeEnabled(() => refresh(true)),
+    deps.subscribeFocus(() => { if (unapplied) refresh(true) }),
   ]
   refresh()
   return {
-    refresh,
+    refresh: () => refresh(),
     stop() {
       for (const stop of stops) stop()
       if (timer) { clearTimeout(timer); timer = null }
-      if (applied || unapplied) { applied = 0; unapplied = false; deps.apply(0) }
+      if (applied || unapplied) { applied = 0; unapplied = false; attempted = null; deps.apply(0) }
     },
   }
 }
