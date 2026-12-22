@@ -56,27 +56,39 @@ export interface BadgeWatcherDeps {
   threads: () => readonly Thread[]
   signals: () => AttentionSignals
   enabled: () => boolean
-  /** Put a count on the icon (0 clears). */
-  apply: (count: number) => void
+  /** Put a count on the icon (0 clears). False when the platform refused it. */
+  apply: (count: number) => boolean
   /** Fires when threads or signals may have changed. Returns an unsubscribe. */
   subscribe: (listener: () => void) => () => void
   /** Fires when the toggle changes. Returns an unsubscribe. */
   subscribeEnabled: (listener: () => void) => () => void
+  /** Fires only when the window regains focus. Returns an unsubscribe. */
+  subscribeFocus: (listener: () => void) => () => void
 }
 
 /**
  * Keeps the icon in step with the attention model: recomputes on every
  * change, applies only when the count (or the toggle) actually moved, and
  * clears on stop. A disabled badge applies 0 once, then stays quiet.
+ *
+ * A count the platform refused (the dock tile not reachable yet, no
+ * session bus) is remembered as unapplied, not applied. The next focus
+ * regain recomputes from the model and resends once, so an early failure
+ * heals instead of leaving a stale icon until the count happens to move.
+ * Every send is synchronous, so no failure can arrive late and no
+ * sequencing between an older failure and a newer success is needed.
  */
 export function createBadgeWatcher(deps: BadgeWatcherDeps) {
+  // The last count the platform accepted; null before the first send.
   let applied: number | null = null
+  let unapplied = false
   let timer: ReturnType<typeof setTimeout> | null = null
   const refresh = () => {
     const count = deps.enabled() ? badgeCount(deps.threads(), deps.signals()) : 0
-    if (count === applied) return
-    applied = count
-    deps.apply(count)
+    // Back at what the icon already shows: nothing is owed any more.
+    if (count === applied) { unapplied = false; return }
+    if (deps.apply(count)) { applied = count; unapplied = false }
+    else unapplied = true
   }
   // State changes arrive in bursts (a busy agent's event stream); one
   // trailing recompute per burst is plenty for a badge.
@@ -84,22 +96,53 @@ export function createBadgeWatcher(deps: BadgeWatcherDeps) {
     if (timer) return
     timer = setTimeout(() => { timer = null; refresh() }, 150)
   }
-  const stops = [deps.subscribe(schedule), deps.subscribeEnabled(refresh)]
+  const stops = [
+    deps.subscribe(schedule),
+    deps.subscribeEnabled(refresh),
+    deps.subscribeFocus(() => { if (unapplied) refresh() }),
+  ]
   refresh()
   return {
     refresh,
     stop() {
       for (const stop of stops) stop()
       if (timer) { clearTimeout(timer); timer = null }
-      if (applied) { applied = 0; deps.apply(0) }
+      if (applied || unapplied) { applied = 0; unapplied = false; deps.apply(0) }
     },
+  }
+}
+
+/**
+ * Turn window-state events into focus regains. State events also fire on
+ * move, occlusion, and appearance, so only a false to true edge counts:
+ * without it, a permanently failing backend would resend on every move.
+ * On an older addon with no state events this simply never fires.
+ */
+export function subscribeOnFocusRegain(
+  isFocused: () => boolean,
+  subscribeState: (listener: () => void) => () => void,
+): (listener: () => void) => () => void {
+  return (listener) => {
+    let focused = isFocused()
+    return subscribeState(() => {
+      const next = isFocused()
+      const regained = next && !focused
+      focused = next
+      if (regained) listener()
+    })
   }
 }
 
 let watcher: ReturnType<typeof createBadgeWatcher> | null = null
 
-/** Follow the attention model onto the app icon. Called once by the app shell, next to `startAgentToasts`. */
-export function startOsBadge() {
+/**
+ * Follow the attention model onto the app icon. Called once by the app
+ * shell, next to `startAgentToasts`. The focus subscription is required
+ * and built by the caller, so this module stays out of the window import
+ * graph. The supported guard keeps unsupported platforms silent: their
+ * backend refuses every count, which would read as unapplied forever.
+ */
+export function startOsBadge(subscribeFocus: (listener: () => void) => () => void) {
   if (watcher || !osBadge.supported) return
   watcher = createBadgeWatcher({
     threads: () => getState().threads,
@@ -109,6 +152,7 @@ export function startOsBadge() {
     },
     enabled: osBadgeEnabled,
     apply: (count) => osBadge.set(count),
+    subscribeFocus,
     subscribe: (listener) => {
       const stops = [subscribe(listener), subscribeNav(listener)]
       return () => { for (const stop of stops) stop() }
