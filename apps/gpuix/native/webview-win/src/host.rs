@@ -2072,7 +2072,7 @@ impl Doc {
             emit(Value::Object(event));
             return;
         }
-        let (Some(webview), Some(placement)) = (&self.webview, &self.placement) else {
+        let (Some(webview), Some(_)) = (&self.webview, &self.placement) else {
             event.extend([
                 ("ok".into(), json!(false)),
                 ("path".into(), json!("")),
@@ -2083,8 +2083,9 @@ impl Doc {
             emit(Value::Object(event));
             return;
         };
-        let params = json!({"format": "png", "fromSurface": true, "captureBeyondViewport": false,
-            "clip": {"x": 0, "y": 0, "width": placement.logical.0, "height": placement.logical.1, "scale": 1}});
+        // The whole viewport, so no `clip`: with one Chromium holds the view at its present size until the capture ends and
+        // then puts that size back, which undid the resize of a page moved to a tab or full screen in the meantime.
+        let params = json!({"format": "png", "fromSurface": true, "captureBeyondViewport": false});
         cdp(webview, "Page.captureScreenshot", &params.to_string(), move |result| {
             let written = result.ok().and_then(|json| {
                 let data = serde_json::from_str::<Value>(&json).ok()?.get("data")?.as_str()?.to_owned();
