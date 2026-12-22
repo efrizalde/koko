@@ -1,5 +1,5 @@
 import { View, type ActivityIndicatorProps } from "react-native";
-import { WingHeart } from "./MagicLoading";
+import { LoadingRing } from "./MagicLoading";
 
 export function Busy({ animating = true, hidesWhenStopped = true, size, color, style, ...props }: ActivityIndicatorProps) {
   if (!animating && hidesWhenStopped) return null;
@@ -7,7 +7,7 @@ export function Busy({ animating = true, hidesWhenStopped = true, size, color, s
   return (
     <View accessibilityRole="progressbar" accessibilityLabel="Loading" {...props}
       style={[{ width, height: width, alignItems: "center", justifyContent: "center" }, style]}>
-      <WingHeart width={width} color={color ?? undefined} active={animating} />
+      <LoadingRing size={width} color={color ?? undefined} active={animating} />
     </View>
   );
 }

@@ -9,19 +9,18 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { WingHeart } from "./MagicLoading";
+import { LoadingRing } from "./MagicLoading";
 import { Icon } from "./primitives";
 import { useTheme } from "./theme";
 
 // Keep native overscroll, insets and refresh callbacks. Once the pull commits,
 // hand the animation to a non-interactive sibling above the scrolling content.
 export function NativeRefresh(props: RefreshControlProps) {
-  const { dark, colors } = useTheme();
-  const pink = dark ? "#FF9FCC" : "#C33176";
+  const { colors } = useTheme();
   return <RefreshControl {...props}
-    colors={props.refreshing ? ["transparent"] : [pink, colors.prominent]}
+    colors={props.refreshing ? ["transparent"] : [colors.prominent]}
     progressBackgroundColor={props.refreshing ? "transparent" : colors.surface}
-    tintColor={props.refreshing ? "transparent" : pink} />;
+    tintColor={props.refreshing ? "transparent" : colors.prominent} />;
 }
 
 export function RefreshBadge({ label, top = 12 }: { label: string; top?: number }) {
@@ -30,7 +29,7 @@ export function RefreshBadge({ label, top = 12 }: { label: string; top?: number 
     <View accessible accessibilityLabel={label} accessibilityRole="progressbar" pointerEvents="none"
       style={{ position: "absolute", top, alignSelf: "center", zIndex: 5, borderRadius: 22,
         backgroundColor: colors.surface, borderColor: colors.line, borderWidth: 1, padding: 10 }}>
-      <WingHeart />
+      <LoadingRing size={22} />
     </View>
   );
 }
@@ -121,7 +120,7 @@ export function PullRefresh({
         ]}
       >
         {refreshing ? (
-          <View accessible accessibilityRole="progressbar" accessibilityLabel={label}><WingHeart /></View>
+          <View accessible accessibilityRole="progressbar" accessibilityLabel={label}><LoadingRing size={22} /></View>
         ) : (
           <Icon name="arrow.clockwise" size={19} />
         )}
