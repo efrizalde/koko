@@ -11,6 +11,7 @@ import {
   learnReplyStyleSample,
   liveReplySuggestions,
   parseReplyStyleProfile,
+  connectedReplyTarget,
   parseReplyModel,
   replySuggestionsFor,
 } from "../src/state/replySuggestionsModel.ts";
@@ -312,6 +313,18 @@ test("feed previews without blocks still yield suggestions and stay fresh by anc
     true,
   );
   assert.deepEqual(replySuggestionsFor(null), []);
+});
+
+test("connected suggestions stay on the chosen machine and account after a restart", () => {
+  for (const provider of ["omp", "pi", "claude-code", "codex", "antigravity"]) {
+    const choice = { provider, id: "vendor/model", instance: "work", machine: "laptop" };
+    const saved = parseReplyModel(JSON.parse(JSON.stringify(choice)));
+    assert.deepEqual(connectedReplyTarget(saved, "laptop"), choice);
+    assert.equal(connectedReplyTarget(saved, "desktop"), undefined);
+    assert.equal(connectedReplyTarget(saved, undefined), undefined);
+    assert.equal(connectedReplyTarget(parseReplyModel({ ...choice, instance: "" }), "laptop"), undefined);
+    assert.equal(connectedReplyTarget(parseReplyModel({ ...choice, provider: "openrouter" }), "laptop"), undefined);
+  }
 });
 
 test("model preferences retain the provider and fall back to local for old or damaged settings", () => {

@@ -1,7 +1,9 @@
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useState } from "react";
-import { createReplyPool, generateReplies, replyExcerpt, replyModels } from "./replyGeneration";
+import { createReplyPool, generateReplies, parseGeneratedReplies, replyExcerpt, replyModels } from "./replyGeneration";
 import { useReplySuggestionSettings } from "./replySuggestions";
+import { connectedReplyTarget } from "./replySuggestionsModel";
+import { rpc, threadSupports } from "./runtime";
 
 export const replyPool = createReplyPool();
 const KEY = "koko.replies.openrouter";
@@ -22,16 +24,29 @@ export function useGeneratedReplies(
   preview: string | null | undefined, local: readonly string[],
 ) {
   const prefs = useReplySuggestionSettings();
-  const model = prefs.model !== "on-device" && prefs.model.provider === "openrouter"
-    ? prefs.model.id : "";
+  const choice = prefs.model;
+  const target = enabled && prefs.enabled ? connectedReplyTarget(choice, machine) : undefined;
+  const connected = target && threadSupports(thread, "thread.suggest_replies.v1") ? target : undefined;
+  const model = choice !== "on-device" && choice.provider === "openrouter" ? choice.id : "";
   const excerpt = enabled && machine && prefs.enabled && local.length && preview &&
-    replyModels.some(m => m.id === model) ? replyExcerpt(preview) : "";
-  const style = !prefs.personalization ? "" : local[0] === local[0]?.toLowerCase()
-    ? "Use casual lowercase." : "Use sentence case.";
-  const id = excerpt ? JSON.stringify([machine, thread, model, preview, style]) : "";
+    (connected || replyModels.some(m => m.id === model)) ? replyExcerpt(preview) : "";
+  const lowercase = prefs.personalization ? local[0] === local[0]?.toLowerCase() : undefined;
+  const style = lowercase === undefined ? "" : lowercase ? "Use casual lowercase." : "Use sentence case.";
+  const id = excerpt ? JSON.stringify([machine, thread, connected ?? model, preview, style]) : "";
   const [result, setResult] = useState<{ id: string; replies: string[] }>();
   useEffect(() => {
     if (!id) { setResult(undefined); return; }
+    if (connected) {
+      return replyPool.schedule(id, async () => {
+        const replies = await rpc("threads.suggest_replies", {
+          thread_id: thread,
+          provider: { kind: connected.provider, instance: connected.instance },
+          model: connected.id, excerpt,
+          lowercase,
+        }, connected.machine);
+        return { replies: parseGeneratedReplies(replies) };
+      }, replies => setResult({ id, replies }));
+    }
     let cancelled = false;
     let stop: (() => void) | undefined;
     void SecureStore.getItemAsync(KEY).then(key => {
@@ -41,6 +56,6 @@ export function useGeneratedReplies(
         replies => setResult({ id, replies }));
     }).catch(() => {});
     return () => { cancelled = true; stop?.(); };
-  }, [id, model, excerpt, style]);
+  }, [id, model, excerpt, style, lowercase, connected, thread]);
   return id && result?.id === id ? result.replies : local;
 }

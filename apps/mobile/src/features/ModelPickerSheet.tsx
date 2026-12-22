@@ -52,12 +52,14 @@ import { setDraft, useDraft } from "../state/draft";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { favoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { useLayout } from "../state/layout";
+import { settingsRpc } from "../state/machineChoice";
 import { useComposerProviders } from "../state/machineProviders";
 import type {
   CoordinatorSwitchHarnessParams,
   PermissionMode,
   PickerRefusals,
   ProviderKind,
+  ProviderStatus,
   Thread,
 } from "../state/protocol";
 import { isFreeChatProject, providerDisplayName } from "../state/protocol";
@@ -93,6 +95,12 @@ import {
 } from "./modelPickerModel";
 import { usePickerFavoriteTraits } from "./pickerFavoriteTraits";
 
+export interface ReplyPicker {
+  providers: ProviderStatus[];
+  initial?: { kind: ProviderKind; instance: string; model: string };
+  onApply: (kind: ProviderKind, instance: string, model: string) => void;
+}
+
 export type PickerPanel = "main" | "providers" | "permissions" | "usage";
 
 const selectUsage = (state: ThreadState) => state.providerUsage;
@@ -109,11 +117,13 @@ const PERMISSION_ICON: Record<PermissionMode, IconName> = {
 export function ModelPickerSheet({
   visible,
   thread,
+  replyPicker,
   initialPanel = "main",
   onClose,
 }: {
   visible: boolean;
   thread?: Thread | null;
+  replyPicker?: ReplyPicker;
   initialPanel?: PickerPanel;
   onClose: () => void;
 }) {
@@ -172,6 +182,7 @@ export function ModelPickerSheet({
             </View>
             <ModelPickerPanel
               thread={thread}
+              replyPicker={replyPicker}
               initialPanel={initialPanel}
               onClose={onClose}
               showGrabber
@@ -190,6 +201,7 @@ export function ModelPickerSheet({
  */
 export function ModelPickerPanel({
   thread,
+  replyPicker,
   initialPanel = "main",
   onClose,
   fill = false,
@@ -197,6 +209,7 @@ export function ModelPickerPanel({
   bottomInset = 0,
 }: {
   thread?: Thread | null;
+  replyPicker?: ReplyPicker;
   initialPanel?: PickerPanel;
   onClose: () => void;
   fill?: boolean;
@@ -206,7 +219,8 @@ export function ModelPickerPanel({
   const draft = useDraft();
   const { colors, dark } = useTheme();
   const insetFill = colors.raised;
-  const providers = useComposerProviders(thread);
+  const composerProviders = useComposerProviders(thread);
+  const providers = replyPicker?.providers ?? composerProviders;
   const { settings } = useSettings();
   const { accounts: accountSummaries } = useAccounts();
   const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
@@ -214,15 +228,15 @@ export function ModelPickerPanel({
   const usage = useThreadValue(thread?.id ?? "", selectUsage);
   const meter = useThreadValue(thread?.id ?? "", selectContextMeter);
 
-  const baseKind = thread?.provider.kind ?? draft.provider;
-  const baseInstance = thread?.provider.instance ?? draft.instance ?? "default";
+  const baseKind = replyPicker?.initial?.kind ?? replyPicker?.providers[0]?.kind ?? thread?.provider.kind ?? draft.provider;
+  const baseInstance = replyPicker ? replyPicker.initial?.instance ?? "default" : thread?.provider.instance ?? draft.instance ?? "default";
   const baseProvider = providers.find((item) => item.kind === baseKind);
   const baseLocked = onlyFullAccess(baseProvider ?? baseKind);
   const basePermission: PermissionMode = baseLocked
     ? "full-access"
     : permissionModeFor(baseProvider ?? baseKind, thread?.permission_mode ?? draft.permission);
-  const baseModel = (thread ? thread.model : draft.model) ?? "";
-  const baseEffort = (thread ? thread.effort : draft.effort) ?? "";
+  const baseModel = replyPicker ? replyPicker.initial?.model ?? "" : (thread ? thread.model : draft.model) ?? "";
+  const baseEffort = replyPicker ? "" : (thread ? thread.effort : draft.effort) ?? "";
 
   const [kind, setKind] = useState<ProviderKind>(baseKind);
   const [instance, setInstance] = useState<string>(baseInstance);
@@ -239,7 +253,28 @@ export function ModelPickerPanel({
   const [error, setError] = useState("");
   const [refusals, setRefusals] = useState<PickerRefusals>(NO_REFUSALS);
 
-  const provider = providers.find((item) => item.kind === kind);
+  const listed = providers.find((item) => item.kind === kind);
+  const [catalog, setCatalog] = useState<{ instance: string; status: ProviderStatus }>();
+  const forReplies = !!replyPicker;
+  useEffect(() => {
+    if (!forReplies) return;
+    let cancelled = false;
+    setCatalog(undefined);
+    setError("");
+    void settingsRpc("providers.accounts.catalog", { provider: { kind, instance } }).then(status => {
+      if (cancelled) return;
+      if (!status.available || !status.models?.length) {
+        setError("No available models. Choose another account.");
+        return;
+      }
+      setCatalog({ instance, status });
+    }).catch(() => {
+      if (!cancelled) setError("Could not load models for this account.");
+    });
+    return () => { cancelled = true; };
+  }, [forReplies, kind, instance]);
+  const provider = forReplies && catalog?.instance === instance && catalog.status.kind === kind
+    ? catalog.status : listed;
   const locked = onlyFullAccess(provider ?? kind);
   const effectivePermission = locked
     ? "full-access"
@@ -262,6 +297,7 @@ export function ModelPickerPanel({
 
   const projectId = thread?.project_id ?? (isFreeChatProject(draft.projectId) ? undefined : draft.projectId || undefined);
   const refreshRefusals = useCallback(() => {
+    if (replyPicker) return;
     void rpc("picker.refusals", {
       provider: { kind, instance },
       ...(projectId ? { project_id: projectId } : {}),
@@ -269,7 +305,7 @@ export function ModelPickerPanel({
     })
       .then(setRefusals)
       .catch(() => setRefusals(NO_REFUSALS));
-  }, [kind, instance, projectId, thread?.provider_session_id]);
+  }, [replyPicker, kind, instance, projectId, thread?.provider_session_id]);
   useEffect(refreshRefusals, [refreshRefusals]);
   useEffect(() => {
     void loadAccounts();
@@ -301,10 +337,11 @@ export function ModelPickerPanel({
   const selectedModelId = selectedModel?.id ?? model ?? "";
   const byId = useMemo(() => indexModelChoices(provider?.models ?? []), [provider?.models]);
   const catalogRow = useCallback((choice: ModelChoice) => byId.get(choice.id), [byId]);
-  const { models: allChoices, customId } = useMemo(
+  const { models: allChoices, customId: customChoice } = useMemo(
     () => modelChoices(provider?.models ?? [], model, query),
     [provider?.models, model, query],
   );
+  const customId = replyPicker ? undefined : customChoice;
   const visibleModels = useMemo(
     () =>
       allChoices.filter(
@@ -551,6 +588,14 @@ export function ModelPickerPanel({
   }
 
   async function commit() {
+    if (replyPicker) {
+      if (!catalog || provider !== catalog.status || !provider.available) throw new Error("Wait for models to load.");
+      if (!selectedModel || !providerRows.some(row => row.active && !row.disabled)) {
+        throw new Error("Choose an available account and model.");
+      }
+      replyPicker.onApply(kind, instance, selectedModel.id);
+      return;
+    }
     const kindChanged = kind !== baseKind;
     const instanceChanged = instance !== baseInstance;
     const targetChanged = kindChanged || instanceChanged;
@@ -714,7 +759,7 @@ export function ModelPickerPanel({
         <Tap
           label="Apply model changes"
           onPress={() => void applyAndClose()}
-          disabled={busy}
+          disabled={busy || (forReplies && !catalog)}
           feedback="none"
           style={{
             minWidth: 128,
@@ -726,7 +771,7 @@ export function ModelPickerPanel({
             backgroundColor: colors.prominent,
           }}
         >
-          {busy ? (
+          {busy || (forReplies && !catalog && !error) ? (
             <Busy color={colors.onProminent} accessibilityLabel="Applying changes" />
           ) : (
             <T variant="label" tone="onProminent" style={{ fontWeight: "600" }}>
@@ -1316,14 +1361,16 @@ export function ModelPickerPanel({
           </ScrollView>
         </View>
         {!searchOpen && <>
-          {renderReasoning()}
-          {renderExtraTraits()}
-          {renderControlsRow()}
-          {notes.length > 0 ? (
-            <T variant="caption" tone="secondary" style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}>
-              {notes.join(" ")}
-            </T>
-          ) : null}
+          {!replyPicker && <>
+            {renderReasoning()}
+            {renderExtraTraits()}
+            {renderControlsRow()}
+            {notes.length > 0 ? (
+              <T variant="caption" tone="secondary" style={{ paddingHorizontal: space.lg, paddingBottom: space.sm }}>
+                {notes.join(" ")}
+              </T>
+            ) : null}
+          </>}
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />
           {renderFooter()}
         </>}

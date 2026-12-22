@@ -211,6 +211,7 @@ fn main() {
     method::<ThreadRecapGet>(&mut methods);
     method::<ThreadRecapGenerate>(&mut methods);
     method::<ThreadAside>(&mut methods);
+    method::<ThreadSuggestReplies>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);

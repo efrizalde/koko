@@ -10,6 +10,11 @@ test("only bounded prose leaves the phone", () => {
   }
 });
 
+test("connected output uses the same safety checks as JSON responses", () => {
+  assert.deepEqual(parseGeneratedReplies(["Test first", "/new", "Approve it", "test first", "Show changes"]), ["Test first", "Show changes"]);
+  assert.deepEqual(parseGeneratedReplies(["OK", "delete everything"]), []);
+});
+
 test("require 2–4 unique safe replies", () => {
   assert.deepEqual(parseGeneratedReplies('["OK","ok","/new","Approve it","sudo rm","https://example.org"]'), []);
   assert.deepEqual(parseGeneratedReplies('["a","b","c","d","e"]'), ["a","b","c","d"]);

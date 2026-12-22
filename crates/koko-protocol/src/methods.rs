@@ -2882,6 +2882,17 @@ pub struct ThreadAsideAnswer {
     pub running: bool,
 }
 method!(ThreadAside, "threads.aside", Some(Scope::OrchestrationOperate), ThreadAsideParams, ThreadAsideAnswer);
+/// Suggest replies to a visible preview without starting a turn or changing the thread.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadSuggestRepliesParams {
+    pub thread_id: ThreadId,
+    pub provider: ProviderInstance,
+    pub model: String,
+    pub excerpt: String,
+    #[serde(default)]
+    pub lowercase: Option<bool>,
+}
+method!(ThreadSuggestReplies, "threads.suggest_replies", Some(Scope::OrchestrationOperate), ThreadSuggestRepliesParams, Vec<String>);
 /// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
 /// means to join. With `expected_turn_id` set, the daemon refuses the steer
 /// before recording it (a conflict problem, subject `steer_turn_ended`) when
@@ -8801,6 +8812,7 @@ registry!(
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,
+    ThreadSuggestReplies,
     NotesList,
     NotesGet,
     NotesCreate,

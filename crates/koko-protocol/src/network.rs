@@ -104,6 +104,7 @@ pub mod features {
     /// `threads.aside` (`/btw`): a side question answered from the thread's transcript by a helper
     /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
+    pub const THREAD_SUGGEST_REPLIES_V1: &str = "thread.suggest_replies.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

@@ -936,6 +936,17 @@ pub trait AgentDriver: Send + Sync {
     ) -> Result<String> {
         Err(DriverError::Unsupported("one-shot prompts".into()))
     }
+    /// A one-shot pinned to a model. Unsupported drivers must not substitute another model.
+    async fn one_shot_model(
+        &self,
+        _cwd: &std::path::Path,
+        _prompt: &str,
+        _binary: Option<&PathBuf>,
+        _env: &std::collections::BTreeMap<String, String>,
+        _model: Option<&str>,
+    ) -> Result<String> {
+        Err(DriverError::Unsupported("model-specific one-shot prompts".into()))
+    }
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession>;
 }
 

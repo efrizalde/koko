@@ -214,6 +214,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.aside
   - "orchestration:operate"
+- - threads.suggest_replies
+  - "orchestration:operate"
 - - notes.list
   - "orchestration:read"
 - - notes.get

@@ -1135,12 +1135,27 @@ export function replySuggestionsFor(
   return deriveReplySuggestions(input, options)?.suggestions ?? [];
 }
 
-/** Saved preference only. Selecting a provider never grants permission to send context. */
-export type ReplyModelPreference = "on-device" | { provider: string; id: string };
+export const replyProviders = ["codex", "claude-code", "omp", "pi", "antigravity"] as const;
+export type ReplyProvider = typeof replyProviders[number];
+export type ConnectedReplyModel = { provider: ReplyProvider; id: string; instance: string; machine: string };
+export type ReplyModelPreference = "on-device" | { provider: string; id: string; instance?: string; machine?: string };
+
+export function isConnectedReplyModel(value: ReplyModelPreference): value is ConnectedReplyModel {
+  return value !== "on-device" && replyProviders.some(kind => kind === value.provider)
+    && !!value.instance && !!value.machine;
+}
+
+/** Never redirect a saved login to the same-named account on another computer. */
+export function connectedReplyTarget(value: ReplyModelPreference, machine?: string) {
+  return isConnectedReplyModel(value) && value.machine === machine ? value : undefined;
+}
 
 export function parseReplyModel(value: unknown): ReplyModelPreference {
   if (!value || typeof value !== "object") return "on-device";
-  const { provider, id } = value as Record<string, unknown>;
+  const { provider, id, instance, machine } = value as Record<string, unknown>;
   if (typeof provider !== "string" || !provider.trim() || typeof id !== "string" || !id.trim()) return "on-device";
+  if (typeof instance === "string" && instance.trim() && typeof machine === "string" && machine.trim()) {
+    return { provider, id, instance, machine };
+  }
   return { provider, id };
 }

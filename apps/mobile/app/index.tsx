@@ -173,7 +173,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
     requestAnimationFrame(() => warmPressedThread(thread.id));
   }, []);
-  const cloud = prefs.enabled && prefs.model !== "on-device" && prefs.model.provider === "openrouter";
+  const cloud = prefs.enabled && prefs.model !== "on-device";
   const [visible, setVisible] = useState<Set<string>>(new Set());
   const [foreground, setForeground] = useState(false);
   useFocusEffect(useCallback(() => {

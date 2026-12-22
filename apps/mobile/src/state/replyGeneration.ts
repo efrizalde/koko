@@ -11,17 +11,20 @@ export function replyExcerpt(text: string) {
   return text.replace(/```[\s\S]*?(?:```|$)|`[^`]*`/g, " ").trim().slice(-600);
 }
 
-export function parseGeneratedReplies(content: string) {
-  let raw: unknown;
-  try { raw = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
-  catch { return []; }
+export function parseGeneratedReplies(content: string | readonly string[]) {
+  let raw: unknown = content;
+  if (typeof content === "string") {
+    try { raw = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")); }
+    catch { return []; }
+  }
   if (!Array.isArray(raw)) return [];
   const replies = new Map<string, string>();
   for (const item of raw) {
     if (typeof item !== "string") continue;
     const text = item.trim();
     if (!isValidSuggestionText(text) || /[\x00-\x1f`<>]|^[/$@!]|\b(?:delete|wipe|rm|push|deploy|hapus|izinkan)\b/i.test(text)) continue;
-    replies.set(text.toLowerCase().replace(/\s+/g, " "), text);
+    const key = text.toLowerCase().replace(/\s+/g, " ");
+    if (!replies.has(key)) replies.set(key, text);
     if (replies.size === 4) break;
   }
   return replies.size >= 2 ? [...replies.values()] : [];

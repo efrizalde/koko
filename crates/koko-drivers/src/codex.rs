@@ -343,6 +343,7 @@ fn refused_config_key(stderr: &str) -> Option<&'static str> {
 /// full effort inherited from the user's config).
 fn one_shot_args(
     last_message: &std::path::Path,
+    model: Option<&str>,
     mcp_servers: &[String],
     effort: Option<&str>,
     refused: &std::collections::HashSet<String>,
@@ -368,6 +369,9 @@ fn one_shot_args(
     }
     args.extend(["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--output-last-message"].map(Into::into));
     args.push(last_message.into());
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
     args.push("-".into());
     args
 }
@@ -836,6 +840,17 @@ impl AgentDriver for CodexDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::Codex, binary)?;
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
@@ -850,7 +865,7 @@ impl AgentDriver for CodexDriver {
                     crate::binary::command(&bin)
                         .no_window()
                         .current_dir(cwd)
-                        .args(one_shot_args(&last, &mcp_servers, effort, &refused))
+                        .args(one_shot_args(&last, requested, &mcp_servers, effort, &refused))
                         .envs(env),
                     prompt.as_bytes(),
                 ),
