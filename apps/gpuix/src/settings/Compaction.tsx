@@ -112,27 +112,30 @@ export function CompactionSection() {
           </div>
         </div>
       })}
-      {agents.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ flexGrow: 1, flexBasis: 0, minWidth: 0 }}>
-            <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Background compaction uses extra tokens to summarize while you work. Changes apply when the agent next starts.</Label>
+      {/* Keep the footer in one list item so toggling the last agent doesn't change the scroll anchor. */}
+      {agents.length > 0 && <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ flexGrow: 1, flexBasis: 0, minWidth: 0 }}>
+              <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Background compaction uses extra tokens to summarize while you work. Changes apply when the agent next starts.</Label>
+            </div>
+            <Button testId="settings-compaction-details" size="sm" variant="ghost" onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'How it works'}</Button>
           </div>
-          <Button testId="settings-compaction-details" size="sm" variant="ghost" onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'How it works'}</Button>
+          {details && <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Default uses the agent’s own token limit. Koko discards a prepared copy if the thread changes. Codex and OpenCode 2.3.1 or later write their own summaries. Custom Codex providers and proxies need remote compaction v2.</Label>}
         </div>
-        {details && <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Default uses the agent’s own token limit. Koko discards a prepared copy if the thread changes. Codex and OpenCode 2.3.1 or later write their own summaries. Custom Codex providers and proxies need remote compaction v2.</Label>}
+        {backgroundOn && (
+          <Row title="Start preparing at" description="Start the background summary at this percentage of the auto-compact limit.">
+            <Select
+              label="Start background compaction at"
+              testId="settings-background-compaction-start"
+              compact
+              value={String(startPercent)}
+              options={BACKGROUND_START_CHOICES.map((percent) => ({ value: String(percent), label: `${percent}%` }))}
+              onChange={(value) => change({ background_start_percent: Number(value) })}
+            />
+          </Row>
+        )}
       </div>}
-      {agents.length > 0 && backgroundOn && (
-        <Row title="Start preparing at" description="Start the background summary at this percentage of the auto-compact limit.">
-          <Select
-            label="Start background compaction at"
-            testId="settings-background-compaction-start"
-            compact
-            value={String(startPercent)}
-            options={BACKGROUND_START_CHOICES.map((percent) => ({ value: String(percent), label: `${percent}%` }))}
-            onChange={(value) => change({ background_start_percent: Number(value) })}
-          />
-        </Row>
-      )}
     </Section>
   )
 }

@@ -156,7 +156,6 @@ export function Agents({ page }: { page: AgentPage }) {
   const { settings: s, saving } = useSettings()
   if (!s) return null
   if (page === 'agents') return <ProviderList />
-  if (page === 'browse') return <AcpAgents browse />
   if (page === 'models') return <>
     <OmpProfiles />
     <ImageSupportSection />

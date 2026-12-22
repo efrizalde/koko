@@ -49,24 +49,25 @@ const SECRET_REFERENCE = 'koko-secret:'
 /** "this computer", or the connected machine's name in a sentence. */
 const where = () => (activeEnvironment().local ? 'this computer' : 'the connected computer')
 
-export function AcpAgents({ browse = false }: { browse?: boolean }) {
+export function AcpAgents() {
   const disabledProviders = useSettings().settings?.disabled_providers
   const info = useResource('daemon.info', {})
   const supported = !!info.data?.features?.includes(ACP_AGENTS_FEATURE)
   const list = useResource('acp.agents.list', { probe: true }, supported)
-  const icons = useAcpIcons(browse ? [] : (list.data?.agents ?? []).map((agent) => agent.agent.registry_id))
+  const icons = useAcpIcons((list.data?.agents ?? []).map((agent) => agent.agent.registry_id))
   if (!info.data) return null
   if (!supported) {
-    return browse ? <Section id="acp-agents" title="More agents"><Row title="Update Koko on this machine to add more agents" description="It runs an older Koko that can't install or run them." /></Section> : null
+    return <Section id="acp-agents" title="More agents"><Row title="Update Koko on this machine to add more agents" description="It runs an older Koko that can't install or run them." /></Section>
   }
   const agents = list.data?.agents ?? []
   const changed = () => { list.refresh(); void loadProviders(true) }
-  if (browse) return <Registry installed={agents} onInstalled={changed} />
-  if (!agents.length) return null
-  return <Section title="Added agents">
-    {disabledProviders && <Row title="Use added agents for new work" description="Applies to all agents in this section on this machine."><Switch aria-label="Use added agents for new work" testId="settings-agent-enabled-acp" checked={!disabledProviders.includes('acp')} onCheckedChange={(checked) => void setProviderEnabled('acp', checked)} /></Row>}
-    {agents.map((agent) => <AgentRow key={agent.instance} agent={agent} icon={icons[agent.agent.registry_id ?? '']} changed={changed} />)}
-  </Section>
+  return <>
+    {agents.length > 0 && <Section title="Added agents">
+      {disabledProviders && <Row title="Use added agents for new work" description="Applies to all agents in this section on this machine."><Switch aria-label="Use added agents for new work" testId="settings-agent-enabled-acp" checked={!disabledProviders.includes('acp')} onCheckedChange={(checked) => void setProviderEnabled('acp', checked)} /></Row>}
+      {agents.map((agent) => <AgentRow key={agent.instance} agent={agent} icon={icons[agent.agent.registry_id ?? '']} changed={changed} />)}
+    </Section>}
+    <Registry installed={agents} onInstalled={changed} />
+  </>
 }
 
 type Panel = 'key' | 'keys' | 'command' | 'terminal' | 'details' | null
@@ -312,7 +313,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const g = useGlass()
   const registry = useResource('acp.registry.list', {})
   const [query, setQuery] = useState('')
-  const [all, setAll] = useState(true)
+  const [all, setAll] = useState(false)
   const [pending, setPending] = useState<{ agent: AcpRegistryAgent; program?: string } | null>(null)
   // The confirmation keeps its words while it fades out.
   const [shownPending, setShownPending] = useState(pending)
@@ -337,10 +338,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   const problem = registry.data?.problem
   const view = problem || registry.error ? describe(registry.error ?? { data: { problem } }, { action: 'load the agents you can add' }) : null
   const heading = searching ? `Results (${ordered.length})` : registry.data ? `Agents you can add (${ordered.length})` : 'Agents you can add'
-  const search = <>
-    {!searching && ordered.length > FIRST_PAGE && <Button testId={all ? 'acp-registry-popular' : 'acp-registry-all'} variant="ghost" size="sm" onClick={() => setAll(!all)}>{all ? 'Popular' : 'Show all'}</Button>}
-    <SearchField testId="acp-registry-search" label="Search agents" placeholder="Search agents" value={query} onChange={setQuery} width={180} />
-  </>
+  const search = <SearchField testId="acp-registry-search" label="Search agents" placeholder="Search agents" value={query} onChange={setQuery} width={200} />
   const action = (agent: AcpRegistryAgent) => added.has(agent.id)
     ? <Label color={t.textSecondary} size={13}>Added</Label>
     : agent.install
@@ -371,6 +369,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
         {own?.id === agent.id && <Inset>{ownForm(agent)}</Inset>}
         {shownPending?.agent.id === agent.id && confirm}
       </div>)}
+      {all && !searching && <Row key="fewer" title=""><Button testId="acp-registry-fewer" variant="ghost" size="sm" onClick={() => setAll(false)}>Show popular agents</Button></Row>}
       {ownRow}
     </Section>
   }
@@ -397,6 +396,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
     </div></PageBlock>)}
     <PageBlock key="footer"><div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        {ordered.length > FIRST_PAGE ? <Button testId="acp-registry-all" variant="ghost" size="sm" onClick={() => setAll(true)}>{`Show all ${ordered.length} agents`}</Button> : <div />}
         {!adding && <Button testId="acp-add-local" variant="ghost" size="sm" icon={ADD_AGENT} motion="addAgent" onClick={() => setAdding(true)}>Add your own</Button>}
       </div>
       {adding && <div style={{ ...card, display: 'flex', flexDirection: 'column', paddingTop: 16, marginTop: 8 }}><LocalCommand onDone={(ok) => { setAdding(false); if (ok) onInstalled() }} /></div>}
