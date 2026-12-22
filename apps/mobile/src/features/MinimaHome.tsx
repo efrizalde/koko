@@ -1,7 +1,7 @@
 import { ScrollView, View } from "react-native";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
-import { HomePal } from "./HomePal";
+import { KokoPal } from "../ui/KokoPal";
 
 // Part of the activity FlatList. Leave 44 pt plus the list gap for the filter rail.
 export function MinimaHome({ height, clearance, onShowThreads }: {
@@ -14,7 +14,7 @@ export function MinimaHome({ height, clearance, onShowThreads }: {
   return (
     <View style={{ height: height + 44, paddingBottom: clearance + 44, alignItems: "center" }}>
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: space.md }}>
-        {available > 240 && <HomePal size={Math.min(112, available * 0.2)} />}
+        {available > 240 && <KokoPal mood="welcome" size={Math.min(112, available * 0.2)} />}
         {available > 108 && (
           <T variant="title" accessibilityRole="header" style={{ textAlign: "center" }}>What’s on your mind?</T>
         )}
@@ -43,7 +43,7 @@ export function MinimaConnection({ paired, reconnecting, bottom, onConnect }: {
         paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: bottom + space.lg, gap: space.md,
       }}
     >
-      <HomePal size={104} />
+      <KokoPal mood={!paired ? "welcome" : waiting ? "pair" : "offline"} size={104} />
       <T accessibilityLiveRegion="polite" variant="title" style={{ textAlign: "center" }}>
         {!paired ? "Welcome to Koko" : waiting ? "Reconnecting…" : "Computer offline"}
       </T>

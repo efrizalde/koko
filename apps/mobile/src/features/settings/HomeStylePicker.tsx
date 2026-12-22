@@ -2,7 +2,7 @@ import { View } from "react-native";
 import { SectionFooter, SectionHeader } from "../../ui/List";
 import { Icon, T, Tap } from "../../ui/primitives";
 import { radius, space, useTheme } from "../../ui/theme";
-import { HomePal } from "../HomePal";
+import { KokoPal } from "../../ui/KokoPal";
 
 function Preview({ minimal }: { minimal: boolean }) {
   const { colors } = useTheme();
@@ -22,7 +22,7 @@ function Preview({ minimal }: { minimal: boolean }) {
       </View>
       {minimal ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 6 }}>
-          <HomePal size={32} />
+          <KokoPal mood="welcome" size={32} />
           {bar(57, colors.ink)}
         </View>
       ) : (

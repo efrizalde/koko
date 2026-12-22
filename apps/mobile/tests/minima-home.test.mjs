@@ -30,3 +30,10 @@ test("Minima puts the welcome screen above the shared activity cards", () => {
   assert.match(home, /function selectFilter[\s\S]*?reset\(landing\)/);
   assert.doesNotMatch(source("src/features/MinimaHome.tsx"), /<(ListRow|FlatList)\b/);
 });
+
+test("Minima and its settings preview use the shared Koko mascot", () => {
+  const minima = source("src/features/MinimaHome.tsx");
+  assert.match(minima, /<KokoPal mood="welcome"/);
+  assert.match(minima, /<KokoPal mood=\{!paired \? "welcome" : waiting \? "pair" : "offline"\}/);
+  assert.match(source("src/features/settings/HomeStylePicker.tsx"), /<KokoPal mood="welcome"/);
+});
