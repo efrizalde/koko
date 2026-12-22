@@ -6,7 +6,7 @@
 // the tablet sidebar keep their own chrome.
 import { allowDestination } from "../ui/ConnectionGate";
 import { ActivitySurface } from "../ui/ActivitySurface";
-import { DOCK_CLEARANCE, DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
+import { DOCK_HEIGHT, DOCK_MARGIN } from "../ui/dockLayout";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useNavigationContainerRef, useGlobalSearchParams, usePathname } from "expo-router";
 import { useEffect } from "react";
@@ -256,7 +256,7 @@ export function BottomBar() {
         <LinearGradient
           colors={[`${colors.background}00`, `${colors.background}B8`, colors.background]}
           locations={[0, 0.48, 1]}
-          style={{ height: DOCK_CLEARANCE - DOCK_MARGIN, marginTop: DOCK_MARGIN }}
+          style={{ height: DOCK_MARGIN, marginTop: DOCK_MARGIN + DOCK_HEIGHT }}
         />
         {/* Finish the fade before Android's system buttons, even in three-button mode. */}
         <View style={{ flex: 1, backgroundColor: colors.background }} />
@@ -282,7 +282,7 @@ export function BottomBar() {
           ]}
         >
           <View style={{ flex: 1, borderRadius: radius.full, overflow: "hidden" }}>
-            <ActivitySurface variant="glass" style={dockGlass} />
+            <ActivitySurface variant="glass" floating style={dockGlass} />
             <Animated.View
               style={[
                 {
@@ -373,7 +373,7 @@ export function BottomBar() {
               justifyContent: "center",
             }}
           >
-            <ActivitySurface variant="glass" style={dockGlass} />
+            <ActivitySurface variant="glass" floating style={dockGlass} />
             <Icon
               name="magnifyingglass"
               size={26}

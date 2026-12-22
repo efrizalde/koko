@@ -76,6 +76,23 @@ export interface ActivitySectionsResult {
   total: number;
 }
 
+/** Home ranks live work first while the section model retains its own ordering. */
+export function homeActivityOrder(
+  sections: ActivitySectionsResult["sections"],
+  filter: ActivitySection | "all",
+): ActivityEntry[] {
+  const entries = filter === "all"
+    ? ACTIVITY_SECTIONS.flatMap(key => sections[key].entries)
+    : sections[filter].entries;
+  // Parse each timestamp once, including child activity visible on a parent card.
+  return entries.map(entry => {
+    let time = Math.max(Date.parse(entry.thread.updated_at) || 0, Date.parse(entry.mentionAt ?? "") || 0);
+    for (const child of entry.children) time = Math.max(time, Date.parse(child.updated_at) || 0);
+    const rank = entry.section === "pinned" ? 0 : entry.section === "working" ? 1 : 2;
+    return { entry, time, rank };
+  }).sort((a, b) => a.rank - b.rank || b.time - a.time).map(item => item.entry);
+}
+
 export interface ActivitySectionsInput {
   /** Top-level threads; machine/space/archived filtering happens here. */
   threads: readonly ActivityThread[];

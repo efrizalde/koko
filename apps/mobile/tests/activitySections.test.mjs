@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   ACTIVITY_SECTIONS,
   activitySections,
+  homeActivityOrder,
   activitySettlementKey,
   rememberedActivitySections,
 } from "../src/state/activitySections.ts";
@@ -400,4 +401,18 @@ test("the merged thread list never promotes a child into a second feed card", ()
   const nested = thread("child", { parent_thread_id: root.id, subagent: { name: "tester" } });
   const result = activitySections({ threads: [root, nested], projects: [project("p1")], spaceId: null });
   assert.equal(result.total, 1);
+});
+
+test("Home keeps pins above work and orders cards by latest activity without mutating sections", () => {
+  const result = activitySections(base({ threads: [
+    thread("older", { updated_at: at(8) }),
+    thread("work", { status: "running", updated_at: at(9) }),
+    thread("pin", { pinned: true, updated_at: at(30) }),
+    thread("recent", { updated_at: at(1) }),
+    thread("fresh work", { status: "running", updated_at: at(2) }),
+  ] }));
+  const order = filter => homeActivityOrder(result.sections, filter).map(e => e.thread.id);
+  assert.deepEqual(order("all"), ["pin", "fresh work", "work", "recent", "older"]);
+  assert.deepEqual(order("working"), ["fresh work", "work"]);
+  assert.deepEqual(ids(result, "working"), ["work", "fresh work"]);
 });

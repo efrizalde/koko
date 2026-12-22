@@ -4,6 +4,7 @@ import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BlurTargetView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { FlatList, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -22,6 +23,7 @@ import {
 import {
   ACTIVITY_SECTIONS,
   activitySections,
+  homeActivityOrder,
   type ActivitySection,
   type ActivityEntry,
 } from "../src/state/activitySections";
@@ -42,7 +44,7 @@ import { currentSpaceId, loadSpacesThroughNetwork, useSpaces } from "../src/stat
 import { useLists } from "../src/state/useLists";
 import { MenuButton } from "../src/ui/ActionMenu";
 import { useGlassTouch } from "../src/ui/LiquidLens";
-import { ActivitySurface } from "../src/ui/ActivitySurface";
+import { ActivitySurface, GlassTarget } from "../src/ui/ActivitySurface";
 import { Brand } from "../src/ui/Brand";
 import { COMPOSER_BOTTOM, COMPOSER_HEIGHT } from "../src/ui/dockLayout";
 import { PalMessage } from "../src/ui/KokoPal";
@@ -79,7 +81,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "suggesti
 // Keyboard and dock changes should update only the floating controls.
 function FeedComposer({ empty }: { empty: boolean }) {
   const { regular } = useLayout();
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
   const collapsed = useActivityDockCollapsed();
@@ -102,7 +104,7 @@ function FeedComposer({ empty }: { empty: boolean }) {
       style={[motion, { position: "absolute", bottom: (regular ? space.md : COMPOSER_BOTTOM) + insets.bottom, left: 18, right: 18 }]}
     >
       <Animated.View {...create.events} style={create.style}>
-        <ActivitySurface variant="glass" style={{ borderRadius: 26 }}>
+        <ActivitySurface variant="glass" floating style={{ borderRadius: 26 }}>
           <Tap
             label="New thread in Free chat"
             onPress={() => {
@@ -112,8 +114,6 @@ function FeedComposer({ empty }: { empty: boolean }) {
             }}
             style={{
               minHeight: COMPOSER_HEIGHT,
-              // Protect the placeholder from moving text under clear glass.
-              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
               paddingHorizontal: 16,
               flexDirection: "row",
               gap: 10,
@@ -159,6 +159,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>("all");
   const scroll = usePullOffset();
+  const feedTarget = useRef<View>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const scrolled = useRef(false);
@@ -218,7 +219,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   );
   const ordered = useMemo(
     () =>
-      filter === "all" ? ACTIVITY_SECTIONS.flatMap((s) => sections[s].entries) : sections[filter].entries,
+      homeActivityOrder(sections, filter),
     [filter, sections],
   );
   const scope = JSON.stringify([app.activeId, machine, spaceId, filter]);
@@ -413,14 +414,12 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
               </T>
             </Tap>
           )}
-          <View style={{ flex: 1 }} onLayout={minima ? e => setHeight(e.nativeEvent.layout.height) : undefined}>
+          <BlurTargetView ref={feedTarget} style={{ flex: 1 }} onLayout={minima ? e => setHeight(e.nativeEvent.layout.height) : undefined}>
             {(!minima || height > 0) && (
               <PullRefresh offset={scroll.offset} enabled={answering} refreshing={refreshing}
                 onRefresh={() => void load(true)} label="Refreshing threads" top={minima ? 16 : 58}>
                 <FlatList
-                  snapToOffsets={minima ? [0, landing] : undefined}
-                  snapToEnd={!minima}
-                  decelerationRate={minima ? "fast" : "normal"}
+                  decelerationRate="normal"
                   ListHeaderComponent={minima ? (
                     <MinimaHome
                       height={landing}
@@ -461,7 +460,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
                           machineName={home?.name}
                           offline={home?.offline}
                         />
-                        {index === 1 && data.length > 2 && (
+                        {!minima && index === 1 && data.length > 2 && (
                           <T variant="caption" tone="secondary" style={{ textAlign: "center", marginTop: space.md }}>
                             ↓ Scroll to see all your threads
                           </T>
@@ -520,10 +519,12 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
                 </View>
               </ScrollView>
             </Animated.View>}
-          </View>
+          </BlurTargetView>
         </>
       )}
-      {live && <FeedComposer empty={empty} />}
+      <GlassTarget.Provider value={empty && !minima ? undefined : feedTarget}>
+        {live && <FeedComposer empty={empty} />}
+      </GlassTarget.Provider>
     </View>
   );
 }

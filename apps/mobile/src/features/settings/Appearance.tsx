@@ -244,9 +244,10 @@ export function AppearanceSettings() {
         {MATERIAL_MODES.map(mode => (
           <ListRow
             key={mode}
-            title={{ adaptive: "Adaptive Glass", frosted: "Frosted", solid: "Solid" }[mode]}
+            title={{ adaptive: "Adaptive Glass", native: "Native Glass", frosted: "Frosted", solid: "Solid" }[mode]}
             subtitle={{
               adaptive: "Lightweight edges and blur on supported overlays",
+              native: "Live blur behind navigation and New thread on iOS and Android 12+. May slow scrolling.",
               frosted: "Translucent tint without blur",
               solid: "Opaque controls for the best performance",
             }[mode]}

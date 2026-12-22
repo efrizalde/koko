@@ -19,16 +19,18 @@ export type ActivitySurfaceProps = PropsWithChildren<{
   style?: StyleProp<ViewStyle>;
   /** Only native modals and siblings outside the sampled tree may blur it. */
   sampleBackdrop?: boolean;
+  /** Floating controls outside the content they sample. */
+  floating?: boolean;
 }>;
 
 export function ActivitySurface({
   children,
   style,
-  variant = "card", sampleBackdrop = false,
+  variant = "card", sampleBackdrop = false, floating,
 }: ActivitySurfaceProps) {
   if (variant === "glass")
     return (
-      <GlassActivitySurface style={style} sampleBackdrop={sampleBackdrop}>{children}</GlassActivitySurface>
+      <GlassActivitySurface style={style} floating={floating} sampleBackdrop={sampleBackdrop}>{children}</GlassActivitySurface>
     );
   return <CardActivitySurface style={style}>{children}</CardActivitySurface>;
 }
@@ -59,18 +61,17 @@ function CardActivitySurface({
 export const GlassTarget = createContext<RefObject<View | null> | undefined>(undefined);
 
 function GlassActivitySurface({
-  children, style, sampleBackdrop,
+  children, style, sampleBackdrop, floating,
 }: ActivitySurfaceProps) {
   const { colors, dark } = useTheme();
-  const { solid, edge, level, blur: allowBlur } = useMaterial();
+  const { solid, edge, level, mode, blur: allowBlur } = useMaterial();
   const target = useContext(GlassTarget);
-  // Never re-sample a scrolling Android feed. Its floating controls use
-  // a persistent rim and tint. Only isolated overlays request native blur.
+  const live = floating && mode === "native";
   // Floating dark controls use a single rim without a second highlight inside it.
   const uniformRim = dark && !sampleBackdrop;
   const density = [0.18, 0.46, 0.73, 1][level];
   const blur = allowBlur && (Platform.OS === "ios" ||
-    (sampleBackdrop && Platform.OS === "android" && Number(Platform.Version) >= 31 && !!target));
+    ((sampleBackdrop || live) && Platform.OS === "android" && Number(Platform.Version) >= 31 && !!target));
   return (
     <View pointerEvents="box-none" style={[styles.surface, {
       borderRadius: radius.full,
@@ -87,8 +88,8 @@ function GlassActivitySurface({
           pointerEvents="none"
           blurTarget={target}
           blurMethod="dimezisBlurViewSdk31Plus"
-          intensity={24 + level * 8}
-          tint={dark ? "systemUltraThinMaterialDark" : "light"}
+          intensity={live ? 35 + level * 12 : 24 + level * 8}
+          tint={dark ? (live ? "dark" : "systemUltraThinMaterialDark") : "light"}
           style={StyleSheet.absoluteFill}
         />
       )}

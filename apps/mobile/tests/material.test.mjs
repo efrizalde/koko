@@ -40,7 +40,7 @@ test("a clean install or unknown material selects Adaptive Glass", () => {
 test("Frosted keeps tint without blur and Solid suppresses both", () => {
   for (const mode of MATERIAL_MODES) {
     const material = surfaceMaterial(standard, mode);
-    assert.equal(material.blur, mode === "adaptive");
+    assert.equal(material.blur, mode === "adaptive" || mode === "native");
     assert.equal(material.solid, mode === "solid");
   }
 });

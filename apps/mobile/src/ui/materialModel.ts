@@ -26,15 +26,15 @@ export function resolveMaterial(settings: MaterialSettings): Material {
   return { solid, edge: solid };
 }
 
-export const MATERIAL_MODES = ["adaptive", "frosted", "solid"] as const;
+export const MATERIAL_MODES = ["adaptive", "native", "frosted", "solid"] as const;
 export type MaterialMode = typeof MATERIAL_MODES[number];
 
 export function parseMaterialMode(raw: string | null): MaterialMode {
-  return raw === "solid" || raw === "frosted" ? raw : "adaptive";
+  return raw === "native" || raw === "solid" || raw === "frosted" ? raw : "adaptive";
 }
 
 export function surfaceMaterial(settings: MaterialSettings, mode: MaterialMode) {
   const system = resolveMaterial(settings);
   const solid = system.solid || mode === "solid";
-  return { solid, edge: system.edge, blur: !solid && mode === "adaptive", mode };
+  return { solid, edge: system.edge, blur: !solid && (mode === "adaptive" || mode === "native"), mode };
 }
