@@ -27,7 +27,7 @@ import {
   traitValues,
   type ModelChoice,
 } from "../../../../packages/koko-client/src/models.ts";
-import { autoCompactMark } from "../../../../packages/koko-client/src/compaction.ts";
+import { autoCompactMark, canCompactThread } from "../../../../packages/koko-client/src/compaction.ts";
 import { coordinatorEditsEnforced } from "../../../../packages/koko-client/src/coordinator.ts";
 import { effortStatus, effortStatusLine } from "../../../../packages/koko-client/src/effortStatus.ts";
 import { limitLabel } from "../../../../packages/koko-client/src/limitLabel.ts";
@@ -45,7 +45,7 @@ import { loadAccounts, useAccounts } from "../state/accounts";
 import { rememberArmedSwitch } from "../state/armedSwitch";
 import { setDraft, useDraft } from "../state/draft";
 import { useFavoriteModels } from "../state/favoriteModels";
-import { favoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
+import { favoriteEntries, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
 import { useComposerProviders } from "../state/machineProviders";
 import type {
   CoordinatorSwitchHarnessParams,
@@ -89,6 +89,7 @@ import { usePickerFavoriteTraits } from "./pickerFavoriteTraits";
 
 export type PickerPanel = "main" | "providers" | "permissions" | "usage";
 
+const selectCommands = (state: ThreadState) => state.providerCommands;
 const selectUsage = (state: ThreadState) => state.providerUsage;
 const selectContextMeter = (state: ThreadState) => state.contextMeter;
 
@@ -145,6 +146,7 @@ export function ModelPickerPanel({
   const { accounts: accountSummaries } = useAccounts();
   const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
   const { traits: favoriteTraits, setTrait: setFavoriteTrait } = usePickerFavoriteTraits();
+  const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const usage = useThreadValue(thread?.id ?? "", selectUsage);
   const meter = useThreadValue(thread?.id ?? "", selectContextMeter);
 
@@ -261,7 +263,7 @@ export function ModelPickerPanel({
       ),
     [favorites, providers, kind, instance],
   );
-  const shownCrossFavorites = searching ? [] : crossFavorites;
+  const shownCrossFavorites = searchFavoriteEntries(crossFavorites, query);
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
 
   const selectedVariantRow = selectedVariant(selectedModel, model);
@@ -332,7 +334,9 @@ export function ModelPickerPanel({
       ?? providerRows.find(row => row.kind === agent.kind);
     if (!account) return [];
     return modelChoices(agent.models ?? [], "", query).models
-      .filter(choice => choice.id)
+      .filter(choice => choice.id && !shownCrossFavorites.some(({ favorite }) =>
+        favorite.kind === account.kind && (favorite.instance ?? "default") === account.instance && favorite.id === choice.id,
+      ))
       .map(choice => ({ account, choice }));
   }) : [];
   const accountChip = providerAccountChip(provider, accountSummaries, instance, ran);
@@ -1475,30 +1479,34 @@ export function ModelPickerPanel({
                   </View>
                 ) : null}
               </View>
-              <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />
-              <Tap
-                label="Compact conversation. Summarize earlier turns to free context"
-                disabled={busy || !idle}
-                feedback="highlight"
-                onPress={() => void compactConversation()}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 10,
-                  minHeight: 44,
-                  borderRadius: radius.sm,
-                }}
-              >
-                <Icon name="arrow.down.right.and.arrow.up.left" size={18} color={colors.ink} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <T variant="subhead" style={{ fontWeight: "500" }}>
-                    Compact conversation
-                  </T>
-                  <T variant="footnote" tone="secondary">
-                    Summarize earlier turns to free context
-                  </T>
-                </View>
-              </Tap>
+              {canCompactThread(thread.provider.kind, ran, commands ?? []) ? (
+                <>
+                  <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />
+                  <Tap
+                    label="Compact conversation. Summarize earlier turns to free context"
+                    disabled={busy || !idle}
+                    feedback="highlight"
+                    onPress={() => void compactConversation()}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      minHeight: 44,
+                      borderRadius: radius.sm,
+                    }}
+                  >
+                    <Icon name="arrow.down.right.and.arrow.up.left" size={18} color={colors.ink} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <T variant="subhead" style={{ fontWeight: "500" }}>
+                        Compact conversation
+                      </T>
+                      <T variant="footnote" tone="secondary">
+                        Summarize earlier turns to free context
+                      </T>
+                    </View>
+                  </Tap>
+                </>
+              ) : null}
               {usage?.limits?.length ? (
                 <>
                   <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.line }} />

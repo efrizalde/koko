@@ -615,7 +615,10 @@ paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
 changes a row's pause, and rows whose pause states differ do not
-merge.
+merge. Editing an earlier message refuses while follow-ups are queued,
+including ones queued from another device: the daemon names the queue,
+the person handles it first, and no queued row is discarded or sent
+into the rewound conversation ahead of the edited message.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
@@ -649,8 +652,13 @@ answers / Dismiss), never sent automatically and never duplicating
 text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
-Preview/Source switch, expand, and copy; the picture sits at its own
-size until it outgrows the column; a fence that cannot be drawn stays
+Preview/Source switch, expand, and copy. Diagrams keep their natural size inline, centered and shrunk only
+when wider than the column, so a narrow flowchart never stretches
+its labels past body size. Pinch or use modifier-scroll to zoom,
+double-click to toggle between fit and 200%, and drag to pan. Plain
+scrolling moves the conversation. The header shows zoom and reset
+buttons when space permits. Other pictures keep their own size until
+they outgrow the column. A fence that cannot be drawn stays
 source with a plain note, and a simplified picture names what was
 removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
@@ -666,8 +674,9 @@ and accessible names. A diagram's percentage reads against fit (100%
 is the whole diagram in view) over a 50–300% range, and the percentage
 itself is the reset-to-fit control, so no separate Fit toggle repeats
 it; while the picture overflows, dragging pans with a grab cursor
-clamped to the overflow. Zoom grows the layout size so the vector
-re-renders sharp instead of scaling a raster. Full screen is opaque
+clamped to the overflow. The native viewer uses a higher-resolution image
+for narrow diagrams and updates its transform once per gesture frame.
+Full screen is opaque
 and keeps its own zoom, so closing it returns to the tab view
 unchanged. Decision
 nodes read apart from steps by the interaction accent's soft tint and
@@ -1000,6 +1009,13 @@ highlight, frost classes, readability floors), not a blur filter.
   "Reverted", and still jumps to the message as it reads now; pins are
   never silently dropped. Copy always says "Pin message" / "Unpin
   message" so it never collides with pinning a thread or a note.
+- **Thread goal.** A thread's persistent goal shows as one quiet header
+  chip carrying the goal text itself (truncated, muted with a "Paused"
+  prefix while paused), and only while a goal exists: no empty-state
+  chrome, no badge or icon repeating what the text already says. Clicking
+  the chip opens the one editor (text, per-turn token estimate, Pause or
+  Resume, Clear, Save); with no goal, "Set goal…" in the thread actions
+  menu is the entry point. The goal never appears as a transcript row.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like
@@ -1134,7 +1150,10 @@ the same values on both platforms.
   between read and unread is an assignable command in Settings ›
   Keyboard, unassigned by default beside the other thread commands; it
   flips the same marker under the menu action's permissions and never
-  clears another device's mark. A manual "mark unread" is
+  clears another device's mark. Settling or reopening the open thread
+  is the same kind of assignable command, unassigned by default; it
+  runs the row and palette action, so a running or waiting thread
+  cannot settle and the chord is not consumed. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,

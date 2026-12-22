@@ -15,6 +15,8 @@ export const N = {
   search: glyph('search-01'),
   /** Show current thread: a crosshair on the row, not the search magnifier. */
   revealCurrent: glyph('crosshair'),
+  /** Thread goal: a target with its arrow, not the Tasks check-list. */
+  goal: glyph('target-02'),
   bell: glyph('notification-03'),
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),

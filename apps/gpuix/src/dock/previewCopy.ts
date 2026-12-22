@@ -210,12 +210,12 @@ export function wholePreviewCopy(selection: string | null, source: string): stri
   return [before, source.trimEnd(), after].filter(Boolean).join('\n\n')
 }
 
-// The preview a selection was last pressed in, and the preview Select All
-// was pressed in, if any. Several previews can be mounted at once (the dock,
-// a file tab, a skill page), so the press claim decides which one a Select
-// All arms: without it, every preview that was ever pressed would arm and
-// the last handler to run would win, copying the wrong file whole. The
-// source is read at copy time, so unsaved buffer edits ride along. Arming
+// The preview a selection was last pressed or focused in, and the preview
+// Select All was pressed in, if any. Several previews can be mounted at
+// once (the dock, a file tab, a skill page), so the claim decides which
+// one a Select All arms: without it, every preview that was ever pressed
+// would arm and the last handler to run would win, copying the wrong file
+// whole. The source is read at copy time, so unsaved buffer edits ride along. Arming
 // survives the copy itself (copying twice copies the same whole file) and
 // ends when the selection collapses, a new selection starts in a preview, or
 // Escape is pressed. The owner keeps one preview's unmount from releasing
@@ -234,7 +234,19 @@ export function claimPreviewSelection(owner: object, source: () => string) {
   armed = null
 }
 
-/** Whether this preview is the one a selection was last pressed in. */
+/**
+ * Focus landing in a preview: it becomes the selection surface, so a preview
+ * opened and reached by keyboard alone can arm Select All without a press.
+ * Focus moving inside the same preview keeps its armed copy; focus moving
+ * to another preview ends the first preview's arm.
+ */
+export function claimPreviewFocus(owner: object, source: () => string) {
+  if (claimed?.owner === owner) return
+  claimed = { owner, source }
+  armed = null
+}
+
+/** Whether this preview is the one a selection was last pressed or focused in. */
 export function previewSelectionClaimed(owner: object): boolean {
   return claimed?.owner === owner
 }
@@ -245,7 +257,7 @@ export function releasePreviewSelection(owner: object) {
   if (armed?.owner === owner) armed = null
 }
 
-/** Select All: arm the whole-file copy, only in the preview last pressed in. */
+/** Select All: arm the whole-file copy, only in the preview last pressed or focused in. */
 export function armPreviewSelectAll(owner: object): boolean {
   if (claimed?.owner !== owner) return false
   armed = claimed

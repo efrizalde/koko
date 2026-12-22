@@ -1,0 +1,127 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ThreadsPrewarmParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadsPrewarmParams",
+  "description": "A draft's predicted first turn, named the way `threads.create` names it:\nthe project, provider, model, effort, and mode the composer displays,\nnever a path or provider options. The daemon derives the session start\nfrom its own state exactly as the first turn would, and starts it early\nonly when that start can be predicted exactly (a local project or free\nchat, no worktree or branch switch to prepare, a usable provider). The\nsession is adopted only when the real first turn's start is identical;\nany difference discards it and starts normally. `thread_id` is the\nclient-chosen id the later `threads.create` will carry.",
+  "type": "object",
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "pin_account": {
+      "type": "boolean",
+      "default": false
+    },
+    "project_id": {
+      "description": "Omit for a free chat, as in `threads.create`.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "provider": {
+      "$ref": "#/$defs/ProviderInstance"
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "effort": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "permission_mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PermissionMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "use_worktree": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "base_branch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "thread_id",
+    "provider"
+  ],
+  "$defs": {
+    "ProviderInstance": {
+      "description": "A configured account/instance of a provider. `default` is created implicitly.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "instance"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "PermissionMode": {
+      "description": "The four permission modes.",
+      "oneOf": [
+        {
+          "description": "Every tool call that mutates or executes asks for approval.",
+          "type": "string",
+          "const": "supervised"
+        },
+        {
+          "description": "File edits proceed; shell and network still ask.",
+          "type": "string",
+          "const": "accept-edits"
+        },
+        {
+          "description": "The provider decides with its own safety heuristics; asks only when unsure.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Nothing asks. Sandboxing is the provider's problem.",
+          "type": "string",
+          "const": "full-access"
+        }
+      ]
+    }
+  }
+}

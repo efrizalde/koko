@@ -2,12 +2,12 @@
 //! already holds their credentials.
 
 use koko_protocol::process::{NoWindow, SpawnError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use koko_git::{Repo, RepoState};
+use koko_git::{Repo, RepoState, scrub_git_env};
 use koko_protocol::methods::*;
-use koko_protocol::model::{ProjectRootId, ThreadId};
+use koko_protocol::model::{ProjectRootId, Thread, ThreadId, ThreadStatus};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use serde_json::Value;
 use tokio::process::Command;
@@ -19,8 +19,11 @@ use tokio::process::Command;
 pub(crate) fn spawn(cwd: &Path, program: &str, args: &[&str], stdin: std::process::Stdio) -> Result<tokio::process::Child> {
     let mut stdin = Some(stdin);
     let mut start = || {
-        Command::new(program)
-            .no_window()
+        let mut command = Command::new(program).no_window();
+        if matches!(koko_protocol::process::tool_name(program).as_str(), "git" | "gh") {
+            scrub_git_env(&mut command);
+        }
+        command
             .current_dir(cwd)
             .args(args)
             .stdin(stdin.take().unwrap_or_else(std::process::Stdio::null))
@@ -277,6 +280,7 @@ pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &
 pub(crate) enum GhErrorKind {
     GhMissing,
     GhAuth,
+    RateLimited,
     Forbidden,
     NotFound,
     NoRemote,
@@ -292,7 +296,12 @@ pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
 /// and offers the sign-in recovery. Without an account the copy stays generic.
 pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account: Option<&str>) -> Problem {
     let action = |id: &str, label: &str, params: Value| Some(ProblemAction { id: id.into(), label: label.into(), params: Some(params) });
-    let retry = Some(ProblemAction { id: "retry".into(), label: "Check again".into(), params: None });
+    let (rate_hint, rate_params) = rate_limit_wait(&detail);
+    let retry = Some(ProblemAction {
+        id: "retry".into(),
+        label: "Check again".into(),
+        params: if kind == GhErrorKind::RateLimited { rate_params } else { None },
+    });
     let not_found_hint = match account {
         Some(name) => format!(
             "GitHub couldn't find this for the account `{name}`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access."
@@ -316,6 +325,10 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
             action("sign_in", "Sign in to GitHub", serde_json::json!({ "provider": "gh" })),
             retry,
         ),
+        // Its own subject, not "gh": the fix is waiting, never signing in or
+        // checking repository access. The kind stays Permission, the shape
+        // provider rate limits already use, so no protocol change is needed.
+        GhErrorKind::RateLimited => (ProblemKind::Permission, "gh_rate_limit", "GitHub rate limit reached", "", retry, None),
         GhErrorKind::Forbidden => (
             ProblemKind::Permission,
             "gh",
@@ -349,7 +362,11 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
         kind: problem_kind,
         subject: Some(subject.into()),
         title: Some(title.into()),
-        hint: Some(if kind == GhErrorKind::NotFound { not_found_hint } else { hint.into() }),
+        hint: Some(match kind {
+            GhErrorKind::NotFound => not_found_hint,
+            GhErrorKind::RateLimited => rate_hint,
+            _ => hint.into(),
+        }),
         action,
         secondary,
         detail: Some(detail),
@@ -361,6 +378,74 @@ pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account
 pub(crate) const GH_MISSING: &str =
     "The GitHub CLI (gh) isn't installed. Install it from cli.github.com, run gh auth login, and try again.";
 
+/// Whether lowercased `gh` failure text names a GitHub rate limit. Narrow
+/// phrases only, so a real permission or sign-in failure keeps its guidance:
+/// GitHub answers a primary limit with a 403 "API rate limit exceeded" and a
+/// secondary limit with "exceeded a secondary rate limit", either of which
+/// can also mention the sign-in command.
+pub(crate) fn is_gh_rate_limit(lower: &str) -> bool {
+    [
+        "api rate limit",
+        "rate limit exceeded",
+        "rate limit reached",
+        "secondary rate limit",
+        "rate-limited",
+        "rate limited",
+        "http 429",
+        "too many requests",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// The wait a rate-limit failure names: the hint saying when to check again,
+/// and the retry action's params (`retry_at_ms` for a reset time the text
+/// gives as a timestamp, `retry_after_seconds` for a named wait), so
+/// background polling can pause until then instead of spending more budget.
+fn rate_limit_wait(detail: &str) -> (String, Option<Value>) {
+    let lower = detail.to_ascii_lowercase();
+    // A named wait: "retry after 60 seconds", "try again in 5 minutes".
+    for marker in ["retry after ", "try again in ", "wait "] {
+        let Some(rest) = lower.split(marker).nth(1) else { continue };
+        let mut words = rest.split_whitespace();
+        let Some(Ok(amount)) = words.next().map(str::parse::<u64>) else { continue };
+        let unit = words.next().unwrap_or_default().trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (seconds, label) = match unit {
+            "second" | "seconds" | "sec" | "secs" | "s" => (amount, "second"),
+            "minute" | "minutes" | "min" | "mins" | "m" => (amount.saturating_mul(60), "minute"),
+            "hour" | "hours" | "hr" | "hrs" | "h" => (amount.saturating_mul(3600), "hour"),
+            _ => continue,
+        };
+        if seconds == 0 {
+            continue;
+        }
+        let plural = if amount == 1 { "" } else { "s" };
+        return (
+            format!("Wait {amount} {label}{plural} for the limit to reset, then check again."),
+            Some(serde_json::json!({ "retry_after_seconds": seconds })),
+        );
+    }
+    // A named reset: "rate limit will reset at 2026-12-20T23:00:00Z", "resets at 23:00 UTC".
+    for marker in ["reset at ", "resets at ", "reset time is ", "reset time: "] {
+        let Some(at) = lower.find(marker) else { continue };
+        let rest = &detail[at + marker.len()..];
+        let when = rest.split(['.', ')', ';', '\n']).next().unwrap_or_default().trim().trim_end_matches(',');
+        if !when.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let params = when
+            .split_whitespace()
+            .next()
+            .and_then(|token| chrono::DateTime::parse_from_rfc3339(token).ok())
+            .map(|reset| serde_json::json!({ "retry_at_ms": reset.timestamp_millis() }));
+        return (format!("Wait until {when} for the limit to reset, then check again."), params);
+    }
+    if lower.contains("a few minutes") {
+        return ("Wait a few minutes for the limit to reset, then check again.".into(), None);
+    }
+    ("Wait for the limit to reset, then check again.".into(), None)
+}
+
 /// What a `gh` failure means and the words that say what to do next, or `None` when it is none
 /// of the cases Koko knows. A known case with no client recovery has no kind.
 pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)> {
@@ -370,6 +455,10 @@ pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)>
     }
     Some(if lower.contains("program not found") || lower.contains("no such file") || lower.contains("run gh:") {
         (Some(GhErrorKind::GhMissing), GH_MISSING)
+    } else if is_gh_rate_limit(&lower) {
+        // Before sign-in and permission: a rate-limit answer can carry the
+        // sign-in command or arrive as a 403, and neither fix helps.
+        (Some(GhErrorKind::RateLimited), "GitHub rate limit reached. Wait for the limit to reset, then check again.")
     } else if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("http 401") {
         (Some(GhErrorKind::GhAuth), "gh isn't signed in. Run gh auth login and try again.")
     } else if lower.contains("workflow_dispatch") {
@@ -606,6 +695,87 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
         files,
         repos: Vec::new(),
     })
+}
+
+/// The canonical repository root of the checkout `path` sits in, or `None`
+/// when `path` is missing or not in a repository. Canonicalizing resolves
+/// symlinked aliases, and the root (not the folder itself) is what makes a
+/// subfolder or a sibling subfolder count as the same checkout while a
+/// nested repository or a thread's own worktree does not.
+async fn checkout_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_dir() {
+        return None;
+    }
+    let top = Repo::new(path).toplevel().await.ok()?;
+    std::fs::canonicalize(top).ok()
+}
+
+/// Every folder a running thread is working in: its cwd, its additional
+/// folders, and its group members' checkouts (a member's own worktree when
+/// it has one, else the shared source checkout).
+fn running_paths(thread: &Thread) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(&thread.cwd)];
+    paths.extend(thread.roots.iter().map(|root| PathBuf::from(&root.effective_path)));
+    paths.extend(
+        thread
+            .members
+            .iter()
+            .map(|member| PathBuf::from(member.worktree.as_ref().map(|worktree| &worktree.path).unwrap_or(&member.source_path))),
+    );
+    paths
+}
+
+/// Switch `cwd`'s checkout to `branch`, creating it first when `create` is
+/// set, and answer the fresh status. Refused while any thread in `threads`
+/// is running in the same checkout: switching would move that thread's
+/// files mid-turn. Also refused on a dirty tree, matching the desktop
+/// switcher, which only offers switching from a clean tree.
+pub async fn switch_branch(cwd: &Path, branch: &str, create: bool, threads: &[Thread]) -> Result<GitStatus> {
+    if branch.is_empty() || branch.trim() != branch || branch.starts_with('-') {
+        bail!("That is not a valid branch name.");
+    }
+    let root = checkout_root(cwd).await.ok_or_else(|| anyhow!("This folder is not a git repository."))?;
+    let mut running: Vec<String> = Vec::new();
+    for thread in threads {
+        if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            continue;
+        }
+        let mut in_checkout = false;
+        for path in running_paths(thread) {
+            if checkout_root(&path).await.as_ref() == Some(&root) {
+                in_checkout = true;
+                break;
+            }
+        }
+        if in_checkout {
+            let title = thread.title.trim();
+            running.push(if title.is_empty() { "An untitled thread".to_string() } else { title.to_string() });
+        }
+    }
+    if !running.is_empty() {
+        let (names, verb, pronoun) = match running.as_slice() {
+            [only] => (only.clone(), "is", "it"),
+            [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are", "them"),
+            [] => unreachable!("checked non-empty above"),
+        };
+        bail!("Cannot switch branches while {names} {verb} running in this checkout. Wait for {pronoun} to finish first.");
+    }
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
+    }
+    if status(cwd).await?.dirty_files > 0 {
+        bail!("Commit or stash your changes before switching branches.");
+    }
+    let repo = Repo::new(cwd);
+    if create {
+        if !repo.is_valid_branch_name(branch).await {
+            bail!("That is not a valid branch name.");
+        }
+        repo.create_branch(branch, None).await?;
+    } else {
+        repo.switch(branch).await?;
+    }
+    status(cwd).await
 }
 
 pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
@@ -1157,6 +1327,116 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     let mut args = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "-q", "--cached", "-r", "--"] };
     args.extend(specs.iter().map(String::as_str));
     run(cwd, "git", &args).await?;
+    status(cwd).await
+}
+
+/// Validate one renderer-built hunk patch for `path` (#109): both file
+/// headers name that same safe relative path (or `/dev/null` on one side for
+/// an added file), exactly one hunk, and the body is bounded by the `@@`
+/// header counts rather than prefix sniffing, so a deleted line whose text
+/// starts with `--` cannot pose as a header. Rename, copy, mode and binary
+/// patches fall back to whole-file staging.
+fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
+    if patch.len() > 1024 * 1024 {
+        bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
+    }
+    let mut lines = patch.lines();
+    let first = lines.next().unwrap_or_default();
+    if first != format!("diff --git a/{path} b/{path}") {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let mut old_header: Option<&str> = None;
+    let mut new_header: Option<&str> = None;
+    let mut counts: Option<(usize, usize)> = None;
+    for line in lines.by_ref() {
+        if let Some(rest) = line.strip_prefix("--- ") {
+            old_header = Some(rest);
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            new_header = Some(rest);
+        } else if line.starts_with("@@ ") {
+            // @@ -oldStart[,oldCount] +newStart[,newCount] @@
+            let mut parts = line.split_whitespace();
+            let _ = parts.next();
+            let parse = |part: Option<&str>, sign: char| -> Option<usize> {
+                let part = part?.strip_prefix(sign)?;
+                match part.split_once(',') {
+                    Some((_, count)) => count.parse().ok(),
+                    None => Some(1),
+                }
+            };
+            let old = parse(parts.next(), '-');
+            let new = parse(parts.next(), '+');
+            counts = match (old, new) {
+                (Some(old), Some(new)) => Some((old, new)),
+                _ => None,
+            };
+            if counts.is_none() || parts.next() != Some("@@") {
+                bail!("That hunk header is not readable. Refresh the changes and try again.");
+            }
+            break;
+        } else if line.starts_with("index ") || line.starts_with("new file mode ") {
+            continue;
+        } else {
+            bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+        }
+    }
+    let named = |header: Option<&str>, prefix: &str| header == Some("/dev/null") || header == Some(format!("{prefix}{path}").as_str());
+    if !named(old_header, "a/") || !named(new_header, "b/") || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let Some((mut old_left, mut new_left)) = counts else {
+        bail!("That hunk is empty. Refresh the changes and try again.");
+    };
+    for line in lines {
+        if old_left == 0 && new_left == 0 {
+            if line.starts_with("\\") {
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            bail!("That hunk carries more than one change. Refresh the changes and try again.");
+        }
+        match line.chars().next() {
+            Some(' ') | None => {
+                old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+                new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+            }
+            Some('-') => old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('+') => new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('\\') => continue,
+            _ => bail!("That hunk does not match its header. Refresh the changes and try again."),
+        }
+    }
+    if old_left != 0 || new_left != 0 {
+        bail!("That hunk is incomplete. Refresh the changes and try again.");
+    }
+    Ok(())
+}
+
+/// Stage or unstage one hunk: apply its patch to the index only, leaving the
+/// working tree untouched. A hunk that no longer matches the index (part of
+/// it already staged, or the file moved since the diff was read) fails
+/// whole, with nothing applied.
+pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
+    let paths = safe_paths(&[path.to_string()])?;
+    let path = &paths[0];
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    validate_hunk_patch(patch, path)?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
+    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
+        anyhow!(
+            "That hunk does not match the {} version anymore. Refresh the changes and try again.",
+            if reverse { "staged" } else { "index" }
+        )
+    })?;
     status(cwd).await
 }
 
@@ -1736,6 +2016,41 @@ mod tests {
         assert_eq!(problem.kind, ProblemKind::SignedOut);
         assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({"provider": "gh"})));
         assert_eq!(kind("gh pr view 3: HTTP 403: Resource not accessible by integration"), Some((ProblemKind::Permission, "gh".into())));
+        // A 403 rate limit is its own problem, not a permission problem, and
+        // the reset the text names rides in the hint and the retry params.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh pr list: HTTP 403: API rate limit exceeded for user ID 7. Rate limit will reset at 2026-12-20T23:00:00Z."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(
+            (problem.kind, problem.subject.as_deref(), problem.title.as_deref()),
+            (ProblemKind::Permission, Some("gh_rate_limit"), Some("GitHub rate limit reached"))
+        );
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("2026-12-20T23:00:00Z")), "{:?}", problem.hint);
+        let action = problem.action.unwrap();
+        assert_eq!(action.id, "retry");
+        assert!(
+            action.params.as_ref().is_some_and(|params| params["retry_at_ms"].as_i64().is_some_and(|ms| ms > 0)),
+            "{:?}",
+            action.params
+        );
+        assert!(problem.secondary.is_none());
+        // A rate limit mentioning the sign-in command is not signed out, and
+        // a named wait is carried the same way.
+        let (message, problem) = friendly_problem(anyhow!(
+            "gh api x: You have exceeded a secondary rate limit. Please wait 5 minutes before you try again, or run gh auth login."
+        ));
+        assert!(message.starts_with("GitHub rate limit reached."), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!(problem.subject.as_deref(), Some("gh_rate_limit"));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("Wait 5 minutes")), "{:?}", problem.hint);
+        assert_eq!(problem.action.unwrap().params, Some(serde_json::json!({ "retry_after_seconds": 300 })));
+        // No reset named: the hint still says wait, with no invented time.
+        let (_, problem) = friendly_problem(anyhow!("gh pr list: HTTP 429: Too many requests"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.hint.as_deref(), Some("Wait for the limit to reset, then check again."));
+        assert_eq!(problem.action.unwrap().params, None);
         assert_eq!(kind("gh api x: HTTP 404: Not Found"), Some((ProblemKind::NotFound, "gh".into())));
         assert_eq!(
             kind("gh pr list: none of the git remotes configured for this repository point to a known GitHub host"),
@@ -2104,6 +2419,47 @@ mod commit_push_tests {
     }
 
     #[tokio::test]
+    async fn stage_and_unstage_one_hunk_leave_the_rest_unstaged() {
+        let dir = repo("hunk");
+        let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "lines"]);
+        let after = before.replace("line 2\n", "line two\n").replace("line 19\n", "line nineteen\n");
+        std::fs::write(dir.join("a.txt"), &after).unwrap();
+        let patch = git(&dir, &["diff", "--", "a.txt"]);
+        // The first hunk only, bounded by its header counts.
+        let mut fragment: Vec<&str> = Vec::new();
+        let mut hunks = 0;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                hunks += 1;
+                if hunks == 2 {
+                    break;
+                }
+            }
+            fragment.push(line);
+        }
+        let fragment = fragment.join("\n");
+        let status = stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(file.staged && file.unstaged, "one hunk staged, one left: {file:?}");
+        assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
+        assert!(!git(&dir, &["diff", "--cached"]).contains("nineteen"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), after, "working tree untouched");
+        // Applying the same hunk again fails whole and changes nothing.
+        assert!(stage_patch(&dir, "a.txt", &fragment, false).await.is_err());
+        // A patch naming another path is refused before git sees it.
+        let foreign = fragment.replace("a.txt", "b.txt");
+        let error = stage_patch(&dir, "a.txt", &foreign, false).await.unwrap_err().to_string();
+        assert!(error.contains("does not name a.txt"), "{error}");
+        // Unstage the hunk in reverse: back to fully unstaged.
+        let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(!file.staged && file.unstaged, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stash_create_list_apply_pop_and_drop() {
         let dir = repo("stash");
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
@@ -2308,5 +2664,83 @@ mod commit_push_tests {
         assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "init");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn switching_branches_is_refused_while_a_thread_runs_in_the_checkout() {
+        use serde_json::json;
+        fn thread(title: &str, status: &str, cwd: &Path) -> Thread {
+            serde_json::from_value(json!({
+                "id": uuid::Uuid::now_v7(), "project_id": uuid::Uuid::now_v7(), "title": title,
+                "provider": {"kind": "claude-code", "instance": "default"},
+                "permission_mode": "supervised", "status": status, "cwd": cwd.to_string_lossy(),
+                "pinned": false, "created_at": "2026-12-12T00:00:00Z",
+                "updated_at": "2026-12-12T00:00:00Z", "last_seq": 1
+            }))
+            .unwrap()
+        }
+        let dir = repo("switch-guard");
+        for sub in ["sub/a", "sub/b"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("keep.txt"), "keep\n").unwrap();
+        }
+        std::fs::write(dir.join(".gitignore"), "nested/\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "subs"]);
+        git(&dir, &["branch", "other"]);
+        // A nested repository and the thread's own worktree are other checkouts.
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        let worktree = std::env::temp_dir().join(format!("koko-switch-guard-wt-{}", uuid::Uuid::now_v7()));
+        git(&dir, &["worktree", "add", "-q", "-b", "own", worktree.to_str().unwrap()]);
+        let unrelated = repo("switch-guard-unrelated");
+
+        // Root, subfolder, and sibling subfolder all refuse, naming the work,
+        // for a switch and for a branch creation alike.
+        for (from, running) in [(&dir, &dir), (&dir, &dir.join("sub/a")), (&dir.join("sub/a"), &dir.join("sub/b"))] {
+            let threads = [thread("Busy work", "running", running)];
+            let error = switch_branch(from, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running in this checkout"), "{error}");
+            assert_eq!(git(&dir, &["branch", "--show-current"]), "main");
+        }
+        let threads = [thread("Busy work", "awaiting-approval", &dir)];
+        let error = switch_branch(&dir, "created", true, &threads).await.unwrap_err().to_string();
+        assert!(error.contains("Busy work is running"), "{error}");
+        assert!(git(&dir, &["branch", "--list", "created"]).is_empty());
+        #[cfg(unix)]
+        {
+            let alias = std::env::temp_dir().join(format!("koko-switch-guard-link-{}", uuid::Uuid::now_v7()));
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            let threads = [thread("Busy work", "running", &alias.join("sub/a"))];
+            let error = switch_branch(&dir, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running"), "{error}");
+            std::fs::remove_file(&alias).unwrap();
+        }
+
+        // Nested, unrelated, missing, own-worktree, and idle threads allow it.
+        for running in [
+            thread("Nested", "running", &nested),
+            thread("Elsewhere", "running", &unrelated),
+            thread("Gone", "running", &dir.join("sub/missing")),
+            thread("Own worktree", "running", &worktree),
+            thread("Idle here", "idle", &dir),
+        ] {
+            let status = switch_branch(&dir, "other", false, &[running]).await.unwrap();
+            assert_eq!(status.branch.as_deref(), Some("other"));
+            switch_branch(&dir, "main", false, &[]).await.unwrap();
+        }
+
+        // Creating works when nothing runs here, and a dirty tree refuses.
+        let status = switch_branch(&dir, "created", true, &[]).await.unwrap();
+        assert_eq!(status.branch.as_deref(), Some("created"));
+        switch_branch(&dir, "main", false, &[]).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        let error = switch_branch(&dir, "other", false, &[]).await.unwrap_err().to_string();
+        assert!(error.contains("Commit or stash"), "{error}");
+        git(&dir, &["checkout", "--", "a.txt"]);
+        git(&dir, &["worktree", "remove", worktree.to_str().unwrap()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&unrelated).unwrap();
     }
 }

@@ -19,6 +19,7 @@ import { Section } from "./common";
 import { limitLabel, resetsLabel, staleLabel, usageCostFooter, usageTokenLabel, usedPercent } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
+import { unreadableTurnsLine } from "../../../../../packages/koko-client/src/usageUnreadable";
 
 type Group = "provider" | "model" | "day";
 
@@ -220,7 +221,7 @@ function Cost() {
       {!usage && !error && <Empty variant="inline" title="Loading usage…" />}
       <ErrorBanner error={error} onRetry={() => setReload(n => n + 1)} />
       {usage ? (
-        <Section footer={usageCostFooter(usage.total)}>
+        <Section footer={[unreadableTurnsLine(usage.unreadable_turns), usageCostFooter(usage.total)].filter(Boolean).join(" ")}>
           {usage.rows.map((row) => (
             <ListRow compact
               key={row.key}

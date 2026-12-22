@@ -6,7 +6,7 @@ import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/foc
 import { useNav } from './nav/store.ts'
 import { getFocusedPaneId, selectPaneThread } from './state.ts'
 import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
-import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
+import { TranscriptFocusRestoration, TranscriptSlot, TranscriptScrolling, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
 import { SubagentDivider } from './subagents/Page.tsx'
 import { WorkViewport } from './transcript/WorkWindow.tsx'
@@ -53,7 +53,7 @@ import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag } from '../
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
-import { STANDARD_COLUMN, useMessageColumnWidth } from './transcript/columnWidth.ts'
+import { GUTTER, STANDARD_COLUMN, messageRailFits, useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { takeNotificationOpen, useOpenAtLastMessage } from './transcript/openAtLast.ts'
 import { openAnchor } from '../../../packages/koko-client/src/historyPaging.ts'
 import { MessageRail, type RailItem } from './transcript/rail.tsx'
@@ -90,7 +90,7 @@ import { stepTurn } from './transcript/turnStep.ts'
 
 export { markdownTheme } from './transcript/kit.tsx'
 
-export const GUTTER = 56
+export { GUTTER }
 export const COLUMN = STANDARD_COLUMN
 /** Space kept between the last response and whatever floats over the bottom (`bottomInset + 64`, `Transcript.tsx:479`). */
 const OVERLAY_GAP = 64
@@ -144,13 +144,13 @@ function useTranscriptScrollbar(dark: boolean) {
   const scrollbarColor = dark
     ? `rgba(255, 255, 255, ${scrolling ? 0.22 : 0})`
     : `rgba(0, 0, 0, ${scrolling ? 0.24 : 0})`
-  return { scrollbarColor, showScrollbar }
+  return { scrollbarColor, showScrollbar, scrolling }
 }
 
 export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => void; hasComposer?: boolean }) {
   const pane = usePaneAccess()
   const t = useTheme()
-  const { scrollbarColor, showScrollbar } = useTranscriptScrollbar(t.variant === 'dark')
+  const { scrollbarColor, showScrollbar, scrolling } = useTranscriptScrollbar(t.variant === 'dark')
   const renderer = useGpuixRequired()
   const threadId = useApp((s) => s.selectedId)
   const thread = useApp(s => s.open.thread)
@@ -245,6 +245,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const [paneHeight, setPaneHeight] = useState(0)
   const workViewport = useMemo(() => ({ top: paneTop, bottom: paneTop + paneHeight }), [paneTop, paneHeight])
   const [paneWidth, setPaneWidth] = useState(0)
+  const railFits = messageRailFits(usePaneCompact(), paneWidth, useMessageColumnWidth())
   const jumpStop = useRef<(() => void) | null>(null)
   useEffect(() => () => jumpStop.current?.(), [threadId])
   const hasTurns = turns.length > 0
@@ -940,7 +941,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     )
 
   return (
-    <WorkViewport.Provider value={workViewport}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
+    <WorkViewport.Provider value={workViewport}><TranscriptScrolling.Provider value={scrolling}><TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
         if (event.deltaY) {
           noteEditedFilesScroll()
@@ -1033,13 +1034,13 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         ]}
       </virtual-list>
       </div>
-      {overflow && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
+      {overflow && railFits && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}
       {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
       {threadId && !pane.frozen && <MessageMenu paneId={pane.id} threadId={threadId} />}
-    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider></WorkViewport.Provider>
+    </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider></TranscriptScrolling.Provider></WorkViewport.Provider>
   )
 }
 

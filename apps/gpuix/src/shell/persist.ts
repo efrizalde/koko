@@ -25,13 +25,11 @@ import path from 'node:path'
 
 const WRITE_DELAY_MS = 400
 
-/** Automated runs (`GPUIX_BACKGROUND=1`) never write into the user's real `~/.koko`; fixtures use scratch dirs. */
+/** Background runs and Bun tests must leave the user's real ~/.koko alone. Fixtures use scratch dirs. */
 export function writeAllowed(target: string, env: Record<string, string | undefined> = process.env, home = homedir()): boolean {
-  if (env.GPUIX_BACKGROUND !== '1') return true
-  return ['.koko', '.koko'].every(name => {
-    const relative = path.relative(path.join(home, name), path.resolve(target))
-    return relative.startsWith('..') || path.isAbsolute(relative)
-  })
+  if (env.GPUIX_BACKGROUND !== '1' && env.NODE_ENV !== 'test') return true
+  const relative = path.relative(path.join(home, '.koko'), path.resolve(target))
+  return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)
 }
 let warned = false
 
@@ -262,3 +260,9 @@ export function save(key: string, value: unknown) {
 
 /** Whether the store file exists yet (first launch has nothing to restore). */
 export const hasSavedState = () => existsSync(filePath())
+
+/** The state file itself, for an "open config file" action on a saved value. */
+export function stateFilePath(): string {
+  read()
+  return file ?? filePath()
+}

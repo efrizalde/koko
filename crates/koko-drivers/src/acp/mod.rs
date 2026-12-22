@@ -23,6 +23,8 @@
 //! `session_meta` carries what `session/new` and `session/load` need (an appended system prompt).
 
 mod code_span;
+#[cfg(all(test, unix))]
+mod compact_tests;
 mod content;
 pub(crate) mod diff;
 #[cfg(all(test, unix))]
@@ -301,8 +303,8 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
     /// The turn's end for a prompt whose agent went silent for `silent_for`
     /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
-    /// the agent was silent. The prompt is cancelled first, so the next message
-    /// goes to the same session.
+    /// the agent was silent. The prompt is cancelled first; the next message goes
+    /// to the same session when the agent settles, and restarts it when it does not.
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
         let silent = idle_words(silent_for);
         let problem =
@@ -396,9 +398,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
         false
     }
-    /// A turn's tokens and cost from the prompt answer's `_meta`.
-    fn turn_usage(&self, _meta: Option<&Meta>) -> (Usage, Option<f64>) {
-        (Usage::default(), None)
+    /// A turn's tokens and cost from the prompt answer's `_meta`. Plain ACP: the standard
+    /// per-prompt counters the wire kept under [`wire::PROMPT_USAGE`], for every agent. A flavor
+    /// whose agent reports something else (a cost, cumulative counters) overrides this.
+    fn turn_usage(&self, meta: Option<&Meta>) -> (Usage, Option<f64>) {
+        (per_turn_usage(meta.and_then(|meta| meta.get(wire::PROMPT_USAGE))), None)
     }
     /// The turn's end for a failed `session/prompt`.
     fn prompt_failure(&self, error: &agent_client_protocol::Error) -> DriverEvent {
@@ -578,6 +582,9 @@ struct Shared {
     idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
+    /// The agent's latest advertised commands include `compact`, so the compact
+    /// action can send it even when the flavor names no fixed command.
+    compact_advertised: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -594,6 +601,7 @@ impl Shared {
             woke: tokio::sync::Notify::new(),
             idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
+            compact_advertised: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -794,8 +802,9 @@ impl MessageIds {
     }
 }
 
-/// A prompt's own token usage as the turn's (T3 Code's `acpPerTurnPromptUsage`). ACP's `inputTokens`
-/// counts the cache read and written, which Koko keeps apart; each count is clamped to what holds it.
+/// A prompt's own token usage as the turn's. ACP's `inputTokens` counts the cache read and
+/// written, which Koko keeps apart; each count is clamped to what holds it. Counters that do not
+/// parse read as no usage, so the turn stays unavailable rather than guessed.
 pub(crate) fn per_turn_usage(usage: Option<&Value>) -> Usage {
     let Some(usage) = usage else { return Usage::default() };
     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -1099,6 +1108,12 @@ impl<F: AcpFlavor> Connection<F> {
                 // The agent's config options are its state, whenever they change.
                 if let SessionUpdate::ConfigOptionUpdate(update) = &n.update {
                     shared.lock_config().options = update.config_options.clone();
+                }
+                if let SessionUpdate::AvailableCommandsUpdate(update) = &n.update {
+                    shared.compact_advertised.store(
+                        update.available_commands.iter().any(|command| command.name == "compact"),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                 }
                 if loading.load(std::sync::atomic::Ordering::Relaxed) {
                     if let Ok(mut last) = last_replay.lock() {
@@ -1740,6 +1755,19 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
+    fn event_ingress(&self) -> Option<crate::EventIngressSnapshot> {
+        let snapshot = self.shared.events.snapshot();
+        Some(crate::EventIngressSnapshot {
+            queued: snapshot.queued,
+            queued_bytes: snapshot.queued_bytes,
+            accepted: snapshot.accepted,
+            coalesced: snapshot.coalesced,
+            dropped: snapshot.dropped,
+            evicted: snapshot.evicted,
+            terminal_overflow: snapshot.terminal_overflow,
+        })
+    }
+
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         if !self.steers {
             return Err(if F::STEER_FALLBACK { DriverError::SteerFallback } else { DriverError::Unsupported(crate::NO_STEERING.into()) });
@@ -1753,7 +1781,11 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
     }
 
     async fn compact(&self) -> Result<()> {
-        match F::COMPACT {
+        // A flavor's fixed command wins. A generic agent compacts through the
+        // `compact` command it advertised, under that name; one that advertised
+        // none (or withdrew it mid-session) stays unsupported.
+        let advertised = self.shared.compact_advertised.load(std::sync::atomic::Ordering::Relaxed);
+        match F::COMPACT.or(advertised.then_some("/compact")) {
             Some(command) => self.send_message(&uuid::Uuid::now_v7().to_string(), &UserMessage::text(command)).await,
             None => Err(DriverError::Unsupported(crate::NO_COMPACTION.into())),
         }

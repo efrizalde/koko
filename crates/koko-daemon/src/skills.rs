@@ -462,12 +462,36 @@ pub(crate) fn parse_frontmatter(contents: &str) -> Frontmatter {
 }
 
 fn scalar(value: &str) -> String {
-    let value = value.trim();
-    if value.len() >= 2 && matches!((value.as_bytes()[0], value.as_bytes()[value.len() - 1]), (b'\'', b'\'') | (b'"', b'"')) {
-        value[1..value.len() - 1].trim().to_string()
-    } else {
-        value.to_string()
+    let value = plain_value(value.trim());
+    if let Some(inner) = unquoted(value) { inner.trim().to_string() } else { value.to_string() }
+}
+
+/// Drop a trailing comment from a plain value. A hash starts a comment only
+/// at the start or after whitespace, so `C#sharp` keeps its hash. Quoted
+/// values are returned whole here and unwrapped by `unquoted`.
+fn plain_value(value: &str) -> &str {
+    if value.starts_with(['\'', '"']) {
+        return value;
     }
+    let bytes = value.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'#' && (index == 0 || matches!(bytes[index - 1], b' ' | b'\t')) {
+            return value[..index].trim_end();
+        }
+    }
+    value
+}
+
+/// Contents of a quoted value, allowing a trailing comment after the closing
+/// quote. The contents themselves are never touched.
+fn unquoted(value: &str) -> Option<&str> {
+    let quote = *value.as_bytes().first()?;
+    if !matches!(quote, b'\'' | b'"') {
+        return None;
+    }
+    let close = value[1..].find(quote as char)? + 1;
+    let rest = value[close + 1..].trim_start();
+    if rest.is_empty() || rest.starts_with('#') { Some(&value[1..close]) } else { None }
 }
 
 fn is_false(value: &str) -> bool {
@@ -801,7 +825,7 @@ fn parse_agy_frontmatter(contents: &str, file_name: &str) -> Option<(String, Opt
             let (key, raw_value) = line.split_once(':')?;
             saw_mapping = true;
             let key = key.trim();
-            let raw_value = raw_value.trim();
+            let raw_value = plain_value(raw_value.trim());
             let (value, is_null) = if (raw_value.starts_with('|') || raw_value.starts_with('>')) && key == "description" {
                 let mut chunks = Vec::new();
                 index += 1;
@@ -859,16 +883,16 @@ fn parse_agy_frontmatter(contents: &str, file_name: &str) -> Option<(String, Opt
 }
 
 fn unquote_preserving_whitespace(value: &str) -> String {
-    if value.len() >= 2 && matches!((value.as_bytes()[0], value.as_bytes()[value.len() - 1]), (b'\'', b'\'') | (b'"', b'"')) {
-        value[1..value.len() - 1].to_string()
-    } else {
-        value.to_string()
+    let value = plain_value(value);
+    match unquoted(value) {
+        Some(inner) => inner.to_string(),
+        None => value.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_frontmatter, roots};
+    use super::{parse_agy_frontmatter, parse_frontmatter, roots};
     use koko_protocol::{ProviderKind, SkillHome};
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -901,6 +925,30 @@ mod tests {
     fn hides_provider_reserved_skills() {
         let parsed = parse_frontmatter("---\nuser-invocable: no\n---\nBody");
         assert!(!parsed.user_invocable);
+    }
+
+    #[test]
+    fn trailing_comments_are_not_part_of_plain_values() {
+        let parsed =
+            parse_frontmatter("---\nuser-invocable: false # internal only\ndescription: Helps with reviews # draft note\n---\nBody");
+        assert!(!parsed.user_invocable);
+        assert_eq!(parsed.description.as_deref(), Some("Helps with reviews"));
+        assert!(parse_agy_frontmatter("---\nname: hidden\nuser-invocable: false # internal only\n---\nBody", "hidden.md").is_none());
+        let (_, description) =
+            parse_agy_frontmatter("---\nname: shown\ndescription: Helps with reviews # draft note\n---\nBody", "shown.md")
+                .expect("shown skill");
+        assert_eq!(description.as_deref(), Some("Helps with reviews"));
+    }
+
+    #[test]
+    fn hashes_inside_values_and_quoted_values_stay() {
+        let parsed = parse_frontmatter("---\ndescription: C#sharp tooling\n---\nBody");
+        assert_eq!(parsed.description.as_deref(), Some("C#sharp tooling"));
+        let parsed = parse_frontmatter("---\ndescription: \"Keep # this part\" # drop this\n---\nBody");
+        assert_eq!(parsed.description.as_deref(), Some("Keep # this part"));
+        let (_, description) =
+            parse_agy_frontmatter("---\nname: shown\ndescription: 'Keep # this part'\n---\nBody", "shown.md").expect("shown skill");
+        assert_eq!(description.as_deref(), Some("Keep # this part"));
     }
 
     #[test]

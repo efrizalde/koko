@@ -25,7 +25,7 @@ fn main() {
         }
         return;
     }
-    if let Ok(model) = std::env::var("KOKO_TEST_REPLY_MODEL") {
+    if let Ok(model) = std::env::var("FIXTURE_REPLY_MODEL") {
         let args: Vec<_> = std::env::args().skip(1).collect();
         assert!(args.windows(2).any(|pair| pair == ["--model", model.as_str()]));
         for flag in ["--print", "--no-session", "--no-tools", "--no-extensions", "--no-context-files"] {
@@ -35,30 +35,30 @@ fn main() {
         println!(r#"["Show changes","Run tests"]"#);
         return;
     }
-    if std::env::var_os("KOKO_TEST_OMP").is_some() {
+    if std::env::var_os("FIXTURE_OMP").is_some() {
         omp();
         return;
     }
-    if let Some(trace) = std::env::var_os("KOKO_TEST_CODEX_TRACE") {
+    if let Some(trace) = std::env::var_os("FIXTURE_CODEX_TRACE") {
         codex(trace);
         return;
     }
-    if std::env::var_os("KOKO_TEST_SLEEP").is_some() {
+    if std::env::var_os("FIXTURE_SLEEP").is_some() {
         std::thread::sleep(std::time::Duration::from_secs(30));
         return;
     }
-    if let Some(status) = std::env::var_os("KOKO_TEST_CLAUDE_AUTH_STATUS") {
+    if let Some(status) = std::env::var_os("FIXTURE_CLAUDE_AUTH_STATUS") {
         println!("{}", status.to_string_lossy());
         return;
     }
-    if let Some(usage) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE") {
+    if let Some(usage) = std::env::var_os("FIXTURE_CLAUDE_USAGE") {
         if cfg!(windows) {
             let args = std::env::args().collect::<Vec<_>>();
             assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
             assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"disableAllHooks":true}"#]));
         }
         // Proof this process started at all, for probes that must start nothing.
-        if let Some(marker) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE_MARKER") {
+        if let Some(marker) = std::env::var_os("FIXTURE_CLAUDE_USAGE_MARKER") {
             let _ = std::fs::write(marker, "started");
         }
         let mut stdout = std::io::stdout().lock();
@@ -76,13 +76,13 @@ fn main() {
             // Still saving after answering: the exit marker lands only if the caller
             // lets this process finish instead of stopping it at the result.
             std::thread::sleep(std::time::Duration::from_millis(400));
-            if let Some(marker) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER") {
+            if let Some(marker) = std::env::var_os("FIXTURE_CLAUDE_USAGE_EXIT_MARKER") {
                 let _ = std::fs::write(marker, "finished");
             }
         }
         return;
     }
-    if std::env::var_os("KOKO_TEST_ECHO").is_none() {
+    if std::env::var_os("FIXTURE_ECHO").is_none() {
         let args = std::env::args().skip(1).map(|a| json_string(&a)).collect::<Vec<_>>();
         std::fs::write("argv.tmp", format!("[{}]", args.join(","))).unwrap();
         std::fs::rename("argv.tmp", "argv.json").unwrap();
@@ -144,7 +144,7 @@ fn omp() {
 
 fn codex(trace: std::ffi::OsString) {
     let mut trace = std::fs::OpenOptions::new().create(true).append(true).open(trace).unwrap();
-    let name_file = std::env::var_os("KOKO_TEST_CODEX_NAME").unwrap();
+    let name_file = std::env::var_os("FIXTURE_CODEX_NAME").unwrap();
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();

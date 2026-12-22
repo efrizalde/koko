@@ -47,6 +47,7 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
   createComposerMentionReference,
   insideFencedCode,
   skillTriggerAt,
@@ -76,9 +77,13 @@ import { getState, localClient, machineOfProjectId, ownProjectId, projectClientO
 import { useMachineLive } from '../machines/away.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
+import { EDGE_FADE } from '../native/local-build.ts'
 import { G } from './glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
 import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
+
+/** Closing punctuation or a closing bracket: a completed chip sits against it with no space between. */
+const CLOSING_AFTER_CARET = new RegExp(`[${COMPOSER_TRIGGER_AFTER}]`)
 
 export interface SlashCommand {
   name: string
@@ -611,6 +616,9 @@ export function useCompletion({
     // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
     const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
     if (end > caret) token = token.slice(0, -1) + text[caret]
+    // Closing punctuation right after the caret takes no space before it, so a
+    // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
+    else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
     if (edit) return edit(start, end, token, added ? [added] : undefined)
     setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
     return true
@@ -1014,6 +1022,9 @@ function CompletionList({
     threads: Object.fromEntries(threads.map((th) => [th.id, th])),
   }), [projects, threads])
   const projectName = (id: string | null | undefined) => (id && !isFreeChatProject(id) ? lookups.projects[id]?.name : undefined)
+  // Ten 36px rows, one section label and the 6px list padding: the compact row must not push Agents below the fold.
+  const listMax = 402
+  const capped = windowHeight * 0.5 < listMax && items.length > 9
   return (
     // The shared popup layer, so the list frosts like every menu on glass (ADE-71). It takes no focus: the composer keeps typing.
     <PopupLayer
@@ -1028,7 +1039,7 @@ function CompletionList({
       style={{ ...popoverStyle(t), borderRadius: PICKER_RADIUS, display: 'flex', flexDirection: 'column', ...(width === null ? {} : { width: Math.min(width, windowWidth - 16) }), maxWidth: windowWidth - 16, overflow: 'hidden' }}
     >
       {chips.length > 1 && <MentionChips chips={chips.map((id) => ({ id, label: MENTION_FILTER_LABEL[id] }))} active={filter} onSelect={onFilter} />}
-      <div style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(352, windowHeight * 0.45) }}>
+      <div edgeFade={capped && EDGE_FADE ? { bottom: 28 } : undefined} style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(listMax, windowHeight * 0.5) }}>
       {items.length === 0 ? (
         <div style={{ display: 'flex', paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}>
           <Label color={muted(t, 0.6)} size={13} lineHeight={20}>

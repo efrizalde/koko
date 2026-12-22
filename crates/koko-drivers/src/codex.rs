@@ -109,7 +109,7 @@ async fn codex_catalog(bin: &std::path::Path, context: &ProbeContext) -> (Vec<Pr
     if let Some(cwd) = context.cwd.as_deref() {
         cmd.current_dir(cwd);
     }
-    cmd.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     let child = match NdjsonChild::spawn(cmd) {
         Ok(child) => child,
         Err(_) => return (Vec::new(), None),
@@ -385,7 +385,8 @@ async fn enabled_mcp_servers(
     refused: &std::collections::HashSet<String>,
 ) -> Vec<String> {
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     // A key this CLI version already refused would fail the listing too,
     // and a failed listing keeps the user's MCP servers in the one-shot.
     for feature in &ONE_SHOT_FEATURES_OFF[..3] {
@@ -471,7 +472,8 @@ pub async fn read_account_limits(
 ) -> Option<Vec<koko_protocol::UsageLimit>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         // Plugin marketplace discovery can start Git and SSH during app-server startup.
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
@@ -509,7 +511,8 @@ pub async fn read_account_limits_with_credits(
 ) -> Option<(Vec<koko_protocol::UsageLimit>, Option<koko_protocol::methods::ResetCredits>)> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
             cmd.args(["-c", feature]);
@@ -573,7 +576,8 @@ pub async fn refresh_account_login(
 ) -> std::result::Result<(), String> {
     let bin = resolve(ProviderKind::Codex, binary).map_err(|error| error.to_string())?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).map_err(|error| format!("Codex could not start to renew its login: {error}"))?;
     let initialized = catalog_call(
         &child,
@@ -606,7 +610,8 @@ pub async fn discover_skills(
 ) -> Option<Vec<SkillInfo>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).ok()?;
     let initialized = catalog_call(
         &child,
@@ -859,16 +864,12 @@ impl AgentDriver for CodexDriver {
         let mcp_servers = enabled_mcp_servers(&bin, cwd, env, &refused).await;
         let mut effort = Some("low");
         let result = loop {
+            let mut command = crate::binary::command(&bin).no_window();
+            command.current_dir(cwd).args(one_shot_args(&last, requested, &mcp_servers, effort, &refused));
+            koko_protocol::process::apply_spawn_env(&mut command, env);
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(90),
-                crate::process_tree::output_with_input(
-                    crate::binary::command(&bin)
-                        .no_window()
-                        .current_dir(cwd)
-                        .args(one_shot_args(&last, requested, &mcp_servers, effort, &refused))
-                        .envs(env),
-                    prompt.as_bytes(),
-                ),
+                crate::process_tree::output_with_input(&mut command, prompt.as_bytes()),
             )
             .await;
             let out = match out {
@@ -939,9 +940,7 @@ impl AgentDriver for CodexDriver {
         }
         let mut cmd = crate::binary::command(&bin).no_window();
         cmd.current_dir(&config.cwd).args(config_overrides(&config.compaction)).arg("app-server");
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         tracing::info!(bin = %bin.display(), cwd = %config.cwd.display(), "spawning codex app-server");
         let child = Arc::new(NdjsonChild::spawn(cmd)?);
 
@@ -1355,6 +1354,9 @@ struct State {
     file_changes: HashMap<String, Value>,
     /// Child Codex thread id -> active turn, when one is running.
     subagents: HashMap<String, Option<String>>,
+    /// MCP servers whose failed startup this session already warned about,
+    /// so a repeat failure adds no second notice.
+    mcp_startup_failures: HashSet<String>,
     /// Process ids returned by the experimental background terminal API.
     background_processes: HashMap<String, RuntimeTaskStats>,
     stopping_processes: HashSet<String>,
@@ -1392,6 +1394,7 @@ impl State {
             message_ids: HashMap::new(),
             file_changes: HashMap::new(),
             subagents: HashMap::new(),
+            mcp_startup_failures: HashSet::new(),
             background_processes: HashMap::new(),
             stopping_processes: HashSet::new(),
         }
@@ -2504,6 +2507,35 @@ impl CodexSession {
                         data: Some(data),
                     })
                     .await;
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                // A server that fails to start takes its tools with it, so
+                // say so once in the thread. Starting, ready and cancelled
+                // stay silent.
+                let failed_name = (p.get("status").and_then(Value::as_str) == Some("failed"))
+                    .then(|| p.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()))
+                    .flatten();
+                let first_failure = match failed_name {
+                    Some(name) => self.state.lock().await.mcp_startup_failures.insert(name.to_string()),
+                    None => false,
+                };
+                if let Some(name) = failed_name.filter(|_| first_failure) {
+                    let reason = p
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|error| !error.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (p.get("failureReason").and_then(Value::as_str) == Some("reauthenticationRequired"))
+                                .then(|| "sign in again to use its tools".to_string())
+                        });
+                    let text = match reason {
+                        Some(reason) => format!("The MCP server {name} failed to start: {reason}"),
+                        None => format!("The MCP server {name} failed to start, so its tools are missing."),
+                    };
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
                 }
             }
             "warning" | "configWarning" | "deprecationNotice" => {
@@ -5158,6 +5190,43 @@ printf 'Versioned title\n' > "$last"
         // A later episode starts silent again.
         session.handle_notification("error", &reconnect(1)).await;
         assert!(drain(&mut rx).is_empty(), "a new episode's first attempt stays silent");
+        session.child.kill().await;
+    }
+
+    /// A Codex MCP server that fails to start warns once in the thread,
+    /// naming the server and the reason. Starting and ready stay silent,
+    /// and the same server failing again adds no duplicate.
+    #[tokio::test]
+    async fn a_failed_mcp_server_startup_warns_once() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let status = |name: &str, status: &str, error: Value| json!({ "threadId": "root", "name": name, "status": status, "error": error, "failureReason": null });
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "starting", Value::Null)).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "ready", Value::Null)).await;
+        assert!(drain(&mut rx).is_empty(), "starting and ready stay silent");
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [(NoticeLevel::Warning, "The MCP server linear failed to start: subscription expired".to_string())],
+            "one warning, no duplicate on the repeat failure"
+        );
+        // A different server failing is its own warning.
+        session.handle_notification("mcpServer/startupStatus/updated", &status("figma", "failed", Value::Null)).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, [(NoticeLevel::Warning, "The MCP server figma failed to start, so its tools are missing.".to_string())]);
         session.child.kill().await;
     }
 

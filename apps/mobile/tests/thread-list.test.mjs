@@ -61,6 +61,15 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
   assert.deepEqual(ids({ query: "codex" }), ["e"]);
   assert.deepEqual(ids({ tag: "urgent" }), ["e"], "the tag filter matches case-insensitively");
   assert.deepEqual(ids({ tag: "waiting" }), []);
+  const tagged = [
+    thread("cafe", { tags: ["Café"] }),
+    thread("city", { tags: ["İstanbul"] }),
+    thread("plain", { tags: ["Istanbul"] }),
+  ];
+  const byTag = (tag) =>
+    filterThreads({ threads: tagged, projects, spaceId: "s1", filter: { ...DEFAULT_FILTER, tag }, isWorking: working }).map((t) => t.id);
+  assert.deepEqual(byTag("cafe"), ["cafe"], "the tag filter folds accents");
+  assert.deepEqual(byTag("istanbul").sort(), ["city", "plain"], "the tag filter folds capital I and dotted capital I alike");
   assert.deepEqual(ids({ query: "urgent" }), ["e"], "search finds tags too");
 });
 

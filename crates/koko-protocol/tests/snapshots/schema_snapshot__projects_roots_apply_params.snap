@@ -35,7 +35,7 @@ expression: schema_for!(ProjectsRootsApplyParams)
       "type": "object",
       "properties": {
         "id": {
-          "description": "A saved folder's id to keep it (its path must not change); absent for a new folder.",
+          "description": "A saved folder's id to keep it; absent for a new folder.",
           "type": [
             "string",
             "null"
@@ -43,7 +43,7 @@ expression: schema_for!(ProjectsRootsApplyParams)
           "format": "uuid"
         },
         "path": {
-          "description": "Absolute folder on the daemon host. Ignored for a kept folder.",
+          "description": "Absolute folder on the daemon host. For a kept folder, the saved path keeps it as it is\n(a missing folder stays missing); a different path is Locate, pointing the same folder\nrecord at its new home. Locate needs [`crate::network::features::PROJECT_ROOTS_LOCATE_V1`]\nand passes the same checks as a new folder. Chats that started with the old path keep it\nin their record and lose the folder; only new chats get the new home.",
           "type": "string"
         },
         "alias": {

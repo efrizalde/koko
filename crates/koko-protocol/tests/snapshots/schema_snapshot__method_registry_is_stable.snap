@@ -88,6 +88,8 @@ expression: names
 - threads.search
 - threads.read
 - threads.create
+- threads.prewarm
+- threads.prewarm_cancel
 - threads.get
 - threads.tool_output
 - threads.find
@@ -105,6 +107,9 @@ expression: names
 - subagents.send_to_parent
 - threads.notes.get
 - threads.notes.set
+- threads.goal.get
+- threads.goal.set
+- threads.goal.clear
 - threads.recap.get
 - threads.recap.generate
 - threads.aside
@@ -221,6 +226,7 @@ expression: names
 - git.status
 - git.log
 - git.branches
+- git.switch_branch
 - git.commit
 - git.commit_draft
 - git.push
@@ -361,6 +367,7 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- peer.schedules.list
 - peer.schedules.sessions
 - schedules.approve
 - schedules.share

@@ -173,6 +173,10 @@ pub struct PeerMoveCommitParams {
     /// Absent from an older daemon, which simply moves no tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The source thread's persistent goal (#114); the moved thread keeps
+    /// it. Absent from an older daemon, which simply moves no goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::methods::ThreadGoal>,
     pub items: Vec<HistoryItem>,
     /// Items dropped from the front to fit [`MAX_HISTORY_BYTES`].
     #[serde(default)]

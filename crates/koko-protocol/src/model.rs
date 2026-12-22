@@ -4236,6 +4236,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// With `notifications` on, skip plain finished turns and keep only
+    /// approvals, questions, and failures. Off by default.
+    pub notifications_needs_you_only: bool,
     /// Show OS notifications when a terminal command finishes or fails, or
     /// a terminal's program exits (#115). Independent of `notifications`.
     pub terminal_notifications: bool,
@@ -4394,6 +4397,14 @@ impl ModelPrice {
             + per_million(usage.output_tokens, self.output_per_million)
             + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
             + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+    }
+
+    /// What cache reads saved against the full input price. Absent when
+    /// no cache-read price is set or nothing was read from cache.
+    pub fn cache_saved(&self, usage: &Usage) -> Option<f64> {
+        let read = self.cache_read_per_million?;
+        let saved = usage.cache_read_tokens as f64 * (self.input_per_million - read) / 1_000_000.0;
+        (usage.cache_read_tokens > 0 && saved > 0.0).then_some(saved)
     }
 }
 
@@ -5089,6 +5100,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            notifications_needs_you_only: false,
             terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
@@ -5145,6 +5157,12 @@ pub struct BackgroundSettings {
     /// never blocks sleep the user asks for, and never wakes a sleeping
     /// machine. Off by default: it spends battery to protect unattended work.
     pub keep_awake_while_working: bool,
+    /// Start the provider session for a new local chat while its first
+    /// message is being written, so sending does not pay the full startup
+    /// cost. The session is adopted only when the first turn starts exactly
+    /// as predicted; it counts against `max_idle_sessions` and expires when
+    /// the draft is abandoned.
+    pub prewarm_first_turn: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -5156,6 +5174,7 @@ impl Default for BackgroundSettings {
             daemon_idle_exit_minutes: 0,
             save_power_on_battery: false,
             keep_awake_while_working: false,
+            prewarm_first_turn: true,
         }
     }
 }

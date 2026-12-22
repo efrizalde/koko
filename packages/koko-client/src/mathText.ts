@@ -203,10 +203,21 @@ export function splitMath(source: string): MathSegment[] {
   }
 
   let inAlert = false
+  let indentedCode = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     if (ALERT_HEADER.test(line)) inAlert = true
     else if (!/^ {0,3}>/.test(line)) inAlert = false
+    // Indented code is code, not a formula: the same reading inline math already uses, so a
+    // display delimiter written inside a code block stays literal. An indented line right
+    // after paragraph text is a continuation, not code, and still typesets.
+    const prevBlank = i === 0 || !lines[i - 1]!.trim()
+    if (/^(?: {4}|\t)/.test(line) && (prevBlank || indentedCode)) {
+      indentedCode = true
+      prose.push(line)
+      continue
+    }
+    indentedCode = false
     const fence = FENCE.exec(line)
     if (fence && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
       const marker = fence[1]!
@@ -393,7 +404,15 @@ const UNICODE_COMMANDS: Record<string, string> = {
   cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱',
   quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-  Vert: '‖',
+  Vert: '‖', bmod: 'mod', mod: 'mod',
+}
+
+/** Combining marks for TeX accents, applied to the accented character. */
+const ACCENTS: Record<string, string> = {
+  hat: '̂', widehat: '̂', check: '̌', breve: '̆', acute: '́', grave: '̀',
+  tilde: '̃', widetilde: '̃', bar: '̄', overline: '̅', underline: '̲',
+  vec: '⃗', dot: '̇', ddot: '̈', mathring: '̊',
+  cancel: '̸', bcancel: '̸', xcancel: '̸',
 }
 
 const SUPERSCRIPTS: Record<string, string> = {
@@ -475,12 +494,13 @@ export function texToUnicode(tex: string, depth = 0): string {
       while (end < input.length && /[A-Za-z]/.test(input[end]!)) end++
       const cmd = input.slice(i + 1, end)
       i = end
+      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigl' || cmd === 'bigr') {
         while (i < input.length && input[i] === ' ') i++
         if (input[i] === '.') i++
         continue
       }
-      if (cmd === 'frac' || cmd === 'tfrac' || cmd === 'dfrac') {
+      if (cmd === 'frac' || cmd === 'tfrac' || cmd === 'dfrac' || cmd === 'cfrac') {
         const num = readBalancedArg(input, i)
         const den = readBalancedArg(input, num.next)
         i = den.next
@@ -521,6 +541,68 @@ export function texToUnicode(tex: string, depth = 0): string {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += cmd === 'text' ? arg.value : texToUnicode(arg.value, depth + 1)
+        continue
+      }
+      // Commands that take an argument: without this they mangle into the
+      // command word glued to its argument (`hatx`, `binomnk`, `colorred`).
+      const accent = ACCENTS[cmd]
+      if (accent !== undefined) {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        // A line over or under the whole argument marks every character; a
+        // point accent marks its one character, or the first of several.
+        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel'
+          ? [...inner].map(c => (c === ' ' ? c : c + accent)).join('')
+          : inner ? inner[0]! + accent + inner.slice(1) : inner
+        continue
+      }
+      if (cmd === 'binom' || cmd === 'dbinom' || cmd === 'tbinom') {
+        const top = readBalancedArg(input, i)
+        const bottom = readBalancedArg(input, top.next)
+        i = bottom.next
+        out += `(${texToUnicode(top.value, depth + 1)} choose ${texToUnicode(bottom.value, depth + 1)})`
+        continue
+      }
+      if (cmd === 'overset' || cmd === 'underset' || cmd === 'stackrel') {
+        const script = readBalancedArg(input, i)
+        const base = readBalancedArg(input, script.next)
+        i = base.next
+        const mark = texToUnicode(script.value, depth + 1)
+        const mapped = mapScript(mark, cmd === 'underset' ? SUBSCRIPTS : SUPERSCRIPTS, cmd === 'underset' ? '_' : '^')
+        out += `${texToUnicode(base.value, depth + 1)}${mapped.startsWith('^') || mapped.startsWith('_') ? `(${mark})` : mapped}`
+        continue
+      }
+      if (cmd === 'pmod') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += `(mod ${texToUnicode(arg.value, depth + 1)})`
+        continue
+      }
+      if (cmd === 'boxed') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += `[${texToUnicode(arg.value, depth + 1)}]`
+        continue
+      }
+      if (cmd === 'color' || cmd === 'hspace' || cmd === 'vspace' || cmd === 'kern') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        if (cmd === 'hspace') out += ' '
+        continue
+      }
+      if (cmd === 'textcolor') {
+        const color = readBalancedArg(input, i)
+        const arg = readBalancedArg(input, color.next)
+        i = arg.next
+        out += texToUnicode(arg.value, depth + 1)
+        continue
+      }
+      if (cmd === 'not') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        out += inner ? [...inner].map(c => c + '̸').join('') : ''
         continue
       }
       if (UNICODE_COMMANDS[cmd] !== undefined) {

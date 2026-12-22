@@ -19,6 +19,7 @@ const buffers = {
 
 /** Whether the reader is at the tail, as a ref the transcript keeps current (reading it never re-renders a row). */
 export const TranscriptTail = createContext<{ current: boolean }>({ current: false })
+export const TranscriptScrolling = createContext(false)
 const FirstBodyMount = createContext(true)
 export const useTranscriptFirstMount = () => useContext(FirstBodyMount)
 const RowLease = createContext<(() => () => void) | null>(null)

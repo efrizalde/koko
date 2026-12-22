@@ -18,7 +18,7 @@ import { toast } from '../shell/toasts.tsx'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
-import { isSnoozed, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, snoozeAdvanceTarget, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
 import { undoToast } from './undo.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { openThread } from './history.ts'
@@ -116,6 +116,18 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         : thread.pinned ? updateThread(thread.id, { pinned: true }) : Promise.resolve()
       void reopen.catch(e => toastProblem(e, { action: 'reopen the thread', projectId: thread.project_id }))
   })
+}
+
+/** Settle the thread, or reopen it when settled (the assignable shortcut, #1).
+ *  False when settling cannot act, so the chord is not consumed: running,
+ *  waiting, archived, coordinator, pending and busy threads stay active,
+ *  the same guard the row and palette actions apply. */
+export function toggleThreadSettled(thread: StateThread): boolean {
+  const nav = getNav()
+  const settled = !!thread.older_at || !!nav.settled[settlementKey(thread)]
+  if (!settled && (thread.coordinator_project_id || thread.status === 'running' || thread.status === 'awaiting-approval' || thread.status === 'archived' || nav.pending[thread.id] || nav.activity[thread.id])) return false
+  void setThreadSettled(thread, !settled).catch(e => toastProblem(e, { action: settled ? 'reopen the thread' : 'settle the thread', projectId: thread.project_id }))
+  return true
 }
 
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
@@ -246,12 +258,11 @@ function priorSnoozePatch(thread: Thread) {
   return { ...WAKE_PATCH }
 }
 
-/** The next active (not snoozed) thread after this one in visible sidebar order. */
+/** The next active (not snoozed) thread in visible sidebar order, wrapping past the last row. */
 function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
   const rows = visibleSidebarRows().filter((row) => row.kind === 'thread' && !isSnoozed(row.thread))
   const ids = rows.map((row) => (row as Extract<typeof row, { kind: 'thread' }>).thread.id)
-  const at = ids.indexOf(currentId)
-  return at >= 0 ? (ids[at + 1] ?? null) : (ids[0] ?? null)
+  return snoozeAdvanceTarget(ids, currentId)
 }
 
 /**

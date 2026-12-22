@@ -105,6 +105,10 @@ pub mod features {
     /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
     pub const THREAD_SUGGEST_REPLIES_V1: &str = "thread.suggest_replies.v1";
+    /// `threads.goal.*` and the `thread_goal_updated` event (#114): a
+    /// persistent per-thread goal the daemon supplies on every turn.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
@@ -148,6 +152,10 @@ pub mod features {
     /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
     /// Git folder (#997).
     pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
+    /// `projects.roots.apply` honors a kept folder id with a new path as Locate: the same folder
+    /// record points at the folder's new home (#997). Clients hide Locate without it, because an
+    /// older daemon ignores the new path and keeps the missing one.
+    pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
@@ -155,6 +163,11 @@ pub mod features {
     /// `git.push_cancel` stops a running `git.push`, which then answers with
     /// `cancelled` set. Clients only offer Cancel to daemons listing it.
     pub const GIT_PUSH_CANCEL_V1: &str = "git.push_cancel.v1";
+    /// `git.switch_branch` switches or creates a branch in a thread's checkout,
+    /// refused while a thread is running in that checkout. Clients only offer
+    /// switching to daemons listing it, so an older daemon never gets an
+    /// unguarded switch.
+    pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.
@@ -218,6 +231,9 @@ pub mod features {
     /// request nobody answers is refused and stopped there, and the block is reported home in the run's
     /// failure. A machine without it never receives the flag and keeps waiting as before.
     pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
+    /// `peer.schedules.list`: another member can read the schedules this machine keeps, for its agent's
+    /// read-only list. A machine without it is named as unavailable in that list, never left out silently.
+    pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

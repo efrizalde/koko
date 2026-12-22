@@ -502,9 +502,10 @@ impl AcpFlavor for Agent {
 /// its flavor's tweaks. The session reader (`sessions::acp_agent`) starts it the same way.
 pub(crate) fn agent_command<'a>(launch: &Launch, bin: &Path, env: impl IntoIterator<Item = (&'a String, &'a String)>) -> Command {
     let mut cmd = Command::new(bin).no_window();
+    koko_protocol::process::strip_spawn_env(&mut cmd);
     cmd.args(&launch.args);
     for (key, value) in env {
-        if key == LAUNCH_ENV {
+        if koko_protocol::process::is_stripped_spawn_env(key) {
             continue;
         }
         // An empty value is a credential the account didn't configure: the agent must not inherit

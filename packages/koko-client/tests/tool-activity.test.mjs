@@ -58,6 +58,21 @@ test("OpenCode and Cursor handle metadata, patch text and before/after snapshots
   assert.equal(preview("Read", { content: "text" }, { details: { diff: "not an edit" } }), null)
 })
 
+test("a rebuilt preview stays single file, unambiguous and untruncated", () => {
+  const multi = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** Update File: b\n@@\n-p\n+q\n*** End Patch"
+  assert.equal(preview("apply_patch", { patchText: multi }, { content: "updated" }), null)
+  const gitMulti = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-p\n+q"
+  assert.equal(preview("apply_patch", { patch: gitMulti }, { content: "updated" }), null)
+  const edits = [{ file_path: "a", old_string: "x", new_string: "y" }, { file_path: "b", old_string: "p", new_string: "q" }]
+  assert.equal(preview("MultiEdit", { edits }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y", replace_all: true }, { content: "updated" }), null)
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated", truncated: true }), null)
+  // One file rebuilt from the arguments still previews, and a multi-file
+  // diff the provider reported in its result is not rebuilt, so it stays.
+  assert.equal(preview("Edit", { file_path: "a", old_string: "x", new_string: "y" }, { content: "updated" }), "-x\n+y")
+  assert.equal(preview("apply_patch", { patchText: multi }, { diff: gitMulti }), gitMulti)
+})
+
 test("completed Codex edits render as named diff runs in the work preview", () => {
   const path = "C:\\project\\src\\Transcript.tsx"
   const output = { status: "completed", changes: [
@@ -444,6 +459,46 @@ test("image generation stays a deliverable without promoting inspection screensh
   for (const name of ["imageView", "view_image", "mcp__browser__screenshot", "exec_command"]) assert.equal(isImageGenerationTool({ name }), false, name)
 })
 
+test("reading an image says so, in either tense, and keeps the read kind", () => {
+  for (const path of ["shots/a.png", "shots/a.JPG", "shots/a.jpeg", "shots/a.gif", "shots/a.WebP", "shots/what?.png", "shots/a#b.png"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read image", detail: path, mono: true, kind: "read", image: true }, path)
+    assert.equal(toolLine(call("Read", { file_path: path }), false).verb, "Reading image", path)
+    assert.equal(toolVisualKind(call("Read", { file_path: path })), "image", path)
+    assert.deepEqual(toolTarget(call("Read", { file_path: path })), { kind: "files", paths: [path] }, path)
+  }
+  // An svg opens as text, and an image extension in a folder name names no image.
+  for (const path of ["assets/logo.svg", "shots.png/notes.ts", "src/main.ts"]) {
+    assert.deepEqual(toolLine(call("Read", { file_path: path })), { verb: "Read", detail: path, mono: true, kind: "read" }, path)
+  }
+})
+
+test("the image viewer tools read like an image read", () => {
+  for (const name of ["imageView", "view_image"]) {
+    assert.deepEqual(toolLine(call(name, { path: "/w/shots/a.png" })), { verb: "Read image", detail: "…/shots/a.png", mono: true, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, { path: "/w/shots/a.png" }), false).verb, "Reading image", name)
+    assert.deepEqual(toolLine(call(name, {})), { verb: "Read", detail: "an image", mono: false, kind: "read", image: true }, name)
+    assert.equal(toolLine(call(name, {}), false).verb, "Reading", name)
+    assert.deepEqual(toolTarget(call(name, { path: "/w/shots/a.png" })), { kind: "files", paths: ["/w/shots/a.png"] }, name)
+  }
+  // Generation keeps its own row.
+  assert.deepEqual(toolLine(call("image_generation", { prompt: "a cat" })), { verb: "Viewed", detail: "an image", mono: false, kind: "image" })
+})
+
+test("a settled run counts distinct images apart from files", () => {
+  const settled = (name, input) => ({ call: call(name, input), complete: true, isError: false })
+  assert.equal(
+    summarizeToolCalls([
+      settled("Read", { file_path: "src/a.ts" }),
+      settled("Read", { file_path: "shots/a.png" }),
+      settled("view_image", { path: "shots/a.png" }),
+      settled("Read", { file_path: "shots/b.jpg" }),
+    ])?.label,
+    "Read 1 file · read 2 images",
+  )
+  assert.deepEqual(toolSummaryPhrases([settled("view_image", {}), settled("view_image", {})]), ["read 2 images"], "unnamed images count per call")
+  assert.deepEqual(toolSummaryPhrases([settled("image_generation", { prompt: "a cat" })]), ["used 1 tool"], "generation summary unchanged")
+})
+
 test("Koko notes and tasks tools get their own labels, icons and summary", () => {
   const call = (name, input = {}) => ({ id: name, name, input })
   assert.equal(toolVisualKind(call("mcp__koko__koko_task_create")), "task")
@@ -577,4 +632,12 @@ test("a harness skill tool names the skill it loads", () => {
     assert.equal(toolLine(call(name, input), false).verb, "Using skill", name)
   }
   assert.equal(toolLine(call("Skill", {}), true).detail, "Skill")
+})
+
+test("patch targets come from the arguments even when the tool failed", () => {
+  const input = '[src/a.ts#1a2b]\r\n+[[body]]\r\n["src/with space.ts"]\r\n[src/a.ts#ABCD]'
+  assert.deepEqual(toolTarget(call("edit", { input })), { kind: "files", paths: ["src/a.ts", "src/with space.ts"] })
+  assert.deepEqual(toolTarget(call("apply_patch", { input: "*** Begin Patch\n*** Update File: a#1234\n*** End Patch" })), { kind: "files", paths: ["a#1234"] })
+  assert.equal(toolTarget(call("write", { input })), null)
+  assert.equal(toolTarget(call("edit", { input: "text\n[body]" })), null)
 })

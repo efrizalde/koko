@@ -6,7 +6,10 @@
 // `notifications` setting as agent toasts. Following ends on merge, close, or
 // unfollow. A hidden window reads nothing and catches up when shown, like the
 // Actions watcher. Pull requests opened from a thread are followed on their
-// own, unless that is turned off in Settings, Notifications.
+// own, unless that is turned off in Settings, Notifications. That page also
+// holds the per-event notice toggles and quiet hours: during quiet hours the
+// checks themselves wait, so the first read after the window diffs against
+// the last one before it and announces the night's changes once, together.
 import { useSyncExternalStore } from 'react'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
 import { mapWithConcurrency } from '@/lib/workload'
@@ -19,19 +22,25 @@ import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
 import { getState, machineOfProjectId } from '../state.ts'
-import { followDelayMs, followEnded, followEvents, followKey, readAutoFollow, readFollows, signatureOf, withAutoFollow, type FollowRecord, type FollowTarget } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, quietEndsAt, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
 const AUTO_KEY = 'pulls.autoFollow'
+const EVENTS_KEY = 'pulls.followEvents'
+const QUIET_KEY = 'pulls.quietHours'
 let follows: FollowRecord[] | null = null
 let autoFollow: boolean | null = null
+let eventPrefs: FollowEventPrefs | null = null
+let quietHours: QuietHours | null = null
 const listeners = new Set<() => void>()
 const failures = new Map<string, number>()
 const dueAt = new Map<string, number>()
 const unreachable = new Set<string>()
 const targets = new Map<string, FollowTarget>()
 let timer: ReturnType<typeof setTimeout> | null = null
+/** Background reads pause until this time while a GitHub rate limit holds. */
+let rateLimitedUntil = 0
 let polling = false
 let started = false
 
@@ -80,6 +89,40 @@ export function setAutoFollow(enabled: boolean) {
   autoFollow = enabled
   save(AUTO_KEY, enabled ? undefined : false)
   for (const listener of [...listeners]) listener()
+}
+
+const readEventPrefs = () => (eventPrefs ??= readFollowEventPrefs(load(EVENTS_KEY, undefined)))
+const readQuiet = () => (quietHours ??= readQuietHours(load(QUIET_KEY, undefined)))
+
+/** Which followed changes announce, from Settings, Notifications. All on by default. */
+export function useFollowEventPrefs(): FollowEventPrefs {
+  return useSyncExternalStore(
+    listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    readEventPrefs,
+  )
+}
+
+export function setFollowEvent(kind: FollowEventKind, enabled: boolean) {
+  eventPrefs = { ...readEventPrefs(), [kind]: enabled }
+  save(EVENTS_KEY, Object.values(eventPrefs).every(Boolean) ? undefined : eventPrefs)
+  for (const listener of [...listeners]) listener()
+}
+
+/** Quiet hours for followed notices. Off by default, local whole hours. */
+export function useQuietHours(): QuietHours {
+  return useSyncExternalStore(
+    listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    readQuiet,
+  )
+}
+
+export function setQuietHours(next: QuietHours) {
+  quietHours = next
+  save(QUIET_KEY, next)
+  for (const listener of [...listeners]) listener()
+  // A changed window takes effect now: nothing stays parked until the old end.
+  dueAt.clear()
+  schedule()
 }
 
 /**
@@ -131,15 +174,21 @@ function schedule() {
   stop()
   if (!started || !isWindowVisible() || !read().length) return
   const next = Math.min(...read().map(record => dueAt.get(followKey(record)) ?? 0))
-  timer = setTimeout(() => { timer = null; void poll() }, Math.max(0, next - Date.now()))
+  timer = setTimeout(() => { timer = null; void poll() }, Math.max(0, Math.max(next, rateLimitedUntil) - Date.now()))
 }
 
 async function poll() {
-  if (polling || !isWindowVisible() || !read().length) { schedule(); return }
+  if (polling || !isWindowVisible() || !read().length || Date.now() < rateLimitedUntil) { schedule(); return }
   // Before the daemon connects there is nothing to read; the next schedule
   // after connection (a minute on) picks the follows up.
   if (getState().status !== 'open') {
     for (const record of read()) dueAt.set(followKey(record), Date.now() + followDelayMs(0))
+    schedule()
+    return
+  }
+  const quietEnd = quietEndsAt(readQuiet(), new Date())
+  if (quietEnd !== null) {
+    for (const record of read()) dueAt.set(followKey(record), quietEnd)
     schedule()
     return
   }
@@ -161,7 +210,15 @@ async function check(record: FollowRecord) {
     detail = await prCall(record.projectId, 'github.pr.detail', {
       project_id: record.projectId, number: record.number, ...(record.repo ? { repo: record.repo } : {}),
     }, record.machine)
-  } catch {
+  } catch (error) {
+    const pause = githubRateLimitPauseMs(error)
+    if (pause !== null) {
+      // One limit pauses every follow until it resets; it is not an
+      // unreachable repository, so nothing announces.
+      rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + pause)
+      dueAt.set(key, rateLimitedUntil)
+      return
+    }
     const count = (failures.get(key) ?? 0) + 1
     failures.set(key, count)
     dueAt.set(key, Date.now() + followDelayMs(count))
@@ -178,7 +235,7 @@ async function check(record: FollowRecord) {
   // Unfollowed while the read was in flight: the answer is no longer wanted.
   if (!isFollowing(record)) return
   const signature = signatureOf(detail)
-  const events = followEvents(record.signature, signature)
+  const events = filterFollowEvents(followEvents(record.signature, signature), readEventPrefs())
   const next = { ...record, title: detail.pull_request.title, url: detail.pull_request.url, signature }
   write(followEnded(signature)
     ? read().filter(known => followKey(known) !== key)

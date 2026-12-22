@@ -367,6 +367,26 @@ fn auth_file_signed_in(before: Option<AuthFileMark>, after: Option<AuthFileMark>
     after.is_some_and(|(len, _)| len > 0) && after != before
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PiSignInPoll {
+    SignedIn,
+    KeepWatching,
+    Stop,
+}
+
+/// The file is checked before the terminal: `/login` can write `auth.json`
+/// and the terminal can close inside one poll interval, and that final
+/// write still counts.
+fn pi_sign_in_poll(before: Option<AuthFileMark>, after: Option<AuthFileMark>, terminal_alive: bool) -> PiSignInPoll {
+    if auth_file_signed_in(before, after) {
+        PiSignInPoll::SignedIn
+    } else if terminal_alive {
+        PiSignInPoll::KeepWatching
+    } else {
+        PiSignInPoll::Stop
+    }
+}
+
 /// Pi's `/login` writes `auth.json` and keeps its session open, so watch the
 /// file while the terminal lives instead of waiting for an exit that says
 /// nothing. Marking the account makes the next chat start a fresh process
@@ -380,14 +400,17 @@ fn watch_pi_sign_in(
 ) {
     let state = state.clone();
     tokio::spawn(async move {
-        while terminal.info().alive {
-            if auth_file_signed_in(before, auth_file_mark(&auth)) {
-                state.orchestrator.note_terminal_sign_in(&instance);
-                state.account_identities.invalidate(&instance);
-                state.provider_catalogs.invalidate().await;
-                return;
+        loop {
+            match pi_sign_in_poll(before, auth_file_mark(&auth), terminal.info().alive) {
+                PiSignInPoll::SignedIn => {
+                    state.orchestrator.note_terminal_sign_in(&instance);
+                    state.account_identities.invalidate(&instance);
+                    state.provider_catalogs.invalidate().await;
+                    return;
+                }
+                PiSignInPoll::Stop => return,
+                PiSignInPoll::KeepWatching => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
             }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     });
 }
@@ -820,6 +843,13 @@ mod tests {
         assert!(!auth_file_signed_in(Some((10, then)), Some((10, then))), "untouched is no sign-in");
         assert!(!auth_file_signed_in(None, None), "a cancelled login writes nothing");
         assert!(!auth_file_signed_in(Some((10, then)), Some((0, later))), "an emptied file is not a sign-in");
+    }
+    #[test]
+    fn pi_sign_in_poll_checks_the_file_before_the_terminal() {
+        let then = std::time::SystemTime::UNIX_EPOCH;
+        assert_eq!(pi_sign_in_poll(None, Some((10, then)), false), PiSignInPoll::SignedIn, "a write then a close still counts");
+        assert_eq!(pi_sign_in_poll(None, None, false), PiSignInPoll::Stop, "a close with no write stops");
+        assert_eq!(pi_sign_in_poll(None, None, true), PiSignInPoll::KeepWatching, "a live terminal keeps polling");
     }
     #[test]
     fn precedence_and_default_isolation() {
