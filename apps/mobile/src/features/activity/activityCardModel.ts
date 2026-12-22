@@ -233,7 +233,7 @@ export function cleanSuggestions(suggestions: readonly string[] | undefined | nu
   return out;
 }
 
-/** A long reply is reviewed before sending; short replies send in one tap. */
+/** A long reply is reviewed before sending; short replies require a brief hold. */
 export function isLongSuggestion(text: string): boolean {
   const value = text.trim();
   return value.includes("\n") || [...value].length > SUGGESTION_SHORT_MAX;

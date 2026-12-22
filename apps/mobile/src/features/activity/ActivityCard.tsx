@@ -1,5 +1,5 @@
 import { ProjectMark } from "./ProjectMark";
-import { router } from "expo-router";
+import { router, useNavigation } from "expo-router";
 import { ApprovalPanel, AsyncQuestions } from "../Approvals";
 import { secretRequestInput } from "../../../../../packages/koko-client/src/secretRequest";
 import { useGeneratedReplies } from "../../state/useGeneratedReplies";
@@ -9,7 +9,8 @@ import { recordReplyStyleText } from "../../state/replySuggestions";
 // header and full-form requests still route through `onOpen`.
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, Pressable, StyleSheet, View } from "react-native";
+import { AppState, Keyboard, Pressable, StyleSheet, View } from "react-native";
+import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import { canSteer, isSteerTurnEnded } from "../../../../../packages/koko-client/src/steering.ts";
 import {
   clearStopPending,
@@ -234,6 +235,75 @@ function CardTile({
   );
 }
 
+const AnimatedCard = Animated.createAnimatedComponent(Pressable);
+const HOLD_MS = 450;
+
+function HoldReply({ text, disabled, onSend, onReview }: {
+  text: string;
+  disabled: boolean;
+  onSend: () => void;
+  onReview: () => void;
+}) {
+  const { colors } = useTheme();
+  const progress = useSharedValue(0);
+  const fill = useAnimatedStyle(() => ({ transform: [{ scaleX: progress.value }] }));
+  const origin = useRef<{ pageX: number; pageY: number } | null>(null);
+  useEffect(() => {
+    if (disabled) {
+      origin.current = null;
+      progress.value = 0;
+    }
+  }, [disabled, progress]);
+  function cancel() {
+    origin.current = null;
+    progress.value = 0;
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={"Suggested reply: " + text}
+      accessibilityHint="Hold to send, or activate to review first"
+      accessibilityActions={[{ name: "activate", label: "Review reply" }]}
+      onAccessibilityAction={({ nativeEvent }) => {
+        if (!disabled && nativeEvent.actionName === "activate") onReview();
+      }}
+      disabled={disabled}
+      delayLongPress={HOLD_MS}
+      onPressIn={({ nativeEvent: { pageX, pageY } }) => {
+        origin.current = { pageX, pageY };
+        progress.value = 0;
+        // This fill measures elapsed time. Only the long press can submit.
+        progress.value = withTiming(1, { duration: HOLD_MS, easing: Easing.linear, reduceMotion: ReduceMotion.Never });
+      }}
+      onTouchMove={({ nativeEvent: { pageX, pageY } }) => {
+        const start = origin.current;
+        if (start && Math.hypot(pageX - start.pageX, pageY - start.pageY) > 10) cancel();
+      }}
+      onTouchCancel={cancel}
+      onTouchEnd={cancel}
+      onPressOut={cancel}
+      onLongPress={() => {
+        if (!origin.current || disabled || AppState.currentState !== "active") return;
+        origin.current = null;
+        progress.value = 1;
+        onSend();
+      }}
+      style={{
+        flexShrink: 1, minHeight: 40, paddingHorizontal: 12, paddingVertical: 6,
+        alignItems: "center", justifyContent: "center", overflow: "hidden",
+        borderRadius: radius.full, backgroundColor: colors.raised,
+        borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
+      }}
+    >
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, {
+        backgroundColor: colors.prominent, opacity: 0.26, transformOrigin: "left center",
+      }, fill]} />
+      <T variant="footnote" style={{ fontWeight: "500", textAlign: "center" }}>{text}</T>
+    </Pressable>
+  );
+}
+
 function SuggestionBlock({
   choices,
   onPickShort,
@@ -254,6 +324,7 @@ function SuggestionBlock({
   busy: boolean;
 }) {
   const { colors, dark } = useTheme();
+  const navigation = useNavigation();
   const short: { text: string; index: number }[] = [];
   const long: { text: string; index: number }[] = [];
   choices.forEach((text, index) => (isLongSuggestion(text) ? long : short).push({ text, index }));
@@ -261,7 +332,7 @@ function SuggestionBlock({
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Icon name="sparkles" size={14} color={dark ? colors.prominent : colors.positive} />
-        <T variant="caption" tone="secondary" style={{ flex: 1 }}>Suggested replies</T>
+        <T variant="caption" tone="secondary" style={{ flex: 1 }}>Suggested replies{short.length ? " · Hold to send" : ""}</T>
         {busy && <Busy size="small" color={colors.secondary} accessibilityLabel="Sending" />}
         {showCustom && !short.length && (
           <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} />
@@ -270,16 +341,14 @@ function SuggestionBlock({
       {short.length > 0 && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 6 }}>
-            {short.map(({ text }) => (
-              <Tap key={text} label={"Suggested reply: " + text} hint="Sends this reply"
-                disabled={disabled || busy} onPress={() => onPickShort(text)}
-                style={{
-                  flexShrink: 1, minHeight: 40, paddingHorizontal: 12, paddingVertical: 6,
-                  alignItems: "center", borderRadius: radius.full, backgroundColor: colors.raised,
-                  borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
-                }}>
-                <T variant="footnote" style={{ fontWeight: "500", textAlign: "center" }}>{text}</T>
-              </Tap>
+            {short.map(({ text, index }) => (
+              <HoldReply
+                key={text}
+                text={text}
+                disabled={disabled || busy}
+                onSend={() => { if (navigation.isFocused()) onPickShort(text); }}
+                onReview={() => onPickLong(index)}
+              />
             ))}
           </View>
           {showCustom && (
@@ -946,11 +1015,18 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
   const actionDisabled = !online || queuedAction;
   const stopDisabled = !canAct || stopping || queuedAction;
 
+  const scale = useSharedValue(1);
+  const cardStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const pressIn = () => { scale.value = withTiming(0.982, { duration: 80 }); };
+  const pressOut = () => { scale.value = withTiming(1, { duration: 145 }); };
+
   return (
-    <Pressable
+    <AnimatedCard
       accessible={false}
+      onPressIn={pressIn}
+      onPressOut={pressOut}
       onPress={() => onOpen(thread)}
-      style={{
+      style={[cardStyle, {
         padding: 14,
         borderRadius: radius.lg,
         borderCurve: "continuous",
@@ -958,9 +1034,11 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
         borderWidth: 1,
         borderColor: colors.line,
         gap: space.sm,
-      }}
+      }]}
     >
       <Tap
+        onPressIn={pressIn}
+        onPressOut={pressOut}
         label={`${title}. ${eyebrow}. ${statusWord}`}
         hint="Opens the thread"
         feedback="none"
@@ -1100,6 +1178,7 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
           )}
           {showSuggestions ? (
             <SuggestionBlock
+              key={viewKey + ":" + thread.last_seq}
               choices={choices}
               onPickShort={pickShort}
               onPickLong={pickLong}
@@ -1153,6 +1232,7 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
           ) : null}
           {showSuggestions ? (
             <SuggestionBlock
+              key={viewKey + ":" + thread.last_seq}
               choices={choices}
               onPickShort={pickShort}
               onPickLong={pickLong}
@@ -1265,6 +1345,6 @@ export function ActivityCard({ thread, visible, sectionLabel, project, machineNa
       ) : null}
 
       {error ? <ErrorBanner error={error} /> : null}
-    </Pressable>
+    </AnimatedCard>
   );
 }

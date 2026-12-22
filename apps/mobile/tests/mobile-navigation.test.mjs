@@ -127,3 +127,22 @@ test("Menu and dock check machine access before navigating or changing the stack
   assert.match(dock, /if \(!allowDestination\(href\)\) return;\s+setActivityDockCollapsed/);
   assert.match(source("src/ui/Toast.tsx"), /bottom=\{aboveDock \? DOCK_HEIGHT \+ DOCK_MARGIN : 0\}/);
 });
+
+test("Home locks thread navigation across cards until focus returns", () => {
+  const home = source("app/index.tsx");
+  const feed = home.slice(home.indexOf("function Feed("));
+  assert.match(feed, /useFocusEffect\(useCallback\(\(\) => \{\s*openingThread.current = false/);
+  assert.match(feed, /if \(openingThread.current\) return;\s*if \(!allowEntry[^;]+return;\s*openingThread.current = true;\s*router.push/);
+  assert.match(feed, /<FeedCard\s+onOpen=\{openThread\}/);
+});
+
+test("short Home suggestions only send on hold and reset on cancel or thread changes", () => {
+  const card = source("src/features/activity/ActivityCard.tsx");
+  const chip = card.slice(card.indexOf("function HoldReply("), card.indexOf("function SuggestionBlock("));
+  assert.doesNotMatch(chip, /\bonPress=|setTimeout\(/);
+  assert.match(chip, /duration: HOLD_MS/);
+  assert.match(chip, /delayLongPress=\{HOLD_MS\}/);
+  assert.match(chip, /onLongPress=[\s\S]*?if \(!origin.current[^;]*return;\s*origin.current = null;[\s\S]*?onSend\(\)/);
+  assert.match(chip, /onTouchCancel=\{cancel\}\s+onTouchEnd=\{cancel\}\s+onPressOut=\{cancel\}/);
+  assert.equal(card.match(/<SuggestionBlock\s+key=\{viewKey \+ ":" \+ thread.last_seq\}/g)?.length, 2);
+});

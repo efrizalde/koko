@@ -61,22 +61,16 @@ const labels = {
 const sectionIcons = { pinned: "pin", active: "bolt", working: "clock", snoozed: "moon.zzz", settled: "checkmark.circle" } as const;
 type Filter = ActivitySection | "all";
 
-const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "onOpen" | "suggestions">) {
+const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "suggestions">) {
   const { thread } = props;
   const { suggestions } = useFeedReplySuggestions(thread, { max: 4 });
   // Keep binary prompts compact. Preserve explicit alternatives and their order.
   const reply = thread.latest_reply_preview ?? "";
   const limit = /\b(?:or|atau)\b|(?:^|\n)\s*(?:[-*]|\d+[.)])\s/i.test(reply) ? 4 : 2;
-  function open() {
-    if (!allowEntry("thread/[id]")) return;
-    router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
-    requestAnimationFrame(() => warmPressedThread(thread.id));
-  }
   return (
     <ActivityCard
       {...props}
       suggestions={suggestions.slice(0, limit).map((s) => s.text)}
-      onOpen={open}
     />
   );
 });
@@ -166,6 +160,19 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const scrolled = useRef(false);
+  // One lock across all cards, including taps queued before the stack starts transitioning.
+  const openingThread = useRef(false);
+  useFocusEffect(useCallback(() => {
+    openingThread.current = false;
+    return () => { openingThread.current = true; };
+  }, []));
+  const openThread = useCallback<ActivityCardProps["onOpen"]>((thread) => {
+    if (openingThread.current) return;
+    if (!allowEntry("thread/[id]")) return;
+    openingThread.current = true;
+    router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
+    requestAnimationFrame(() => warmPressedThread(thread.id));
+  }, []);
   const cloud = prefs.enabled && prefs.model !== "on-device" && prefs.model.provider === "openrouter";
   const [visible, setVisible] = useState<Set<string>>(new Set());
   const [foreground, setForeground] = useState(false);
@@ -433,6 +440,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
                 return (
                   <>
                     <FeedCard
+                      onOpen={openThread}
                       thread={item.thread}
                       visible={cloud && foreground && visible.has(item.thread.id)}
                       sectionLabel={labels[item.section]}
