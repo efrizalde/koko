@@ -6,6 +6,7 @@ import { optimisticThread, titleFromMessage, type QueuedCreate } from "../../../
 import { queuedCreate } from "../../../../packages/koko-client/src/machineTarget";
 import { createOutboxReads } from "../../../../packages/koko-client/src/outboxReads";
 import type { KokoClient } from "../../../../packages/koko-client/src/client";
+import { FREE_CHAT_PROJECT_ID } from "../../../../packages/koko-client/src/types";
 import type { MachineId, OutboxItem, ThreadId, ThreadsCreateParams, ThreadsSendParams } from "../../../../packages/koko-client/src/types";
 import { pendingSends } from "./pendingSends";
 import { plainReason } from "./problems";
@@ -110,7 +111,7 @@ function restore(item: OutboxItem, holder: KokoClient) {
     ? view.projects.find((p) => p.instances.some((i) => i.machineId === item.target && i.project.id === params.project_id))
     : undefined;
   const here = view.machines.find((m) => m.isLocal)?.machineId;
-  const projectId = logical ? logical.instances.find((i) => i.machineId === here)?.project.id ?? logical.primary.project.id : (params.project_id ?? "");
+  const projectId = logical ? logical.instances.find((i) => i.machineId === here)?.project.id ?? logical.primary.project.id : (params.project_id ?? FREE_CHAT_PROJECT_ID);
   const thread = {
     ...optimisticThread({ id: threadId, projectId, provider: params.provider, model: params.model ?? null, effort: params.effort ?? null, permissionMode: params.permission_mode ?? "supervised", message: params.message, now: new Date(item.created_at) }),
     title: params.title ?? titleFromMessage(params.message),

@@ -22,7 +22,7 @@ import { homeOf, shortPath } from "../src/state/projectList";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Field, Icon, Page, T, Tap, styles } from "../src/ui/primitives";
 import { Segmented } from "../src/ui/Segmented";
-import { MONO, radius, space, useTheme, useType } from "../src/ui/theme";
+import { MONO, inputSelection, radius, space, useTheme, useType } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
 
 type Kind = "single" | "group";
@@ -168,7 +168,7 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
       }, target);
       await refresh(target);
       setDraft({ projectId: project.id, baseBranch: "" });
-      router.dismissTo("/");
+      router.dismissTo("/new-thread");
     } catch (e) {
       setError(errorText(e, "add the project"));
     } finally {
@@ -303,7 +303,7 @@ function GroupForm({
         const project = await rpc("projects.add", { path: scan.path, kind: "group", members: orderMemberPaths(selected) }, target);
         await refresh(target);
         setDraft({ projectId: project.id, baseBranch: "" });
-        router.dismissTo("/");
+        router.dismissTo("/new-thread");
       }
     } catch (e) {
       setError(errorText(e, "add the project group"));
@@ -313,7 +313,7 @@ function GroupForm({
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Page>
         {header}
         <Animated.View entering={header ? swap : undefined}>
@@ -351,7 +351,7 @@ function GroupForm({
                   spellCheck={false}
                   placeholder="~/work/acme"
                   placeholderTextColor={colors.muted}
-                  selectionColor={colors.accent}
+                  {...inputSelection(colors)}
                   // No body line height: iOS drops a single-line input's baseline under it and clips descenders.
                   style={{
                     flex: 1,
@@ -400,7 +400,7 @@ function GroupForm({
                 label={GROUP_COPY.openIt}
                 onPress={() => {
                   setDraft({ projectId: duplicate, baseBranch: "" });
-                  router.dismissTo("/");
+                  router.dismissTo("/new-thread");
                 }}
               >
                 <T variant="label" tone="accent">

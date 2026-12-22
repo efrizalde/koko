@@ -78,7 +78,7 @@ export default function MachineDetail() {
       <Stack.Screen options={{ title: connection.record.name, headerStyle: { backgroundColor: colors.grouped } }} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ paddingHorizontal: gutter(width), paddingTop: space.lg, paddingBottom: space["3xl"] }}
       >
         <ErrorBanner error={error} />

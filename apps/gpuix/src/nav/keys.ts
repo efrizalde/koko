@@ -114,7 +114,7 @@ function regionShortcut(event: EventPayload): boolean {
   if (event.key !== 'f6' || m?.cmd || m?.ctrl || m?.alt) return false
   if (terminalHasFocus() || kitOverlayOpen()) return false
   const nav = getNav()
-  if (nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return false
+  if (nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || nav.migrate) return false
   return cycleFocusRegion(m?.shift ? -1 : 1)
 }
 
@@ -128,7 +128,7 @@ function renameShortcut(event: EventPayload): boolean {
   const m = event.modifiers
   if (event.key !== 'f2' || m?.cmd || m?.ctrl || m?.alt || m?.shift) return false
   const nav = getNav()
-  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return false
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || nav.migrate) return false
   if (terminalHasFocus() || editorHasFocus() || kitOverlayOpen() || navMenuOpen() || navDialogOpen() || dialogOpen()) return false
   if (getFind(getFocusedPaneId())) return false
   const id = getState().selectedId

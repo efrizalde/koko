@@ -92,7 +92,7 @@ const DELEGATE_TOOLS = new Set([
   "waitagent",
   "listagents",
 ])
-const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan"])
+const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan", "taskcreate", "taskupdate"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])
 const IMAGE_VIEW_TOOLS = new Set(["imageview", "viewimage"])
 const READ_COMMANDS = new Set([

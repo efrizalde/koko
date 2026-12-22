@@ -116,7 +116,7 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId, interactionMode }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string; /** Interaction mode this turn ran in (#111); Plan/Debug name themselves in the footer. */ interactionMode?: 'default' | 'plan' | 'debug' }) {
+export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId, interactionMode }: { steered?: boolean; parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string; /** Interaction mode this turn ran in (#111); Plan/Debug name themselves in the footer. */ interactionMode?: 'default' | 'plan' | 'debug' }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
   const controls = useControls()
   const paneId = usePaneId()
@@ -261,6 +261,11 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
               open: attachment ? () => setTextPreview(attachment) : open,
             }))} />}
+            {steered && (
+              <Label color={t.link} size={META.size} lineHeight={META.lineHeight} weight={500}>
+                Steered
+              </Label>
+            )}
             {files.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (
@@ -465,12 +470,12 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at, seq, id, pinThreadId, threadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
+export function MidTurnMessage({ steered, parts, at, seq, id, pinThreadId, threadId }: { steered?: boolean; parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
+      <UserBubble steered={steered} parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
       {tree.lines}
     </div>
   )

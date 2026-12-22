@@ -50,7 +50,7 @@ export default function AgentsSheet() {
         beforeOpen={close}
         onOpen={open}
         contentInsetAdjustmentBehavior="automatic"
-        style={{ backgroundColor: colors.grouped }}
+        style={{ backgroundColor: colors.page }}
         contentContainerStyle={CONTENT}
       />
     </>

@@ -81,7 +81,7 @@ export default function NoteScreen() {
   return (
     <KeyboardAvoidingView
       behavior="padding"
-      style={{ flex: 1, backgroundColor: colors.background }}
+      style={{ flex: 1, backgroundColor: colors.page }}
     >
       <Stack.Screen options={{ title: "" }} />
       <HeaderActions

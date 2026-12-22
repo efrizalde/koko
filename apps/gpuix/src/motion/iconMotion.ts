@@ -70,7 +70,7 @@ export type IconMotion =
   'addGroup' | 'coordinator' | 'markAllRead' | 'pin' | 'settle' | 'reopen' |
   'projectsView' | 'activityView' | 'tagFilter' | 'rename' | 'repositories' | 'moveUp' |
   'moveDown' | 'provision' | 'removeProject' | 'tags' | 'markUnread' | 'copyReference' |
-  'exportThread' | 'handoff' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
+  'exportThread' | 'handoff' | 'migrateThread' | 'neverSettle' | 'forkMachine' | 'continueMachine' | 'splitRight' | 'splitDown' |
   'removeWorktree' | 'branchInfo' | 'openParent' | 'stop' | 'snooze' | 'snoozeCustom' |
   'wake' | 'home' | 'notes' | 'tasks' | 'schedules' | 'pulls' |
   'usage' | 'settings' | 'toggleSidebar' | 'toggleDock' | 'back' | 'forward' |
@@ -315,6 +315,8 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   copyReference: ARCHETYPES.nudgeDiag,
   exportThread: ARCHETYPES.sink,
   handoff: ARCHETYPES.nudgeRight,
+  migrateThread: ARCHETYPES.nudgeDiag,
+  neverSettle: ARCHETYPES.gentleRock,
   forkMachine: ARCHETYPES.nudgeDiag,
   continueMachine: ARCHETYPES.nudgeRight,
   splitRight: ARCHETYPES.nudgeRight,
