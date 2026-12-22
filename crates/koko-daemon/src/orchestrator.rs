@@ -33,6 +33,7 @@ mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
 mod base_branch;
+pub(crate) mod branch_switch;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -3271,10 +3272,11 @@ impl Orchestrator {
             }
             if let Some(branch) = base_branch.as_deref() {
                 let repo = Repo::new(&project.path);
-                if repo.current_branch().await.as_deref() != Some(branch) {
-                    repo.switch(branch)
-                        .await
-                        .map_err(|e| anyhow!("could not switch {} to {branch}: {e}. Commit or stash your changes first", project.name))?;
+                if repo.current_branch().await.as_deref() != Some(branch)
+                    && let Err(error) = repo.switch(branch).await
+                {
+                    tracing::warn!(project = %project.name, %branch, error = %format!("{error:#}"), "could not switch the checkout for a new chat");
+                    return Err(branch_switch::BranchSwitchFailed::new(&project.name, branch, error).into());
                 }
             }
             None
