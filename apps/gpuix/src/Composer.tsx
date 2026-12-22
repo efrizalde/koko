@@ -204,6 +204,7 @@ import {
   getData,
   interruptThread,
   createOnMachine,
+  draftBranchParams,
   loadCatalog,
   loadMachineLists,
   loadPickerRefusals,
@@ -444,7 +445,7 @@ export function useDraftTarget(stayLocal = false) {
   const status = provider ? available.find((p) => p.kind === provider.kind) : undefined
   const mode: PermissionMode = onlyFullAccess(status ?? provider?.kind) ? 'full-access' : status && !status.supported_permission_modes.includes(preferred) ? status.supported_permission_modes[0] ?? preferred : preferred
   const useWorktree = !projectId ? false : draft.worktree ?? project?.worktrees_default ?? settings?.worktrees_default ?? false
-  return { draft, projectId, project, listed, machine, providers, accounts, listsLoading, listsLoaded, provider, pinAccount, mode, status, useWorktree, choice: provider ? draft.models[provider.kind] : undefined }
+  return { draft, baseBranch: entry.baseBranch, projectId, project, listed, machine, providers, accounts, listsLoading, listsLoaded, provider, pinAccount, mode, status, useWorktree, choice: provider ? draft.models[provider.kind] : undefined }
 }
 
 /** What the new chat screen (`Draft.tsx`) adds to the draft composer: an attached Up next task, the pick-up's keyboard entry
@@ -472,7 +473,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
     if (status === 'open') ensureLoaded()
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
-  const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft } = useDraftTarget(coordinator || !!extras.task)
+  const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
   // An unedited group spans every target member without needing to translate any source paths, even offline.
   const groupNeedsMapping = machine.groupPathsReady === false && draft.group?.projectId === projectId &&
     (draft.group.members !== null || Object.keys(draft.group.baseBranches).length > 0)
@@ -510,7 +511,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   const [draftHasText, setDraftHasText] = useState(false)
   const prewarmAccount = provider ? draftSendAccount(draft.provider, provider).provider : null
   const prewarmKey = !coordinator && !extras.task && compareSelections.length <= 1 && !machine.remote && !pane.frozen && provider && draftHasText
-    ? JSON.stringify([status, projectId ?? null, prewarmAccount, pinAccount, mode, choice?.model ?? null, choice?.effort ?? null, useWorktree, draft.baseBranch ?? null])
+    ? JSON.stringify([status, projectId ?? null, prewarmAccount, pinAccount, mode, choice?.model ?? null, choice?.effort ?? null, useWorktree, baseBranch ?? null])
     : null
   useEffect(() => {
     if (!prewarmKey || !provider || !prewarmAccount) return
@@ -527,7 +528,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       model: choice?.model,
       effort: choice?.effort,
       use_worktree: useWorktree,
-      base_branch: draft.baseBranch ?? undefined,
+      base_branch: baseBranch ?? undefined,
     }
     // Settle first: picking through models or modes must not spawn a
     // process per click. Then refresh while composing, so a long first
@@ -747,7 +748,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               effort: choice?.effort,
               permission_mode: mode,
               use_worktree: useWorktree,
-              base_branch: useWorktree ? draft.baseBranch ?? null : null,
+              base_branch: baseBranch ?? null,
               project_id: projectId,
               message: first,
               note_ids: [...new Set([...task.note_ids, ...(task.source_note_id ? [task.source_note_id] : [])])],
@@ -840,9 +841,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               permission_mode: runMode,
               model: run.model,
               effort: run.effort,
-              use_worktree: true,
-              ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
-              fresh_base: true,
+              ...draftBranchParams(true, baseBranch),
               ...(project && isGroupProject(project)
                 ? groupCreateParams(project, target
                     ? mappedGroupChoice(draft.group, projectId, draft.groupPaths?.[groupPathsKey(machine.key, projectId, target.machineId)])
@@ -885,9 +884,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             permission_mode: mode,
             model: choice?.model,
             effort: choice?.effort,
-            use_worktree: useWorktree && !freeChat,
-            ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
-            fresh_base: true,
+            ...draftBranchParams(useWorktree && !freeChat, baseBranch),
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
             ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
@@ -904,9 +901,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             permission_mode: mode,
             model: choice?.model,
             effort: choice?.effort,
-            use_worktree: useWorktree,
-            base_branch: draft.baseBranch ?? undefined,
-            fresh_base: true,
+            ...draftBranchParams(useWorktree, baseBranch),
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
             // The project folders this chat gets (#997): sent only when the person changed the default.
