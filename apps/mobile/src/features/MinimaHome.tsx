@@ -40,7 +40,7 @@ export function MinimaHome({ threads, renderThread }: {
                 <Tap label="Show threads" onPress={() => jump(height)}
                   style={{ minHeight: 52, alignItems: "center", gap: 4, justifyContent: "center" }}>
                   <T variant="subhead" tone="secondary">Threads</T>
-                  <Icon name="arrow.down" color={colors.secondary} size={14} />
+                  <Icon name="chevron.down" color={colors.secondary} size={14} />
                 </Tap>
               </View>
               <View style={{ paddingHorizontal: space.lg, paddingVertical: space.sm, gap: space.sm }}>
