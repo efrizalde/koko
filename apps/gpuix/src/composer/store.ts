@@ -4,6 +4,7 @@ import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } 
 import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
+import { threadCatalogKey } from './modelName.ts'
 import { newChats } from './newChats.ts'
 import { queueSend, readBeforeQueue, watchOutbox } from './outbox.ts'
 import { createHeldChats, MissingAttachmentError } from './heldChat.ts'
@@ -426,7 +427,7 @@ export async function lapseArmedSwitchesOnWindowClose() {
 const catalogSeq = new Map<string, number>()
 /** `refreshAccountCatalog` in `views/Thread.tsx`. */
 export async function loadCatalog(threadId: ThreadId, provider: ProviderInstance, projectId: ProjectId, force: boolean, machineId?: string) {
-  const key = `${threadId}:${provider.kind}:${provider.instance}`
+  const key = threadCatalogKey(threadId, provider)
   const client = rpc(threadId, machineId)
   const seq = (catalogSeq.get(threadId) ?? 0) + 1
   catalogSeq.set(threadId, seq)

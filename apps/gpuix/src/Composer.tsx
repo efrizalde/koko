@@ -165,6 +165,7 @@ import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
+import { threadCatalogKey, uncataloguedName } from './composer/modelName.ts'
 import { draftProvider, draftSendAccount } from './composer/draftAccount.ts'
 import { infoOf, primaryId } from './accounts/store.ts'
 import { groupPathsKey } from './composer/groupPaths.ts'
@@ -293,7 +294,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   }, [threadId, thread.machineId, thread.status, thread.provider.instance, thread.model, pane.frozen])
 
   const { provider, model, effort } = target?.target ?? thread
-  const catalogKey = `${threadId}:${provider.kind}:${provider.instance}`
+  const catalogKey = threadCatalogKey(threadId, provider)
   useEffect(() => {
     if (!pane.frozen) void loadCatalog(threadId, provider, ownProjectId(thread), false, thread.machineId).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -939,17 +940,6 @@ interface Attachment {
   asset?: string
   /** Its upload is gone and its bytes could not be read again: re-attach or remove it before sending (`composer/promptDraft.ts`). */
   stale?: boolean
-}
-
-/**
- * A model id the catalog has not listed yet (it loads a few seconds after
- * launch): `claude-fable-5-1` reads "Claude Fable 5.1", as the desktop's
- * fallback comment in `views/Composer.tsx` intends; other ids show as they are.
- */
-function uncataloguedName(model: string): string {
-  const claude = model.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$/)
-  if (!claude) return model
-  return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
 }
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
