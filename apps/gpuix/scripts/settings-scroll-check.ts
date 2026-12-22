@@ -23,6 +23,7 @@ const WRITE_DELAY_MS = 250
 async function defaultSettings() {
   const dir = mkdtempSync(path.join(scratchDataDir(), 'settings-defaults-'))
   const child = spawn(kokod, ['--data-dir', dir, '--port', '0'], { stdio: 'ignore' })
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
   try {
     let port = ''
     for (let i = 0; i < 200 && !port; i++) { try { port = readFileSync(path.join(dir, 'daemon.port'), 'utf8').trim() } catch { await Bun.sleep(50) } }
@@ -33,7 +34,11 @@ async function defaultSettings() {
     const settings = await client.call('settings.get', {})
     client.close()
     return settings
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    child.kill()
+    await closed // Windows holds the settings database open until the daemon exits.
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 const now = new Date().toISOString()
@@ -125,9 +130,15 @@ async function clicks(settings: Record<string, any>, theme: string) {
   }
   try {
     await a.getByTestId('app-ready').waitFor({ timeoutMs: 60_000 })
-    await a.getByTestId('rail-settings').click()
+    for (let i = 0; i < 10 && !(await a.getByTestId('page-settings').count()); i++) {
+      await a.getByTestId('rail-settings').click()
+      await a.getByTestId('page-settings').waitFor({ timeoutMs: 600 }).catch(() => {})
+    }
     await a.getByTestId('settings-tab-agents').waitFor({ timeoutMs: 10_000 })
-    for (let i = 0; i < 20 && !(await a.getByTestId('settings-max-agents').count()); i++) { await a.getByTestId('settings-tab-agents').click(); await Bun.sleep(250) }
+    for (let i = 0; i < 20 && !(await a.getByTestId('agent-page-behavior').count()); i++) { await a.getByTestId('settings-tab-agents').click(); await Bun.sleep(250) }
+    await a.getByTestId('agent-row-codex').waitFor({ timeoutMs: 10_000 })
+    assert.equal(await a.getByTestId('settings-max-agents').count(), 0)
+    await a.getByTestId('agent-page-behavior').click()
     await a.getByTestId('settings-max-agents').waitFor({ timeoutMs: 10_000 })
     await Bun.sleep(600)
 
@@ -157,9 +168,11 @@ async function clicks(settings: Record<string, any>, theme: string) {
       assert.equal(mock.writes(), writes + 2, 'the second click was not dropped while the first saved')
     })
     await step(`${theme}: "Check for updates" keeps the scroll position`, async () => {
-      await wheelTo('agent-check-codex', 420)
+      await a.getByTestId('agent-page-agents').click()
+      await a.getByTestId('agent-check-codex').waitFor({ timeoutMs: 10_000 })
       await still('check for updates (agent)', 'agent-check-codex', () => a.getByTestId('agent-check-codex').click(), 2500)
-      await wheelTo('settings-daemon-check', 420)
+      await a.getByTestId('agent-page-updates').click()
+      await a.getByTestId('settings-daemon-check').waitFor({ timeoutMs: 10_000 })
       await still('check for updates (daemon)', 'settings-daemon-check', () => a.getByTestId('settings-daemon-check').click(), 1500)
     })
   } catch (error) {
@@ -201,9 +214,10 @@ async function landing(settings: Record<string, any>, theme: string, optional: b
     }
     await step(`${label}: Compaction is at the top of Agent providers`, async () => {
       await a.getByTestId('settings-section-compaction').waitFor({ timeoutMs: 10_000 })
-      const page = await a.getByTestId('page-settings').bounds()
-      const header = await settled(() => a.getByTestId('settings-section-compaction').bounds().catch(() => null), (b) => !!b && Math.abs(b.y - page.y) <= 1, 3000)
-      assert.ok(header && Math.abs(header.y - page.y) <= 1, `the Compaction header is at the top (${header?.y} vs ${page.y})`)
+      const nav = await a.getByTestId('agent-page-header').bounds()
+      const contentTop = nav.y + nav.height
+      const header = await settled(() => a.getByTestId('settings-section-compaction').bounds().catch(() => null), (b) => !!b && Math.abs(b.y - contentTop) <= 1, 3000)
+      assert.ok(header && Math.abs(header.y - contentTop) <= 1, `the Compaction header is at the top (${header?.y} vs ${contentTop})`)
       const text = (await a.call('getPaintedText', {})).text.join('\n')
       assert.ok(text.includes('Compact idle threads'), 'the Compaction rows are painted')
       assert.equal(await a.getByTestId('settings-tab-agents').count(), 1)
