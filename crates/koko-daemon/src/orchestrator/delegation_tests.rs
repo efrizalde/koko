@@ -267,22 +267,28 @@ impl Delegating {
     }
 }
 
-async fn eventually<T, F, Fut>(mut check: F) -> T
+#[track_caller]
+fn eventually<T, F, Fut>(mut check: F) -> impl std::future::Future<Output = T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Option<T>>,
 {
-    // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(value) = check().await {
-                return value;
+    // Name the waiting call site: a bare timeout here says nothing about which
+    // condition never landed, and these tests have many waits in a row.
+    let caller = std::panic::Location::caller();
+    async move {
+        // Generous: a loaded CI runner takes several seconds per step (8 s flaked on macOS runners).
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(value) = check().await {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("condition was not met in time")
+        })
+        .await
+        .unwrap_or_else(|_| panic!("condition was not met in time (wait started at {caller})"))
+    }
 }
 
 fn run_git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -413,6 +419,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.
@@ -778,7 +785,7 @@ async fn a_user_steer_that_switches_model_restarts_the_turn_but_keeps_the_childr
     let steered = t
         .fixture
         .orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now"), paused: false })
         .await
         .unwrap();
     assert!(t.fixture.store.turn_started_receipt(t.parent.id, steered.message_id).unwrap().is_some(), "the message started a new turn");
@@ -808,6 +815,33 @@ async fn results_queue_for_an_idle_parent_and_late_results_merge_into_the_queued
         1,
         "the earlier message was removed"
     );
+}
+
+#[tokio::test]
+async fn a_reopened_childs_second_result_replaces_its_first_still_queued_for_the_parent() {
+    let t = Delegating::new().await;
+    let started = t.delegate(json!({"task": "check both cases"})).await;
+    let agent = t.agent("check both cases").await;
+    let child = t.delegation(&started["task_id"]);
+    t.end_parent_turn().await;
+
+    // The first outcome queues for the idle parent and stays there, undrained.
+    agent.finish("first result").await;
+    let queued = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(queued[0].result.as_deref(), Some("first result"));
+
+    // A follow-up reopens the finished child, and it finishes again under the
+    // same task id. The new outcome replaces the queued first one instead of
+    // being dropped as already landed.
+    t.fixture.orchestrator.send(child.id, UserMessage::text("continue with the second case")).await.unwrap();
+    eventually(|| async { agent.transcript().await.contains("continue with the second case").then_some(()) }).await;
+    agent.finish("second result").await;
+    let replaced = eventually(|| async {
+        t.queued_results().into_iter().next().filter(|items| items[0].result.as_deref() == Some("second result"))
+    })
+    .await;
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(t.queued_results().len(), 1, "never a second queued results message");
 }
 
 /// A dev server started with the harness's own background shell (Claude Code's
@@ -943,7 +977,7 @@ async fn cancel_stops_the_child_and_its_grandchild_and_drops_their_queues() {
     // Something is waiting in the grandchild's queue.
     t.fixture
         .orchestrator
-        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later") })
+        .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: grandchild.id, message: UserMessage::text("later"), paused: false })
         .unwrap();
 
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": result["task_id"]})).await.unwrap();
@@ -1407,6 +1441,170 @@ async fn an_outcome_that_never_reached_the_parent_is_resent_after_a_restart() {
 }
 
 #[test]
+fn delivery_retry_backoff_doubles_and_caps() {
+    use super::delegation::delivery_retry_delay;
+    let base = Duration::from_secs(1);
+    assert_eq!(delivery_retry_delay(base, 1), Duration::from_secs(1));
+    assert_eq!(delivery_retry_delay(base, 2), Duration::from_secs(2));
+    assert_eq!(delivery_retry_delay(base, 3), Duration::from_secs(4));
+    assert_eq!(delivery_retry_delay(base, 7), Duration::from_secs(60), "capped at sixty times the base");
+    assert_eq!(delivery_retry_delay(base, 100), Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn a_failed_delivery_is_retried_and_lands_exactly_once_without_a_restart() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(2);
+    let result = t.delegate(json!({"task": "flaky delivery"})).await;
+    t.end_parent_turn().await;
+    t.agent("flaky delivery").await.finish("the findings").await;
+
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items.len(), items[0].result.as_deref()), (1, Some("the findings")));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.queued_results().len(), 1, "the retry landed once, not once per attempt");
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(&event.payload, EventPayload::MessageQueued { message }
+                if matches!(message.message.parts.as_slice(), [ContentPart::AgentResults { .. }])))
+            .count(),
+        1
+    );
+    assert!(
+        !events.iter().any(|event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("could not deliver"))),
+        "a delivery that eventually lands needs no failure notice"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_result_merges_into_a_retrying_batch() {
+    let t = Delegating::new().await;
+    // A backoff far longer than the test: only merging with the newer
+    // result can deliver the first one promptly.
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_secs(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    t.delegate(json!({"task": "first job"})).await;
+    t.delegate(json!({"task": "second job"})).await;
+    t.end_parent_turn().await;
+
+    t.agent("first job").await.finish("first done").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+    assert!(t.queued_results().is_empty(), "the first delivery failed and is waiting to retry");
+
+    t.agent("second job").await.finish("second done").await;
+    let merged = eventually(|| async { t.queued_results().first().filter(|items| items.len() == 2).cloned() }).await;
+    assert_eq!(merged.iter().map(|item| item.result.clone().unwrap()).collect::<Vec<_>>(), vec!["first done", "second done"]);
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(&event.payload, EventPayload::MessageQueued { message }
+                if matches!(message.message.parts.as_slice(), [ContentPart::AgentResults { .. }])))
+            .count(),
+        1,
+        "one merged message, not the second result alone and then a merged replacement"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_during_the_retry_window_still_suppresses_the_batch() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(400));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "waited on"})).await;
+    t.agent("waited on").await.finish("the answer").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    // The parent is still in its turn and takes the result inline while the
+    // failed batch is waiting to retry.
+    let wait = t.tool("koko_agent_wait", json!({"task_ids": [result["task_id"]]})).await.unwrap();
+    assert_eq!(wait["agents"][0]["result"].as_str(), Some("the answer"));
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !t.parent_messages.lock().await.iter().any(|message| matches!(message.parts.as_slice(), [ContentPart::AgentResults { .. }])),
+        "the inline result is not repeated by the retry"
+    );
+    assert!(t.queued_results().is_empty());
+    assert!(t.delegation(&result["task_id"]).delegation.unwrap().parent_notified);
+}
+
+#[tokio::test]
+async fn archiving_the_parent_during_the_retry_window_ends_delivery_quietly() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(400));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "orphaned result"})).await;
+    t.end_parent_turn().await;
+    t.agent("orphaned result").await.finish("nobody is listening").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    t.fixture.orchestrator.archive_thread(t.parent.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(t.queued_results().is_empty(), "nothing is queued for an archived parent");
+    let events = t.fixture.store.events_for_thread(t.parent.id).unwrap();
+    assert!(
+        !events.iter().any(|event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("could not deliver"))),
+        "an archived parent ends the retry quietly, with no failure notice"
+    );
+    assert!(t.delegation(&result["task_id"]).delegation.unwrap().parent_notified, "the retry stopped instead of spinning");
+}
+
+#[tokio::test]
+async fn exhausted_delivery_retries_are_visible_on_the_parent_and_a_restart_still_recovers() {
+    use super::delegation::DELIVERY_MAX_ATTEMPTS;
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_millis(20));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(u64::from(DELIVERY_MAX_ATTEMPTS));
+    let result = t.delegate(json!({"task": "undeliverable"})).await;
+    t.end_parent_turn().await;
+    t.agent("undeliverable").await.finish("the findings").await;
+
+    let notice = eventually(|| async {
+        t.fixture.store.events_for_thread(t.parent.id).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.contains("could not deliver") => Some(text),
+            _ => None,
+        })
+    })
+    .await;
+    assert!(notice.contains("could not deliver delegated agent results"), "{notice}");
+    assert!(t.queued_results().is_empty());
+    assert!(
+        !t.delegation(&result["task_id"]).delegation.unwrap().parent_notified,
+        "giving up for this run leaves the outcome recoverable"
+    );
+
+    // Restart recovery is still the cure of last resort.
+    t.fixture.orchestrator.recover_after_restart().await.unwrap();
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items[0].result.as_deref(), Some("the findings"));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+}
+
+#[tokio::test]
+async fn restart_recovery_during_the_retry_window_merges_instead_of_double_delivering() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.set_delegation_retry_base(Duration::from_secs(30));
+    t.fixture.orchestrator.fail_next_delegation_deliveries(1);
+    let result = t.delegate(json!({"task": "recover me once"})).await;
+    t.end_parent_turn().await;
+    t.agent("recover me once").await.finish("the findings").await;
+    eventually(|| async { (t.fixture.orchestrator.delegation_delivery_failures_left() == 0).then_some(()) }).await;
+
+    // Recovery re-pushes the unnotified outcome while its retry is pending.
+    t.fixture.orchestrator.recover_after_restart().await.unwrap();
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items.len(), items[0].result.as_deref()), (1, Some("the findings")));
+    eventually(|| async { t.delegation(&result["task_id"]).delegation.unwrap().parent_notified.then_some(()) }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.queued_results().len(), 1, "recovery and the pending retry delivered one copy between them");
+}
+
+#[test]
 fn delegation_rows_written_before_parent_notified_existed_read_as_notified() {
     let row = json!({
         "task_id": Uuid::now_v7(), "operation_id": Uuid::now_v7(), "parent_thread_id": Uuid::now_v7(),
@@ -1480,7 +1678,7 @@ async fn cancelling_drops_queues_only_for_descendants_that_were_running() {
     for thread in [&running, &finished] {
         t.fixture
             .orchestrator
-            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later") })
+            .enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("queued later"), paused: false })
             .unwrap();
     }
 
@@ -1680,7 +1878,7 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent("limited job").await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1706,7 +1904,7 @@ async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value)
     let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600), resets_text: None }],
     );
     let agent = t.agent(task).await;
     agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
@@ -1766,6 +1964,50 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
 }
 
 #[tokio::test]
+async fn a_classified_problem_names_the_receipt_reason_over_generic_text() {
+    let t = Delegating::new().await;
+    let quota = t.delegate(json!({"task": "coded quota job"})).await;
+    let model = t.delegate(json!({"task": "coded model job"})).await;
+    t.end_parent_turn().await;
+    // Structured harness codes name these endings; the text says neither.
+    t.agent("coded quota job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed {
+            error: "Request failed".into(),
+            problem: koko_drivers::failure::classify_codex(Some(&json!("usageLimitExceeded")), "Request failed"),
+            accounting: None,
+        })
+        .await
+        .unwrap();
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("coded model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed {
+                error: "Request failed".into(),
+                problem: Some(koko_drivers::failure::model_catalog_problem(ProviderKind::ClaudeCode, "Request failed")),
+                accounting: None,
+            })
+            .await
+            .unwrap();
+    }
+    let items = eventually(|| async {
+        let items: Vec<AgentResultItem> = t.queued_results().into_iter().flatten().collect();
+        (items.len() == 2).then_some(items)
+    })
+    .await;
+    let by_task = |result: &serde_json::Value| {
+        let task_id = Uuid::parse_str(result["task_id"].as_str().unwrap()).unwrap();
+        items.iter().find(|item| item.task_id == task_id).unwrap().clone()
+    };
+    assert_eq!(by_task(&quota).terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert_eq!(by_task(&model).terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 2, "each receipt lands once");
+}
+
+#[tokio::test]
 async fn stopping_a_child_in_its_quota_wait_delivers_the_held_receipt_once() {
     let (t, child, _result) = held_quota_child("stopped limited job").await;
     t.fixture.orchestrator.stop_thread(child.id, "test").await.unwrap();
@@ -1793,7 +2035,7 @@ async fn a_quota_recovery_that_cannot_schedule_delivers_the_held_receipt_once() 
     // reading of the first window would keep its known reset.
     t.fixture.orchestrator.inner.usage.observe_account(
         &default,
-        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None }],
+        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None, resets_text: None }],
     );
     t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
     // A recovery pass spawned earlier may be the one that settles it.

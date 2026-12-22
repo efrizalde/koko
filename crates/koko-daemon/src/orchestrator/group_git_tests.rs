@@ -70,6 +70,8 @@ impl Group {
                 .map(|path| ProjectMember { path: (*path).into(), name: String::new(), status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: vec!["Makefile".into(), "gone.txt".into(), "api".into()],
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -80,6 +82,7 @@ impl Group {
 
     fn params(&self, worktree: bool, members: Option<&[&str]>) -> methods::ThreadsCreateParams {
         methods::ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(self.project.id),
             provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -141,9 +144,27 @@ async fn group_worktree_thread_gets_a_container_with_one_worktree_per_included_m
 
     let mut seen = Vec::new();
     while let Ok(p) = progress.try_recv() {
-        seen.push((p.done, p.total, p.current));
+        assert_eq!(p.thread_id, thread.id, "progress never lands on another thread");
+        // Git may report checkout percentages on slower runs. They must
+        // describe the repository announced by the preceding milestone.
+        if p.phase.as_deref() == Some("checking-out") {
+            assert!(!p.finished && p.current.is_some() && p.percent.is_some_and(|percent| percent <= 100));
+            assert_eq!(seen.last(), Some(&(p.done, p.total, p.current, p.name, Some("preparing".into()), false)));
+            continue;
+        }
+        seen.push((p.done, p.total, p.current, p.name, p.phase, p.finished));
     }
-    assert_eq!(seen, [(0, 2, Some("api".into())), (1, 2, Some("web".into())), (2, 2, None)]);
+    assert_eq!(
+        seen,
+        [
+            (0, 2, None, None, Some("preparing".into()), false),
+            (0, 2, Some("api".into()), Some("api".into()), Some("preparing".into()), false),
+            (1, 2, Some("web".into()), Some("web".into()), Some("preparing".into()), false),
+            (2, 2, None, None, Some("preparing".into()), false),
+            (2, 2, None, None, None, true),
+        ],
+        "written before creation, named per repository, cleared at the end"
+    );
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }
 
@@ -156,6 +177,7 @@ async fn a_failed_member_worktree_removes_everything_the_create_made() {
     group_git(&group.folder.join("web"), &["branch", &branch]);
     let mut params = group.params(true, None);
     params.thread_id = Some(id);
+    let mut progress = group.fixture.orchestrator.subscribe_workspace_progress();
     let error = group.fixture.orchestrator.create_thread(params).await.unwrap_err().to_string();
     assert!(error.starts_with("Couldn't create a worktree for web:"), "{error}");
     let container = group.fixture.orchestrator.worktree_dir(&group.project, &id.to_string());
@@ -164,6 +186,12 @@ async fn a_failed_member_worktree_removes_everything_the_create_made() {
     assert!(group_git(&api, &["branch", "--list", &branch]).is_empty(), "api's new branch is deleted");
     assert_eq!(group_git(&api, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
     assert!(group.fixture.store.thread_get(id).unwrap().is_none());
+    let mut last = None;
+    while let Ok(p) = progress.try_recv() {
+        last = Some(p);
+    }
+    let last = last.expect("progress was reported");
+    assert!(last.finished && last.thread_id == id, "failure clears the progress: {last:?}");
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }
 

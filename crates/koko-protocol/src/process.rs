@@ -41,6 +41,84 @@ impl NoWindow for tokio::process::Command {
     }
 }
 
+/// Scoped variables the daemon deliberately hands one provider child: its thread marker, the
+/// per-session tool bridge, askpass and browser handoff, the sign-in URL file, and the Cursor
+/// host's own settings. Only the exact spelling passes; a differently cased duplicate is stripped
+/// like any other control-plane key.
+const SPAWN_ENV_ALLOWED: &[&str] = &[
+    "KOKO_THREAD_ID",
+    "KOKO_MCP_URL",
+    "KOKO_MCP_AUTHORIZATION",
+    "KOKO_ASKPASS_URL",
+    "KOKO_ASKPASS_TOKEN",
+    "KOKO_BROWSER_URL",
+    "KOKO_BROWSER_TOKEN",
+    "KOKO_BROWSER_OPENERS",
+    "KOKO_LOGIN_URL_FILE",
+    "KOKO_CURSOR_CATALOG",
+    "KOKO_CURSOR_AUTH_FILE",
+    "KOKO_CURSOR_STATE_DIR",
+    "KOKO_CURSOR_SDK_DIR",
+    "KOKO_CURSOR_NODE",
+    "KOKO_CURSOR_LOGIN_EVENTS",
+    "KOKO_CURSOR_LINGER_MS",
+    "KOKO_CURSOR_AUTO_UPDATE",
+];
+
+/// Injection hooks outside the `KOKO_` family: a preload or audit library, a dyld override, and
+/// Node's startup options all run code inside the child before the provider itself starts.
+const SPAWN_ENV_STRIPPED: &[&str] = &["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT"];
+
+/// Whether a provider child must not receive `key`: Koko's control-plane variables (its token,
+/// address, data folders, launch keys) and the injection hooks above. Matching is
+/// case-insensitive because on Windows a differently cased duplicate is the same variable, so
+/// exact-case removal can leave a live token or preload hook in the child.
+pub fn is_stripped_spawn_env(key: &str) -> bool {
+    if SPAWN_ENV_ALLOWED.contains(&key) {
+        return false;
+    }
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("KOKO_") || upper.starts_with("DYLD_") || SPAWN_ENV_STRIPPED.contains(&upper.as_str())
+}
+
+/// Remove the stripped keys this process itself carries from a child about to start, under
+/// whatever spelling each one has here. Call before setting any deliberate per-child variables:
+/// those are set after the strip and still apply.
+pub fn strip_spawn_env_std(command: &mut std::process::Command) {
+    for (key, _) in std::env::vars_os() {
+        if is_stripped_spawn_env(&key.to_string_lossy()) {
+            command.env_remove(key);
+        }
+    }
+    // The canonical spellings too, so a value set on the command before the strip is cleared
+    // even when this process does not carry it.
+    for key in SPAWN_ENV_STRIPPED {
+        command.env_remove(key);
+    }
+}
+
+/// [`strip_spawn_env_std`] for an async command.
+pub fn strip_spawn_env(command: &mut tokio::process::Command) {
+    strip_spawn_env_std(command.as_std_mut());
+}
+
+/// Apply an account or session environment to a provider child: the inherited stripped keys are
+/// removed first, then every entry is set except stripped ones, which never reach the child in
+/// any casing. Unrelated variables pass through unchanged, empty values included.
+pub fn apply_spawn_env<'a>(command: &mut tokio::process::Command, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
+    apply_spawn_env_std(command.as_std_mut(), env);
+}
+
+/// [`apply_spawn_env`] for a blocking command.
+pub fn apply_spawn_env_std<'a>(command: &mut std::process::Command, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
+    strip_spawn_env_std(command);
+    for (key, value) in env {
+        if !is_stripped_spawn_env(key) {
+            command.env(key, value);
+        }
+    }
+}
+
 /// A program could not be started: `source` says why (`NotFound` when it isn't installed or isn't
 /// on PATH, `PermissionDenied` when it may not run). Its text keeps the cause, e.g.
 /// "run gh: program not found".
@@ -137,6 +215,84 @@ mod tests {
         assert_eq!(super::tool_name(r"C:\Program Files\GitHub CLI\gh.EXE"), "gh");
         assert_eq!(super::tool_name("/usr/local/bin/git"), "git");
         assert_eq!(super::tool_name("npm.cmd"), "npm");
+    }
+
+    #[test]
+    fn spawn_env_strips_control_plane_and_hooks_in_any_casing() {
+        for key in [
+            "KOKO_TOKEN",
+            "Koko_Token",
+            "koko_url",
+            "KOKO_ADVERTISE_URL",
+            "KOKO_ACP_LAUNCH",
+            "KOKO_DATA_DIR",
+            "NODE_OPTIONS",
+            "Node_Options",
+            "LD_PRELOAD",
+            "ld_audit",
+            "DYLD_INSERT_LIBRARIES",
+            "Dyld_Fallback_Library_Path",
+            // A differently cased duplicate of a scoped variable is not the scoped variable.
+            "koko_thread_id",
+            "Koko_Mcp_Authorization",
+        ] {
+            assert!(super::is_stripped_spawn_env(key), "{key} must be stripped");
+        }
+        for key in [
+            "KOKO_THREAD_ID",
+            "KOKO_MCP_URL",
+            "KOKO_MCP_AUTHORIZATION",
+            "KOKO_ASKPASS_TOKEN",
+            "KOKO_BROWSER_TOKEN",
+            "KOKO_LOGIN_URL_FILE",
+            "KOKO_CURSOR_SDK_DIR",
+            "PATH",
+            "HOME",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "LD_LIBRARY_PATH",
+            "KOKO",
+        ] {
+            assert!(!super::is_stripped_spawn_env(key), "{key} must survive");
+        }
+    }
+
+    #[test]
+    fn applying_a_spawn_env_drops_differently_cased_duplicates_and_keeps_the_rest() {
+        // Both spellings at once: on Windows they name one variable, so dropping only the
+        // canonical spelling would leave the other live in the child.
+        let env: std::collections::BTreeMap<String, String> = [
+            ("KOKO_TOKEN", "canonical"),
+            ("Koko_Token", "duplicate"),
+            ("koko_token", "lowercase"),
+            ("Node_Options", "--require hook"),
+            ("DYLD_INSERT_LIBRARIES", "hook.dylib"),
+            ("KOKO_THREAD_ID", "thread-1"),
+            ("ANTHROPIC_API_KEY", "mine"),
+            ("EMPTY_OK", ""),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+        let mut command = tokio::process::Command::new("provider");
+        super::apply_spawn_env(&mut command, &env);
+        let set: std::collections::BTreeMap<String, Option<String>> = command
+            .as_std()
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|value| (key.to_string_lossy().into_owned(), Some(value.to_string_lossy().into_owned()))))
+            .collect();
+        assert_eq!(set.get("KOKO_THREAD_ID").and_then(|value| value.as_deref()), Some("thread-1"));
+        assert_eq!(set.get("ANTHROPIC_API_KEY").and_then(|value| value.as_deref()), Some("mine"));
+        assert_eq!(set.get("EMPTY_OK").and_then(|value| value.as_deref()), Some(""));
+        for key in ["KOKO_TOKEN", "Koko_Token", "koko_token", "Node_Options", "DYLD_INSERT_LIBRARIES"] {
+            assert!(!set.contains_key(key), "{key} must not be set on the child");
+        }
+        // The canonical hook spellings are removed outright, inherited or not.
+        let removed: Vec<String> =
+            command.as_std().get_envs().filter(|(_, value)| value.is_none()).map(|(key, _)| key.to_string_lossy().into_owned()).collect();
+        for key in ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT"] {
+            assert!(removed.iter().any(|name| name == key), "{key} must be removed from the child");
+        }
     }
 
     #[test]

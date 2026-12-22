@@ -100,6 +100,7 @@ const LEAD_TOOLS: &[&str] = &[
     "koko_thread_send",
     "koko_thread_read",
     "koko_thread_rename",
+    "koko_schedule_list",
     "koko_schedule_propose",
     "koko_thread_snooze",
     "koko_thread_interrupt",
@@ -192,6 +193,7 @@ impl Orchestrator {
         let created = self
             .create_thread_with_id(
                 methods::ThreadsCreateParams {
+                    roots: None,
                     pin_account: false,
                     project_id: Some(project.id),
                     provider: params.provider.clone(),
@@ -345,6 +347,12 @@ impl Orchestrator {
         // Group threads always learn about their repositories, with or without the
         // brief, and even when the Koko guide is off: it describes the workspace.
         let note = self.repository_note(thread)?;
+        // A thread with additional folders always learns where they are and what it may do there (#997).
+        let folders = super::thread_roots::note(&super::thread_roots::effective(thread, &project));
+        let note = match (note, folders) {
+            (Some(note), Some(folders)) => Some(format!("{note}\n\n{folders}")),
+            (note, folders) => note.or(folders),
+        };
         if !(lead || project.brief_in_all_threads || self.rooted_at_lead(thread)?) {
             return Ok(note.map(|text| SessionInstructions { text, brief_revision: 0, lead_settings: None }));
         }

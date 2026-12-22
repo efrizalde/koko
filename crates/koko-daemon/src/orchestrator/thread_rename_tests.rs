@@ -17,6 +17,7 @@ fn title_update(thread_id: Uuid, title: &str) -> methods::ThreadsUpdateParams {
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
+        promote_side_chat: false,
     }
 }
 
@@ -153,6 +154,7 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
     let own = |title: &str, origin: Option<Origin>| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: title.into(),
@@ -178,6 +180,7 @@ async fn a_forwarded_rename_needs_a_thread_id_and_follows_the_fence() {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

@@ -4,6 +4,8 @@ import { PairingError, pairWithCode } from "../../../../packages/koko-client/src
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
 import { createLinger, createPrefetchQueue, likelyThreads, LIKELY_THREADS, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
 import { isSnoozed } from "../../../../packages/koko-client/src/snooze";
+import { queueHoldMayChange } from "../../../../packages/koko-client/src/queueHold";
+import { createProviderFollowUp, followProviderRefresh } from "../../../../packages/koko-client/src/providerFollowUp";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
 import {
   createTranscriptDisk,
@@ -59,11 +61,12 @@ import {
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
 import {
   QUEUE_EDIT_LOCK_FEATURE,
+  QUEUE_PAUSE_FEATURE,
   SESSION_CLEAR_FEATURE,
   TERMINAL_VISIBILITY_FEATURE,
 } from "../../../../packages/koko-client/src/types";
 import type { MachineId } from "./protocol";
-import { setDraft } from "./draft";
+import { applyDraftDefaults } from "./draft";
 import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext, type ProblemModel } from "./problems";
 import { markListShown } from "./devTiming";
 import { applyIndexEvent } from "./indexProjection";
@@ -89,6 +92,7 @@ import {
   type Project,
   type ProjectsChangedNotification,
   type ProviderStatus,
+  type QueueHold,
   type QueuedMessage,
   type ResultOf,
   type RuntimeTask,
@@ -107,6 +111,8 @@ import {
 
 import { versionAtLeast } from "./groups";
 import { shouldTryOtherAddresses } from "./addressFailover";
+import { createForegroundResumeTracker } from "./foregroundResume";
+import { createRemoteApprovalReads } from "./remoteApprovalReads";
 
 export type Environment = Endpoint & { id: string; name: string };
 interface State {
@@ -120,6 +126,8 @@ interface State {
   providers: ProviderStatus[];
   approvals: ApprovalRequest[];
   queue: QueuedMessage[];
+  /** Paused queues as the daemon last reported them (`queue.list` holds). */
+  queueHolds: QueueHold[];
   activity: ThreadActivitySummary[];
   /** Settled threads per project the computer did not list yet ("Show more" pages them in). */
   omitted: Record<string, number>;
@@ -137,6 +145,7 @@ let state: State = {
   providers: [],
   approvals: [],
   queue: [],
+  queueHolds: [],
   activity: [],
   omitted: {},
 };
@@ -152,7 +161,11 @@ let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 const changedThreads = new Set<string>();
 let activityTimer: ReturnType<typeof setTimeout> | undefined;
 let refreshPromise: Promise<void> | null = null;
+/** A refresh asked for during a read: that read may predate the change, so one follow-up runs after it. */
+let refreshAgain = false;
 let providerRefreshPromise: Promise<void> | null = null;
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp();
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
 const threadListeners = new Map<string, Set<() => void>>();
@@ -1007,6 +1020,12 @@ export function supportsQueueEditLock(threadId: string) {
   const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
   return !!owner?.info?.features?.includes(QUEUE_EDIT_LOCK_FEATURE);
 }
+/** True when the daemon that runs `threadId` can pause one follow-up on its own (`queue.pause.v1`). */
+export function supportsQueuePause(threadId: string) {
+  const target = hub?.routeFor({ thread_id: threadId });
+  const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
+  return !!owner?.info?.features?.includes(QUEUE_PAUSE_FEATURE);
+}
 /** True when the connected daemon understands group projects (0.15.0 and later). */
 export function supportsGroupProjects() {
   return versionAtLeast(client?.info?.version);
@@ -1080,15 +1099,23 @@ export async function boot() {
       error: "Unable to read saved connections. Add your computer again.",
     });
   }
+  const foregroundResume = createForegroundResumeTracker();
   AppState.addEventListener("change", (next) => {
+    // Classify in the handler itself, from the stamp taken when the app
+    // entered the background, so queued work after a long suspension cannot
+    // shrink the absence. An overlay or the first activation asks for no
+    // reconnect work at all; a short absence only probes, a long one
+    // rechecks fully (`foregroundResume.ts`).
+    const returned = foregroundResume.note(next, Date.now());
     voteVisibility(next === "active");
-    if (next === "active") {
-      void client?.checkConnection();
-      // Back in the app: warm the likely threads again once the machines
-      // have had their chance to reconnect. A resume that refreshes the
-      // lists warms from the fresher rows as well; the queue dedupes.
-      void (hub?.foreground().catch(() => {}) ?? Promise.resolve()).then(() => warmLikelyThreads());
-    } else {
+    if (returned !== "none") {
+      void client?.checkConnection("resume");
+      const rechecked = hub?.foreground(returned).catch(() => {}) ?? Promise.resolve();
+      // Back after a long absence: warm the likely threads again once the
+      // machines have had their chance to reconnect. A resume that refreshes
+      // the lists warms from the fresher rows as well; the queue dedupes.
+      if (returned === "full") void rechecked.then(() => warmLikelyThreads());
+    } else if (next !== "active") {
       cacheFile?.flush();
       listCache().flush();
       void disk?.flush();
@@ -1338,6 +1365,7 @@ export function connect(id: string | null) {
     providers: [],
     approvals: [],
     queue: [],
+    queueHolds: [],
     activity: [],
     omitted: {},
   });
@@ -1449,6 +1477,17 @@ export function connect(id: string | null) {
       if (indexEvents) indexEvents.push(event);
       const nextIndex = applyIndexEvent(state, event);
       if (nextIndex !== state) publish(nextIndex);
+      // The daemon's hold may have changed (a settled turn pauses the
+      // queue, a manual send or a resume clears it, a follow-up queued
+      // behind it joins it, emptying clears it): re-read it for a thread
+      // with follow-ups or a pause on screen. The hold check matters
+      // when the last follow-up just left, so no row remains to match.
+      if (
+        queueHoldMayChange(event.kind) &&
+        (state.queue.some((item) => item.thread_id === event.thread_id) ||
+          state.queueHolds.some((hold) => hold.thread_id === event.thread_id))
+      )
+        refreshQueue(event.thread_id);
       if (event.kind === "workspace_reverted") {
         snapshots.invalidate(event.thread_id);
         if (threadListeners.has(event.thread_id))
@@ -1472,7 +1511,9 @@ export function connect(id: string | null) {
           .call("settings.get", {})
           .then((settings) => {
             if (generation === thisGeneration)
-              setDraft({
+              // Defaults fill only what nobody chose while they loaded: a
+              // project or agent picked in the meantime stands.
+              applyDraftDefaults({
                 projectId: "",
                 provider: settings.default_provider,
                 instance: "default",
@@ -1579,25 +1620,42 @@ async function moveComputer(env: Environment, url: string) {
     env.token,
   );
 }
+/** Read the primary machine's provider list; a seeded answer (#478) re-reads until the fresh catalog lands. */
+function readProviders(epoch: number) {
+  if (providerRefreshPromise) return;
+  providerRefreshPromise = rpc("providers.list", {}).then((result) => {
+    if (epoch === generation) {
+      publish({ providers: result.providers });
+      followProviderRefresh(providerFollowUp, result.refreshing, () => {
+        if (epoch === generation) readProviders(epoch);
+      });
+    }
+  }).catch((e) => {
+    if (epoch === generation) publish({ error: errorText(e, "load your agents") });
+  }).finally(() => {
+    if (epoch === generation) providerRefreshPromise = null;
+  });
+}
+
 /**
  * Read the computer's lists again. With a machine id (a string: callers also
  * pass promise results here) read that other machine instead.
  */
-export async function refresh(machineId?: unknown) {
+export async function refresh(machineId?: unknown): Promise<void> {
   if (typeof machineId === "string" && hub && machineId !== hub.primaryMachineId) return hub.refreshMachine(machineId);
   if (!subscriptionReady) return;
-  if (refreshPromise) return refreshPromise;
-  const epoch = generation;
-  // Provider probing can start external processes; never gate the workspace on it.
-  if (!providerRefreshPromise) {
-    providerRefreshPromise = rpc("providers.list", {}).then((result) => {
-      if (epoch === generation) publish({ providers: result.providers });
-    }).catch((e) => {
-      if (epoch === generation) publish({ error: errorText(e, "load your agents") });
-    }).finally(() => {
-      if (epoch === generation) providerRefreshPromise = null;
+  if (refreshPromise) {
+    refreshAgain = true;
+    return refreshPromise.then(() => {
+      if (!refreshAgain) return;
+      refreshAgain = false;
+      return refresh();
     });
   }
+  refreshAgain = false;
+  const epoch = generation;
+  // Provider probing can start external processes; never gate the workspace on it.
+  readProviders(epoch);
   const events: ThreadEvent[] = [];
   indexEvents = events;
   const projectsSeen = projectChanges;
@@ -1622,6 +1680,7 @@ export async function refresh(machineId?: unknown) {
         approvals: [...approvals.approvals, ...remoteApprovalList()],
         // Other machines' queued prompts stay (`refreshRemoteQueue`): this computer lists only its own.
         queue: [...withBlocked(queue.messages, queue.blocked), ...state.queue.filter((item) => remoteOwner(item.thread_id))],
+        queueHolds: [...(queue.holds ?? []), ...state.queueHolds.filter((hold) => remoteOwner(hold.thread_id))],
         activity: list.activity,
         omitted: list.omitted,
         error: null,
@@ -1697,9 +1756,9 @@ function withNewChats(listed: Thread[]): Thread[] {
   if (merged.listed.length) queueMicrotask(() => newChats.listed(merged.listed));
   return merged.threads;
 }
-/** Pull to refresh: the computer's lists and every other machine's. */
+/** Pull to refresh: the computer's lists and every other machine's, as a manual attempt. */
 export async function refreshAll() {
-  await Promise.all([refresh(), hub?.refreshOthers().catch(() => {})]);
+  await Promise.all([refresh(), hub?.refreshOthers(true).catch(() => {})]);
 }
 // ---- threads on other machines ----
 
@@ -1767,8 +1826,8 @@ function syncRemoteEvents() {
 
 /** Each other machine's waiting approvals, with the waiting threads (`key`) they were read for. */
 const remoteApprovals = new Map<MachineId, { key: string; approvals: ApprovalRequest[] }>();
-/** The waiting threads a read in flight is for, by machine. */
-const approvalReads = new Map<MachineId, string>();
+/** Which approval read may land per machine: only the newest, and only while it is followed (#434). */
+const approvalReads = createRemoteApprovalReads();
 
 function remoteApprovalList(): ApprovalRequest[] {
   return [...remoteApprovals.values()].flatMap((entry) => entry.approvals);
@@ -1780,34 +1839,37 @@ function publishApprovals() {
   publish({ approvals: [...own.filter((a) => !ids.has(a.id)), ...remote] });
 }
 function readRemoteApprovals(machineId: MachineId, key: string, force = false) {
-  const known = remoteApprovals.get(machineId);
-  if (!force && (known?.key === key || approvalReads.get(machineId) === key)) return;
   if (!key && !force) {
+    // Nothing waits there. The empty list stands, and a read started before
+    // the last question was withdrawn cannot bring it back (#434).
+    const known = remoteApprovals.get(machineId);
+    if (!approvalReads.noteEmpty(machineId)) return;
     remoteApprovals.set(machineId, { key, approvals: [] });
     if (known?.approvals.length) publishApprovals();
     return;
   }
   const h = hub;
   if (!h) return;
-  approvalReads.set(machineId, key);
+  const read = approvalReads.begin(machineId, key, force);
+  if (read === undefined) return;
   const epoch = generation;
   let client: KokoClient;
   try {
     client = h.clientFor(machineId);
   } catch {
-    approvalReads.delete(machineId);
+    approvalReads.fail(machineId, read);
     return;
   }
   client.call("approvals.list", {}).then(
     (result) => {
-      if (epoch !== generation || approvalReads.get(machineId) !== key) return;
-      approvalReads.delete(machineId);
+      // Source, caller and read generation all still hold: this machine is
+      // still followed, this connection is still the current one, and no
+      // newer read has superseded this one (#434).
+      if (epoch !== generation || !approvalReads.commit(machineId, read, key)) return;
       remoteApprovals.set(machineId, { key, approvals: result.approvals });
       publishApprovals();
     },
-    () => {
-      if (approvalReads.get(machineId) === key) approvalReads.delete(machineId);
-    },
+    () => approvalReads.fail(machineId, read),
   );
 }
 /** Read the approvals of every other live machine whose waiting threads changed; drop those of machines that went away. */
@@ -1832,6 +1894,9 @@ function syncRemoteApprovals() {
       remoteApprovals.delete(id);
       gone = true;
     }
+  // A machine that left also retires any approval read still in flight for
+  // it, so its answer cannot put unanswerable approvals back (#434).
+  approvalReads.retain(live);
   if (gone) publishApprovals();
 }
 /** The machine a listed thread lives on, when it is not the one the phone is at. */
@@ -1867,6 +1932,13 @@ function ensureRemoteEvents(machineId: MachineId) {
         // Queued prompts of this machine's threads follow its events.
         const queue = applyIndexEvent(state, event).queue;
         if (queue !== state.queue) publish({ queue });
+        // Same hold re-read as the local machine's events above.
+        if (
+          queueHoldMayChange(event.kind) &&
+          (state.queue.some((item) => item.thread_id === event.thread_id) ||
+            state.queueHolds.some((hold) => hold.thread_id === event.thread_id))
+        )
+          refreshQueue(event.thread_id);
         if (event.kind === "approval_requested" || event.kind === "user_input_requested" || event.kind === "approval_resolved")
           readRemoteApprovals(machineId, remoteApprovals.get(machineId)?.key ?? "", true);
         if (event.kind === "workspace_reverted") {
@@ -1978,7 +2050,10 @@ function refreshRemoteQueue(id: string) {
   void rpc("queue.list", { thread_id: id })
     .then((result) => {
       if (epoch !== generation) return;
-      publish({ queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)] });
+      publish({
+        queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)],
+        queueHolds: [...state.queueHolds.filter((hold) => hold.thread_id !== id), ...(result.holds ?? []).filter((hold) => hold.thread_id === id)],
+      });
     })
     .catch(() => {});
 }
@@ -2123,9 +2198,14 @@ export async function mutate<M extends MethodName>(
   method: M,
   params: ParamsOf<M>,
   machineId?: MachineId,
+  // Runs on the host's receipt, before the refresh: a confirmed archive or
+  // restore updates the startup cache at once (#909). A failed or cancelled
+  // write never reaches it.
+  onReceipt?: (result: ResultOf<M>) => void,
 ) {
   const target = machineId ?? hub?.routeFor(params);
   const result = await rpc(method, params, target);
+  onReceipt?.(result);
   // The machine that was written to reads its lists again, not only the computer the phone is at.
   await refresh(target);
   return result;

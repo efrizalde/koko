@@ -4,10 +4,9 @@
 // (as you type); the selected run, or the form that starts a workflow, beside it. Lists refresh every 10 s while a run in them is in progress, every 60 s otherwise, and not at
 // all while the window is hidden (`refreshDelay`). Every list read also feeds the finished-run notices (`watch.ts`).
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
-import { PlayIcon } from '@hugeicons/core-free-icons'
 import { useGpuix } from '@gpuix/react'
 import { Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { isActive, isGitLabRun, refreshDelay, repoKey, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
+import { isActive, isPipelineRun, refreshDelay, repoKey, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
 import { filterGroups, groupRuns, usualDuration } from '../../../../../packages/koko-client/src/actionsPipeline.ts'
 import type { ActionsRunsResult, ActionsWorkflowsResult, Project } from '../../../../../packages/koko-client/src/types.ts'
 import { glyph, Icon } from '../../icons.tsx'
@@ -39,6 +38,7 @@ import { RunDetail } from './RunDetail.tsx'
 import { BranchesHeading, BranchItem, DefaultCard } from './RunList.tsx'
 import { usePullsTab } from './store.ts'
 import { observe } from './watch.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 type Status = '' | 'in_progress' | 'failure' | 'success'
 const STATUSES = [['', 'All'], ['in_progress', 'Running'], ['failure', 'Failed'], ['success', 'Passed']] as const
@@ -47,7 +47,7 @@ const PAGE = 100
 /** Runs one list shows at most (three pages); older ones are a filter away. */
 const MAX_RUNS = 300
 const REPO_KEY = 'pulls.actions.repo'
-const PLAY = glyph(PlayIcon)
+const PLAY = glyph('play')
 /** The triangle fills less of its box than the folder and refresh glyphs beside it; 18 pt matches their visual weight. */
 const PLAY_SIZE = 18
 /** A triangle's visual centre sits left of its box: 1 pt toward its point. */
@@ -168,8 +168,9 @@ function ActionsTab() {
   useEffect(() => { if (visible && !wasVisible.current) refresh(n => n + 1); wasVisible.current = visible }, [visible])
 
   const workflowList = workflows?.key === key ? workflows.result.workflows : []
-  const gitlab = workflowList.some(w => w.path === '.gitlab-ci.yml') || runs.some(isGitLabRun)
-  const runsLabel = gitlab ? 'pipelines' : 'workflow runs'
+  const pipeline = workflowList.some(w => w.path === '.gitlab-ci.yml' || w.path === 'bitbucket-pipelines.yml') || runs.some(isPipelineRun)
+  const pipelineProvider = workflowList.some(w => w.path === 'bitbucket-pipelines.yml') ? 'Bitbucket' : 'GitLab'
+  const runsLabel = pipeline ? 'pipelines' : 'workflow runs'
   const workflowName = workflowList.find(w => String(w.id) === workflow)?.name ?? 'All workflows'
   const failure = shown?.error
   const open = useCallback((id: number) => { setSelected(id); setOpened(null); setDispatching(false) }, [])
@@ -202,13 +203,13 @@ function ActionsTab() {
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
       <PullsHeader>
         <RepoPicker choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ACTIONS} />
-        <IconButton testId="actions-dispatch-open" icon={PLAY} glyph={PLAY_SIZE} style={PLAY_NUDGE} label={gitlab ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
-        <IconButton testId="actions-refresh" icon={N.refresh} label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="actions-dispatch-open" icon={PLAY} motion="runWorkflow" glyph={PLAY_SIZE} style={PLAY_NUDGE} label={pipeline ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
+        <IconButton testId="actions-refresh" icon={A.refreshActions} motion="refreshActions" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <Segmented size="sm" fill aria-label="Status" testId="actions-status" value={status} options={STATUSES.map(([value, label]) => ({ value, label }))} onChange={v => { setStatus(v as Status); setLimit(PAGE) }} />
         <div style={{ ...row, gap: 6 }}>
-          {!gitlab && <div style={{ display: 'flex', flexShrink: 0 }}><Menu testId="actions-workflow" align="start" width={264} trigger={open => <PickerChip testId="actions-workflow-chip" size="sm" square open={open} truncate maxWidth={150} selected={!!workflow} label={`Workflow: ${workflowName}`}>{workflowName}</PickerChip>}>
+          {!pipeline && <div style={{ display: 'flex', flexShrink: 0 }}><Menu testId="actions-workflow" align="start" width={264} trigger={open => <PickerChip testId="actions-workflow-chip" size="sm" square open={open} truncate maxWidth={150} selected={!!workflow} label={`Workflow: ${workflowName}`}>{workflowName}</PickerChip>}>
             <MenuItem id="all" label="All workflows" onSelect={() => { setWorkflow(''); setLimit(PAGE) }} />
             {workflowList.length > 0 && <MenuSeparator />}
             {workflowList.map(w => <MenuItem key={w.id} id={String(w.id)} testId={`actions-workflow-${w.id}`} label={w.name} {...(w.state !== 'active' ? { detail: 'Off' } : {})} onSelect={() => { setWorkflow(String(w.id)); setLimit(PAGE) }} />)}
@@ -223,12 +224,12 @@ function ActionsTab() {
           : !shown ? <div key="loading" style={{ padding: 24 }}><PrLoading label={`Loading ${runsLabel}…`} kind="list" rows={6} /></div>
           : <>
             {!main && branches.length === 0 && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}>
-              <Label color={t.text} size={16} weight={500}>{filtered ? `No matching ${gitlab ? 'pipelines' : 'runs'}` : `No ${runsLabel} yet`}</Label>
-              <Label color={t.textSecondary} size={13} lineHeight={20}>{filtered ? 'Change or clear the filters.' : gitlab ? `GitLab pipelines for ${choice.name} appear here.` : `Runs of ${choice.name}'s GitHub Actions workflows appear here.`}</Label>
+              <Label color={t.text} size={16} weight={500}>{filtered ? `No matching ${pipeline ? 'pipelines' : 'runs'}` : `No ${runsLabel} yet`}</Label>
+              <Label color={t.textSecondary} size={13} lineHeight={20}>{filtered ? 'Change or clear the filters.' : pipeline ? `${pipelineProvider} pipelines for ${choice.name} appear here.` : `Runs of ${choice.name}'s GitHub Actions workflows appear here.`}</Label>
               {filtered && <Button size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => { setBranch(''); setStatus(''); setWorkflow('') }}>Clear filters</Button>}
             </div>}
             {main && <DefaultCard key="default" group={main} selected={selected} onOpen={open} />}
-            {branches.length > 0 && <BranchesHeading key="heading" count={branches.length} gitlab={gitlab} />}
+            {branches.length > 0 && <BranchesHeading key="heading" count={branches.length} pipeline={pipeline} />}
             {branches.map((g, i) => <BranchItem key={`branch:${g.branch}`} group={g} selected={selected} last={i === branches.length - 1} onOpen={open} />)}
             {shown.result?.has_more && limit < MAX_RUNS && <div key="more" style={{ ...row, justifyContent: 'center', padding: 12 }}><Button size="sm" testId="actions-more" busy={pending} onClick={() => setLimit(l => Math.min(MAX_RUNS, l + PAGE))}>Show older runs</Button></div>}
             {shown.result?.has_more && limit >= MAX_RUNS && <div key="cap" style={{ padding: 16, paddingLeft: 20 }}><Label color={t.textTertiary} size={12} lineHeight={16}>Showing the latest 300 runs. Filter by workflow or status to find older ones.</Label></div>}
@@ -239,10 +240,10 @@ function ActionsTab() {
     </div>}
     {dispatching ? <Dispatch key={`dispatch-${key}`} target={choice} workflows={workflowList} defaultBranch={workflows?.key === key ? workflows.result.default_branch ?? '' : ''} ownBranch={ownBranch ?? null} initial={workflow} showBack={!wide}
         onClose={() => setDispatching(false)} onStarted={() => { setDispatching(false); refresh(n => n + 1) }} />
-      : selected !== null ? <RunDetail key={`${key}:${selected}${opened ? `:${focusSeq}` : ''}`} target={choice} runId={selected} {...(opened ? { initial: opened } : {})} listed={selectedRun} {...(reference ? { reference } : {})} usual={usual} width={detailWidth} height={windowHeight} showBack={!wide} visible={visible} onBack={() => setSelected(null)} onActive={setSelectedActive} onChanged={() => refresh(n => n + 1)} />
+      : selected !== null ? <RunDetail key={`${key}:${selected}${opened ? `:${focusSeq}` : ''}`} target={choice} runId={selected} {...(opened ? { initial: opened } : {})} listed={selectedRun} {...(reference ? { reference } : {})} usual={usual} width={detailWidth} height={windowHeight} showBack={!wide} visible={visible} onBack={() => setSelected(null)} onActive={setSelectedActive} onChanged={() => refresh(n => n + 1)} onOpenRun={open} />
       : wide && <div style={{ ...column, flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 }}>
         <Icon source={PLAY} size={24} color={t.textSecondary} />
-        <Label color={t.text} size={16} weight={500}>{gitlab ? 'Select a pipeline' : 'Select a run'}</Label>
+        <Label color={t.text} size={16} weight={500}>{pipeline ? 'Select a pipeline' : 'Select a run'}</Label>
         <Label color={t.textSecondary} size={14} lineHeight={22} style={{ maxWidth: 320, textAlign: 'center' }}>Read its jobs and logs, run failed jobs again or send a failure to an agent.</Label>
       </div>}
   </div>
@@ -253,7 +254,7 @@ export function RepoPicker({ choices, current, onPick, compact = false, testId =
   const t = useTheme()
   const groups = [...new Set(choices.filter(c => c.repo).map(c => c.projectId))]
   return <Menu testId={testId} align="end" width={264} {...(compact ? { rootStyle: { flexShrink: 0 } } : {})} trigger={open => compact
-    ? <IconButton icon={FOLDER} label={`Repository: ${current.name}`} active={open} />
+    ? <IconButton icon={A.repoFilter} motion="repoFilter" label={`Repository: ${current.name}`} active={open} />
     : <PickerChip size="sm" open={open} truncate maxWidth={150} label={`Repository: ${current.name}`}>{current.repo ? current.name.split(' / ').pop()! : current.name}</PickerChip>}>
     {choices.filter(c => !c.repo).map(c => <MenuItem key={repoKey(c)} id={repoKey(c)} testId={`${testId}-${c.projectId}`} label={c.name} iconNode={<Lead on={repoKey(c) === repoKey(current)} color={t.link} />} onSelect={() => onPick(c)} />)}
     {groups.map(id => <div key={id} style={column}>

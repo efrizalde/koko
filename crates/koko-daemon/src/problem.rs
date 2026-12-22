@@ -187,6 +187,18 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
             problem.retryable = false;
             return Some(problem);
         }
+        if cause.is::<crate::orchestrator::ArchiveNewActivity>() {
+            // Not retryable as the same call: it names the stale row's
+            // sequence. The client refreshes its list, marks the thread
+            // unread, and the person archives again only after seeing it.
+            let mut problem =
+                Problem::new(ProblemKind::Conflict, detail).with_subject(crate::orchestrator::ARCHIVE_NEW_ACTIVITY_SUBJECT).with_copy(
+                    "This thread has new activity",
+                    "It was not archived. The list is current now; open the thread to see what arrived.",
+                );
+            problem.retryable = false;
+            return Some(problem);
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMergeRefused>() {
             use crate::orchestrator::QueueMergeRefused;
             let (subject, title, hint) = match refused {
@@ -229,7 +241,13 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         }
     }
     // `gh`'s own stderr is text; its sign-in failure is the one worth a button.
+    // A rate limit first: its text can mention the sign-in command, and
+    // signing in again does not lift it. GitHub context only, so a provider
+    // rate limit in a turn failure is never read as GitHub's.
     let lower = detail.to_ascii_lowercase();
+    if (lower.contains("github") || lower.contains("gh ")) && crate::github::is_gh_rate_limit(&lower) {
+        return Some(crate::github::gh_problem(crate::github::GhErrorKind::RateLimited, detail));
+    }
     if lower.contains("gh auth login") || lower.contains("not logged in to any github hosts") {
         return Some(crate::github::gh_problem(crate::github::GhErrorKind::GhAuth, detail));
     }
@@ -484,6 +502,15 @@ mod tests {
             parent_title: None,
         });
         assert!(problem_from(&unnamed).hint.as_deref().is_some_and(|hint| hint.contains(&parent_id.to_string())));
+    }
+
+    #[test]
+    fn a_stale_archive_refusal_is_a_distinct_conflict() {
+        let error = anyhow::Error::new(crate::orchestrator::ArchiveNewActivity { seen_last_seq: 7 });
+        let problem = problem_from(&error);
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Conflict, Some("archive_new_activity")));
+        assert_eq!(code_for(&problem), Some(codes::CONFLICT));
+        assert!(!problem.retryable, "the same call names the stale row; the client refreshes instead");
     }
 
     #[test]

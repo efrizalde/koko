@@ -51,11 +51,141 @@ function displayBracketClose(line: string, from: number): number {
   return -1
 }
 
+type NestedBlock =
+  | { kind: 'math'; tex: string; source: string; fence: boolean; end: number; tail?: string }
+  | { kind: 'prose'; end: number }
+
+const ALERT_HEADER = /^ {0,3}(?:>[ \t]?)+\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i
+
+/**
+ * A display formula or fence nested in a blockquote and/or a list item, spanning lines:
+ * `> $$` … `> x` … `> $$`, `- $$` with indented body lines, `> ```math` … `> ``` `. The formula
+ * lifts out of its container exactly as a same-line nested formula already does (`> $$x$$`), so it
+ * draws with the one rendered-fence anatomy (Preview/Source, Copy) instead of raw delimiters; prose
+ * after the closing delimiter re-enters the container. A non-math nested fence is consumed as prose
+ * so dollars inside nested code are never split out. Same-line nested formulas stay with
+ * `sameLineDisplay`, and a formula inside a GitHub alert stays with the alert: splitting it out
+ * would orphan the `[!NOTE]` header from its callout (the desktop alert path strips the quote and
+ * then typesets the body; mobile keeps it literal for now). An unclosed display delimiter
+ * (streaming) stays prose until closed, as at the top level.
+ */
+function nestedBlock(lines: string[], start: number, inAlert: boolean): NestedBlock | null {
+  const line = lines[start]!
+  const quoted = /^ {0,3}((?:>[ \t]?)*)(.*)$/.exec(line)!
+  const depth = (quoted[1]!.match(/>/g) ?? []).length
+  let rest = quoted[2]!
+  let listIndent = 0
+  const item = /^([-*+]|\d{1,9}[.)])([ \t]+)(?:\[[ xX]\][ \t]+)?(.*)$/.exec(rest)
+  if (item && item[2]!.length <= 4) {
+    listIndent = item[1]!.length + item[2]!.length
+    rest = item[3]!
+  }
+  if (!depth && !listIndent) return null
+  // Up to three spaces of indent still open a block; four is indented code.
+  const opener = /^ {0,3}(\$\$|\\\[|`{3,}|~{3,})(.*)$/.exec(rest)
+  if (!opener) return null
+  if (depth && inAlert) return null
+  const strip = (raw: string): string | null => {
+    let text = raw
+    for (let d = 0; d < depth; d++) {
+      const marker = /^ {0,3}>[ \t]?/.exec(text)
+      if (!marker) return null
+      text = text.slice(marker[0].length)
+    }
+    if (listIndent) {
+      if (!text.trim()) return ''
+      // A list body line is indented; an unindented line has left the item.
+      if (!/^[ \t]/.test(text)) return null
+      let remove = listIndent
+      while (remove > 0 && text.startsWith(' ')) { text = text.slice(1); remove-- }
+      if (text.startsWith('\t')) text = text.slice(1)
+    }
+    return text
+  }
+  const tailLine = (tail: string): string | undefined =>
+    tail.trim() ? `${'> '.repeat(depth)}${' '.repeat(listIndent)}${tail.trimStart()}` : undefined
+
+  const delim = opener[1]!
+  if (delim[0] === '`' || delim[0] === '~') {
+    if (delim[0] === '`' && opener[2]!.includes('`')) return null
+    const body: string[] = []
+    let end = start + 1
+    let closed = false
+    while (end < lines.length) {
+      const stripped = strip(lines[end]!)
+      if (stripped === null) break
+      const fenceEnd = FENCE.exec(stripped)
+      if (fenceEnd && fenceEnd[1]![0] === delim[0] && fenceEnd[1]!.length >= delim.length && !fenceEnd[2]!.trim()) {
+        closed = true
+        break
+      }
+      body.push(stripped)
+      end++
+    }
+    if (!isMathLanguage(opener[2]!.trim())) return { kind: 'prose', end: closed ? end : end - 1 }
+    const tex = body.join('\n')
+    // An unclosed math fence still typesets its body at the top level; nested, only when the
+    // container runs to the end of the text, so following prose is never swallowed.
+    if ((!closed && end < lines.length) || !tex.trim() || tex.length > DISPLAY_TEX_LIMIT) {
+      return closed ? { kind: 'prose', end } : null
+    }
+    return { kind: 'math', tex, source: tex, fence: true, end: closed ? end : end - 1 }
+  }
+
+  const isDollar = delim === '$$'
+  const findClose = isDollar ? displayDollarClose : displayBracketClose
+  // A formula that closes on its opening line is `sameLineDisplay`'s, currency guard included.
+  if (findClose(opener[2]!, 0) >= 0) return null
+  const body = [opener[2]!]
+  for (let end = start + 1; end < lines.length; end++) {
+    const stripped = strip(lines[end]!)
+    if (stripped === null) return null
+    const at = findClose(stripped, 0)
+    if (at >= 0) {
+      body.push(stripped.slice(0, at))
+      const tex = body.join('\n')
+      if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT) return null
+      return {
+        kind: 'math',
+        tex,
+        source: `${delim}${tex}${isDollar ? '$$' : '\\]'}`,
+        fence: false,
+        end,
+        tail: tailLine(stripped.slice(at + 2)),
+      }
+    }
+    body.push(stripped)
+    if (body.join('\n').length > DISPLAY_TEX_LIMIT) return null
+  }
+  return null
+}
+
+/**
+ * The container a line sits in, as the prefix prose after a same-line formula re-enters with:
+ * `> ` per quote depth, then list continuation indent. Null when the line is in no container.
+ * `markerOnly` says the text before the formula is nothing but that container (`> `, `- [ ] `),
+ * so no empty quote or bullet row is left behind when the formula lifts out.
+ */
+function containerOf(before: string): { prefix: string; markerOnly: boolean } | null {
+  const quoted = /^ {0,3}((?:>[ \t]?)*)(.*)$/.exec(before)!
+  const depth = (quoted[1]!.match(/>/g) ?? []).length
+  const rest = quoted[2]!
+  const item = /^([-*+]|\d{1,9}[.)])([ \t]+)(?:\[[ xX]\][ \t]+)?(.*)$/.exec(rest)
+  const listIndent = item && item[2]!.length <= 4 ? item[1]!.length + item[2]!.length : 0
+  if (!depth && !listIndent) return null
+  const inner = listIndent ? item![3]! : rest
+  return {
+    prefix: `${'> '.repeat(depth)}${' '.repeat(listIndent)}`,
+    markerOnly: !inner.trim(),
+  }
+}
+
 /**
  * `source` cut at its display formulas: `$$...$$` and `\[...\]` blocks (opened at the start of a
- * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, and top-level
- * math fences (`math`, `latex`, `tex`, `katex`). Math inside another fence stays in Markdown, where
- * its own block draws it. An unclosed delimiter (streaming) stays prose until closed.
+ * line, possibly spanning lines), same-line `$$...$$` / `\[...\]` inside a paragraph, math fences
+ * (`math`, `latex`, `tex`, `katex`), and any of those nested in a blockquote or list item across
+ * lines. Math inside another fence stays in Markdown, where its own block draws it. An unclosed
+ * delimiter (streaming) stays prose until closed.
  */
 export function splitMath(source: string): MathSegment[] {
   if (!hasMath(source)) return [{ kind: 'markdown', text: source }]
@@ -72,8 +202,22 @@ export function splitMath(source: string): MathSegment[] {
     segments.push({ kind: 'math', tex, source: written, fence })
   }
 
+  let inAlert = false
+  let indentedCode = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
+    if (ALERT_HEADER.test(line)) inAlert = true
+    else if (!/^ {0,3}>/.test(line)) inAlert = false
+    // Indented code is code, not a formula: the same reading inline math already uses, so a
+    // display delimiter written inside a code block stays literal. An indented line right
+    // after paragraph text is a continuation, not code, and still typesets.
+    const prevBlank = i === 0 || !lines[i - 1]!.trim()
+    if (/^(?: {4}|\t)/.test(line) && (prevBlank || indentedCode)) {
+      indentedCode = true
+      prose.push(line)
+      continue
+    }
+    indentedCode = false
     const fence = FENCE.exec(line)
     if (fence && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) {
       const marker = fence[1]!
@@ -147,14 +291,35 @@ export function splitMath(source: string): MathSegment[] {
       }
     }
 
+    const nested = nestedBlock(lines, i, inAlert)
+    if (nested) {
+      if (nested.kind === 'prose') {
+        prose.push(...lines.slice(i, nested.end + 1))
+      } else {
+        pushMath(nested.tex, nested.source, nested.fence)
+        if (nested.tail) lines.splice(nested.end + 1, 0, nested.tail)
+      }
+      i = nested.end
+      continue
+    }
+
     // A footnote definition whose text starts with inline `$$…$$` (or `\[…\]`) stays a footnote:
     // splitting the formula out would orphan the definition marker from its body.
     if (FOOTNOTE_DEFINITION.test(line)) { prose.push(line); continue }
+    // Indented code inside a quote or list item is code, not a same-line formula.
+    if (/^ {0,3}(?:(?:>[ \t]?)*>(?: {5,}|\t)|(?:[-*+]|\d{1,9}[.)])[ \t]{5,})(?:\$\$|\\\[)/.test(line)) { prose.push(line); continue }
+    // A same-line formula inside a GitHub alert stays with the alert, like the multiline form:
+    // splitting it out would orphan the `[!NOTE]` header. The alert body, quote stripped, is
+    // split again by the callout renderer, so the formula still typesets inside the callout.
+    if (inAlert && /^ {0,3}>/.test(line)) { prose.push(line); continue }
     const inline = sameLineDisplay(line)
     if (inline) {
-      if (inline.before.trim()) prose.push(inline.before)
+      const container = containerOf(inline.before)
+      if (inline.before.trim() && !container?.markerOnly) prose.push(inline.before)
       pushMath(inline.tex, inline.source, false)
-      if (inline.after.trim()) lines.splice(i + 1, 0, inline.after)
+      if (inline.after.trim()) {
+        lines.splice(i + 1, 0, container ? `${container.prefix}${inline.after.trimStart()}` : inline.after)
+      }
       continue
     }
     prose.push(line)
@@ -239,7 +404,15 @@ const UNICODE_COMMANDS: Record<string, string> = {
   cdots: '⋯', ldots: '…', dots: '…', vdots: '⋮', ddots: '⋱',
   quad: ' ', qquad: '  ', ',': ' ', ';': ' ', ':': ' ', '!': '',
   langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋',
-  Vert: '‖',
+  Vert: '‖', bmod: 'mod', mod: 'mod',
+}
+
+/** Combining marks for TeX accents, applied to the accented character. */
+const ACCENTS: Record<string, string> = {
+  hat: '̂', widehat: '̂', check: '̌', breve: '̆', acute: '́', grave: '̀',
+  tilde: '̃', widetilde: '̃', bar: '̄', overline: '̅', underline: '̲',
+  vec: '⃗', dot: '̇', ddot: '̈', mathring: '̊',
+  cancel: '̸', bcancel: '̸', xcancel: '̸',
 }
 
 const SUPERSCRIPTS: Record<string, string> = {
@@ -321,12 +494,13 @@ export function texToUnicode(tex: string, depth = 0): string {
       while (end < input.length && /[A-Za-z]/.test(input[end]!)) end++
       const cmd = input.slice(i + 1, end)
       i = end
+      if (cmd === 'displaystyle' || cmd === 'textstyle' || cmd === 'scriptstyle' || cmd === 'limits' || cmd === 'nolimits') continue
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigl' || cmd === 'bigr') {
         while (i < input.length && input[i] === ' ') i++
         if (input[i] === '.') i++
         continue
       }
-      if (cmd === 'frac' || cmd === 'tfrac' || cmd === 'dfrac') {
+      if (cmd === 'frac' || cmd === 'tfrac' || cmd === 'dfrac' || cmd === 'cfrac') {
         const num = readBalancedArg(input, i)
         const den = readBalancedArg(input, num.next)
         i = den.next
@@ -367,6 +541,68 @@ export function texToUnicode(tex: string, depth = 0): string {
         const arg = readBalancedArg(input, i)
         i = arg.next
         out += cmd === 'text' ? arg.value : texToUnicode(arg.value, depth + 1)
+        continue
+      }
+      // Commands that take an argument: without this they mangle into the
+      // command word glued to its argument (`hatx`, `binomnk`, `colorred`).
+      const accent = ACCENTS[cmd]
+      if (accent !== undefined) {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        // A line over or under the whole argument marks every character; a
+        // point accent marks its one character, or the first of several.
+        out += cmd === 'overline' || cmd === 'underline' || cmd === 'cancel' || cmd === 'bcancel' || cmd === 'xcancel'
+          ? [...inner].map(c => (c === ' ' ? c : c + accent)).join('')
+          : inner ? inner[0]! + accent + inner.slice(1) : inner
+        continue
+      }
+      if (cmd === 'binom' || cmd === 'dbinom' || cmd === 'tbinom') {
+        const top = readBalancedArg(input, i)
+        const bottom = readBalancedArg(input, top.next)
+        i = bottom.next
+        out += `(${texToUnicode(top.value, depth + 1)} choose ${texToUnicode(bottom.value, depth + 1)})`
+        continue
+      }
+      if (cmd === 'overset' || cmd === 'underset' || cmd === 'stackrel') {
+        const script = readBalancedArg(input, i)
+        const base = readBalancedArg(input, script.next)
+        i = base.next
+        const mark = texToUnicode(script.value, depth + 1)
+        const mapped = mapScript(mark, cmd === 'underset' ? SUBSCRIPTS : SUPERSCRIPTS, cmd === 'underset' ? '_' : '^')
+        out += `${texToUnicode(base.value, depth + 1)}${mapped.startsWith('^') || mapped.startsWith('_') ? `(${mark})` : mapped}`
+        continue
+      }
+      if (cmd === 'pmod') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += `(mod ${texToUnicode(arg.value, depth + 1)})`
+        continue
+      }
+      if (cmd === 'boxed') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        out += `[${texToUnicode(arg.value, depth + 1)}]`
+        continue
+      }
+      if (cmd === 'color' || cmd === 'hspace' || cmd === 'vspace' || cmd === 'kern') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        if (cmd === 'hspace') out += ' '
+        continue
+      }
+      if (cmd === 'textcolor') {
+        const color = readBalancedArg(input, i)
+        const arg = readBalancedArg(input, color.next)
+        i = arg.next
+        out += texToUnicode(arg.value, depth + 1)
+        continue
+      }
+      if (cmd === 'not') {
+        const arg = readBalancedArg(input, i)
+        i = arg.next
+        const inner = texToUnicode(arg.value, depth + 1)
+        out += inner ? [...inner].map(c => c + '̸').join('') : ''
         continue
       }
       if (UNICODE_COMMANDS[cmd] !== undefined) {

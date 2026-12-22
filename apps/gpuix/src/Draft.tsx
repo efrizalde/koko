@@ -1,3 +1,4 @@
+import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
 // The new chat screen (ADE-62): "Let's work in" over the project as a large picker, the tray (Checkout and branch, plus an
 // attached task) docked on the composer, and the pick-up (Continue, Up next) hanging 32 below the card. The headline, tray and
 // composer are one block centred on 40 % of the pane (spacers 7 : 13); the pick-up is out of the flow, so it never moves the
@@ -14,7 +15,9 @@ import { DraftComposer, useDraftTarget, type ComposerSnapshot } from './Composer
 import { selectDraft, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSpaceProjects } from './spaces/current.ts'
 import { COLUMN, GUTTER } from './Transcript.tsx'
+import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { patchDraft } from './composer/store.ts'
+import { useComposerShape } from './composer/surface.ts'
 import { LandingTray, landingTrayShown } from './composer/Tray.tsx'
 import { Rise } from './motion/kit.tsx'
 import { addWindowKeyHandler } from './nav/keys.ts'
@@ -23,6 +26,7 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import { useTasks } from './tasks/store.ts'
 import { Headline } from './draft/Headline.tsx'
 import { InstructionsOffer } from './draft/InstructionsOffer.tsx'
+import { draftLayoutShell } from './draft/layout.ts'
 import { attachedForProject, continueThreads, MORPH_MAX_IMAGES, MORPH_MAX_LINES, pickupRowsFor, upNextTasks } from './draft/model.ts'
 import { PickUp, type PickUpHandle } from './draft/PickUp.tsx'
 import { clearAttachedTask, setLaunch, toggleAttachedTask, useAttachedTaskId, type ExitPaint } from './draft/store.ts'
@@ -41,7 +45,7 @@ function shouldEnter(): boolean {
 }
 
 /** Headline to tray. */
-const HEAD_GAP = 28
+const HEAD_GAP = 12
 /** Card bottom to the pick-up. */
 const PICKUP_GAP = 32
 /** The pick-up box sits 8 inside the column, so row text lines up with the composer's text. */
@@ -131,7 +135,10 @@ export function Draft() {
       handleRef={frozen ? undefined : (handle) => { pickup.current = handle }}
     />
   )
-  const tray = (still: boolean) => <LandingTray projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
+  // Task and group pickers can span several chips. Keep their dedicated row, also in narrow panes.
+  const shape = useComposerShape()
+  const inline = shape !== 'legacy' && trayShown && !attached && !narrow && !compact && !machine.show && !isGroupProject(project)
+  const tray = (still: boolean) => <LandingTray inline={inline} projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
 
   /** The send has its thread: record where everything was, in this page's coordinates, for the thread page to carry on. */
   const onLaunch = (threadId: string, snapshot: ComposerSnapshot | undefined) => {
@@ -162,7 +169,7 @@ export function Draft() {
       textValue: snapshot.text,
       images,
       imagesFly: images.length > 0 && images.length <= MORPH_MAX_IMAGES && !attached,
-      tray: trayShown ? tray(true) : null,
+      tray: trayShown && !inline ? tray(true) : null,
       exit: (paint) => (
         <DraftLayout
           gutter={compact ? 20 : GUTTER}
@@ -187,8 +194,9 @@ export function Draft() {
       middle={<>
         {!coordinator && !machine.remote && <InstructionsOffer project={project} />}
         <DraftComposer
-          tray={trayShown ? tray(false) : undefined}
+          tray={trayShown && !inline ? tray(false) : undefined}
           extras={{
+            footer: inline ? tray(false) : undefined,
             task: attached,
             placeholder: attached ? `Add instructions, or send to start ${attached.key}` : undefined,
             onEmptyDown: () => pickup.current?.focusFirst() ?? false,
@@ -222,32 +230,32 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
   paint?: ExitPaint
   frozen?: boolean
 }) {
+  const column = useMessageColumnWidth()
+  const { outer, inner } = draftLayoutShell(frozen, gutter)
   return (
-    <div
-      ref={rootRef}
-      testId={frozen ? 'draft-exit' : 'draft'}
-      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: gutter, paddingRight: gutter, ...(frozen ? { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none' } : {}) }}
-    >
-      <div style={{ flexGrow: 7, flexBasis: 0 }} />
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>
-        <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: COLUMN }}>
-          {headline}
-        </Rise>
-        <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: COLUMN, marginTop: HEAD_GAP, position: 'relative' }}>
-          <Rise kind="stagger" index={1} play={enter} style={{ alignItems: 'center', width: '100%' }}>
-            {middle}
+    <div style={outer}>
+      <div ref={rootRef} testId={frozen ? 'draft-exit' : 'draft'} style={inner}>
+        <div style={{ flexGrow: 7, flexBasis: 0 }} />
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', flexShrink: 0 }}>
+          <Rise kind="stagger" index={0} play={enter} paint={paint?.headline} style={{ alignItems: 'center', width: '100%', maxWidth: column }}>
+            {headline}
           </Rise>
-          {/* Out of the flow: a zero-height anchor under the card, so loading, empty and one-group states never move the block. */}
-          <div style={{ position: 'relative', width: '100%', height: 0 }}>
-            <div style={{ position: 'absolute', left: PICKUP_INSET, right: PICKUP_INSET, top: PICKUP_GAP, display: 'flex', flexDirection: 'column' }}>
-              <Rise kind="stagger" index={2} play={enter} paint={paint?.pickup}>
-                {pickup}
-              </Rise>
+          <div ref={blockRef} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: column, marginTop: HEAD_GAP, position: 'relative' }}>
+            <Rise kind="stagger" index={1} play={enter} style={{ alignItems: 'center', width: '100%' }}>
+              {middle}
+            </Rise>
+            {/* Out of the flow: a zero-height anchor under the card, so loading, empty and one-group states never move the block. */}
+            <div style={{ position: 'relative', width: '100%', height: 0 }}>
+              <div style={{ position: 'absolute', left: PICKUP_INSET, right: PICKUP_INSET, top: PICKUP_GAP, display: 'flex', flexDirection: 'column' }}>
+                <Rise kind="stagger" index={2} play={enter} paint={paint?.pickup}>
+                  {pickup}
+                </Rise>
+              </div>
             </div>
           </div>
         </div>
+        <div style={{ flexGrow: 13, flexBasis: 0 }} />
       </div>
-      <div style={{ flexGrow: 13, flexBasis: 0 }} />
     </div>
   )
 }

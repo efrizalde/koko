@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test'
-import {githubRepo,githubPull,githubIssue,githubActions,resolveActions,resolveIssue,resolvePull,matchingPulls} from './tabTargets.ts'
+import {githubRepo,githubPull,githubIssue,githubActions,bitbucketPipeline,resolveActions,resolveIssue,resolvePull,matchingPulls} from './tabTargets.ts'
 import type {Project,PullRequest} from '../../../../packages/koko-client/src/types.ts'
 test('GitHub URLs resolve only registered repository targets, including grouped and remote-only projects',()=>{
  const known=[{projectId:'group',repo:'api',remote:'acme/api'},{projectId:'group',repo:'docs',remote:'acme/docs'},{projectId:'remote-only',remote:'acme/other'}]
@@ -66,4 +66,13 @@ test('issue links open only for registered repositories, in their group member',
  expect(resolveIssue('https://github.com/acme/SOLO/issues/6',known)).toEqual({projectId:'solo',number:6})
  expect(resolveIssue('https://github.com/stranger/repo/issues/6',known)).toBeNull()
  expect(resolveIssue('https://github.com/acme/solo/pull/6',known)).toBeNull()
+})
+
+test('Bitbucket pipeline links name the repository and build number only',()=>{
+ expect(bitbucketPipeline('https://bitbucket.org/Team/API/addon/pipelines/home#!/results/42')).toEqual({remote:'bitbucket.org/team/api',runId:42})
+ expect(bitbucketPipeline('https://bitbucket.org/team/api/pipelines/results/7')).toEqual({remote:'bitbucket.org/team/api',runId:7})
+ for(const url of ['https://bitbucket.org/team/other/addon/pipelines/home#!/results/42','https://bitbucket.org.evil/team/api/pipelines/results/1','http://bitbucket.org/team/api/pipelines/results/1','https://bitbucket.org/team/api/pipelines/results/0','https://bitbucket.org/team/api/pull-requests/1']) {
+   if(url.includes('/other/')) expect(bitbucketPipeline(url)?.remote).not.toBe('bitbucket.org/team/api')
+   else expect(bitbucketPipeline(url)).toBeNull()
+ }
 })

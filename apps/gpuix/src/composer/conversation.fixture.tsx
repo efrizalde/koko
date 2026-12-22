@@ -1,4 +1,5 @@
 import '../native/local-build.ts'
+import { useAccountsFeed } from '../usage/accounts.ts'
 import { render } from '@gpuix/react'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { PROTOCOL_VERSION, type ProviderStatus, type Thread, type UserMessage } from '../../../../packages/koko-client/src/types.ts'
@@ -36,6 +37,10 @@ const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req, s) {
     case 'providers.accounts.list': result = { accounts: ['default', 'work'].map(instance => ({
       provider: { kind: 'claude-code', instance }, name: instance === 'work' ? 'Work' : 'CLI account',
       status: 'signed_in', is_default: instance === 'default', projects: [], managed: instance === 'work', can_sign_out: instance === 'work',
+    })) }; break
+    case 'usage.limits': result = { providers: [], accounts: ['default', 'work'].map(instance => ({
+      provider: 'claude-code', instance,
+      limits: [{ name: '5 hours', used_percent: instance === 'work' ? 27 : 64, window_minutes: 300, resets_at: null }],
     })) }; break
     case 'providers.accounts.catalog': {
       const status = providers.find(v => v.kind === p.provider.kind)
@@ -83,6 +88,8 @@ function DragProbe() {
   </div>
 }
 function Fixture() {
+  // The desktop rail normally keeps the account list available to the usage popover.
+  useAccountsFeed()
   const t = useTheme(), [draft, setDraft] = useState(false), [sent, setSent] = useState<UserMessage | null>(null)
   const overlayHeight = useComposerOverlayHeight()
   const status = useApp(s => s.status), th = useApp(s => s.open.thread)

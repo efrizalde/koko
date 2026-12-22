@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { applyEvent, emptyThreadState, groupTurns, settingsChangeText } from "../src/transcript.ts"
+import { applyEvent, emptyThreadState, groupTurns, settingsChangeParts, settingsChangeText } from "../src/transcript.ts"
 
 const AT = "2026-11-29T10:00:00Z"
 const USAGE = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }
@@ -29,11 +29,14 @@ test("a clear and a settings change are lines after the turn they followed, once
   assert.equal(second.markers, undefined)
 })
 
-test("the settings line names the model when it changed, else only the effort", () => {
-  const name = (model) => (model === "claude-opus-5-5" ? "Opus 5.5" : model)
+test("the settings line shows what changed, before → after", () => {
+  const name = (model) => ({ "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5" })[model] ?? model
   const effort = (value) => value[0].toUpperCase() + value.slice(1)
-  const change = (patch) => ({ provider: claude, model: "claude-opus-5-5", effort: "high", previousModel: null, previousEffort: null, ...patch })
-  assert.equal(settingsChangeText(change({}), name, effort), "Opus 5.5 · High")
-  assert.equal(settingsChangeText(change({ previousModel: "claude-opus-5-5" }), name, effort), "Effort: High")
-  assert.equal(settingsChangeText(change({ previousModel: "claude-opus-5-5", effort: null, previousEffort: "high" }), name, effort), "Effort: Default")
+  const change = (patch) => ({ provider: claude, model: "claude-opus-5-5", effort: "high", previousModel: "claude-sonnet-5-5", previousEffort: "high", ...patch })
+  assert.equal(settingsChangeText(change({}), name, effort), "Sonnet 5.5 → Opus 5.5")
+  assert.equal(settingsChangeText(change({ previousEffort: "medium" }), name, effort), "Sonnet 5.5 · Medium → Opus 5.5 · High")
+  assert.equal(settingsChangeText(change({ previousModel: null, previousEffort: null }), name, effort), "Default model · Default → Opus 5.5 · High")
+  assert.equal(settingsChangeText(change({ previousModel: "claude-opus-5-5", previousEffort: "medium" }), name, effort), "Effort: Medium → High")
+  assert.equal(settingsChangeText(change({ previousModel: "claude-opus-5-5", effort: null }), name, effort), "Effort: High → Default")
+  assert.deepEqual(settingsChangeParts(change({}), name, effort), { before: "Sonnet 5.5", after: "Opus 5.5" })
 })

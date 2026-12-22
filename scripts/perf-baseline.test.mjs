@@ -10,6 +10,7 @@ import {
   parseArgs,
   parseFrameTimes,
   parseHistoryBench,
+  sampleProcess,
   summarize,
 } from './perf-baseline.mjs'
 
@@ -55,6 +56,19 @@ test('history bench lines group by workload through runner chatter', () => {
   assert.equal(grouped['full-warm'][0].entries, 2000)
 })
 
+test('Windows samples the current working set and CPU time and leaves unavailable counters null', { skip: process.platform !== 'win32' }, () => {
+  const sample = sampleProcess(process.pid)
+  assert.ok(sample.rss_bytes > 0)
+  assert.ok(Number.isFinite(sample.cpu_ms) && sample.cpu_ms >= 0)
+  assert.equal(sample.pss_bytes, null)
+  assert.deepEqual(sampleProcess(-1), { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null })
+})
+
+test('Linux samples context switches as the idle wakeup proxy', { skip: process.platform !== 'linux' }, () => {
+  const sample = sampleProcess(process.pid)
+  assert.ok(Number.isFinite(sample.context_switches) && sample.context_switches >= 0)
+})
+
 test('simulated agents measure aggregate cost and clean up', async () => {
   const result = await measureSimulatedAgents(2, 0.3)
   assert.equal(result.agents, 2)
@@ -72,6 +86,12 @@ test('exec measurement times readiness, idle, and verified cleanup', async () =>
   })
   assert.ok(result.startup_ms > 0)
   assert.ok(result.idle.rss_bytes > 0)
+  if (process.platform === 'linux') {
+    assert.ok(result.idle.context_switches >= 0)
+    assert.ok(Number.isFinite(result.idle.context_switches_per_second))
+  } else {
+    assert.equal(result.idle.context_switches_per_second, null)
+  }
   assert.equal(result.orphaned, false)
 })
 
@@ -97,6 +117,11 @@ test('report carries provenance, raw samples, and honest limitations', async () 
   assert.ok(report.workloads['simulated-agents-1-rss-bytes'].raw.length === 1)
   assert.ok(report.workloads['transcript-full-ms'].summary.median >= 0)
   assert.ok(report.limitations.some(line => line.includes('Simulated agents')))
+  if (process.platform === 'linux') {
+    // PSS is sampled per agent; it must surface as a gateable workload,
+    // not stay buried in raw runs.
+    assert.ok(report.workloads['simulated-agents-1-pss-bytes'].summary.median > 0)
+  }
 })
 
 test('parseArgs rejects unknown flags and bad repetitions', () => {

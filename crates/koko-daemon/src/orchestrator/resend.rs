@@ -3,7 +3,8 @@
 //! Recoveries end a session in the middle of a turn and send the same message to a new one: Claude Code lost
 //! the conversation ([`ResendReason::MissingConversation`], `claude_sessions.rs`), a lent login was rejected
 //! ([`ResendReason::RejectedLogin`], `login_borrow.rs`), Antigravity hit a poisoned thinking signature
-//! ([`ResendReason::AntigravitySignature`], `antigravity_rules.rs`), or a provider process started on a
+//! ([`ResendReason::AntigravitySignature`], `antigravity_rules.rs`), the provider rejected one tool call
+//! in the history ([`ResendReason::RejectedToolCall`], `oversized.rs`), or a provider process started on a
 //! broken model catalog ([`ResendReason::ModelCatalog`], `model_catalog.rs`). Between the two sessions there is no live turn to
 //! interrupt, so the turn's end belongs to whoever claims it first:
 //!
@@ -29,6 +30,8 @@ pub(super) enum ResendReason {
     RejectedLogin,
     /// Antigravity's saved conversation has an invalid thinking signature; retrying on a fresh seeded conversation.
     AntigravitySignature,
+    /// The provider rejected one tool call in the history; retrying on a fresh session without that call.
+    RejectedToolCall,
     /// The provider process started on a broken or stale model catalog; retrying on a rebuilt process.
     ModelCatalog,
 }
@@ -95,6 +98,12 @@ impl Resends {
 
     pub(super) fn get(&self, thread_id: ThreadId) -> Option<Arc<ResendEntry>> {
         self.lock().get(&thread_id).cloned()
+    }
+
+    /// Every thread whose turn is between two sessions, for a revocation
+    /// that must stop retries as well as running turns (#720).
+    pub(super) fn thread_ids(&self) -> Vec<ThreadId> {
+        self.lock().keys().copied().collect()
     }
 
     /// Remove `entry` if it is still the thread's.

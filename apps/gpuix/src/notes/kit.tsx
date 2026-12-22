@@ -1,6 +1,5 @@
 // The Notes surface tokens (desktop `styles/notes.css`): colors are mixes of the
 // foreground and the surface, so one set follows light and dark.
-import { PreferenceHorizontalIcon, Share08Icon } from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { cachedProjectHue } from '../../../../packages/koko-client/src/projectColors.ts'
 import { useApp } from '../state.ts'
@@ -74,6 +73,6 @@ export function clear(color: string): string {
 }
 
 /** Display's sliders glyph (`CustomizeIcon`). */
-export const CUSTOMIZE = glyph(PreferenceHorizontalIcon)
+export const CUSTOMIZE = glyph('preference-horizontal')
 
-export const SHARE = glyph(Share08Icon)
+export const SHARE = glyph('share-08')

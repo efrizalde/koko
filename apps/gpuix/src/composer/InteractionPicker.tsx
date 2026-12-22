@@ -1,17 +1,11 @@
-// The interaction-mode chip (#111): Default / Plan / Debug, orthogonal to the
-// permission chip beside it. Compact at rest like the other composer chips:
-// Default is icon-only (today's behavior needs no label), while Plan and
-// Debug name themselves in the chip so a steered turn is never a surprise.
-// The menu carries the one-line promise of each mode, including that Plan
-// refuses approval-gated mutations rather than only asking nicely.
+import { Tip } from '../nav/overlay.tsx'
 import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import type { InteractionMode } from '../../../../packages/koko-client/src/types.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { useFooterFit } from './footerWidth.tsx'
-import { usePaneCompact } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface ModeInfo {
   mode: InteractionMode
@@ -22,8 +16,8 @@ interface ModeInfo {
 
 export const INTERACTION_MODES: ModeInfo[] = [
   { mode: 'default', label: 'Default', description: 'Work as usual, within the permission mode', icon: G.message },
-  { mode: 'plan', label: 'Plan', description: 'Inspect and propose a plan; edits and mutating commands are refused', icon: G.note },
-  { mode: 'debug', label: 'Debug', description: 'Reproduce first, fix the smallest root cause, verify the original symptom', icon: G.search },
+  { mode: 'plan', label: 'Plan', description: 'Inspect and propose a plan; edits and mutating commands are refused', icon: A.planMode },
+  { mode: 'debug', label: 'Debug', description: 'Reproduce first, fix the smallest root cause, verify the original symptom', icon: A.debugMode },
 ]
 
 export function InteractionPicker({
@@ -37,9 +31,6 @@ export function InteractionPicker({
 }) {
   const t = useTheme()
   const info = INTERACTION_MODES.find((m) => m.mode === mode) ?? INTERACTION_MODES[0]
-  // A steered mode names itself; Default stays an icon so the resting
-  // composer does not grow a second always-on label.
-  const showLabel = mode !== 'default' && useFooterFit().labels && !usePaneCompact()
   const accent = mode === 'default' ? undefined : t.link
 
   return (
@@ -53,16 +44,12 @@ export function InteractionPicker({
       gap={4}
       disabled={locked}
       trigger={(open) => (
-        <PickerChip
-          bare
-          truncate
-          open={open}
-          chevron={showLabel}
-          label={info.label}
-          lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />}
-        >
-          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{info.label}</Label> : null}
-        </PickerChip>
+        <Tip label={info.label + ' mode'} size={28}>
+          <div style={{ display: 'flex' }}>
+            <PickerChip bare motion="interactionPicker" open={open} chevron={false} label={info.label}
+              lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />} />
+          </div>
+        </Tip>
       )}
     >
       {INTERACTION_MODES.map((m) => {

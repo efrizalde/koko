@@ -5,6 +5,7 @@
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../icons.tsx'
+import { revealTransform } from '../motion/kit.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -15,7 +16,6 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { RADIUS, useControls } from '../kit/controls.ts'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
-import { useFooterFit } from './footerWidth.tsx'
 import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerMenu } from './Menu.tsx'
 
@@ -37,7 +37,7 @@ export const expandTiming = (expanded: boolean, reduced: boolean): { duration: n
     ? { duration: 0, ease: [...EASE.out] }
     : expanded
       ? { duration: DURATION.fast, ease: [...EASE.smoothOut] }
-      : { duration: DURATION.quick, ease: [...EASE.out] }
+      : { duration: DURATION.quick, ease: [...EASE.linear] }
 
 /** Label widths at 13px/500 before the layout observer measures the real content (first paint and tests only). */
 const LABEL_FALLBACK: Record<string, number> = { Queue: 40, Steer: 34, 'Sending…': 58 }
@@ -47,6 +47,7 @@ export const deliveryFallbackWidth = (text: string, showLabel: boolean): number 
   10 + (showLabel ? (LABEL_FALLBACK[text] ?? text.length * 7) + 6 : 0) + 11
 
 export function RunningControls({
+  showLabel = true,
   sending,
   steering,
   mode,
@@ -55,6 +56,7 @@ export function RunningControls({
   onModeChange,
   onSubmit,
 }: {
+  showLabel?: boolean
   sending: boolean
   steering: boolean
   mode: DeliveryMode
@@ -65,23 +67,30 @@ export function RunningControls({
 }) {
   const t = useTheme()
   const c = useControls()
-  const fit = useFooterFit()
   const { renderer } = useGpuix()
   const [hover, setHover] = useState(false)
   const [focus, setFocus] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [contentW, setContentW] = useState<number | null>(null)
+  const text = deliveryLabel(sending, steering)
+  const [measured, setMeasured] = useState<{ text: string; showLabel: boolean; width: number } | null>(null)
+  const contentW = measured?.text === text && measured.showLabel === showLabel ? measured.width : deliveryFallbackWidth(text, showLabel)
   const contentRef = useRef<PublicInstance | null>(null)
   useEffect(() => {
     const id = contentRef.current?.id
     if (id == null || !renderer) return
-    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setContentW(event.rect.width) })
-  }, [renderer, canSteer])
-  const text = deliveryLabel(sending, steering)
-  const fg = steering ? c.chip.selFg : t.text
+    // This non-shrinking row only changes width when its contents change. Stop observing
+    // before the animated clip and every subsequent composer move can notify JS.
+    const stop = observeElementBounds(renderer, { id }, (event) => {
+      if (!event.rect?.width) return
+      stop()
+      setMeasured({ text, showLabel, width: event.rect.width })
+    })
+    return stop
+  }, [renderer, canSteer, text, showLabel])
+  const fg = t.text
   // `steering` already folds in the held modifier, so steering in Queue mode means the modifier is held right now.
   const expanded = deliveryExpanded({ hover, focus, menuOpen, held: steering && mode === 'queue', sending })
-  const glyph = steering ? c.chip.selFg : expanded ? t.text : t.iconSecondary
+  const glyph = steering || expanded ? t.text : t.iconSecondary
   const icon = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0, pointerEvents: 'none' }}>
       {sending ? <Spinner size={12} color={fg} /> : <Icon source={steering ? G.pointer : G.clock} size={14} color={glyph} style={{ pointerEvents: 'none' }} />}
@@ -115,6 +124,9 @@ export function RunningControls({
   }
 
   const timing = expandTiming(expanded, REDUCED_MOTION)
+  const lit = expanded || steering
+  const wash = revealTransform(lit, false)
+  if (wash && !lit && !REDUCED_MOTION) wash.transition = timing
   return (
     <PickerMenu
       testId="delivery-menu"
@@ -126,22 +138,27 @@ export function RunningControls({
       onTriggerFocus={() => setFocus(true)}
       onTriggerBlur={() => setFocus(false)}
       trigger={(open) => (
+        <Tip label={shortcutLabel(steering ? 'Steer now · ⌘ ↵' : 'After the turn · ↵')}>
         <div
           testId="delivery-pill"
           onMouseEnter={() => setHover(true)}
           onMouseLeave={() => setHover(false)}
           style={{
             display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, borderRadius: RADIUS.pill, cursor: 'pointer',
-            backgroundColor: open ? c.chip.open : steering ? c.chip.selBg : hover ? c.chip.hover : 'rgba(0, 0, 0, 0)',
+            position: 'relative',
             ...(focus ? { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } : {}),
           }}
         >
+          <div paintTransform={wash} style={{
+            position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: RADIUS.pill, pointerEvents: 'none',
+            backgroundColor: steering ? c.ink(0.12) : c.chip.hover, ...(!wash && !lit ? { opacity: 0 } : {}),
+          }} />
           {/* The word and chevron slide out to the left of the icon: width and opacity tween together, so the pill grows
               from its right edge and the icon stays put. */}
           <motion.div
             testId="delivery-expand"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: expanded ? (contentW ?? deliveryFallbackWidth(text, fit.model)) : 0, opacity: expanded ? 1 : 0 }}
+            animate={{ width: expanded ? contentW : 0, opacity: expanded ? 1 : 0 }}
             transition={timing}
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', height: 28, overflow: 'hidden', flexShrink: 0, pointerEvents: 'none' }}
           >
@@ -149,14 +166,15 @@ export function RunningControls({
               ref={(el) => { contentRef.current = el }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, flexShrink: 0, paddingLeft: 10 }}
             >
-              {fit.model && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
-              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? c.chip.selFg : t.iconSecondary} />
+              {showLabel && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
+              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? t.text : t.iconSecondary} />
             </div>
           </motion.div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, pointerEvents: 'none' }}>
             {icon}
           </div>
         </div>
+        </Tip>
       )}
     >
       <PickerItem id="queue" testId="delivery-queue" onSelect={() => onModeChange('queue')}>

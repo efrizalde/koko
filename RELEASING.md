@@ -12,6 +12,10 @@ The candidate originates on main. A feature branch may be integrated directly in
 
 The tag number has three decimal SemVer parts with no leading zeroes. It matches the workspace version in the tagged Cargo manifest. Update `Cargo.lock` in the version PR. Mobile versions separately.
 
+## Write the version-bump PR
+
+The bump PR body lists every update in the release, one line per included PR. When any included PR changes the UI, the body also carries every screenshot available across the included PRs, grouped under the PR each came from, so the whole release can be reviewed in one place. Screenshot URLs are the `pr-screenshot` branch blob URLs pinned to a commit SHA, verified to return HTTP 200 before posting. When no included PR carries a screenshot, the body says so instead of leaving the section out.
+
 ## Validate, tag, and inspect
 
 1. Resolve the exact branch commit that will ship. Merging a version-bump PR to main (updating `Cargo.toml`) automatically triggers the full exact-commit CI run; for commits without a `Cargo.toml` version bump (such as nightly or staging), dispatch `gh workflow run ci.yml --ref <branch>`. Confirm the result applies to this SHA (the release gate waits for an in-progress exact-commit run automatically). A PR result or a check for another SHA cannot satisfy the publication gate.
@@ -84,12 +88,39 @@ The destination must enforce protected tags, separate deployment reviewers, and 
 - Protect main with required CI and review. Permit authorized direct integration commits on development. Restrict creation of release, nightly, and staging tags to release maintainers. Block tag changes and deletions. Legacy release-like names stay readable for old installations but should remain closed to new tag creation.
 - Configure `koko-desktop-release-signing` and `koko-release-publication` with selected **Tag** patterns for stable and nightly only. Exclude branches, staging, legacy tags, and PR refs. Require an independent reviewer, disable self-review and bypass, and confirm the commit’s workflow at approval.
 - Keep Actions defaults read-only and prevent untrusted workflows from obtaining a writing token. Only the authorized publisher writes GitHub releases. A tag runs the workflow from its own commit, including historical definitions.
-- Supply `KOKO_RELEASE_SIGNING_KEY` only through the publication environment. Supply `TAURI_SIGNING_PRIVATE_KEY`, its optional password, and the `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` pair only through desktop signing. Keep all of them outside broad repository or organization secret scope.
+- Supply `KOKO_RELEASE_SIGNING_KEY` only through the publication environment. Supply `TAURI_SIGNING_PRIVATE_KEY`, its optional password, the `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` pair, and the Developer ID and notarization secrets below only through desktop signing. Keep all of them outside broad repository or organization secret scope.
 - Grant the protected publisher `contents: write`, `id-token: write`, and `attestations: write` as needed for publication and attestations.
+
+### The publish gate
+
+The `plan` job runs [check-release-protection.mjs](scripts/check-release-protection.mjs) for every stable and nightly tag, before anything is built. Staging tags are not gated. The gate reads the repository with the workflow token and refuses the release unless all of these are visible:
+
+1. `main` has classic branch protection, or an **active** branch ruleset targeting the default branch with the *Require a pull request*, *Block force pushes* and *Restrict deletions* rules.
+2. An **active** tag ruleset whose targets include `refs/tags/release-v*` and `refs/tags/nightly-v*`, with the *Restrict creations*, *Restrict updates* and *Restrict deletions* rules. Add release maintainers to its bypass list so they can still push tags.
+3. The `koko-release-publication` environment has *Required reviewers* with at least one reviewer and *Prevent self-review* turned on.
+
+Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings → Secrets and variables → Actions → Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only and the run summary records that it was used; clear it afterwards.
 
 For SSH installs, provision the separate RSA public key in `~/.config/koko/release-public.pem` or through `KOKO_RELEASE_PUBLIC_KEY`. Set `KOKO_REPO` to the real release destination. Trust the signed archive after verification using that independently provisioned key. A daemon build needs a trusted source before the production feed can be enabled.
 
-The Mac bundles use the persistent self-signed Koko identity. macOS may ask about access again after an update. Both Mac architectures and the manifest are mandatory. If a Windows or Linux beta fails, its updater entry is omitted. On cold runners, provide approved read access to the pinned GPUIX and Zed forks. Do not substitute source or expose signing secrets to solve a fork fetch.
+The Mac bundles use the persistent self-signed Koko identity until a Developer ID is provisioned. Self-signed builds are not notarized, so Gatekeeper warns on first open, macOS may ask about Keychain access again after an update, and the run prints a release-limitation warning.
+
+### Developer ID signing and notarization
+
+The packaging scripts already prefer a Developer ID when these exist in the `koko-desktop-release-signing` environment; the workflow secret wiring that passes them to the macOS jobs is still pending, so provisioning them alone does not activate Developer ID signing yet. Once that wiring lands, the macOS jobs sign with the Developer ID instead of the self-signed identity. They use the hardened runtime and a secure timestamp, notarize and staple both the app (before it is archived for the updater) and the `.dmg`, and fail the release if notarization is rejected:
+
+| Name | Kind | Value |
+| :--- | :--- | :--- |
+| `MACOS_DEVELOPER_ID_P12_BASE64` | secret | A `.p12` export of the **Developer ID Application** certificate with its private key, base64 (`base64 -i DeveloperID.p12`). |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | secret | The password chosen when exporting that `.p12`. |
+| `MACOS_NOTARY_API_KEY_BASE64` | secret | An App Store Connect API key (`AuthKey_<id>.p8`) with the Developer role, base64. |
+| `MACOS_NOTARY_API_KEY_ID` | secret | That key's id. |
+| `MACOS_NOTARY_API_ISSUER_ID` | secret | The App Store Connect issuer id shown above the keys list. |
+| `MACOS_DEVELOPER_ID_TEAM_ID` | variable (optional) | The 10-character team id; packaging refuses a Developer ID from any other team. |
+
+Setting the certificate pair without all three notary secrets fails the release rather than shipping an unnotarized Developer ID build. The self-signed `MACOS_SIGNING_P12_*` pair can be removed once a Developer ID release has shipped. [entitlements.plist](apps/gpuix/packaging/entitlements.plist) gives the Bun-compiled main executable the JIT and library-loading entitlements it needs under the hardened runtime. `kokod`, `koko` and the dylibs get none.
+
+The first Developer ID release changes the app's designated requirement. macOS asks once more for Keychain access to saved machine tokens, and later updates do not. Mention this in that release's notes. If the certificate is revoked or expires, a new one from the same team keeps the same designated requirement; rotate the `.p12` secrets and the next release uses it. Both Mac architectures and the manifest are mandatory. If a Windows or Linux beta fails, its updater entry is omitted. On cold runners, provide approved read access to the pinned GPUIX and Zed forks. Do not substitute source or expose signing secrets to solve a fork fetch.
 
 ## Maintain the workflow and mobile version
 

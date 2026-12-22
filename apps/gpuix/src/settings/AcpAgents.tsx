@@ -18,7 +18,9 @@ import { AgentTile } from '../kit/AgentTile.tsx'
 import { useControls } from '../kit/controls.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { Icon } from '../icons.tsx'
+import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+const ADD_AGENT = glyph('add-circle')
 import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse } from '../motion/kit.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -37,6 +39,7 @@ import { useAcpIcons } from './acpIcons.ts'
 import { useResource } from './resource.ts'
 import { agentFacts, agentStatus, installFacts, installSteps, publisherName, registryOrder, shortDescription, splitArguments } from './acpAgentsModel.ts'
 import { setProviderEnabled, useSettings } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** How many agents "Agents you can add" shows before "Show all". */
 const FIRST_PAGE = 6
@@ -113,7 +116,7 @@ function AgentRow({ agent, icon, changed }: { agent: AcpAgentSummary; icon?: str
       <Menu
         testId={`acp-agent-menu-${agent.instance}`}
         align="end"
-        trigger={() => <div style={{ display: 'flex' }}><IconButton testId={`acp-agent-more-${agent.instance}`} icon={ICONS.ellipsis} label={`More for ${agent.name}`} glyph={16} onClick={() => {}} /></div>}
+        trigger={() => <div style={{ display: 'flex' }}><IconButton testId={`acp-agent-more-${agent.instance}`} icon={A.agentMenu} motion="agentMenu" label={`More for ${agent.name}`} glyph={16} onClick={() => {}} /></div>}
       >
         {ownCommand && <MenuItem id="command" testId={`acp-agent-command-${agent.instance}`} label="Edit command…" onSelect={() => setPanel('command')} />}
         <MenuItem id="keys" testId={`acp-agent-keys-${agent.instance}`} label="API keys…" onSelect={() => setPanel('keys')} />
@@ -393,7 +396,7 @@ function Registry({ installed, onInstalled, anchor }: { installed: AcpAgentSumma
     <PageBlock key="footer"><div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         {ordered.length > FIRST_PAGE ? <Button testId="acp-registry-all" variant="ghost" size="sm" onClick={() => setAll(true)}>{`Show all ${ordered.length} agents`}</Button> : <div />}
-        {!adding && <Button testId="acp-add-local" variant="ghost" size="sm" icon="plus" onClick={() => setAdding(true)}>Add your own</Button>}
+        {!adding && <Button testId="acp-add-local" variant="ghost" size="sm" icon={ADD_AGENT} motion="addAgent" onClick={() => setAdding(true)}>Add your own</Button>}
       </div>
       {adding && <div style={{ ...card, display: 'flex', flexDirection: 'column', paddingTop: 16, marginTop: 8 }}><LocalCommand onDone={(ok) => { setAdding(false); if (ok) onInstalled() }} /></div>}
     </div></PageBlock>

@@ -9,8 +9,17 @@ import { hasWindowSelection } from './quoteSelection.ts'
 /** Off macOS, take the list anchor from the observation (WP1: no UI-thread round trip per scrolled frame). */
 const OBSERVED_ANCHOR = process.platform !== 'darwin'
 
+// Keep the same 3072 px budget. Refill the advancing edge early enough for
+// another wheel packet while React commits, leaving room for a reversal.
+const buffers = {
+  center: { before: 1536, after: 1536, needBefore: 768, needAfter: 768 },
+  up: { before: 2304, after: 768, needBefore: 1536, needAfter: 512 },
+  down: { before: 768, after: 2304, needBefore: 512, needAfter: 1536 },
+}
+
 /** Whether the reader is at the tail, as a ref the transcript keeps current (reading it never re-renders a row). */
 export const TranscriptTail = createContext<{ current: boolean }>({ current: false })
+export const TranscriptScrolling = createContext(false)
 const FirstBodyMount = createContext(true)
 export const useTranscriptFirstMount = () => useContext(FirstBodyMount)
 const RowLease = createContext<(() => () => void) | null>(null)
@@ -41,7 +50,7 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
   useEffect(() => () => clearTimeout(measureTimer.current), [])
   const heights = useRef(new Map<string, number>())
   const selected = useRef(new Set<string>())
-  const [anchor, setAnchor] = useState({ key: '', index: 0, offset: 0 })
+  const [anchor, setAnchor] = useState({ key: '', index: 0, offset: 0, buffer: buffers.center })
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
   const previousWidth = useRef(width)
@@ -61,9 +70,12 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
   const rangeRef = useRef({start:0,end:0})
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
     if (!list.current || (frame !== undefined && lastFrame.current === frame)) return
+    // Once the list supplies anchors, a row's position-only callback has no
+    // new scroll information. Height changes still run the batched refill.
+    if (frame !== undefined && !observed && observedAnchor.current) return
     if (frame !== undefined) lastFrame.current = frame
     // Off macOS getListScrollTop waits on GPUI's UI thread. The list's observations carry the anchor they painted;
-    // row observations and range changes reuse the latest one (at most a frame old: the list re-syncs below).
+    // measurement batches reuse the latest one.
     const scroll = (OBSERVED_ANCHOR && (observed ?? observedAnchor.current)) || listScrollTop(renderer, list.current.id)
     if (!scroll) return
     const index = Math.max(0, (scroll[0] ?? 0) - 1), key = live.current.keys[index] ?? '', offset = scroll[1] ?? 0
@@ -79,25 +91,39 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
       remaining -= height; middle++
     }
     onReadPosition?.(middle)
-    // Retain selection owners until native selection clears. Subsequent windows
-    // join that lease during cross-turn dragging; idle adds no timer.
-    const mayHaveSelection = hasWindowSelection() !== false
-    if (mayHaveSelection && renderer.getSelectedText?.()) {
+    const current = rangeRef.current
+    const previous = anchorRef.current.buffer
+    const required = buffered ? transcriptWindowRangeBy(
+      keys.length, i => heights.current.get(keys[i]!) ?? estimates[i] ?? 160,
+      index, offset, viewport || 820, previous.needBefore, previous.needAfter,
+    ) : null
+    const covered = required && required.start >= current.start && required.end <= current.end
+    // Before the first selection event the native query can block the UI.
+    // Only probe unknown selections when rows might actually leave the tree.
+    const selection = hasWindowSelection()
+    if (covered && selection !== true && !selected.current.size) return
+    if (selection !== false && renderer.getSelectedText?.()) {
       for(let i=rangeRef.current.start;i<rangeRef.current.end;i++) if(live.current.keys[i]) selected.current.add(live.current.keys[i]!)
     } else {
       const hadSelection = selected.current.size > 0
       selected.current.clear()
       if(buffered && hadSelection) refreshMeasurements(n => n + 1)
     }
-    if(buffered) {
-      const {keys,estimates,viewport} = live.current
-      const required = transcriptWindowRangeBy(keys.length, i => heights.current.get(keys[i]!) ?? estimates[i] ?? 160, index, offset, viewport || 820, 768)
-      if(required.start >= rangeRef.current.start && required.end <= rangeRef.current.end) return
+    if (required) {
+      if (covered) return
+      // Recenter on jumps and reversals. Small back-and-forth movements
+      // should not repeatedly swap the entire buffer from one side to the other.
+      const up = required.start < current.start, down = required.end > current.end
+      let buffer = buffers.center
+      if (index >= current.start && index < current.end) {
+        if (up && !down && previous !== buffers.down) buffer = buffers.up
+        if (down && !up && previous !== buffers.up) buffer = buffers.down
+      }
       setRangeHint(null)
-      setAnchor({key,index,offset})
+      setAnchor({key,index,offset,buffer})
       return
     }
-    setAnchor(old => old.key === key && old.index === index && Math.abs(old.offset-offset) < 128 ? old : { key, index, offset })
+    setAnchor(old => old.key === key && old.index === index && Math.abs(old.offset-offset) < 128 ? old : { key, index, offset, buffer: buffers.center })
   }, [renderer, list, buffered])
   // Initial follow-tail/restore can paint only placeholder rows. Count changes
   // instead wait for the list's post-paint observation below: in a deferred
@@ -135,7 +161,9 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     }, 0)
   }, [buffered, sync])
   const onRange = useCallback((start: number, end: number) => {
-    sync()
+    // The range event often arrives before this frame's list observation.
+    // Running sync with the previous painted anchor can undo a pending refill.
+    if (!OBSERVED_ANCHOR || !observedAnchor.current) sync()
     if(buffered && start >= rangeRef.current.start && end <= rangeRef.current.end) return
     setRangeHint(old => old?.start === start && old.end === end ? old : { start, end })
   }, [sync, buffered])
@@ -147,7 +175,10 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
   const keyIndices = useMemo(() => new Map(keys.map((key,index) => [key,index])), [keys])
   const at = keyIndices.get(anchor.key) ?? -1
   const range = buffered
-    ? transcriptWindowRangeBy(keys.length, i => heights.current.get(keys[i]!) ?? estimates[i] ?? 160, at < 0 ? anchor.index : at, anchor.offset, viewport || 820)
+    ? transcriptWindowRangeBy(
+      keys.length, i => heights.current.get(keys[i]!) ?? estimates[i] ?? 160,
+      at < 0 ? anchor.index : at, anchor.offset, viewport || 820, anchor.buffer.before, anchor.buffer.after,
+    )
     : transcriptWindowRange(keys.map((key,index) => heights.current.get(key) ?? estimates[index] ?? 160), at < 0 ? anchor.index : at, anchor.offset, viewport || 820)
   // The native callback can cover more rows than estimates while zero-height
   // slots normalize. Keep every reported row until the next native range.
@@ -160,7 +191,7 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     () => (OBSERVED_ANCHOR ? observedAnchor.current : null) ?? (list.current ? listScrollTop(renderer, list.current.id) : null),
     [list, renderer],
   )
-  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, selected: selected.current, currentAnchor }
+  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0,buffer:buffers.center}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, selected: selected.current, currentAnchor }
 }
 
 /** Mounted bodies own bounds subscriptions and active row leases. Native

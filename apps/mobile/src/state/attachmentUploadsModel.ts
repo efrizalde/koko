@@ -143,6 +143,23 @@ export class AttachmentUploadQueue<Meta, Result> {
     return true;
   }
 
+  /**
+   * Take an entry out of this queue whole, for another composer's queue (the
+   * thread moved to another machine and its draft follows). An in-flight
+   * transfer aborts and its late reply is discarded, but the staged copy is
+   * not cleaned up: the receiving queue owns it now.
+   */
+  detach(id: string): UploadEntry<Meta, Result> | undefined {
+    const entry = this.byId.get(id);
+    if (!entry) return undefined;
+    this.byId.delete(id);
+    this.order.splice(this.order.indexOf(id), 1);
+    entry.controller?.abort();
+    this.emit();
+    this.pump();
+    return publicEntry(entry);
+  }
+
   /** Drop finished entries after a send adopted them; nothing is re-cleaned. */
   forgetDone(ids?: readonly string[]): void {
     let changed = false;
@@ -157,10 +174,14 @@ export class AttachmentUploadQueue<Meta, Result> {
   }
 
   /**
-   * The app backgrounded or returned. While backgrounded the native transfer
-   * may still finish; a failure that lands then is not the file's fault, so
-   * the first one requeues and resumes on return instead of failing the
-   * send. A second background failure is reported as a failure.
+   * The app backgrounded or returned. Backgrounding alone never pauses the
+   * queue: queued files still start, through the OS background-transfer
+   * session, so a send tapped just before switching apps keeps delivering
+   * while the link is online. A failure that lands while backgrounded is
+   * not the file's fault, so the first one requeues and that file alone
+   * waits for the return (or a reconnect) instead of failing the send or
+   * retrying against a suspended app. A second background failure is
+   * reported as a failure.
    */
   setBackgrounded(backgrounded: boolean): void {
     if (this.backgrounded === backgrounded) return;
@@ -193,15 +214,17 @@ export class AttachmentUploadQueue<Meta, Result> {
   }
 
   private pump(): void {
-    // In-flight native transfers continue under the OS background session;
-    // starting new ones waits for the return, where queued files resume
-    // instead of failing against a suspended app.
-    if (this.backgrounded) return;
+    // Foreground is not a precondition: queued files start while
+    // backgrounded too, under the OS background session, until the OS
+    // budget is the cutoff. Only a file that already failed once while
+    // backgrounded waits, so a suspended app never hot-retries it; it
+    // resumes on return through `setBackgrounded(false)`.
     let active = [...this.byId.values()].filter((e) => e.state === "uploading").length;
     for (const id of this.order) {
       if (active >= this.concurrency) return;
       const entry = this.byId.get(id);
       if (!entry || entry.state !== "queued") continue;
+      if (this.backgrounded && entry.backgroundFailures > 0) continue;
       active++;
       void this.start(entry);
     }

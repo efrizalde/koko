@@ -1,12 +1,12 @@
 //! Plain HTTP routes beside the WebSocket: health, pairing, and assets.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
-    routing::{any, get, post},
+    routing::{MethodRouter, any, get, post},
 };
 use chrono::Utc;
 use koko_protocol::methods::{AssetInfo, PairAwaitingApproval, PairClaimRequest, PairRequest, PairResponse};
@@ -15,7 +15,20 @@ use uuid::Uuid;
 
 use crate::auth::authenticate;
 use crate::state::AppState;
-use crate::thread_image::ImageError;
+use crate::thread_image::{ImageError, Loaded};
+
+/// Body budget for the small JSON routes below. The daemon-wide limit is sized for asset
+/// uploads, and extractors buffer the whole body before a handler can authenticate, so a
+/// pairing or snapshot request must not inherit it: past this the transport answers 413
+/// without the daemon holding the bytes. Real bodies are a code, a claim, or a handful of
+/// scalar paging fields, well under a kilobyte.
+const MAX_SMALL_JSON_BYTES: usize = 16 * 1024;
+
+/// One route under its own body budget, tighter than the daemon-wide limit it would
+/// otherwise inherit.
+fn budgeted<S: Clone + Send + Sync + 'static>(route: MethodRouter<S>, bytes: usize) -> MethodRouter<S> {
+    route.layer(DefaultBodyLimit::max(bytes))
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -31,18 +44,19 @@ pub fn routes() -> Router<AppState> {
         .route("/preview-proxy/{ticket}/{*path}", any(crate::previews::proxy::serve))
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
-        .route("/pair", post(pair).options(asset_preflight))
-        .route("/pair/claim", post(pair_claim).options(asset_preflight))
+        .route("/pair", budgeted(post(pair).options(asset_preflight), MAX_SMALL_JSON_BYTES))
+        .route("/pair/claim", budgeted(post(pair_claim).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/session", post(session).options(asset_preflight))
-        .route("/assets", post(upload_asset).options(asset_preflight))
+        .route("/assets", budgeted(post(upload_asset).options(asset_preflight), MAX_ASSET_BYTES))
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
         .route("/exports/{id}", get(get_export).options(asset_preflight))
         .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
         .route("/projects/{id}/icon", get(get_project_icon).options(asset_preflight))
         .route("/threads/{id}/file", get(get_thread_file).options(asset_preflight))
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
+        .route("/threads/{id}/diff-blob", get(get_thread_diff_blob).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
-        .route("/threads/{id}/snapshot", post(post_thread_snapshot).options(asset_preflight))
+        .route("/threads/{id}/snapshot", budgeted(post(post_thread_snapshot).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/threads/{id}/visuals/{visual}/snapshot/{file}", get(get_visual_snapshot).options(asset_preflight))
 }
 
@@ -421,7 +435,7 @@ async fn asset_preflight(headers: HeaderMap) -> Response {
     response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, x-koko-filename, x-koko-upload-id"),
+        HeaderValue::from_static("authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"),
     );
     response.headers_mut().insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
     response
@@ -440,9 +454,10 @@ pub(crate) fn allowed_asset_origin(headers: &HeaderMap) -> Option<HeaderValue> {
 fn with_asset_cors(mut response: Response, origin: Option<HeaderValue>) -> Response {
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
         response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
@@ -453,9 +468,10 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     let mut response = get_asset_inner(state, headers, id).await;
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("accept-ranges, content-range, etag, x-blob-oid, x-blob-size"),
+        );
     }
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     response
@@ -747,7 +763,9 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name};
+    use super::{
+        ByteRange, MAX_SMALL_JSON_BYTES, allowed_asset_origin, asset_preflight, budgeted, is_markdown_blob_path, parse_byte_range, png_name,
+    };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
     #[test]
@@ -768,6 +786,16 @@ mod tests {
         assert!(parse_byte_range("bytes=0-1,5-6", 1000).is_none(), "multiple ranges fall back to the whole file");
         assert!(parse_byte_range("items=0-1", 1000).is_none());
         assert!(parse_byte_range("bytes=soon-", 1000).is_none());
+    }
+
+    #[test]
+    fn markdown_blob_paths_match_the_preview_kinds() {
+        for path in ["README.md", "docs/guide.MDX", "notes.markdown"] {
+            assert!(is_markdown_blob_path(path), "{path}");
+        }
+        for path in ["src/main.rs", "image.png", "archive.md.zip", "Makefile"] {
+            assert!(!is_markdown_blob_path(path), "{path}");
+        }
     }
 
     #[test]
@@ -799,6 +827,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn small_json_routes_refuse_oversized_bodies_before_the_handler() {
+        use std::future::IntoFuture as _;
+        // The daemon-wide limit is asset-sized; a budgeted route under it must still
+        // refuse a body past its own budget, and only that.
+        let app = axum::Router::new()
+            .route(
+                "/pair",
+                budgeted(axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }), MAX_SMALL_JSON_BYTES),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let client = reqwest::Client::new();
+        let small = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES]).send().await.unwrap();
+        assert_eq!(small.status(), StatusCode::OK);
+        let over = client.post(format!("http://{addr}/pair")).body(vec![b'x'; MAX_SMALL_JSON_BYTES + 1]).send().await.unwrap();
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
     async fn attachment_preflight_returns_the_headers_webviews_require() {
         let response = asset_preflight(headers("tauri://localhost")).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -806,7 +855,7 @@ mod tests {
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(), "GET, POST, OPTIONS");
         assert_eq!(
             response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
-            "authorization, content-type, x-koko-filename, x-koko-upload-id"
+            "authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"
         );
     }
 }
@@ -969,6 +1018,11 @@ async fn get_thread_image(
         }
         let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
         let reference = query.path.clone();
+        // The tile's `ETag`, sent back: a file still at that version is answered with a 304, unread (`thread_image::version`).
+        let tag_kind = if query.preview { "p" } else { "o" };
+        let known = headers.get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok()).and_then(|value| {
+            value.trim().strip_prefix("W/\"")?.strip_suffix('"')?.strip_suffix(tag_kind)?.strip_suffix('-').map(str::to_owned)
+        });
         // Finding and reading the file blocks, and a hung network mount can block it for good: it runs on the blocking
         // pool, and the request gets an answer after IMAGE_READ_TIMEOUT whatever the thread is stuck on.
         let read = tokio::task::spawn_blocking(move || {
@@ -976,10 +1030,17 @@ async fn get_thread_image(
             // serves absolute and `~/` references.
             let cwd = std::path::PathBuf::from(&thread.cwd);
             let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES)
+            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref())
         });
         let image = match tokio::time::timeout(IMAGE_READ_TIMEOUT, read).await {
-            Ok(Ok(Ok(image))) => image,
+            Ok(Ok(Ok(Loaded::Fresh(image)))) => image,
+            Ok(Ok(Ok(Loaded::Unchanged(version)))) => {
+                return (
+                    StatusCode::NOT_MODIFIED,
+                    [(header::ETAG, image_tag(&version, tag_kind)), (header::CACHE_CONTROL, "private, no-store".into())],
+                )
+                    .into_response();
+            }
             Ok(Ok(Err(ImageError::NotFound))) => return IMAGE_NOT_FOUND.into_response(),
             Ok(Ok(Err(ImageError::TooLarge))) => return (StatusCode::PAYLOAD_TOO_LARGE, "images are limited to 50 MB").into_response(),
             Ok(Ok(Err(ImageError::NotImage))) => {
@@ -993,7 +1054,7 @@ async fn get_thread_image(
                     .into_response();
             }
         };
-        let (mime, bytes) = (image.mime, image.bytes);
+        let (mime, bytes, etag) = (image.mime, image.bytes, image_tag(&image.version, tag_kind));
         // Decodes run two at a time. The permit is taken once the bytes are in hand (a slow read holds none), and
         // owned inside spawn_blocking so a cancelled HTTP request cannot oversubscribe decodes.
         static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
@@ -1020,7 +1081,15 @@ async fn get_thread_image(
         } else {
             (mime, bytes)
         };
-        ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], bytes)
+        (
+            [
+                (header::CONTENT_TYPE, mime.to_owned()),
+                (header::CACHE_CONTROL, "private, no-store".to_owned()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                (header::ETAG, etag),
+            ],
+            bytes,
+        )
             .into_response()
     }
     .await;
@@ -1033,6 +1102,243 @@ async fn get_thread_image(
         ms = started.elapsed().as_millis() as u64,
         "thread image"
     );
+    let exposed = origin.is_some();
+    let mut response = with_asset_cors(response, origin);
+    if exposed {
+        response.headers_mut().insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("etag"));
+    }
+    response
+}
+
+/// A thread image's `ETag`: the file's version, and which answer it is for (`p` the tile's preview, `o` the original).
+/// Weak, as a preview is made from the file rather than being it.
+fn image_tag(version: &str, kind: &str) -> String {
+    format!("W/\"{version}-{kind}\"")
+}
+
+#[derive(Deserialize)]
+struct DiffBlobQuery {
+    rev: String,
+    path: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    meta: bool,
+}
+
+const MAX_DIFF_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// A Markdown diff preview renders the whole document, so its blob cap is the
+/// file preview's editable cap, far below the image cap.
+const MAX_DIFF_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
+
+/// Whether a diff blob path is a Markdown document the rich preview renders.
+fn is_markdown_blob_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
+}
+const DIFF_BLOB_HEADER_BYTES: usize = 64;
+
+fn detect_binary_kind(header: &[u8], path: &str) -> (&'static str, Option<&'static str>) {
+    if let Some(mime) = crate::thread_image::image_mime(header) {
+        let label = match mime {
+            "image/png" => "PNG image",
+            "image/jpeg" => "JPEG image",
+            "image/gif" => "GIF image",
+            "image/webp" => "WebP image",
+            "image/avif" => "AVIF image",
+            _ => "Image",
+        };
+        return (label, Some(mime));
+    }
+    if header.starts_with(b"SQLite format 3\0") {
+        return ("SQLite database", None);
+    }
+    if header.starts_with(b"%PDF-") {
+        return ("PDF document", None);
+    }
+    if header.starts_with(b"\x00asm") {
+        return ("WebAssembly module", None);
+    }
+    if header.starts_with(b"\x7fELF") {
+        return ("ELF binary", None);
+    }
+    if header.starts_with(b"MZ") {
+        return ("Windows executable", None);
+    }
+    if header.len() >= 4
+        && matches!(
+            &header[..4],
+            b"\xcf\xfa\xed\xfe" | b"\xce\xfa\xed\xfe" | b"\xfe\xed\xfa\xcf" | b"\xfe\xed\xfa\xce" | b"\xca\xfe\xba\xbe"
+        )
+    {
+        return ("Mach-O binary", None);
+    }
+    if header.starts_with(b"PK\x03\x04") {
+        return ("ZIP archive", None);
+    }
+    if header.starts_with(b"\x1f\x8b") {
+        return ("Gzip archive", None);
+    }
+    if header.starts_with(b"\x28\xb5\x2f\xfd") {
+        return ("Zstandard archive", None);
+    }
+    if header.starts_with(b"BM") {
+        return ("BMP image", Some("image/bmp"));
+    }
+    if header.starts_with(b"\x00\x00\x01\x00") {
+        return ("ICO icon", Some("image/x-icon"));
+    }
+    if header.starts_with(b"wOFF") || header.starts_with(b"wOF2") || header.starts_with(b"\x00\x01\x00\x00") || header.starts_with(b"OTTO")
+    {
+        return ("Font file", None);
+    }
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let label = match ext.as_str() {
+        "db" | "sqlite" | "sqlite3" => "Database file",
+        "ico" => "ICO icon",
+        "bmp" => "BMP image",
+        "tiff" | "tif" => "TIFF image",
+        "heic" | "heif" => "HEIF image",
+        "pdf" => "PDF document",
+        "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "zst" => "Archive",
+        "wasm" => "WebAssembly module",
+        "woff" | "woff2" | "ttf" | "otf" => "Font file",
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" => "Audio file",
+        "mp4" | "mov" | "webm" | "mkv" => "Video file",
+        "exe" | "dll" | "so" | "dylib" | "bin" => "Binary file",
+        _ => "Binary file",
+    };
+    (label, None)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Resolve the git repo workdir and repo-relative path for a diff blob request.
+/// Single-repo threads use `thread.cwd` directly; group threads match an
+/// included member folder so callers cannot escape the thread's repositories.
+fn resolve_diff_blob_target<'a>(
+    thread: &koko_protocol::Thread,
+    repo_param: Option<&str>,
+    raw_path: &'a str,
+) -> Option<(std::path::PathBuf, &'a str)> {
+    let base = std::path::PathBuf::from(&thread.cwd);
+    if thread.members.is_empty() {
+        return Some((base, raw_path));
+    }
+    let repo_name = repo_param.map(|r| r.trim_matches('/')).filter(|r| !r.is_empty() && *r != ".")?;
+    let member = thread.members.iter().find(|m| m.included && m.path.trim_matches('/') == repo_name)?;
+    let member_dir = member.worktree.as_ref().map(|w| std::path::PathBuf::from(&w.path)).unwrap_or_else(|| base.join(&member.path));
+    let rel_path = raw_path.strip_prefix(&format!("{repo_name}/")).unwrap_or(raw_path);
+    Some((member_dir, rel_path))
+}
+
+async fn get_thread_diff_blob(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DiffBlobQuery>,
+) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    let response = async {
+        let Some(raw) = bearer(&headers) else { return (StatusCode::UNAUTHORIZED, "missing token").into_response() };
+        let principal = match authenticate(&state.store, raw) {
+            Ok(Some(p))
+                if p.has(koko_protocol::Scope::OrchestrationRead)
+                    && crate::auth::effective_scopes(&state, &p).contains(&koko_protocol::Scope::OrchestrationRead) =>
+            {
+                p
+            }
+            _ => return (StatusCode::FORBIDDEN, "token cannot read diff blobs").into_response(),
+        };
+        if !koko_git::is_valid_oid(&query.rev) {
+            return (StatusCode::BAD_REQUEST, "invalid revision").into_response();
+        }
+        let Ok(Some(thread)) = state.store.thread_get(id) else { return (StatusCode::NOT_FOUND, "thread not found").into_response() };
+        if !principal.allows_project(thread.project_id) {
+            return (StatusCode::FORBIDDEN, "project access restricted").into_response();
+        }
+        let Some((repo_dir, rel_path)) = resolve_diff_blob_target(&thread, query.repo.as_deref(), &query.path) else {
+            return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
+        };
+        let repo = koko_git::Repo::new(repo_dir);
+        if query.meta {
+            return match repo.blob_info(&query.rev, rel_path, DIFF_BLOB_HEADER_BYTES).await {
+                Ok(Some(info)) => {
+                    let (kind, mime) = detect_binary_kind(&info.header, rel_path);
+                    let mut res = Json(serde_json::json!({
+                        "exists": true,
+                        "oid": info.oid,
+                        "size": info.size,
+                        "kind": kind,
+                        "mime": mime,
+                        "header_hex": hex_encode(&info.header),
+                    }))
+                    .into_response();
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+                    res
+                }
+                Ok(None) => {
+                    let mut res = Json(serde_json::json!({ "exists": false })).into_response();
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+                    res
+                }
+                Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
+                Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to inspect blob").into_response(),
+            };
+        }
+        let markdown = is_markdown_blob_path(rel_path);
+        let cap = if markdown { MAX_DIFF_MARKDOWN_BYTES } else { MAX_DIFF_IMAGE_BYTES };
+        match repo.blob_bytes(&query.rev, rel_path, cap).await {
+            Ok(Some(data)) => {
+                // Markdown blobs serve as text for the rich diff preview, and
+                // only when they really are UTF-8 text.
+                let mime = if markdown {
+                    if std::str::from_utf8(&data.bytes).is_err() {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not UTF-8 Markdown").into_response();
+                    }
+                    "text/markdown; charset=utf-8"
+                } else {
+                    let Some(mime) = crate::thread_image::image_mime(&data.bytes) else {
+                        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "blob is not a supported image").into_response();
+                    };
+                    mime
+                };
+                let mut res = (
+                    [
+                        (header::CONTENT_TYPE, mime),
+                        (header::CACHE_CONTROL, "private, max-age=3600"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    data.bytes,
+                )
+                    .into_response();
+                if let Ok(val) = HeaderValue::from_str(&data.oid) {
+                    res.headers_mut().insert("x-blob-oid", val);
+                }
+                if let Ok(val) = HeaderValue::from_str(&data.size.to_string()) {
+                    res.headers_mut().insert("x-blob-size", val);
+                }
+                res
+            }
+            Ok(None) => (StatusCode::NOT_FOUND, "blob not found").into_response(),
+            Err(koko_git::BlobReadError::TooLarge { .. }) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                if markdown { "Markdown exceeds 2 MB diff preview limit" } else { "image exceeds 20 MB diff preview limit" },
+            )
+                .into_response(),
+            Err(koko_git::BlobReadError::InvalidArg) => (StatusCode::BAD_REQUEST, "invalid path or revision").into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "unable to read blob").into_response(),
+        }
+    }
+    .await;
     with_asset_cors(response, origin)
 }
 

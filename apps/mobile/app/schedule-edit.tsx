@@ -5,13 +5,17 @@
 // discarding, an outside change is followed only while untouched, a deleted schedule shows an
 // empty state, and an away keeper (or a repository-kept schedule) is read-only. Save sits in a
 // bottom bar, enabled only when dirty. Past runs list outcome, reason and the thread each started.
+// An agent proposal waiting for approval (#770) opens as a review card instead: name, timing,
+// the prompt as a quote, computer and model chips, the rest behind Details, and Approve, Edit
+// and Decline together. Edit swaps in this form; saving returns to the card, never approving.
 import { router, Stack, useFocusEffect, useLocalSearchParams, usePreventRemove } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { onlyFullAccess } from "../../../packages/koko-client/src/permissionModes";
+import { scheduleTemplate, type ScheduleTemplate } from "../../../packages/koko-client/src/scheduleTemplates";
 import { useProviders } from "../src/state/machineProviders";
-import { NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from "../src/state/protocol";
+import { isOutcomeUnknown, NETWORK_FEATURES, type PermissionMode, type ScheduleDraft, type ScheduleRun, type ScheduleSessionsOnDelete, type ScheduleTiming } from "../src/state/protocol";
 import { machineHub, problemFor, useApp, useMachineView } from "../src/state/runtime";
 import {
   approveSchedule,
@@ -28,23 +32,31 @@ import {
   scheduleMachines,
   setScheduleEnabled,
   useScheduleList,
+  watchSchedules,
   type ScheduleMachine,
 } from "../src/state/schedules";
 import {
+  applyTemplate,
   approvalHash,
   choiceOf,
   daysOf,
   draftOfSchedule,
+  effectiveZone,
   followExternal,
+  followZoneLabel,
   isDirty,
+  keeperSummary,
+  linkDraft,
   MISSED_LABELS,
   missedDefault,
   moveOfferTarget,
   newDraft,
+  nextRunsLine,
   onceFromParts,
   onceParts,
   PERMISSION_LABELS,
   previewState,
+  proposalChangedSinceReview,
   projectCopyOn,
   runOutcomeLabel,
   THREAD_POLICY_LABELS,
@@ -53,11 +65,13 @@ import {
   toggleDay,
   validateDraft,
   zoneChoices,
+  zoneRowValue,
   type EditorProject,
   type MoveCandidate,
   type TimingChoice,
 } from "../src/state/scheduleEditorModel";
-import { clockLabel, timingLine, whenLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { clockLabel, runHistoryLine, timingLine, waitingProposal, whenLabel, zoneLabel, type ListedSchedule } from "../src/state/schedulesModel";
+import { Alert } from "../src/ui/Alert";
 import { haptics } from "../src/ui/haptics";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
@@ -79,14 +93,18 @@ const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 const ALL_PERMISSIONS: PermissionMode[] = ["supervised", "accept-edits", "auto", "full-access"];
 
 export default function ScheduleEditScreen() {
-  const { id, holder } = useLocalSearchParams<{ id?: string; holder?: string }>();
+  const { id, holder, template: templateId, draft: linkDraftRaw } = useLocalSearchParams<{ id?: string; holder?: string; template?: string; draft?: string }>();
   const view = useMachineView();
   const list = useScheduleList();
   const machines = useMemo(() => scheduleMachines(), [view]);
   const reachable = machines.map((m) => `${m.machineId}:${m.offline ? 0 : 1}`).join();
   useFocusEffect(
     useCallback(() => {
-      void loadSchedules(scheduleMachines());
+      const machinesNow = scheduleMachines();
+      void loadSchedules(machinesNow);
+      // A proposal revised while its card is open (#770) updates the card in
+      // place, so the old text is never approved unseen.
+      return watchSchedules(machinesNow);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [reachable]),
   );
@@ -123,11 +141,16 @@ export default function ScheduleEditScreen() {
       </View>
     );
   }
+  // A draft carried by a link opens sanitized and unarmed (#732); it wins over a template id.
+  const template = schedule || linkDraftRaw ? undefined : scheduleTemplate(templateId);
   return (
     <EditorForm
-      key={schedule ? `${schedule.holder}/${schedule.id}` : "new"}
+      key={schedule ? `${schedule.holder}/${schedule.id}` : linkDraftRaw ? `new-link-${linkDraftRaw}` : `new-${template?.id ?? "blank"}`}
       schedule={schedule ?? null}
+      template={template}
+      linkDraftRaw={schedule ? undefined : linkDraftRaw}
       machines={machines}
+      zones={list.zones}
       projects={projects}
     />
   );
@@ -135,11 +158,19 @@ export default function ScheduleEditScreen() {
 
 function EditorForm({
   schedule,
+  template,
+  linkDraftRaw,
   machines,
+  zones,
   projects,
 }: {
   schedule: ListedSchedule | null;
+  /** A starter template prefilled unsaved (#301); the baseline stays blank, so it saves as-is. */
+  template?: ScheduleTemplate;
+  /** A draft carried by a link (#732), sanitized over the blank draft and never armed. */
+  linkDraftRaw?: string;
   machines: ScheduleMachine[];
+  zones: Record<string, string>;
   projects: EditorProject[];
 }) {
   const { colors } = useTheme();
@@ -164,11 +195,13 @@ function EditorForm({
       machine: keeper
         ? { kind: "fixed", machine_id: keeper.machineId, name: keeper.name }
         : { kind: "any" },
-      timeZone: PHONE_ZONE,
+      // Empty follows the keeper (#732): its zone is named from presence, never the phone's by default.
+      timeZone: "",
     });
   };
-  const [draft, setDraft] = useState<ScheduleDraft>(initial);
-  const [baseline, setBaseline] = useState<ScheduleDraft>(() => draft);
+  const [draft, setDraft] = useState<ScheduleDraft>(() => (linkDraftRaw ? linkDraft(linkDraftRaw, initial()) : template ? applyTemplate(initial(), template) : initial()));
+  // The baseline is the blank (or saved) draft, never the template prefill: a template starts dirty.
+  const [baseline, setBaseline] = useState<ScheduleDraft>(initial);
   const [choice, setChoice] = useState<TimingChoice>(() => choiceOf(draft.timing));
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState("");
@@ -184,10 +217,27 @@ function EditorForm({
   const repoLocked = !!schedule?.repo;
   const readOnly = unavailable || repoLocked;
   const hash = schedule ? approvalHash(schedule) : null;
+  // An agent's proposal waiting for approval (#770): Approve and Decline are the actions,
+  // never Run now or Pause, until a person approves exactly what is shown.
+  const proposalWaiting = schedule ? waitingProposal(schedule) : false;
+  const proposalRevised = proposalWaiting && !!schedule?.proposal?.approved_hash;
+  // The review card comes first (#770); Edit swaps in this form, and saving
+  // returns to the card with the edited draft, still waiting for approval.
+  const [editingProposal, setEditingProposal] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [reviewedHash, setReviewedHash] = useState(() => schedule?.proposal?.content_hash ?? "");
+  const showProposalCard = proposalWaiting && !editingProposal;
+  const changedSinceReview = schedule ? proposalChangedSinceReview(reviewedHash, schedule) : false;
 
   // The machine that will keep the timer once saved, and the one that runs it.
   const keeperTarget =
     draft.machine.kind === "fixed" ? draft.machine.machine_id : (schedule?.holder ?? primaryId ?? firstKeeper?.machineId ?? "");
+  const keeperMachine = machines.find((m) => m.machineId === keeperTarget);
+  const keeperDisplayName = keeperMachine?.name ?? keeperName;
+  // Presence first, so an away keeper's zone is named before its list has loaded (#732); the
+  // list result's zone covers a keeper whose presence has not said yet.
+  const keeperZone = keeperMachine?.timeZone ?? zones[keeperTarget] ?? "";
+  const draftZone = effectiveZone(draft.time_zone, keeperZone);
   const runningId = draft.machine.kind === "fixed" ? draft.machine.machine_id : keeperTarget;
   const runningMachine = machines.find((m) => m.machineId === runningId);
   const fromHook = useProviders(runningId ? { machineId: runningId, reachable: !runningMachine?.offline } : undefined);
@@ -402,18 +452,32 @@ function EditorForm({
         : false;
       const stored: ScheduleDraft =
         schedule && sameMachine ? { ...body, machine: schedule.machine } : body;
+      let savedProposalHash = "";
       if (!schedule) {
         await createSchedule(stored, keeperTarget);
         showToast("Schedule created");
       } else if (keeperTarget !== schedule.holder && body.machine.kind === "fixed") {
-        await moveSchedule(schedule, keeperTarget, stored);
+        const moved = await moveSchedule(schedule, keeperTarget, stored);
+        savedProposalHash = moved.proposal?.content_hash ?? "";
+        if (proposalWaiting) router.setParams({ holder: keeperTarget });
         showToast(`Moved to ${machines.find((m) => m.machineId === keeperTarget)?.name ?? "the other computer"}`);
       } else {
-        await saveSchedule(schedule, stored);
-        showToast("Schedule saved");
+        const saved = await saveSchedule(schedule, stored);
+        savedProposalHash = saved.proposal?.content_hash ?? "";
+        showToast(proposalWaiting ? "Changes saved. Review the proposal, then approve it." : "Schedule saved");
       }
       haptics.success();
-      leave();
+      if (proposalWaiting) {
+        // Back to the card with the edited draft (#770): saving never approves.
+        setDraft(body);
+        setBaseline(body);
+        setReviewedHash(savedProposalHash);
+        setNotice("");
+        setEditingProposal(false);
+        setSaving(false);
+      } else {
+        leave();
+      }
     } catch (e) {
       fail(schedule ? "save the schedule" : "create the schedule", e);
       setSaving(false);
@@ -433,25 +497,74 @@ function EditorForm({
     }
   };
 
+  // Deleting asks what happens to the sessions this schedule created (#301), keep first as the
+  // default. Only those threads are archived or deleted; a machine holding some that cannot be
+  // reached refuses, the schedule stays, and the error below says so for another choice.
   const confirmDelete = () => {
     if (!schedule) return;
+    const remove = (sessions: ScheduleSessionsOnDelete) =>
+      void act("delete the schedule", "delete", async () => {
+        const result = await deleteSchedule(schedule, sessions);
+        const done =
+          sessions === "archive" && result.archived
+            ? `, ${result.archived} session${result.archived === 1 ? "" : "s"} archived`
+            : sessions === "delete" && result.deleted
+              ? `, ${result.deleted} session${result.deleted === 1 ? "" : "s"} deleted`
+              : "";
+        showToast(proposalWaiting ? `Proposal declined${done}` : `Schedule deleted${done}`);
+        leave();
+      });
     Alert.alert(
-      `Delete “${schedule.name}”?`,
-      "It will not run again. Threads its runs started stay, with everything in them.",
+      proposalWaiting ? `Decline “${schedule.name}”?` : `Delete “${schedule.name}”?`,
+      proposalWaiting
+        ? "The proposal is deleted and will not run. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone."
+        : "It will not run again. Choose what happens to the threads its runs started; only those threads are touched, and deleting them cannot be undone.",
       [
         { text: "Cancel", style: "cancel" },
-        {
-          text: "Delete",
-          style: "destructive",
-          onPress: () =>
-            void act("delete the schedule", "delete", async () => {
-              await deleteSchedule(schedule);
-              showToast("Schedule deleted");
-              leave();
-            }),
-        },
+        { text: "Keep its sessions", onPress: () => remove("keep") },
+        { text: "Archive its sessions", onPress: () => remove("archive") },
+        { text: "Delete its sessions", style: "destructive", onPress: () => remove("delete") },
       ],
     );
+  };
+
+  // Approve exactly the reviewed revision (#770). A stale hash is refused by
+  // the keeper; the list reloads so the card shows the latest to review.
+  const approveProposal = () => {
+    if (!schedule || !hash || changedSinceReview) return;
+    void act("approve the schedule", "approve", async () => {
+      try {
+        await approveSchedule(schedule, reviewedHash || hash);
+      } catch (e) {
+        void loadSchedules(scheduleMachines());
+        throw e;
+      }
+      showToast("Schedule approved");
+      leave();
+    });
+  };
+
+  const backToProposal = () => {
+    if (!dirty) {
+      setEditingProposal(false);
+      return;
+    }
+    Alert.alert("Discard your changes?", "The proposal stays as it was.", [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: () => {
+          if (schedule) {
+            const restored = draftOfSchedule(schedule, keeperName);
+            setDraft(restored);
+            setBaseline(restored);
+            setChoice(choiceOf(restored.timing));
+          }
+          setEditingProposal(false);
+        },
+      },
+    ]);
   };
 
   const chooseTiming = (next: TimingChoice) => {
@@ -524,6 +637,109 @@ function EditorForm({
         keyboardDismissMode="interactive"
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["2xl"], gap: space.md }}
       >
+        {showProposalCard && schedule ? (
+          <>
+            {unavailable && (
+              <Banner
+                title={`${keeperName} is offline`}
+                body={`This is its last known copy. You can approve it when ${keeperName} is back.`}
+              />
+            )}
+            <View
+              style={{
+                backgroundColor: colors.surface,
+                borderRadius: radius.lg,
+                padding: space.lg,
+                gap: space.md,
+              }}
+            >
+              <View style={{ gap: 2 }}>
+                <T variant="footnote" tone="secondary">
+                  {proposalRevised ? "Schedule proposal · changed since approval" : "Schedule proposal"}
+                </T>
+                <T variant="title">{schedule.name}</T>
+                <T variant="subhead" tone="secondary">
+                  {timingLine(schedule, PHONE_ZONE)}
+                </T>
+              </View>
+              {changedSinceReview && (
+                <View style={{ gap: space.sm }}>
+                  <Banner
+                    title="It changed while you were reading"
+                    body="The latest proposal is below. Read it, then approve that one."
+                  />
+                  <Button
+                    onPress={() => setReviewedHash(schedule.proposal?.content_hash ?? "")}
+                  >
+                    Review latest
+                  </Button>
+                </View>
+              )}
+              <View style={{ backgroundColor: colors.raised, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
+                <T variant="footnote" tone="muted">
+                  {schedule.script?.trim() ? "Script" : "Prompt"}
+                </T>
+                <T variant="subhead">{schedule.script?.trim() ? schedule.script : schedule.prompt}</T>
+              </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+                <FactChip icon="laptopcomputer" label={computerValue} />
+                <FactChip icon="cpu" label={draft.model ? modelValue : agentValue} />
+              </View>
+              <Tap
+                label={detailsOpen ? "Hide details" : "Show details"}
+                expanded={detailsOpen}
+                feedback="highlight"
+                onPress={() => setDetailsOpen((open) => !open)}
+                style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.xs }}
+              >
+                <T variant="label" tone="accent">
+                  Details
+                </T>
+                <Icon name={detailsOpen ? "chevron.up" : "chevron.down"} size={13} color={colors.accent} />
+              </Tap>
+              {detailsOpen && (
+                <View style={{ gap: space.sm }}>
+                  <DetailRow label="Project" value={projectValue} />
+                  <DetailRow
+                    label="Permissions"
+                    value={PERMISSION_LABELS[permission]}
+                    tone={permission === "full-access" ? "negative" : permission === "supervised" ? undefined : "warning"}
+                  />
+                  <DetailRow label="Each run" value={THREAD_POLICY_LABELS[draft.thread_policy]} />
+                  <DetailRow label="If it can't run" value={MISSED_LABELS[draft.missed]} />
+                  <DetailRow label="Time zone" value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)} />
+                </View>
+              )}
+              <T variant="footnote" tone="secondary">
+                {proposalRevised
+                  ? "It changed since you approved it, so it is paused. It runs again only after you approve exactly what it does and when now."
+                  : "It runs only after you approve exactly what it does and when."}
+              </T>
+            </View>
+            <View style={{ flexDirection: "row", gap: space.md }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  role="prominent"
+                  busy={busy === "approve"}
+                  disabled={!!busy || unavailable || changedSinceReview}
+                  onPress={approveProposal}
+                >
+                  Approve
+                </Button>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button disabled={!!busy || unavailable} onPress={() => setEditingProposal(true)}>
+                  Edit
+                </Button>
+              </View>
+            </View>
+            <Button role="destructive" busy={busy === "delete"} disabled={!!busy || unavailable} onPress={confirmDelete}>
+              Decline proposal
+            </Button>
+            <ErrorBanner error={error} />
+          </>
+        ) : (
+          <>
         {creating && machines.length === 0 && (
           <Banner title="No computer connected" body="Connect a computer first; schedules are kept and run there." />
         )}
@@ -540,10 +756,15 @@ function EditorForm({
           />
         )}
         {notice ? <Banner title="Changed elsewhere" body={notice} /> : null}
-        {schedule && hash && !unavailable && (
+        {editingProposal && (
+          <Button role="plain" disabled={!!busy || saving} onPress={backToProposal}>
+            Back to proposal
+          </Button>
+        )}
+        {schedule && hash && !unavailable && !proposalWaiting && (
           <View style={{ gap: space.sm }}>
             <Banner
-              title={schedule.repo ? "Shared schedule needs approval" : "Proposed schedule needs approval"}
+              title="Shared schedule needs approval"
               body={
                 dirty
                   ? "Save or discard your changes first, so what you approve is what is shown."
@@ -632,16 +853,7 @@ function EditorForm({
               />
               <View style={{ height: 1, backgroundColor: colors.line }} />
               {previewNow.kind === "times" ? (
-                <View style={{ gap: 2 }}>
-                  <T variant="footnote" tone="muted">
-                    Next runs
-                  </T>
-                  {previewNow.times.slice(0, 3).map((time) => (
-                    <T key={time} variant="subhead">
-                      {whenLabel(time)}
-                    </T>
-                  ))}
-                </View>
+                <T variant="subhead">{nextRunsLine(previewNow.times, whenLabel)}</T>
               ) : previewNow.kind === "loading" ? (
                 <T variant="footnote" tone="muted">
                   {keeperTarget && machines.find((m) => m.machineId === keeperTarget)?.offline
@@ -653,6 +865,14 @@ function EditorForm({
                   {previewNow.message}
                 </T>
               )}
+              <T variant="footnote" tone="muted">
+                {keeperSummary({
+                  machine: draft.machine,
+                  missed: draft.missed,
+                  runsOnName: runningMachine?.name ?? computerValue,
+                  keeperName: keeperDisplayName,
+                })}
+              </T>
             </View>
           </InsetGroup>
         </View>
@@ -684,7 +904,7 @@ function EditorForm({
             />
             <ListRow
               title="Agent"
-              leading="sparkle"
+              leading="person.2"
               value={agentValue}
               disabled={readOnly}
               valueMenu={
@@ -751,7 +971,7 @@ function EditorForm({
           <InsetGroup>
             <ListRow
               title="Enabled"
-              subtitle={draft.enabled ? timingLine(draft, PHONE_ZONE) : "Paused; it will not run"}
+              subtitle={draft.enabled ? timingLine({ ...draft, time_zone: draftZone }, PHONE_ZONE) : schedule?.paused_reason ?? "Paused; it will not run"}
               trailing={
                 <Toggle
                   value={draft.enabled}
@@ -808,18 +1028,28 @@ function EditorForm({
             />
             <ListRow
               title="Time zone"
-              value={draft.time_zone || `${keeperName || "Keeper"}'s zone`}
+              value={zoneRowValue(draft.time_zone, keeperDisplayName, keeperZone)}
               disabled={readOnly}
               valueMenu={[
                 {
-                  title: `${keeperName || "Keeper"}'s zone`,
-                  subtitle: "Follow the computer that keeps it",
+                  title: followZoneLabel(keeperDisplayName, keeperZone),
+                  subtitle:
+                    keeperZone && keeperZone !== PHONE_ZONE
+                      ? `Follow ${keeperDisplayName || "the keeper"}; clock times are read there, not in this phone's zone (${zoneLabel(PHONE_ZONE)})`
+                      : "Follow the computer that keeps it",
                   checked: !draft.time_zone,
                   onPress: () => patch({ time_zone: "" }),
                 },
-                ...zoneChoices(draft.time_zone, PHONE_ZONE).map((zone) => ({
-                  title: zone,
-                  subtitle: zone === PHONE_ZONE ? "This phone" : undefined,
+                ...zoneChoices(draft.time_zone, PHONE_ZONE, keeperZone).map((zone) => ({
+                  title: zoneLabel(zone),
+                  subtitle:
+                    zone === keeperZone && zone === PHONE_ZONE
+                      ? `${keeperDisplayName || "Keeper"} and this phone`
+                      : zone === keeperZone
+                        ? keeperDisplayName || "Keeper"
+                        : zone === PHONE_ZONE
+                          ? "This phone"
+                          : undefined,
                   checked: draft.time_zone === zone,
                   onPress: () => patch({ time_zone: zone }),
                 })),
@@ -827,11 +1057,13 @@ function EditorForm({
             />
           </InsetGroup>
           <SectionFooter>
-            Clock times are read in this zone. Changing it moves when the schedule runs; it is never shifted for you.
+            {draftZone && draftZone !== PHONE_ZONE
+              ? `Clock times are read in ${zoneLabel(draftZone)}${!draft.time_zone && keeperDisplayName ? `, ${keeperDisplayName}'s zone` : ""}, not this phone's (${zoneLabel(PHONE_ZONE)}). Changing it moves when the schedule runs; it is never shifted for you.`
+              : "Clock times are read in this zone. Changing it moves when the schedule runs; it is never shifted for you."}
           </SectionFooter>
         </View>
 
-        {schedule && !unavailable && (
+        {schedule && !unavailable && !hash && (
           <View style={{ flexDirection: "row", gap: space.md }}>
             <View style={{ flex: 1 }}>
               <Button
@@ -839,8 +1071,14 @@ function EditorForm({
                 disabled={!!busy || dirty}
                 onPress={() =>
                   void act("run the schedule", "run", async () => {
-                    const run = await runScheduleNow(schedule);
-                    showToast(run.outcome === "started" ? `${schedule.name} started` : (run.reason ?? "The run didn't start"));
+                    try {
+                      const run = await runScheduleNow(schedule);
+                      showToast(run.outcome === "starting" ? `${schedule.name} starting` : run.outcome === "started" ? `${schedule.name} started` : (run.reason ?? "The run didn't start"));
+                    } catch (e) {
+                      // Sent and unanswered (#497): outcome unknown, not a plain failure.
+                      if (!isOutcomeUnknown(e)) throw e;
+                      showToast(`${schedule.name}: outcome unknown. It may already be running; check the runs before running it again.`);
+                    }
                     const result = await loadScheduleRuns(schedule).catch(() => null);
                     if (result) setRuns(result.runs);
                   })
@@ -865,7 +1103,7 @@ function EditorForm({
             </View>
           </View>
         )}
-        {schedule && dirty && !unavailable ? (
+        {schedule && dirty && !unavailable && !hash ? (
           <T variant="footnote" tone="muted">
             Save your changes before running or pausing it.
           </T>
@@ -884,13 +1122,13 @@ function EditorForm({
                   <ListRow
                     key={run.id}
                     title={runOutcomeLabel(run)}
-                    subtitle={[whenLabel(run.started_at), run.reason ?? run.machine_name].filter(Boolean).join(" · ")}
+                    subtitle={runHistoryLine(run)}
                     subtitleLines={3}
                     leading={
                       run.outcome === "failed" ? (
                         <Icon name="exclamationmark.circle" size={20} color={colors.negative} />
                       ) : run.outcome === "succeeded" || run.outcome === "started" ? (
-                        <Icon name="checkmark.circle" size={20} color={colors.positive} />
+                        <Icon name="checkmark.circle.fill" size={20} color={colors.positive} />
                       ) : (
                         <Icon name="clock" size={20} color={colors.muted} />
                       )
@@ -908,14 +1146,17 @@ function EditorForm({
           </View>
         )}
 
-        {schedule && !unavailable && (
+        {schedule && !unavailable && !proposalWaiting && (
           <Button role="destructive" busy={busy === "delete"} disabled={!!busy} onPress={confirmDelete}>
             Delete schedule
           </Button>
         )}
         <ErrorBanner error={error} />
+          </>
+        )}
       </ScrollView>
 
+      {!showProposalCard && (
       <View
         style={{
           paddingHorizontal: space.lg,
@@ -941,12 +1182,49 @@ function EditorForm({
           {creating ? "Create schedule" : "Save changes"}
         </Button>
       </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
 
 function reachableKey(machines: ScheduleMachine[]): string {
   return machines.map((m) => `${m.machineId}:${m.offline ? 0 : 1}`).join();
+}
+
+/** One quiet fact on the proposal card: the computer, the model. Not a control. */
+function FactChip({ icon, label }: { icon: "laptopcomputer" | "cpu"; label: string }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.xs,
+        minHeight: 32,
+        paddingHorizontal: space.md,
+        borderRadius: radius.full,
+        backgroundColor: colors.raised,
+      }}
+    >
+      <Icon name={icon} size={15} color={colors.secondary} />
+      <T variant="subhead" tone="secondary">
+        {label}
+      </T>
+    </View>
+  );
+}
+
+function DetailRow({ label, value, tone }: { label: string; value: string; tone?: "negative" | "warning" }) {
+  return (
+    <View style={{ flexDirection: "row", gap: space.md }}>
+      <T variant="subhead" tone="muted" style={{ width: 112 }}>
+        {label}
+      </T>
+      <T variant="subhead" tone={tone} style={{ flex: 1 }}>
+        {value}
+      </T>
+    </View>
+  );
 }
 
 function Banner({ title, body }: { title: string; body: string }) {

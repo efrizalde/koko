@@ -217,6 +217,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -227,6 +229,7 @@ mod tests {
     fn thread(store: &Store, project: &Project) -> Thread {
         let now = Utc::now();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: "Pins".into(),
@@ -252,6 +255,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             latest_reply_preview: None,
             read_only: false,

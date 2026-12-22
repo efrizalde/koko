@@ -109,6 +109,11 @@ async fn stored_expiry(context: &ProbeContext) -> Option<u64> {
 /// produces. Revoked and invalid credentials are never candidates, so the
 /// caller can fail those fast without holding the turn open.
 pub fn is_recovery_candidate(error: &str) -> bool {
+    // A temporary network-edge block is not an expired login, however it is
+    // labelled: refreshing the token cannot clear it.
+    if crate::failure::is_network_edge_block(error) {
+        return false;
+    }
     let lower = error.to_ascii_lowercase();
     !lower.contains("revoked") && !lower.contains("invalid api key") && (is_expired_token_failure(error) || is_generic_auth_failure(&lower))
 }
@@ -154,11 +159,11 @@ pub async fn refresh_claude_login(context: &ProbeContext, error: &str) -> LoginR
         return LoginRefresh::StillExpired;
     };
     let mut command = crate::binary::command(&binary).no_window();
-    command.args(["auth", "status", "--json"]).env_remove("NODE_OPTIONS").stdin(std::process::Stdio::null());
+    command.args(["auth", "status", "--json"]).stdin(std::process::Stdio::null());
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     let output = tokio::time::timeout(REFRESH_TIMEOUT, crate::process_tree::output(&mut command)).await;
     let logged_in = match output {
         Ok(Ok(output)) => {
@@ -185,8 +190,10 @@ pub async fn refresh_claude_login(context: &ProbeContext, error: &str) -> LoginR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
 
+    #[cfg(unix)]
     fn context(dir: &Path, binary: Option<PathBuf>, extra: &[(&str, &str)]) -> ProbeContext {
         let mut env: std::collections::BTreeMap<String, String> =
             [("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())].into();
@@ -201,6 +208,7 @@ mod tests {
         ProbeContext { binary, cwd: None, env }
     }
 
+    #[cfg(unix)]
     fn write_login(dir: &Path, expires_at: u64, refresh_token: Option<&str>) {
         let mut oauth = serde_json::json!({ "accessToken": "a", "expiresAt": expires_at, "subscriptionType": "max" });
         if let Some(token) = refresh_token {
@@ -233,6 +241,7 @@ mod tests {
         binary
     }
 
+    #[cfg(unix)]
     fn runs(dir: &Path) -> usize {
         std::fs::read_to_string(dir.join("runs")).map_or(0, |text| text.lines().count())
     }

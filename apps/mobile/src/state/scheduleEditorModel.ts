@@ -9,7 +9,9 @@ import type {
   ScheduleRun,
   ScheduleTiming,
 } from "../../../../packages/koko-client/src/types";
-import type { ListedSchedule } from "./schedulesModel";
+import { templatePrefill, type ScheduleTemplate } from "../../../../packages/koko-client/src/scheduleTemplates";
+import { daysOfTiming, missedDefaultForKind } from "../../../../packages/koko-client/src/scheduleTiming";
+import { zoneLabel, type ListedSchedule } from "./schedulesModel";
 
 /** The timing choices the editor offers. Daily is Days with every day picked. */
 export type TimingChoice = "days" | "hours" | "once" | "after_finish" | "cron";
@@ -99,12 +101,8 @@ export function timingForChoice(choice: TimingChoice, from: ScheduleTiming, now 
   }
 }
 
-/** Days a Days timing runs on; daily is every day. */
-export function daysOf(timing: ScheduleTiming): number[] {
-  if (timing.kind === "daily") return [0, 1, 2, 3, 4, 5, 6];
-  if (timing.kind === "weekly") return [...new Set(timing.days)].sort((a, b) => a - b);
-  return [];
-}
+/** Days a Days timing runs on; daily is every day. Shared with the computer editor. */
+export const daysOf = daysOfTiming;
 
 /**
  * Tap a day chip. At least one day stays picked: dropping the last one changes nothing, so the
@@ -118,9 +116,9 @@ export function toggleDay(timing: ScheduleTiming, day: number): ScheduleTiming {
   return next.length === 7 ? { kind: "daily", time: timing.time } : { kind: "weekly", days: next, time: timing.time };
 }
 
-/** Clock times skip what was missed; intervals and one-time runs catch up once. */
+/** Clock times skip what was missed; intervals and one-time runs catch up once. Shared rule, by choice. */
 export function missedDefault(choice: TimingChoice): ScheduleDraft["missed"] {
-  return choice === "days" || choice === "cron" ? "skip" : "run_once";
+  return missedDefaultForKind(choice === "days" ? "weekly" : choice === "hours" ? "every_hours" : choice);
 }
 
 /**
@@ -153,7 +151,7 @@ export function draftOfSchedule(schedule: ListedSchedule, keeperName: string): S
   };
 }
 
-/** A new schedule's starting draft: weekdays at 9, in the phone's zone, on the chosen computer. */
+/** A new schedule's starting draft: weekdays at 9 on the chosen computer. An empty zone follows the keeper. */
 export function newDraft(input: {
   projectId: string;
   provider: ScheduleDraft["provider"];
@@ -179,6 +177,17 @@ export function newDraft(input: {
     missed: "skip",
     enabled: true,
   };
+}
+
+/**
+ * A starter template (#301) over a blank draft: name, prompt and timing prefilled, everything else
+ * (computer, project, agent) as a manually started schedule gets it. The form's baseline stays the
+ * blank draft, so the prefill is dirty and unsaved: Create works as-is, leaving asks first, and
+ * nothing exists until the person saves.
+ */
+export function applyTemplate(blank: ScheduleDraft, template: ScheduleTemplate): ScheduleDraft {
+  const prefill = templatePrefill(template);
+  return { ...blank, name: prefill.name, prompt: prefill.prompt, timing: prefill.timing, missed: missedDefault(choiceOf(prefill.timing)) };
 }
 
 function canonical(value: unknown): string {
@@ -275,6 +284,17 @@ export function approvalHash(schedule: ListedSchedule): string | null {
   return null;
 }
 
+/**
+ * The proposal card (#770) approves only the revision the person reviewed:
+ * true when the waiting proposal's content moved on from that hash, so the
+ * card must be read again before Approve works. The daemon refuses a stale
+ * hash too; this keeps the phone from silently approving the new text.
+ */
+export function proposalChangedSinceReview(reviewedHash: string, schedule: Pick<ListedSchedule, "proposal">): boolean {
+  const proposal = schedule.proposal;
+  return !!proposal && proposal.approved_hash !== proposal.content_hash && reviewedHash !== "" && reviewedHash !== proposal.content_hash;
+}
+
 /** "Ran", "Failed", "Didn't start", "Skipped", "Starting": what one past run did. */
 export function runOutcomeLabel(run: Pick<ScheduleRun, "outcome" | "thread_id" | "queued">): string {
   if (run.queued) return "Queued";
@@ -364,13 +384,130 @@ const ZONES = [
 ];
 
 /**
- * Time zones the picker offers: the schedule's own and the phone's first (so neither is silently
- * shifted), then the common ones. An empty zone means the keeper's own.
+ * Time zones the picker offers: the schedule's own, the keeper's, and the phone's first (so none
+ * is silently shifted), then the common ones. An empty zone means the keeper's own.
  */
-export function zoneChoices(current: string, phoneZone: string): string[] {
+export function zoneChoices(current: string, phoneZone: string, keeperZone = ""): string[] {
   const out: string[] = [];
-  for (const zone of [current, phoneZone, ...ZONES]) if (zone && !out.includes(zone)) out.push(zone);
+  for (const zone of [current, keeperZone, phoneZone, ...ZONES]) if (zone && !out.includes(zone)) out.push(zone);
   return out;
+}
+
+/** The zone a draft's clock times are read in: its own, else the keeper's (empty follows the keeper). */
+export function effectiveZone(draftZone: string, keeperZone: string): string {
+  return draftZone || keeperZone;
+}
+
+/**
+ * The Time zone row's value: the zone itself when known (the footer names whose it is, so the
+ * row stays one line), else whose zone an empty draft follows.
+ */
+export function zoneRowValue(draftZone: string, keeperName: string, keeperZone: string): string {
+  const zone = draftZone || keeperZone;
+  return zone ? zoneLabel(zone) : `${keeperName || "Keeper"}'s zone`;
+}
+
+/** The picker's follow-the-keeper entry: whose zone, and which zone that is when known. */
+export function followZoneLabel(keeperName: string, keeperZone: string): string {
+  const whose = `${keeperName || "Keeper"}'s zone`;
+  return keeperZone ? `${whose} (${zoneLabel(keeperZone)})` : whose;
+}
+
+/** The next three runs on one line: "Next runs: Tomorrow 9:00 AM · Fri 9:00 AM · Mon 9:00 AM". */
+export function nextRunsLine(times: readonly string[], format: (iso: string) => string): string {
+  return `Next runs: ${times.slice(0, 3).map(format).join(" · ")}`;
+}
+
+/**
+ * Where it runs, which machine keeps the timer, and what happens if that machine is asleep,
+ * in phone words (#732). The next run itself is the line above this one.
+ */
+export function keeperSummary(input: {
+  machine: ScheduleDraft["machine"];
+  missed: ScheduleDraft["missed"];
+  runsOnName: string;
+  keeperName: string;
+}): string {
+  const keeper = input.keeperName || "its computer";
+  const asleep =
+    input.missed === "skip"
+      ? `If ${keeper} is asleep then, that run is skipped.`
+      : `If ${keeper} is asleep then, it runs once when ${keeper} is back.`;
+  if (input.machine.kind === "any") return `Runs on any computer that is online. ${keeper} keeps the timer. ${asleep}`;
+  const runsOn = input.runsOnName || keeper;
+  if (runsOn === keeper) return `Runs on ${keeper}, which also keeps the timer. ${asleep}`;
+  return `Runs on ${runsOn}. ${keeper} keeps the timer. ${asleep}`;
+}
+
+const LINK_NAME_MAX = 120;
+const LINK_PROMPT_MAX = 4000;
+const LINK_CRON_MAX = 200;
+
+function linkTiming(value: unknown, now: Date): ScheduleTiming | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const timing = value as Record<string, unknown>;
+  const clock = typeof timing.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(timing.time) ? timing.time : null;
+  switch (timing.kind) {
+    case "daily":
+      return clock ? { kind: "daily", time: clock } : null;
+    case "weekly": {
+      if (!clock || !Array.isArray(timing.days)) return null;
+      const days = [...new Set(timing.days.filter((d): d is number => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6))].sort(
+        (a, b) => a - b,
+      );
+      return days.length ? { kind: "weekly", days, time: clock } : null;
+    }
+    case "every_hours": {
+      if (!Number.isInteger(timing.hours) || (timing.hours as number) < 1 || (timing.hours as number) > 168) return null;
+      const from = typeof timing.from === "string" && !Number.isNaN(new Date(timing.from).getTime()) ? timing.from : now.toISOString();
+      return { kind: "every_hours", hours: timing.hours as number, from };
+    }
+    case "after_finish":
+      return Number.isInteger(timing.minutes) && (timing.minutes as number) >= 1 && (timing.minutes as number) <= 10_080
+        ? { kind: "after_finish", minutes: timing.minutes as number }
+        : null;
+    case "once":
+      return typeof timing.at === "string" && !Number.isNaN(new Date(timing.at).getTime()) ? { kind: "once", at: timing.at } : null;
+    case "cron":
+      return typeof timing.expr === "string" && timing.expr.trim() && timing.expr.length <= LINK_CRON_MAX
+        ? { kind: "cron", expr: timing.expr.trim() }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A draft carried by a link (#732), sanitized field by field over the blank draft: only name,
+ * prompt, timing, time zone, thread policy and missed-run policy can ride along, each only in
+ * the right shape, name and prompt capped, timing validated. Computer, project, agent, model,
+ * permissions and script stay the blank draft's, and enabled is never carried, so a link can
+ * open a proposed draft but cannot arm it. Malformed input opens the blank editor, never an
+ * error and never a partially armed schedule.
+ */
+export function linkDraft(raw: string | undefined, blank: ScheduleDraft, now = new Date()): ScheduleDraft {
+  if (!raw) return blank;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return blank;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return blank;
+  const link = parsed as Record<string, unknown>;
+  const draft: ScheduleDraft = { ...blank, enabled: false };
+  if (typeof link.name === "string") draft.name = link.name.replace(/\s+/g, " ").trim().slice(0, LINK_NAME_MAX);
+  if (typeof link.prompt === "string") draft.prompt = link.prompt.slice(0, LINK_PROMPT_MAX);
+  const timing = linkTiming(link.timing, now);
+  if (timing) {
+    draft.timing = timing;
+    draft.missed = missedDefault(choiceOf(timing));
+  }
+  if (typeof link.time_zone === "string" && validTimeZone(link.time_zone)) draft.time_zone = link.time_zone;
+  if (link.thread_policy === "new_each" || link.thread_policy === "continue" || link.thread_policy === "fresh_session")
+    draft.thread_policy = link.thread_policy;
+  if (link.missed === "skip" || link.missed === "run_once") draft.missed = link.missed;
+  return draft;
 }
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {

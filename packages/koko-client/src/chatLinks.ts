@@ -1,5 +1,6 @@
 import { parseThreadLink } from "./forkMachine.ts";
 import { parseKokoMention } from "./userInput.ts";
+import { parsePromptLink, type PromptLink } from "./promptLinks.ts";
 
 /** Chat destinations are resolved on the connected computer, never by the OS URL opener. */
 export type ChatLink =
@@ -10,6 +11,8 @@ export type ChatLink =
   /** `koko://thread/<machine>/<thread>`: a thread, on the machine that holds it (absent: the one the reader is on). */
   | { kind: "thread"; threadId: string; machineId?: string }
   | { kind: "folder"; path: string }
+  /** `koko://prompt?text=...`: a prefilled new-thread draft, never auto-sent (#45). */
+  | ({ kind: "prompt" } & PromptLink)
   | { kind: "unsupported" };
 
 /** What a `koko://<target>/<id>` reference points at: a note or a task of the connected computer. */
@@ -99,6 +102,8 @@ export function chatLink(href: string, basePath?: string): ChatLink {
   if (reference) return { kind: "koko", ...reference };
   const mention = parseKokoMention(value);
   if (mention?.kind === "folder") return { kind: "folder", path: mention.path };
+  const prompt = parsePromptLink(value);
+  if (prompt) return { kind: "prompt", ...prompt };
   const thread = parseThreadLink(value);
   if (thread) return { kind: "thread", threadId: thread.threadId, ...(thread.machineId ? { machineId: thread.machineId } : {}) };
   if (value.startsWith("#")) {

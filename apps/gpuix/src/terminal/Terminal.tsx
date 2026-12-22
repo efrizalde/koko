@@ -33,20 +33,24 @@ import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { DURATION, EASE, revealTransform } from '../motion/kit.tsx'
 import { fadeTo } from '../shell/motion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
-import { noteTerminalFocus } from './focus.ts'
+import { noteTerminalFocus, noteTerminalFocused, registerTerminalFocus } from './focus.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
 import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
+import { createPasteGuard } from './pasteGuard.ts'
+import { clearSuggestion, keyEndsSuggestion, onSuggestionChange, suggestionFor } from './suggestion.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
+import { announcementText, caretLine, newCompletedLines, recalledAnnouncement, visibleTerminalLines, type CaretLine } from './screenReader.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
 import { observeElementBounds } from '../native/layout.ts'
-import { terminalCommand, terminalKey, terminalPaste, terminalMouse, terminalViewportKey, type TerminalMouseEvent } from './keys.ts'
+import { terminalCommand, terminalKey, terminalPaste, terminalMouse, terminalViewportKey, terminalWheelCell, type TerminalMouseEvent } from './keys.ts'
 import { SHORTCUT } from '../platform/keys.ts'
 import { Utf8ToUtf32 } from './utf8.ts'
 import { fitTerminal, PANE_BOTTOM, PANE_X, XTERM_X, XTERM_Y } from './fit.ts'
 import { blend, indexedColor, parseCss, terminalColors, terminalPalette, type TerminalPalette } from './palette.ts'
 import { drawnUnderline, resolveUnderlineColor, underlineRects } from './underline.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 // xterm.js on the desktop: JetBrains Mono 12px, line height 1.35. Its cell is 7 x 21.5 CSS px
 // at 2x (device width floor(7.2 * 2) = 14, height floor(32 * 1.35) = 43). The font is sized so a
@@ -150,16 +154,16 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
       <Tabs testId="terminal-tabs" size="sm" minWidth={0} underlineGap={6}
         items={tabs.map((tab, index): TabsItem => { const kind = kinds.current.get(tab.id) ?? 'shell'; return { key: tab.id, label: label(tab, index), testId: `terminal-tab-${tab.id}`, closeTestId: `terminal-tab-close-${tab.id}`, ...(kind === 'shell' ? { icon: DOCK_ICONS.terminal } : { mark: kind }) } })}
         active={current?.id ?? null} onSelect={select} onClose={(id) => void close(id)}
-        trailing={<SidebarIconButton icon={N.plus} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
+        trailing={<SidebarIconButton icon={A.newTerminal} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={N.clock} size="sm" label="Command history" tooltip="Command history" tooltipSide="bottom" testId="terminal-history" onClick={() => { if (current) setHistorySignal(v => v + 1) }} /></div>
+        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={A.commandHistory} size="sm" label="Command history" tooltip="Command history" tooltipSide="bottom" testId="terminal-history" onClick={() => { if (current) setHistorySignal(v => v + 1) }} /></div>
         <Menu align="end" testId="terminal-cli" width={208} trigger={() => <SidebarIconButton icon={DOCK_ICONS.terminal} size="sm" label="Open an agent CLI" tooltip="Open an agent CLI" tooltipSide="bottom" />}>
           <MenuLabel>Open in a new tab</MenuLabel>
           <MenuItem id="shell" icon={DOCK_ICONS.terminal} label="Shell" onSelect={() => void create()} />
           {providers.some(p => p.available && p.binary_path) && <><MenuSeparator /><MenuLabel>Agent CLIs in this environment</MenuLabel></>}
           {providers.filter(p => p.available && p.binary_path).map(p => <MenuItem key={p.kind} id={p.kind} iconNode={<ProviderMark kind={p.kind} size={14} />} label={p.display_name} onSelect={() => void create([p.binary_path!], p.kind)} />)}
         </Menu>
-        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={DOCK_ICONS.trash} size="sm" label="Close active terminal tab" tooltip="Close terminal" tooltipSide="bottom" testId={current ? `terminal-close-${current.id}` : undefined} onClick={() => { if (current) void close(current.id) }} /></div>
+        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={A.closeTerminal} size="sm" label="Close active terminal tab" tooltip="Close terminal" tooltipSide="bottom" testId={current ? `terminal-close-${current.id}` : undefined} onClick={() => { if (current) void close(current.id) }} /></div>
       </div>
     </div>
     <ErrorLine error={error} action="open the terminal" retry={() => void refresh()} />
@@ -226,7 +230,7 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
     runs.push({ run, plain, overlays, fg, bg, drawn })
     col += run.columns
   }
-  return <div ref={row} testId={`terminal-line-${line.id}`} onScroll={e => { reportMouse(line, mouseColumn(e.x), e, 'wheel') }}
+  return <div ref={row} testId={`terminal-line-${line.id}`}
     // The capture also hides the press from the screen's own focus-on-press and click, so the row focuses it.
     onMouseDown={e => { press(); if (!reportMouse(line, mouseColumn(e.x), e, 'down') && e.button === 0) selectCell(line, e.clickCount && e.clickCount > 1 ? cell(e.x) : column(e.x), true, false, e.clickCount ?? 1, !!e.modifiers?.shift) }}
     onMouseMove={e => { const dy = rows(e.y); if (!reportMouse(line, mouseColumn(e.x), e, 'move', dy) && e.pressedButton === 0) selectCell(line, column(e.x), false, false, 1, false, dy) }}
@@ -268,6 +272,12 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const selecting = useRef(false)
   const wheelDelta = useRef(0), arrowDelta = useRef(0)
   const [focused, setFocused] = useState(false)
+  // A pending paste is dropped on blur, window hide, or unmount (see pasteGuard.ts).
+  const pasteGuard = useMemo(() => createPasteGuard(), [])
+  useEffect(() => {
+    const visibility = onWindowVisibility(shown => { if (!shown) pasteGuard.invalidate() })
+    return () => { visibility(); pasteGuard.invalidate() }
+  }, [pasteGuard])
   // A terminal that unmounts while focused would otherwise hold the count up.
   useEffect(() => () => { if (model.focused) { model.focused = false; noteTerminalFocus(false) } }, [model])
   const [blinkOn, setBlinkOn] = useState(true)
@@ -300,6 +310,14 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   // A selection that looks like it holds a secret (#104): held here, not staged, until the person says so.
   const [secretHold, setSecretHold] = useState<{ intent: 'explain' | 'fix'; text: string; provider: string } | null>(null)
+  // A suggested command inserted at this prompt without running (#104): marked
+  // by the bar below until the line is edited or run. The insert happens from
+  // the transcript, so the marker arrives through the shared registry.
+  const [suggestion, setSuggestion] = useState<string | null>(() => suggestionFor(info.id))
+  useEffect(() => {
+    setSuggestion(suggestionFor(info.id))
+    return onSuggestionChange(() => setSuggestion(suggestionFor(info.id)))
+  }, [info.id])
   const [match, setMatch] = useState(-1)
   const find = (query: string, backwards = false, from = match) => {
     setSearch(query)
@@ -341,6 +359,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const pickHistory = (entry: CommandHistoryEntry | undefined, run: boolean) => {
     if (!entry || exit !== null) return
     follow.current = true
+    clearSuggestion(info.id)
     send(run ? runText(entry) : insertText(entry))
     closeHistory()
   }
@@ -383,6 +402,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       const event = params as TerminalExitedNotification
       if (event.terminal_id !== info.id) return
       model.write(`\r\n\x1b[2m[process exited${event.exit_code != null ? ` with ${event.exit_code}` : ''}]\x1b[0m\r\n`)
+      clearSuggestion(info.id)
       setExit(event.exit_code ?? 0); update(v => v + 1)
       // A tab whose program ended closes itself.
       if (exitRef.current) closing = setTimeout(() => { if (live) exitRef.current?.() }, 600)
@@ -417,15 +437,19 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const indexedSelection = selectionByIndex(lines, selection)
   useEffect(() => { if (follow.current && list.current) { setRange({ start: Math.max(0, lines.length - model.rows - 8), end: lines.length }); renderer?.scrollToItem?.(list.current.id, Math.max(0, lines.length - model.rows)) } }, [version])
   const start = Math.min(range.start, Math.max(0, lines.length - 1)), end = Math.min(lines.length, Math.max(start + 1, range.end))
-  const paste = () => void readClipboardText().then(
+  const paste = () => void pasteGuard.run(
+    () => readClipboardText(),
     (stdout) => {
       // xterm.js turns pasted newlines into carriage returns.
-      follow.current = true; send(terminalPaste(stdout.replace(/\r?\n/g, '\r'), model.bracketedPaste))
+      follow.current = true; clearSuggestion(info.id); send(terminalPaste(stdout.replace(/\r?\n/g, '\r'), model.bracketedPaste))
     },
     (error) => setError(asError(error)),
   )
   const machines = useMachines()
-  const pasteFrom = (source: SendTarget) => void readClipboardFrom(source).then((text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } })
+  const pasteFrom = (source: SendTarget) => void pasteGuard.run(
+    (stale) => readClipboardFrom(source, stale),
+    (text) => { if (text !== null) { follow.current = true; clearSuggestion(info.id); send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } },
+  )
   const copy = () => { const text = selectedText(model.lines(), selection, model.cols); if (text) copyText(text) }
   // Explain / fix (#104): stage the selection as a chip in this thread's draft with the ask preset.
   // Nothing is sent and nothing runs; the person reviews the exact chip (it expands) and sends it.
@@ -441,7 +465,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     const chip = makeTerminalQuote(crypto.randomUUID(), threadId as ThreadId, { intent, cwd, command, exitCode }, text)
     if (!chip) return
     insertQuoteIntoComposer(`thread:${threadId}`, chip)
-    toast(`${intent === 'explain' ? 'Explain' : 'Fix'} added to the draft${chip.truncated ? ` (truncated, ${chip.terminal!.omittedChars} characters omitted)` : ''} — review and send when ready`)
+    toast(`${intent === 'explain' ? 'Explain' : 'Fix'} added to the draft${chip.truncated ? ` (truncated, ${chip.terminal!.omittedChars} characters omitted)` : ''}, review and send when ready`)
   }
   const ask = (intent: 'explain' | 'fix') => {
     if (!threadId) return
@@ -457,7 +481,59 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   }, [focused, selection, model, version])
   useEffect(() => () => publishTerminalSelection(null), [])
   const cursorLine = (model.alternate || model.mouseTracking ? 0 : model.history.length) + model.y
+  // Screen readers get the visible lines as navigable text (the mirror below)
+  // plus a polite announcement of newly completed lines, coalesced so bulk
+  // output announces its tail once. The watermark starts past the replay, so
+  // opening or switching tabs never re-announces old output; focus never moves.
+  const [announcement, setAnnouncement] = useState('')
+  const announcedUpTo = useRef<number | null>(null)
+  const pendingAnnouncement = useRef<string[]>([])
+  const announcementTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // The line being typed, exposed on the textbox for reading on demand. It
+  // is a description, not a live region, so typing never announces.
+  const caret = caretLine(lines, model.alternate || model.mouseTracking ? model.y : cursorLine, model.x, model.pens)
+  // Up or Down at a shell prompt: remember the line before the keypress and
+  // announce the recalled line once the shell redraws it, not on the key
+  // itself, or the previous line would be spoken. Full-screen programs
+  // (alternate screen, mouse tracking) keep their current behavior.
+  const pendingRecall = useRef<{ at: number; before: CaretLine } | null>(null)
+  const recallTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    const completed = newCompletedLines(lines, cursorLine, announcedUpTo.current ?? Number.MAX_SAFE_INTEGER, model.pens)
+    if (announcedUpTo.current === null) {
+      announcedUpTo.current = lines.reduce((max, line) => Math.max(max, line.id), 0)
+    } else {
+      announcedUpTo.current = completed.watermark
+      if (completed.texts.length) {
+        pendingAnnouncement.current.push(...completed.texts)
+        clearTimeout(announcementTimer.current)
+        announcementTimer.current = setTimeout(() => {
+          setAnnouncement(announcementText(pendingAnnouncement.current))
+          pendingAnnouncement.current = []
+        }, 600)
+      }
+    }
+    const recall = pendingRecall.current
+    if (!recall) return
+    // A recall the shell never answered expires, so later typing or output
+    // is not mistaken for it.
+    if (Date.now() - recall.at > 1500) { pendingRecall.current = null; return }
+    if (!recalledAnnouncement(recall.before, caret)) return
+    // The redraw can arrive in pieces; announce the settled line once.
+    clearTimeout(recallTimer.current)
+    recallTimer.current = setTimeout(() => {
+      pendingRecall.current = null
+      const now = model.mouseTracking ? model.screen : model.lines()
+      const text = caretLine(now, model.alternate || model.mouseTracking ? model.y : model.history.length + model.y, model.x, model.pens).text
+      if (text) setAnnouncement(text)
+    }, 120)
+  }, [version])
+  useEffect(() => () => { clearTimeout(announcementTimer.current); clearTimeout(recallTimer.current) }, [])
+  const readableLines = visibleTerminalLines(lines.slice(start, end), model.pens)
   const press = useCallback(() => { if (host.current) renderer?.focusElement?.(host.current.id) }, [renderer])
+  // Re-opening this thread returns focus here when this terminal is the
+  // surface on top, or held focus right before the sidebar press (#771).
+  useEffect(() => registerTerminalFocus(info.id, press), [info.id, press])
   const reportMouse = (line: Line, column: number, event: EventPayload, kind: TerminalMouseEvent['kind'], rows = 0) => {
     if (kind === 'wheel' && model.alternate && !model.mouseTracking && !event.modifiers?.shift) {
       // xterm.js: in the alternate buffer the wheel moves the cursor, three lines a notch, in bursts the trackpad softens.
@@ -523,6 +599,9 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         </div>}
       <Label color={t.textTertiary} size={10}>Enter inserts without running · Shift+Enter or Run runs it{historyTotal ? ` · ${historyTotal.total} of ${historyTotal.cap} kept on this machine` : ''}</Label>
     </div>}
+    {suggestion && exit === null && <div testId="terminal-suggestion" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>Suggested command at the prompt, not run. Edit it, or press Enter to run it.</Label>
+    </div>}
     {secretHold && <div testId="terminal-secret-hold" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
       <Label color={t.text} size={12} style={{ flexGrow: 1 }}>This selection looks like it contains {secretHold.provider === 'a key' || secretHold.provider === 'a private key' || secretHold.provider === 'a JWT' || secretHold.provider === 'a service URL' ? secretHold.provider : `a ${secretHold.provider} key`}. It has not been added to the draft or sent anywhere.</Label>
       <Button testId="terminal-secret-cancel" variant="ghost" size="sm" onClick={() => setSecretHold(null)}>Cancel</Button>
@@ -532,11 +611,18 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       <TextField testId="terminal-search" autoFocus label="Search terminal scrollback" value={search} placeholder="Search scrollback…" onChange={v => { find(v, false, -1) }} onSubmit={() => find(search)} onKeyDown={e => { if (e.key === 'escape') { setSearch(null); if (host.current) renderer?.focusElement?.(host.current.id) } }} shell={{ flexGrow: 1 }} />
       <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
     </div>}
-    <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal"
-      onFocus={() => { if (!model.focused) noteTerminalFocus(true); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
-      onBlur={() => { if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
+    {/* The readable mirror: visible lines in order for screen-reader navigation, and the live announcer. Visually hidden; the drawn grid below is hidden from readers so lines are not read twice. */}
+    <div testId="terminal-output" role="log" aria-label="Terminal output" style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }}>
+      {readableLines.map(line => <text key={line.id}>{line.text || ' '}</text>)}
+    </div>
+    <div testId="terminal-announcer" role="status" aria-live="polite" aria-label={announcement} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, overflow: 'hidden', pointerEvents: 'none' }} />
+    <div ref={host} testId="terminal-screen" tabIndex={0} role="textbox" aria-label="Terminal" aria-description={`Current line: ${caret.text || 'blank'}, caret offset ${caret.offset}`}
+      onFocus={() => { if (!model.focused) noteTerminalFocus(true); noteTerminalFocused(info.id, threadId ?? null); model.focused = true; model.cursorInitialized = true; setFocused(true); if (model.focusReporting) send('\x1b[I') }}
+      onBlur={() => { pasteGuard.invalidate(); if (model.focused) noteTerminalFocus(false); model.focused = false; setFocused(false); if (model.focusReporting) send('\x1b[O') }}
       onAuxClick={e => { if ((!model.mouseTracking || e.modifiers?.shift) && (e.isRightClick || e.button === 2)) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 }) }}
       onMouseUp={() => { selecting.current = false }} onMouseDownOutside={() => { selecting.current = false }}
+      // Wheel routes from the whole surface, scrollbar strip and padding included, not only from a row: the strip is part of the terminal, and a dead strip reads as a frozen program. The reported cell clamps to the grid edge. Native scrollback scrolling and scrollbar dragging stay with the list.
+      onScroll={e => { const bounds = host.current && renderer?.getElementBounds?.(host.current.id); const cell = terminalWheelCell(bounds && e.x !== undefined ? e.x - bounds.x - PAD_X : 0, bounds && e.y !== undefined ? e.y - bounds.y - PAD_TOP : 0, CELL, ROW, model.cols, model.rows); const line = model.screen[cell.row]; if (line) reportMouse(line, cell.column, e, 'wheel') }}
       onClick={() => { if (host.current) renderer?.focusElement?.(host.current.id); fit() }}
       onKeyDown={e => {
         const action = terminalViewportKey(e)
@@ -547,10 +633,18 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         // ⌘ never reaches the shell (off macOS that is the Windows / Super key).
         if (command || e.modifiers?.cmd) return
         const text = terminalKey(e, model.applicationCursor)
-        if (text !== null) { e.preventDefault() /* Tab belongs to the shell, not window focus navigation */; follow.current = true; setSelection(null); setRestart(n => n + 1); send(text) }
+        if (text !== null) {
+          e.preventDefault() /* Tab belongs to the shell, not window focus navigation */
+          // Plain Up or Down recalls history at a shell prompt; the redraw
+          // that follows is announced for screen readers (see above).
+          if ((e.key === 'up' || e.key === 'down') && !e.modifiers?.shift && !e.modifiers?.alt && !e.modifiers?.ctrl && !model.alternate && !model.mouseTracking && exit === null) pendingRecall.current = { at: Date.now(), before: caret }
+          // Editing or running the line ends the suggestion marker (#104); moving the caret keeps it.
+          if (keyEndsSuggestion(e)) clearSuggestion(info.id)
+          follow.current = true; setSelection(null); setRestart(n => n + 1); send(text)
+        }
       }}
       style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: PAD_X, paddingRight: PAD_X, paddingTop: PAD_TOP, paddingBottom: PAD_BOTTOM, backgroundColor: t.content }}>
-      {model.mouseTracking ? <div testId="terminal-mouse-screen" style={{ display: 'flex', flexDirection: 'column', height: model.rows * ROW, flexShrink: 1, minHeight: 0, overflow: 'hidden' }}>{lines.map(renderLine)}</div> : <virtual-list ref={list} testId="terminal-lines" itemCount={lines.length} windowStart={start} estimatedItemHeight={ROW} overdraw={ROW * 4} onVisibleRange={e => { const a = e.startIndex ?? 0, b = e.endIndex ?? a + 40; setRange(old => old.start === Math.max(0, a - 4) && old.end === Math.min(lines.length, b + 4) ? old : { start: Math.max(0, a - 4), end: Math.min(lines.length, b + 4) }); follow.current = b >= lines.length - 1 }} style={{ height: model.rows * ROW, flexShrink: 1, minHeight: 0, width: '100%' }}>
+      {model.mouseTracking ? <div aria-hidden testId="terminal-mouse-screen" style={{ display: 'flex', flexDirection: 'column', height: model.rows * ROW, flexShrink: 1, minHeight: 0, overflow: 'hidden' }}>{lines.map(renderLine)}</div> : <virtual-list aria-hidden ref={list} testId="terminal-lines" itemCount={lines.length} windowStart={start} estimatedItemHeight={ROW} overdraw={ROW * 4} onVisibleRange={e => { const a = e.startIndex ?? 0, b = e.endIndex ?? a + 40; setRange(old => old.start === Math.max(0, a - 4) && old.end === Math.min(lines.length, b + 4) ? old : { start: Math.max(0, a - 4), end: Math.min(lines.length, b + 4) }); follow.current = b >= lines.length - 1 }} style={{ height: model.rows * ROW, flexShrink: 1, minHeight: 0, width: '100%' }}>
         {lines.slice(start, end).map((line, i) => renderLine(line, start + i))}
       </virtual-list>}
     </div>

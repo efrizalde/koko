@@ -2,7 +2,8 @@
 // Pure helpers and copy shared by GPUIX and mobile so both clients match. The
 // daemon owns validation and the agents' repository note; these rules only
 // mirror it so the UI can explain what is missing before a call fails.
-import type { Diff, FileChange, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import type { CloneProgress, Diff, FileChange, OutsideEdits, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import { formatBytes } from "./textPreview.ts";
 import { isGeneratedFile } from "./generatedFiles.ts";
 
 /** "." is the group folder itself when it is a repository. */
@@ -160,11 +161,49 @@ export function deselectedNote(deselected: readonly MemberLike[], checkoutOf: (m
 /** Worktree branch menu caption: "This chat works on koko/01a16b… in every repository it uses." */
 export const worktreeBranchCaption = (branch: string): string => `This chat works on ${branch} in every repository it uses.`;
 
-/** Preparing line while worktrees are created (`threads.workspace_progress`): "Preparing worktrees… 2 of 3" counts finished ones. */
-export function workspaceProgressLabel(progress: Pick<ThreadsWorkspaceProgress, "done" | "total" | "step">): string {
-  if (progress.step === "seeding") return "Seeding dependencies…";
-  if (progress.total <= 1) return "Preparing worktree…";
-  return `Preparing worktrees… ${Math.min(progress.done, progress.total)} of ${progress.total}`;
+/**
+ * Preparing line while worktrees are created (`threads.workspace_progress`).
+ * One quiet line: the repository and phase when known, git's percent and
+ * file count while a checkout runs, and the finished count for a group.
+ * "Preparing worktree… web 42% (1,234 of 2,940 files)", "Fetching koko…",
+ * "Preparing worktrees… 1 of 3 · web 42%".
+ */
+export function workspaceProgressLabel(
+  progress: Pick<
+    ThreadsWorkspaceProgress,
+    "done" | "total" | "step" | "name" | "phase" | "percent" | "items_done" | "items_total"
+  >,
+): string {
+  const trimmed = progress.name?.trim() ? progress.name.trim() : null;
+  const name = trimmed && trimmed.length > 32 ? `${trimmed.slice(0, 31)}…` : trimmed;
+  if (progress.step === "seeding" || progress.phase === "seeding") {
+    return name && progress.total > 1 ? `Seeding dependencies for ${name}…` : "Seeding dependencies…";
+  }
+  const percent =
+    typeof progress.percent === "number" && Number.isFinite(progress.percent)
+      ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+      : null;
+  if (progress.total > 1) {
+    const base = `Preparing worktrees… ${Math.min(progress.done, progress.total)} of ${progress.total}`;
+    if (name && percent != null) return `${base} · ${name} ${percent}%`;
+    if (name) return `${base} · ${name}`;
+    return base;
+  }
+  if (progress.phase === "fetching") {
+    return percent != null
+      ? `Fetching${name ? ` ${name}` : ""}… ${percent}%`
+      : `Fetching${name ? ` ${name}` : " latest"}…`;
+  }
+  if (percent != null) {
+    const files =
+      typeof progress.items_done === "number" &&
+      typeof progress.items_total === "number" &&
+      progress.items_total > 0
+        ? ` (${progress.items_done.toLocaleString("en-US")} of ${progress.items_total.toLocaleString("en-US")} files)`
+        : "";
+    return `Preparing worktree…${name ? ` ${name}` : ""} ${percent}%${files}`;
+  }
+  return name ? `Preparing ${name} worktree…` : "Preparing worktree…";
 }
 
 // ---- diffs and pull requests ----
@@ -240,6 +279,22 @@ export function prResultToast(created: number, skipped: readonly { path: string;
 /** Quiet warning row after a turn: "infra changed outside this chat’s worktree". */
 export function outsideChangeText(names: readonly string[]): string {
   return `${joinNames(names)} changed outside this chat’s worktree`;
+}
+
+/**
+ * Quiet row after a turn whose tool records show edits the turn diff cannot:
+ * "Detected 2 edited files outside this folder in /work/other, not shown
+ * here". "Detected" because shell writes are not tracked; the count is
+ * never a completeness claim and no file list is promised.
+ */
+export function outsideEditsText(edits: OutsideEdits): string {
+  const folders = edits.folders ?? [];
+  const where = folders.length
+    ? ` in ${joinNames(folders)}${edits.more_folders ? " and other folders" : ""}`
+    : edits.more_folders
+      ? " in other folders"
+      : "";
+  return `Detected ${edits.files} edited ${edits.files === 1 ? "file" : "files"} outside this folder${where}, not shown here`;
 }
 
 // ---- instruction files ----
@@ -338,6 +393,8 @@ export const GROUP_COPY = {
   locate: "Locate…",
   /** A repository another machine added to the group, being cloned here. */
   addingHere: "Adding…",
+  cancelClone: "Cancel",
+  shallowClone: "Shallow clone",
   done: "Done",
   addRepositoriesTitle: (projectName: string) => `Add repositories to ${projectName}`,
   addRepositoriesBody: (folder: string) => `Repositories in ${folder} that aren’t in the group yet. New chats get them; existing chats don’t.`,
@@ -376,3 +433,13 @@ export const GROUP_COPY = {
   // Transcript
   outsideChangeOpen: "Open",
 } as const;
+
+/** A background clone's progress as one short line: phase, percent, size and rate when git reports them. Compact keeps phase and percent only, so a narrow row still leaves room for the repository name. */
+export function cloneProgressLabel(progress: CloneProgress | null | undefined, compact = false): string {
+  if (!progress) return GROUP_COPY.addingHere;
+  const phase = progress.phase === "checking-out" ? "Checking out" : "Cloning";
+  const parts = [`${phase} ${progress.percent}%`];
+  if (!compact && progress.bytes_done != null) parts.push(formatBytes(progress.bytes_done));
+  if (!compact && progress.bytes_per_sec != null) parts.push(`${formatBytes(progress.bytes_per_sec)}/s`);
+  return parts.join(" · ");
+}

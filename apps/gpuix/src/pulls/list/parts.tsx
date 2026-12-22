@@ -1,8 +1,4 @@
 // Small pieces of the pull request list: the repository badge, the readiness reason and the diff stat.
-import {
-  Alert02Icon, CancelCircleIcon, CheckmarkCircle02Icon, Clock01Icon, FlashIcon, GitMergeIcon, GitPullRequestClosedIcon,
-  GitPullRequestDraftIcon, GitPullRequestIcon, Loading03Icon, MessageEdit01Icon,
-} from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../../icons.tsx'
 import { RADIUS } from '../../kit/controls.ts'
 import { Label, useTheme } from '../../ui.tsx'
@@ -14,18 +10,18 @@ import { useApp } from '../../state.ts'
 import { repoHue } from './model.ts'
 
 const REASON_ICONS = {
-  conflicts: glyph(GitMergeIcon),
-  failing: glyph(CancelCircleIcon),
-  changes: glyph(MessageEdit01Icon),
-  warning: glyph(Alert02Icon),
-  auto: glyph(FlashIcon),
-  running: glyph(Loading03Icon),
-  review: glyph(Clock01Icon),
-  ready: glyph(CheckmarkCircle02Icon),
-  draft: glyph(GitPullRequestDraftIcon),
-  merged: glyph(GitMergeIcon),
-  closed: glyph(GitPullRequestClosedIcon),
-  open: glyph(GitPullRequestIcon),
+  conflicts: glyph('git-fork'),
+  failing: glyph('cancel-circle'),
+  changes: glyph('message-edit-01'),
+  warning: glyph('alert-02'),
+  auto: glyph('flash'),
+  running: glyph('loading-03'),
+  review: glyph('clock-01'),
+  ready: glyph('checkmark-circle-02'),
+  draft: glyph('git-pull-request-draft'),
+  merged: glyph('git-merge'),
+  closed: glyph('git-pull-request-closed'),
+  open: glyph('git-pull-request'),
 }
 
 /** The glyph for a reason label from `rowReason` ("2 failing", "6 running", "Changes requested", …). */

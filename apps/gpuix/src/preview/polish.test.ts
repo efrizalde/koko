@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { CRASH_WINDOW_MS, crashReloadDelay, createDebounced, effectiveMuted, watchableLocalFile, watchedFilePath } from './polish.ts'
+import { CRASH_WINDOW_MS, FAVICON_MAX_LENGTH, PAGE_STATE_MAX_TITLE, crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validateFavicon, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
 
 describe('hidden page mute', () => {
   test('switching away silences and returning restores unless user-muted', () => {
@@ -60,5 +60,67 @@ describe('local HTML watching', () => {
     debounced.cancel()
     await new Promise(resolve => setTimeout(resolve, 60))
     expect(runs).toBe(1)
+  })
+})
+
+describe('page title and audible state', () => {
+  test('a bounded report is accepted, anything else is dropped', () => {
+    expect(validatePageState({ kind: 'page-state', title: 'Docs', audible: true })).toEqual({ title: 'Docs', audible: true })
+    expect(validatePageState({ kind: 'page-state', title: '', audible: false })).toEqual({ title: '', audible: false })
+    expect(validatePageState({ kind: 'pick', title: 'Docs', audible: true })).toBeNull()
+    expect(validatePageState({ kind: 'page-state', title: 'x'.repeat(PAGE_STATE_MAX_TITLE + 1), audible: true })).toBeNull()
+    expect(validatePageState({ kind: 'page-state', title: 'Docs', audible: 'yes' })).toBeNull()
+    expect(validatePageState(null)).toBeNull()
+    expect(validatePageState('page-state')).toBeNull()
+  })
+
+  test('the observer reports once per change and again when reinstalled', async () => {
+    const posted: unknown[] = [], listeners = new Map<string, () => void>()
+    const media = { paused: false, ended: false, muted: false, volume: 0.5 }
+    const g = globalThis as Record<string, unknown>
+    const saved = { window: g.window, document: g.document, MutationObserver: g.MutationObserver }
+    g.window = { webkit: { messageHandlers: { kokoFrame: { postMessage: (data: unknown) => posted.push(data) } } } }
+    g.document = {
+      title: 'Player',
+      documentElement: {},
+      querySelectorAll: () => [media],
+      addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
+    }
+    g.MutationObserver = class { observe() {} }
+    try {
+      installPageStateObserver()
+      expect(posted).toEqual([{ kind: 'page-state', title: 'Player', audible: true }])
+      // No change, no second report, even across a reinstall.
+      installPageStateObserver()
+      expect(posted.length).toBe(1)
+      // Pausing reports silent after the coalesce window.
+      media.paused = true
+      listeners.get('pause')!()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted[1]).toEqual({ kind: 'page-state', title: 'Player', audible: false })
+      // A muted or zero-volume element is not audible.
+      media.paused = false; media.muted = true
+      listeners.get('volumechange')!()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted.length).toBe(2)
+    } finally {
+      Object.assign(g, saved)
+    }
+  })
+})
+
+describe('site icon', () => {
+  test('a bounded image data URL from the daemon is shown', () => {
+    expect(validateFavicon('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(validateFavicon('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')
+    expect(validateFavicon('data:image/x-icon;base64,AAABAA==')).toBe('data:image/x-icon;base64,AAABAA==')
+  })
+
+  test('anything else drops to the globe', () => {
+    expect(validateFavicon(undefined)).toBeUndefined()
+    expect(validateFavicon('https://example.com/favicon.png')).toBeUndefined()
+    expect(validateFavicon('data:text/html;base64,PHNjcmlwdD4=')).toBeUndefined()
+    expect(validateFavicon('data:image/png;base64,not base64!')).toBeUndefined()
+    expect(validateFavicon(`data:image/png;base64,${'A'.repeat(FAVICON_MAX_LENGTH)}`)).toBeUndefined()
   })
 })

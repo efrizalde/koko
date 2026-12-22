@@ -7,7 +7,7 @@ import { createContext, useContext, type ReactNode } from 'react'
 import type { StyleDesc } from '@gpuix/react'
 import { useGpuix } from '@gpuix/react'
 import { TWIN_K_PATH } from '../../../packages/koko-client/src/brand.ts'
-import { firstStrongDirectionOf } from '../../../packages/koko-client/src/textDirection.ts'
+import { firstStrongDirectionOf, majorityDirection } from '../../../packages/koko-client/src/textDirection.ts'
 import { useAppearance } from './settings/appearance.ts'
 import { installThemeFade } from './motion/themeFade.tsx'
 import { useSyncWindowAppearance, useSystemVariant } from './shell/appearance.ts'
@@ -19,8 +19,12 @@ import { useWindowMaterial } from './shell/windowMaterial.ts'
 import { REDUCED_MOTION } from './platform/reducedMotion.ts'
 import { readSystemVariant } from './platform/systemPrefs.ts'
 import { Icon } from './icons.tsx'
+import { reportIconVariant, savedIconSet } from './icons/iconSets.ts'
+import { ensureActivePackLoaded } from './icons/iconPackStore.ts'
 import { PROVIDER_IMAGES, PROVIDER_VECTORS } from './providerMarks.ts'
 import { EASE } from './motion/tokens.ts'
+import { maskSensitiveText } from './privacy/mask.ts'
+import { useMaskSensitive } from './privacy/setting.ts'
 
 function systemVariant(): 'dark' | 'light' {
   const forced = process.env.KOKO_APPEARANCE
@@ -46,6 +50,8 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const system = useSystemVariant(VARIANT)
   const forced = process.env.KOKO_APPEARANCE === 'light' || process.env.KOKO_APPEARANCE === 'dark'
   const variant = forced ? VARIANT : prefs.theme === 'system' ? system : prefs.theme
+  ensureActivePackLoaded(savedIconSet())
+  reportIconVariant(variant)
   // The window material is per theme variant (`platform/translucency.ts`); Reduce transparency and Increase contrast win.
   const a11y = useAccessibilityDisplay()
   const material = prefs.window[variant]
@@ -81,6 +87,16 @@ export function truncatedDirectionStyle(children: unknown, singleLine = true): S
   return singleLine ? { textAlign: 'right', textOverflow: 'ellipsis-start' } : { textAlign: 'right' }
 }
 
+/**
+ * A block of prose follows most of its own words: mostly Arabic or Hebrew
+ * prose aligns to the right edge of its own box, even when it opens with an
+ * English term. Left-to-right and undecided prose gets no style at all, so
+ * it renders exactly as before. The box around it never flips.
+ */
+export function proseDirectionStyle(text: string): StyleDesc {
+  return majorityDirection(text) === 'rtl' ? { textAlign: 'right' } : {}
+}
+
 export function Label({
   children,
   color,
@@ -109,9 +125,13 @@ export function Label({
   // text then follows its own direction (see `truncatedDirectionStyle`). A
   // caller's own alignment still wins; the ellipsis side does not, since
   // "ellipsis" for a right-to-left name means its logical end.
+  // Masking for sharing/recording (`privacy/setting.ts`): a plain string label paints its
+  // detected secrets, emails, and codes as bullets. Display only; the caller's text is untouched.
+  const masking = useMaskSensitive()
+  const shown = masking && typeof children === 'string' ? maskSensitiveText(children) : children
   const clipped = truncate || style?.lineClamp != null || style?.textOverflow === 'ellipsis'
   const direction = clipped
-    ? truncatedDirectionStyle(children, truncate || style?.lineClamp === 1 || (style?.textOverflow === 'ellipsis' && style?.lineClamp == null))
+    ? truncatedDirectionStyle(shown, truncate || style?.lineClamp === 1 || (style?.textOverflow === 'ellipsis' && style?.lineClamp == null))
     : {}
   return (
     <text ref={ref}
@@ -132,7 +152,7 @@ export function Label({
         ...(direction.textOverflow ? { textOverflow: direction.textOverflow } : {}),
       }}
     >
-      {children}
+      {shown}
     </text>
   )
 }

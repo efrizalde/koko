@@ -779,6 +779,7 @@ impl Orchestrator {
             binary: provider_settings.binary.map(std::path::PathBuf::from),
             env: provider_settings.env.into_iter().collect(),
             compaction: self.compaction_launch(&thread.provider),
+            additional_dirs: Vec::new(),
         };
         let spawned = driver.spawn(config).await;
         if let Some(handle) = &borrowed {
@@ -804,6 +805,7 @@ impl Orchestrator {
                 cost_usd: outcome.cost_usd,
                 duration_ms: 0,
                 at: chrono::Utc::now(),
+                partial: false,
             })?;
         }
         let checked = result.and_then(|()| check_copy(&outcome, plan));
@@ -924,20 +926,31 @@ impl Orchestrator {
             }
         };
         // The source's process goes: the next session resumes the copy. The source itself stays for rewinds.
-        let (live, retained) = {
+        // The closes run under a release barrier instead of inline: a source
+        // process that never finishes closing must not hang this switch
+        // (and every later send) before delivery. `ensure_session` waits
+        // on the barrier, bounded by `RELEASE_WAIT`, before spawning the
+        // copy's session.
+        let closing = {
             let mut sessions = self.inner.sessions.lock().await;
             let live = sessions.remove(&thread.id);
             let mut retained_sessions = self.inner.retained_sessions.lock().await;
             let keys: Vec<_> = retained_sessions.keys().filter(|(id, _)| *id == thread.id).cloned().collect();
             let retained: Vec<_> = keys.into_iter().filter_map(|key| retained_sessions.remove(&key)).map(|(_, live)| live).collect();
-            (live, retained)
-        };
-        for live in live.iter().chain(retained.iter()) {
-            live.mark_released();
-            self.revoke_native_session(live);
-            if let Err(error) = live.session.close().await {
-                tracing::debug!(thread_id = %thread.id, %error, "the source session did not close cleanly");
+            let lives: Vec<_> = live.into_iter().chain(retained).collect();
+            if lives.is_empty() {
+                None
+            } else {
+                let barrier = self.begin_release(thread.id);
+                for live in &lives {
+                    live.mark_released();
+                    self.revoke_native_session(live);
+                }
+                Some((lives, barrier))
             }
+        };
+        if let Some((lives, barrier)) = closing {
+            self.spawn_released_close(thread.id, lives, barrier, "the source session did not close cleanly", None);
         }
         let mut switched = self.inner.store.thread_get(thread.id)?.unwrap_or(current);
         self.leave_current_session(&switched)?;

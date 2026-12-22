@@ -54,6 +54,7 @@ const approval = (): ApprovalRequest | null => {
   if (mode === 'sending') return bash('bun test src/date.test.ts', session('bun test:*'))
   if (mode === 'edit') return { ...base, tool_name: 'Edit', input: { file_path: '/tmp/fixture/src/date.ts', old_string: '  const end = start + days\n  return { start, end }', new_string: '  const end = start + days - 1\n  if (end < start) throw new RangeError(\'empty range\')\n  return { start, end, days }' }, suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } as ApprovalRequest
   if (mode === 'plan') return { ...base, tool_name: 'ExitPlanMode', input: { plan: PLAN } } as ApprovalRequest
+  if (mode === 'plan-read') return { ...base, tool_name: 'Read', summary: 'read: src/date.ts', input: { file_path: '/tmp/fixture/src/date.ts', koko_plan_read_once: true }, suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Read', ruleContent: 'src/**' }] }] } as ApprovalRequest
   if (mode === 'connector') return { ...base, tool_name: 'mcp_elicitation', input: { serverName: 'Linear', message: 'Allow Linear to create an issue?', _meta: { codex_approval_kind: 'mcp_tool_call', connector_name: 'Linear', subtitle: 'Linear receives the title and description.', persist: ['session', 'always'] } } } as ApprovalRequest
   if (mode === 'computer') return { ...base, tool_name: 'koko_computer_use', input: { app: 'Safari', mode: 'background' } } as ApprovalRequest
   if (mode === 'computer-fg') return { ...base, tool_name: 'koko_computer_use', input: { app: 'Safari', mode: 'foreground' } } as ApprovalRequest
@@ -105,6 +106,7 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) { if (s
     case 'approvals.respond': responded = `${params.decision}${params.reason ? `:${params.reason}` : ''}`; if (mode !== 'sending') set({ open: { ...getState().open, pendingApprovals: getState().open.pendingApprovals.slice(1) } }); break
     case 'queue.add': queued = params.message?.parts?.[0]?.text ?? ''; break
     case 'threads.permissions.apply': mode = 'quiet'; result = parent(); break
+    case 'threads.update': if (params.permission_mode === parent().permission_mode) mode = 'quiet'; result = parent(); break
     case 'threads.switch_continue': mode = 'quiet'; break
   }
   ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
@@ -137,7 +139,7 @@ function Fixture() {
   if (page === 'tasks') return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: t.surface }}><Button testId="fixture-back" onClick={() => setNav({ page: 'home' })}>Back</Button><TasksPage /></div>
   return <div testId="fixture-ready" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', position: 'relative', backgroundColor: WALLPAPER ? 'rgba(0, 0, 0, 0)' : t.surface }}>
     {WALLPAPER && <img src={WALLPAPER} alt="" objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} />}
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: 18 }}>{['secret', 'approval', 'command', 'long', 'edit', 'plan', 'connector', 'computer', 'computer-fg', 'note', 'grant', 'question', 'question-multi', 'queue', 'sending', 'codex-command', 'codex-edit', 'acp-edit', 'acp-delete', 'acp-move', 'acp-command', 'activity', 'permissions', 'limit', 'brief', 'settings', 'merge', 'native-live', 'native-failed', 'readonly', 'details', 'item', 'task-item', 'task-chip'].map(name => <Button key={name} testId={`fixture-${name}`} variant={selected === name ? 'secondary' : 'ghost'} onClick={() => { choose(name); show(name) }}>{name}</Button>)}</div>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: 18 }}>{['secret', 'approval', 'command', 'long', 'edit', 'plan', 'plan-read', 'connector', 'computer', 'computer-fg', 'note', 'grant', 'question', 'question-multi', 'queue', 'sending', 'codex-command', 'codex-edit', 'acp-edit', 'acp-delete', 'acp-move', 'acp-command', 'activity', 'permissions', 'limit', 'brief', 'settings', 'merge', 'native-live', 'native-failed', 'readonly', 'details', 'item', 'task-item', 'task-chip'].map(name => <Button key={name} testId={`fixture-${name}`} variant={selected === name ? 'secondary' : 'ghost'} onClick={() => { choose(name); show(name) }}>{name}</Button>)}</div>
     <div style={{ flexGrow: 1 }} />
     {[...new Set(calls)].map(method => <div key={method} testId={`rpc-${method}`} style={{ width: 1, height: 1 }} />)}
     {responded && <div testId={`responded-${responded}`} style={{ width: 1, height: 1 }} />}

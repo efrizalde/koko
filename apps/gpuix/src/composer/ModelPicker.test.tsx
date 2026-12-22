@@ -48,7 +48,7 @@ function harness() {
   const walk = (id: number, out: number[] = []) => { out.push(id); for (const child of children.get(id) ?? []) walk(child, out); return out }
   const parent = (id: number) => [...children.entries()].find(([, list]) => list.includes(id))?.[0]
   return {
-    renderer, focused, scrolled, types, children,
+    renderer, focused, scrolled, types, children, custom,
     created: () => created,
     /** Everything on screen, as one string. */
     text: () => walk(rootId).map((id) => words.get(id) ?? custom.get(id)?.text ?? '').filter(Boolean).join(' '),
@@ -101,8 +101,8 @@ test('a large catalog lists its models in a native virtual list; a small one kee
   const large = harness()
   const { list } = open(large, catalog(600))
   expect(large.types.get(list)).toBe('virtual-list')
-  // Top padding, "Agent default", a header and six rows per backend (sections preview), "Show more" per backend, bottom padding.
-  expect(large.children.get(list)!.length).toBe(1 + 1 + 3 * (1 + 6 + 1) + 1)
+  // Top padding, a header and six rows per backend (sections preview), "Show more" per backend, bottom padding.
+  expect(large.children.get(list)!.length).toBe(1 + 3 * (1 + 6 + 1) + 1)
 })
 
 test('onRegisterOpen exposes an opener that opens the model picker panel', () => {
@@ -151,7 +151,7 @@ test('a thread that already ran names its account and offers no defaults to foll
   expect(panel(false, false)).toContain('Follow defaults')
 })
 
-test('browsing another harness is temporary until a model or Agent default is picked', () => {
+test('browsing another harness is temporary until a model is picked', () => {
   const h = harness()
   const providers: ProviderStatus[] = [
     { kind: 'omp', display_name: 'Oh My Pi', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, instances: ['default'], models: [{ id: 'openai-codex/gpt-6.2-sol', display_name: 'GPT-6.2 Sol' }] },
@@ -185,12 +185,12 @@ test('browsing another harness is temporary until a model or Agent default is pi
     expect(selections).toEqual([])
     if (dismiss === 'escape') h.fire(h.find('model-search')!, { eventType: 'keyDown', key: 'escape' })
     else trigger()
-    expect(h.find('model-picker-panel')).toBeUndefined()
+    expect(h.custom.get(h.find('model-picker')!)?.['aria-expanded']).toBe(false)
   }
   trigger()
   h.fire(h.find('model-tab-claude-code:work')!, { eventType: 'click' })
-  h.fire(h.find('model-row-default')!, { eventType: 'click' })
-  expect(selections).toEqual([[{ kind: 'claude-code', instance: 'work' }, { model: undefined, effort: undefined, pinAccount: true }]])
+  h.fire(h.find('model-row-sonnet')!, { eventType: 'click' })
+  expect(selections).toEqual([[{ kind: 'claude-code', instance: 'work' }, { model: 'sonnet', effort: undefined, pinAccount: true }]])
 })
 
 test('search results are one item each in the virtual list, and rows that stay listed are not rebuilt', () => {
@@ -266,7 +266,8 @@ test('refreshing a browsed catalog keeps the hovered key but picks the new effor
   h.fire(search, { eventType: 'keyDown', key: 'enter' })
   expect(picks).toEqual([
     [{ kind: 'opencode', instance: 'default' }, { model: 'second', effort: 'high', pinAccount: undefined }],
-    [{ kind: 'opencode', instance: 'default' }, { model: undefined, effort: undefined, pinAccount: undefined }],
+    // The hovered row is gone: the cursor falls back to the first model.
+    [{ kind: 'opencode', instance: 'default' }, { model: 'first', effort: undefined, pinAccount: undefined }],
   ])
 })
 
@@ -426,7 +427,7 @@ test('the arrow keys scroll the active row into view only when it leaves the lis
   expect(h.scrolled.at(-1)?.[1]).toBeLessThanOrEqual(8)
 })
 
-test('Agent default keeps the footer while capabilities load and only offers supported changes', async () => {
+test('a catalog without models keeps the footer while capabilities load and only offers supported changes', async () => {
   const h = harness()
   const changes: string[] = []
   const panel = (steps: string[], effort?: string) => (
@@ -447,8 +448,10 @@ test('Agent default keeps the footer while capabilities load and only offers sup
     h.fire(h.find(id)!, { eventType: 'click' })
   }
   const slide = (key: string) => h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key })
-  expect(h.find('effort-slider')).toBeDefined()
-  slide('right')
+  // No tiers yet: one status line in the track's place, no dead slider.
+  expect(h.find('effort-slider')).toBeUndefined()
+  expect(h.find('effort-status')).toBeDefined()
+  expect(h.text()).toContain('Choose a model to see its available options')
   expect(changes).toEqual([])
   const steps = ['low', 'medium', 'high', 'xhigh', 'max']
   h.render(panel(steps))
@@ -648,8 +651,11 @@ test('Codex to Claude stages only Claude effort, discards it on Escape and check
   key('end')
   click('model-row-opus')
   click('model-row-sonnet')
-  click('model-row-default')
-  expect(picks.map(([, choice]) => choice?.effort)).toEqual(['max', 'high', 'max'])
+  expect(picks.map(([, choice]) => choice?.effort)).toEqual(['max', 'high'])
+  // The agent's own default carries a tag instead of a separate "Agent default" row.
+  expect(h.find('model-row-default')).toBeUndefined()
+  expect(h.find('model-default-tag-opus')).toBeDefined()
+  expect(h.find('model-default-tag-sonnet')).toBeUndefined()
   h.render(null)
 })
 
@@ -722,7 +728,9 @@ test('shift-click toggles a comparison route without closing or picking; the hin
   render([])
   h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
   h.fire(h.find('model-picker')!, { eventType: 'click' })
-  expect(h.text()).toContain('Shift-click models to run one prompt on several')
+  // Idle, comparison is one icon beside the search field: no hint strip, no checkboxes.
+  expect(h.find('model-compare-start')).toBeDefined()
+  expect(h.find('model-compare-hint')).toBeUndefined()
   h.fire(h.find(`model-row-${models[1]!.id}`)!, { eventType: 'click', modifiers: { shift: true } })
   expect(toggled).toEqual([{ provider: { kind: 'opencode', instance: 'default' }, pinAccount: false, model: models[1]!.id }])
   expect(picks).toEqual([])
@@ -731,7 +739,28 @@ test('shift-click toggles a comparison route without closing or picking; the hin
     { provider: { kind: 'opencode', instance: 'default' }, model: models[0]!.id },
     { provider: { kind: 'opencode', instance: 'default' }, model: models[1]!.id },
   ])
-  expect(h.text()).toContain('2 runs will start, each in its own worktree')
+  expect(h.find('model-compare-hint')).toBeDefined()
+  expect(h.text()).toContain('2')
   expect(h.find(`model-compare-check-${models[1]!.id}`)).toBeDefined()
   expect(h.find('model-compare-clear')).toBeDefined()
+  // In select mode a plain click toggles too, rather than picking and closing.
+  h.fire(h.find(`model-row-${models[2]!.id}`)!, { eventType: 'click' })
+  expect(toggled).toHaveLength(2)
+  expect(picks).toEqual([])
+})
+
+test('unknown, fixed, and absent effort tiers each get their own status line', () => {
+  const cases: [ProviderModel, string][] = [
+    [{ id: 'p/alias', display_name: 'Alias' }, 'No effort tier info from this connection'],
+    [{ id: 'p/fixed', display_name: 'Fixed', efforts: ['high'], efforts_reported: true, default_effort: 'high' }, 'Fixed at High'],
+    [{ id: 'p/none', display_name: 'None', efforts: [], efforts_reported: true }, 'No effort tiers to choose'],
+  ]
+  for (const [model, line] of cases) {
+    const h = harness()
+    open(h, [model])
+    expect(h.find('effort-slider')).toBeUndefined()
+    expect(h.find('effort-status')).toBeDefined()
+    expect(h.text()).toContain(line)
+    expect(h.text().toLowerCase()).not.toContain('not supported')
+  }
 })

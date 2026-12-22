@@ -1,10 +1,10 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
-import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
+import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
@@ -17,8 +17,12 @@ import { DocumentKeys, type DocumentKey } from '../tabs/hidden.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { FileEntry, FilesReadResult } from '../../../../packages/koko-client/src/types.ts'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { FileContentMatch, FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
+import { FILES_SEARCH_CONTENT_FEATURE, PROJECT_ROOTS_FILES_FEATURE } from '../../../../packages/koko-client/src/types.ts'
+import { PickerChip } from '../kit/PickerChip.tsx'
+import { G } from '../composer/glyphs.ts'
+import { folderFile } from './folders.ts'
 
 import { ISLAND } from '../MatrixLoader.tsx'
 import { asError, problemOf } from '../../../../packages/koko-client/src/problem.ts'
@@ -32,6 +36,7 @@ import { useMachines } from '../machines/index.ts'
 import { sendPath } from '../machines/utilities.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
 import { Button } from '../kit/Button.tsx'
 import { callThread, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
@@ -50,6 +55,7 @@ import { osLabels, revealQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { isOtherCommand, isPrimary, SHORTCUT } from '../platform/keys.ts'
 import { listScrollTop } from '../native/listScroll.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Listing = FileEntry[] | 'loading' | 'error'
 // Reuse the native row geometry/input path used by the PR viewports. Paint,
@@ -57,7 +63,47 @@ type Listing = FileEntry[] | 'loading' | 'error'
 const EXPLORER_SCROLL_LAYOUT = { cacheLayout: true, cache: 'fill' as const }
 /** `rootKind` `thread`: a worktree thread's Explorer lists that thread's folder (`files.list` with `thread_id`) and opens its files as
  * `root: 'thread'` tabs, so it shows the files its agent is changing. The Dock remounts the Explorer when the root changes. */
-export function Explorer({ projectId, thread, rootKind = 'project', width }: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number }) {
+/**
+ * The Explorer, with a switcher when the thread was given additional folders (#997): Main shows the workspace as before;
+ * a folder lists and searches that folder (`root_id`), and its files open read-only through the thread's own link path.
+ */
+export function Explorer(props: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number }) {
+  const given = useApp((s) => s.threads.find((t) => t.id === props.thread.id)?.roots) ?? NO_ROOTS
+  // A daemon from before folder files lists only Main.
+  const roots = threadClientOrNull(props.thread.id)?.info?.features?.includes(PROJECT_ROOTS_FILES_FEATURE) ? given : NO_ROOTS
+  const [rootId, setRootId] = useState<string | null>(null)
+  const folder = roots.find((root) => root.root_id === rootId) ?? null
+  const switcher = roots.length ? <FolderSwitcher threadId={props.thread.id} roots={roots} folder={folder} onPick={setRootId} /> : null
+  return <ExplorerTree key={folder?.root_id ?? 'main'} {...props} folder={folder} switcher={switcher} />
+}
+
+const NO_ROOTS: ThreadRoot[] = []
+
+
+function FolderSwitcher({ threadId, roots, folder, onPick }: { threadId: string; roots: ThreadRoot[]; folder: ThreadRoot | null; onPick: (rootId: string | null) => void }) {
+  return (
+    <Menu
+      testId="dock-file-folders"
+      side="bottom"
+      align="start"
+      sideOffset={6}
+      width={260}
+      trigger={(open) => <PickerChip bare icon={A.foldersPicker} motion="foldersPicker" open={open} truncate maxWidth={140} label={`Folder: ${folder?.alias ?? 'Main'}`}>{folder?.alias ?? 'Main'}</PickerChip>}
+    >
+      <MenuLabel>Folders in this chat</MenuLabel>
+      <MenuItem id="main" label="Main" description="The chat’s working folder" checked={!folder} onSelect={() => onPick(null)} />
+      {roots.map((root) => (
+        <MenuItem key={root.root_id} id={root.root_id} testId={`dock-file-folder-${root.alias}`} label={root.alias} description={`${root.access === 'read_write' ? 'Can edit' : 'Read-only'} · ${root.effective_path}`} checked={folder?.root_id === root.root_id} onSelect={() => onPick(root.root_id)} />
+      ))}
+      {folder && <MenuSeparator />}
+      {folder && <MenuItem id="terminal" icon={G.terminal} label={`Open a terminal in ${folder.alias}`} onSelect={() => void import('./documents.tsx').then((dock) => dock.addTerminal(threadId, folder.root_id))} />}
+    </Menu>
+  )
+}
+
+function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, switcher }: { projectId: string; thread: { id: string; project_id: string; ownProjectId?: string }; rootKind?: ExplorerRootKind; width: number; folder: ThreadRoot | null; switcher: ReactNode }) {
+  // Where listings and searches look: the chosen folder of the thread, the thread's workspace, or the project.
+  const scope = folder ? { thread_id: thread.id, root_id: folder.root_id } : rootKind === 'thread' ? { thread_id: thread.id } : {}
   const t = useTheme()
   const { renderer } = useGpuix()
   const tree = useRef<PublicInstance | null>(null)
@@ -69,6 +115,15 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<string[] | null>(null)
+  // Text mode searches file contents on the daemon, streamed in batches.
+  // An older daemon without the feature keeps the plain file search.
+  const canText = !!threadClientOrNull(thread.id)?.info?.features?.includes(FILES_SEARCH_CONTENT_FEATURE)
+  const [mode, setMode] = useState<'files' | 'text'>('files')
+  const textMode = canText && mode === 'text'
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
+  const [content, setContent] = useState<{ matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number } | null>(null)
+  const contentRun = useRef(0)
   const selectionRequest = useExplorerSelection(), threadId = useApp(s => s.selectedId)
   const reveal = useRef<string | null>(null)
   const [menu, setMenu] = useState<{ row: TreeRow; at: { x: number; y: number } } | null>(null)
@@ -85,7 +140,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     // scoped to this account, device and normalized path: remounts serve the error instead of
     // re-probing, while Retry and "Show in Koko Explorer" (explicit) always probe again.
     const account = activeEnvironment().id
-    const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+    const root = folder ? `${ownProjectId(thread)}/${thread.id}/folder:${folder.root_id}` : rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
     const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
     const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
     if (remembered) {
@@ -98,7 +153,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     const probe = sharedNegativeCache.begin(account)
     setListings((previous) => ({ ...previous, [dir]: 'loading' }))
     // `callThread` rejects for an away machine ("SatyaMas is offline" in the tree's error) instead of throwing into the dock.
-    return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => {
+    return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...scope }).then((result) => {
       sharedNegativeCache.forget(account, missKey)
       if (live.current) setListings((previous) => ({ ...previous, [dir]: result.entries }))
       return result.entries
@@ -134,12 +189,12 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         const changed: Record<string, FileEntry[]> = {}
         for (const dir of dirs) {
           const account = activeEnvironment().id
-          const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+          const root = folder ? `${ownProjectId(thread)}/${thread.id}/folder:${folder.root_id}` : rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
           const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
           if (sharedNegativeCache.lookup(account, missKey)) continue
           const probe = sharedNegativeCache.begin(account)
           try {
-            const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...scope })
             sharedNegativeCache.forget(account, missKey)
             const before = diskState.current.listings[dir]
             if (!Array.isArray(before) || !sameEntries(before, result.entries)) changed[dir] = result.entries
@@ -156,7 +211,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         }
         if (searching.trim() && found && ticks % DISK_POLL_SEARCH_TICKS === 0) {
           try {
-            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...scope })
             if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) setResults(result.files)
           } catch { /* keep the old results */ }
         }
@@ -198,12 +253,46 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   }, [selectionRequest, threadId, projectId, fetchDir])
   useEffect(() => {
     let current = true
-    if (!query.trim()) { setResults(null); return }
+    if (textMode || !query.trim()) { setResults(null); return }
     const timer = setTimeout(() => {
-      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
+      void callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: query.trim(), limit: 80, ...scope }).then((result) => { if (current) setResults(result.files) }, (e) => { if (current) setError(asError(e)) })
     }, 200)
     return () => { current = false; clearTimeout(timer) }
-  }, [query, thread.id, ownProjectId(thread), rootKind])
+  }, [query, textMode, thread.id, ownProjectId(thread), rootKind])
+  // Content search: ask for capped batches until done, the cap, or Stop.
+  // A new query, toggle, or mode supersedes the run; its late batches drop.
+  useEffect(() => {
+    const run = ++contentRun.current
+    if (!textMode || !query.trim()) { setContent(null); return }
+    setContent({ matches: [], done: false, capped: false, skippedBinary: 0, skippedLarge: 0 })
+    const timer = setTimeout(() => {
+      void (async () => {
+        let cursor: string | undefined
+        let found: FileContentMatch[] = []
+        let skippedBinary = 0, skippedLarge = 0
+        try {
+          for (;;) {
+            const batch = await callThread(thread.id, 'files.search_content', {
+              project_id: ownProjectId(thread), query: query.trim(), case_sensitive: caseSensitive,
+              whole_word: wholeWord, limit: 100, panel: `explorer-content:${thread.id}`,
+              ...(cursor ? { cursor } : {}), ...scope,
+            })
+            if (contentRun.current !== run) return
+            found = [...found, ...batch.matches]
+            skippedBinary += batch.skipped_binary ?? 0
+            skippedLarge += batch.skipped_large ?? 0
+            cursor = batch.next_cursor
+            const capped = found.length >= CONTENT_MATCH_CAP && !!cursor
+            setContent({ matches: found.slice(0, CONTENT_MATCH_CAP), done: !cursor || capped, capped, skippedBinary, skippedLarge })
+            if (!cursor || capped) return
+          }
+        } catch (e) {
+          if (contentRun.current === run) { setContent((previous) => previous ? { ...previous, done: true } : previous); setError(asError(e)) }
+        }
+      })()
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [query, textMode, caseSensitive, wholeWord, thread.id, ownProjectId(thread), rootKind, folder])
   const rows = useMemo(() => {
     if (results) return results.map((path, index): TreeRow => ({ key: path, path, name: path, kind: 'file', depth: 0, position: index + 1, setSize: results.length }))
     const out: TreeRow[] = []
@@ -260,9 +349,9 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     } else if (row.kind === 'error') { setError(null); load(row.path, true) }
     else if (row.kind !== 'loading' && row.kind !== 'empty') {
       setSelected(row.path)
-      if (threadId) openDockFile(threadId, `file:${rootKind}:${row.path}`, !keep)
+      if (threadId) openDockFile(threadId, folder ? `file:thread:${folderFile(folder, row.path)}` : `file:${rootKind}:${row.path}`, !keep)
     }
-  }, [load, threadId, rootKind])
+  }, [load, threadId, rootKind, folder])
   // How the last file was chosen: Enter/Space opens it without the pane entrance (keyboard actions are instant); a click plays it.
   const byKey = useRef(false)
   const activateRow = useCallback((row: TreeRow, index: number, clicks = 1) => {
@@ -274,10 +363,23 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, position: 'relative' }}>
       {/* Never shrinks: a long tree squeezed this row until the field hung over the first rows (ADE-60). */}
       <div {...ISLAND} style={{ display: 'flex', width: '100%', height: 44, flexShrink: 0, alignItems: 'center', padding: 8 }}>
-        <SearchField testId="dock-file-search" placeholder="Search files…" label="Search files" value={query} onChange={setQuery} width="100%" />
+        {switcher}
+        <SearchField testId="dock-file-search" placeholder={textMode ? 'Search text…' : folder ? `Search ${folder.alias}…` : 'Search files…'} label={textMode ? 'Search text' : 'Search files'} value={query} onChange={setQuery} width="100%" />
       </div>
+      {canText && <div style={{ display: 'flex', width: '100%', flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
+        <Segmented size="sm" testId="dock-search-mode" aria-label="Search mode" value={mode} onChange={(value) => setMode(value === 'text' ? 'text' : 'files')} options={[{ value: 'files', label: 'Files' }, { value: 'text', label: 'Text' }]} />
+        {textMode && <>
+          <SearchToggle testId="dock-search-case" label="Aa" title="Match case" active={caseSensitive} onClick={() => setCaseSensitive((value) => !value)} />
+          <SearchToggle testId="dock-search-word" label="Word" title="Whole word" active={wholeWord} onClick={() => setWholeWord((value) => !value)} />
+        </>}
+      </div>}
       <ErrorLine error={error} action="read the project files" retry={() => { setError(null); load('', true) }} projectId={ownProjectId(thread)} />
-      <div ref={tree} testId="dock-file-tree-focus" tabIndex={0} role="tree" aria-label="Project files" onKeyDown={event => {
+      {textMode && query.trim() ? <ContentResults
+        content={content}
+        onStop={() => { contentRun.current++; setContent((previous) => previous ? { ...previous, done: true } : previous) }}
+        onOpen={(match) => { if (threadId) openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, match.path), line: match.line } : { kind: 'file', root: rootKind, path: match.path, line: match.line }) }}
+      /> : null}
+      <div ref={tree} testId="dock-file-tree-focus" tabIndex={0} role="tree" aria-label="Project files" style={{ display: textMode && query.trim() ? 'none' : 'flex', width: '100%', flexGrow: 1, minHeight: 0 }} onKeyDown={event => {
         byKey.current = true
         const index = Math.min(focus, rows.length - 1), row = rows[index]
         if (!row || !event.key || event.modifiers?.cmd || event.modifiers?.ctrl || event.modifiers?.alt) return
@@ -299,7 +401,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         } else return
         setFocus(next)
         scrollToRow(next)
-      }} style={{ display: 'flex', width: '100%', flexGrow: 1, minHeight: 0 }}>
+      }}>
       <TreeHost ref={treeList} testId="dock-file-tree" {...(virtualTree ? { ...EXPLORER_SCROLL_LAYOUT, estimatedItemHeight: TREE_ROW_HEIGHT, overdraw: 0, onVisibleRange: (event: { startIndex?: number; endIndex?: number }) => {
         setTreeWindow(previous => treeWindowRange(rows.length, event.startIndex ?? 0, event.endIndex ?? 0, previous))
       } } : {})} style={{ display: 'flex', flexDirection: 'column', width: '100%', flexGrow: 1, minHeight: 0, overflowY: virtualTree ? undefined : 'scroll', overflowX: 'hidden' }}>
@@ -307,9 +409,10 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       </TreeHost>
       </div>
       {menu && <ContextMenu at={menu.at} onClose={() => setMenu(null)} testId="dock-file-menu">
-        {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, { kind: 'file', root: rootKind, path: menu.row.path })} />}
-        {/* `files.send` reads the project's checkout, so a worktree's row would send the main checkout's file of that name. */}
-        <SendToMenu thread={rootKind === 'project' ? thread : undefined} path={menu.row.path} />
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-new-tab" label="Open in new tab" testId="dock-file-open-new-tab" onSelect={() => { setSelected(menu.row.path); openDockFile(threadId, folder ? `file:thread:${folderFile(folder, menu.row.path)}` : `file:${rootKind}:${menu.row.path}`) }} />}
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, menu.row.path) } : { kind: 'file', root: rootKind, path: menu.row.path })} />}
+        {/* `files.send` reads the project's checkout, so a worktree's or another folder's row would send the main checkout's file of that name. */}
+        <SendToMenu thread={rootKind === 'project' && !folder ? thread : undefined} path={menu.row.path} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(menu.row.path)} />
       </ContextMenu>}
     </div>
@@ -344,6 +447,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [preview, setPreview] = useState(() => !!kind)
   useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
+  // An explicit reload reads the file again: the tab's close slot spins until the read lands.
+  const reloadFile = useCallback(() => { if (key) noteFileReloading(key, true); setReload((n) => n + 1) }, [key])
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
@@ -364,7 +469,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     void readFile(root, path).then((result) => {
       if (!current) return
       const cached = cachedRead(owner, path)
-      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary
+      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary && cached.encoding === result.encoding
       if (!same) rememberRead(owner, path, result)
       setFile(same ? cached : result)
       if (result.binary || result.truncated || result.read_only || result.size > EDITABLE_BYTES) return
@@ -377,7 +482,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       // dirty edits behind the gone notice, and say so instead of showing the old commit's text.
       if (problemOf(e)?.kind === 'not_found') { forgetRead(owner, path); noteGone(key); if (!getBuffer(key)?.dirty) setFile(null) }
       setError(asError(e))
-    })
+    }).finally(() => { if (key) noteFileReloading(key, false) })
     return () => { current = false }
   }, [owner, root, key, path, reload])
   // Changes on disk (an agent edited the file, or the checkout moved, #591): a cheap version check
@@ -398,7 +503,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         if (!current || result.unchanged) return
         const editableNow = !result.binary && !result.truncated && !result.read_only && result.size <= EDITABLE_BYTES
         const beforeFile = fileRef.current
-        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only
+        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only && beforeFile.encoding === result.encoding
         if (editableNow) {
           const before = getBuffer(key)
           openBuffer(root, path, result)
@@ -432,6 +537,20 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     return () => { setFileViewVisible(key, false); void flushAutosaves([key]); releaseBuffer(key) }
   }, [key])
   const save = useCallback(() => { if (key && editable) void saveBuffer(key) }, [key, editable])
+  // Manual override for a mis-detected legacy file (#167): re-read decoded as
+  // the chosen encoding. Only a clean buffer, so edits are never reinterpreted.
+  const reopenAs = useCallback((encoding: string) => {
+    if (!root || !key || getBuffer(key)?.dirty) return
+    void readFile(root, path, null, encoding).then((result) => {
+      rememberRead(owner, path, result)
+      setFile(result)
+      setError(null)
+      if (result.binary || result.truncated || result.read_only || result.size > EDITABLE_BYTES) return
+      const before = getBuffer(key)
+      openBuffer(root, path, result)
+      if (before) { const shown = adoptRead(key, result); if (shown != null) editor.current?.replace(shown) }
+    }, (e) => setError(asError(e)))
+  }, [root, key, path, owner])
   const editors = installedEditors()
   const preferred = defaultEditor()
   const openIn = useCallback((target: Editor | null) => {
@@ -465,11 +584,15 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   return <>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
-      {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : 'Unsaved'}</Label></div>}
+      {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
+      {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : buffer.restored ? 'Restored draft' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
-      <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} label="File actions" />}>
+      <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} motion="fileActions" label="File actions" />}>
         <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
         <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
+        {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
+          {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
+        </MenuSub>}
         <MenuSeparator />
         {editors.length > 0 && absolutePath && activeEnvironment().local && !(threadId && machineOfThreadId(threadId)) && <>
           <MenuLabel>Open in</MenuLabel>
@@ -486,20 +609,28 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>
     {(buffer?.conflict || (buffer?.gone && buffer.dirty)) && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       {/* One notice (#296): a refused save and the external change never stack; Overwrite and Reload decide.
-          A file the checkout deleted (#591) cannot be overwritten back; Reload discards the edits. */}
-      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout; reload to discard them.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
+          A file the checkout deleted (#591) cannot be overwritten back. Copy keeps the edits before Reload discards them. */}
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
       {confirmReload
         ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
-          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); setReload((n) => n + 1) } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
-        : <>{!buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
+          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); reloadFile() } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
+        : <>{buffer.gone && !buffer.conflict
+            ? <Button size="sm" testId="file-gone-copy" onClick={() => { if (key) copyText(getBuffer(key)?.text ?? '') }}>Copy contents</Button>
+            : !buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
           <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
+    {buffer?.convertPrompt && buffer.dirty && !buffer.conflict && <div testId="file-convert" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{`Some characters cannot be saved in ${buffer.convertPrompt.encoding}. Convert this file to UTF-8, or edit them out and save again.`}</Label>
+      <Button size="sm" variant="primary" testId="file-convert-utf8" onClick={() => { if (key) void saveBuffer(key, true) }}>Convert to UTF-8</Button>
+    </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
-    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
-    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
+    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
+    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
+        : kind === 'html' ? <HtmlPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} />
+        : kind === 'rtf' ? <RtfPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} />
         : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} conflicted={!!buffer?.conflict} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
@@ -514,7 +645,7 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
   const client = threadClientOrNull(thread.id)
   return <>
     {separated && <MenuSeparator />}
-    <MenuSub id="send" label="Send to…" icon={N.arrowRight} testId="file-send-to" width={232}>
+    <MenuSub id="send" label="Send to…" icon={A.sendTo} testId="file-send-to" width={232}>
       {targets.map((target) => <MenuItem key={target.machineId} id={`send-${target.machineId}`} testId={`file-send-${target.machineId}`} label={target.name} detail={target.online ? undefined : 'Offline · sends when it returns'} onSelect={() => { if (client) void sendPath(client, ownProjectId(thread), path, target) }} />)}
     </MenuSub>
   </>
@@ -610,3 +741,59 @@ const CodeChunk = memo(function CodeChunk({ document, start, end, mark, content,
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
   </div>
 })
+
+const CONTENT_MATCH_CAP = 1000
+
+/** A small pressed-state toggle for the Text search options. */
+function SearchToggle({ testId, label, title, active, onClick }: { testId: string; label: string; title: string; active: boolean; onClick: () => void }) {
+  const t = useTheme()
+  return <div testId={testId} role="button" tabIndex={0} aria-label={title} aria-pressed={active}
+    onClick={onClick} onKeyDown={(event) => { if (event.key === 'enter' || event.key === 'space') onClick() }}
+    style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: 8, paddingRight: 8, borderRadius: 7, cursor: 'pointer', backgroundColor: active ? t.selected : undefined, hover: { backgroundColor: t.buttonSecondaryHover } }}>
+    <Label color={active ? t.text : t.textSecondary} size={12} weight={500}>{label}</Label>
+  </div>
+}
+
+type ContentState = { matches: FileContentMatch[]; done: boolean; capped: boolean; skippedBinary: number; skippedLarge: number }
+
+/** Content matches grouped by file. The count and Stop stay visible while batches stream in. */
+function ContentResults({ content, onStop, onOpen }: { content: ContentState | null; onStop: () => void; onOpen: (match: FileContentMatch) => void }) {
+  const t = useTheme()
+  const matches = content?.matches ?? []
+  const files = new Set(matches.map((match) => match.path)).size
+  const skipped = [
+    content?.skippedBinary ? `${content.skippedBinary} binary` : '',
+    content?.skippedLarge ? `${content.skippedLarge} large` : '',
+  ].filter(Boolean).join(', ')
+  const status = !content || !content.done
+    ? `Searching… ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`
+    : content.capped
+      ? `Showing first ${matches.length} matches`
+      : matches.length
+        ? `${matches.length} ${matches.length === 1 ? 'match' : 'matches'} in ${files} ${files === 1 ? 'file' : 'files'}`
+        : 'No matches'
+  let lastPath = ''
+  return <div testId="dock-content-results" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, width: '100%' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 2, paddingBottom: 6, flexShrink: 0 }}>
+      <Label color={t.textSecondary} size={12}>{status}{skipped ? ` · Skipped ${skipped}` : ''}</Label>
+      {content && !content.done && <Button variant="ghost" size="sm" testId="dock-content-stop" onClick={onStop}>Stop</Button>}
+    </div>
+    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingBottom: 8 }}>
+      {matches.map((match, index) => {
+        const header = match.path !== lastPath ? match.path : null
+        lastPath = match.path
+        return <div key={`${match.path}:${match.line}:${index}`} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {header && <Label color={t.textTertiary} size={12} weight={500} truncate style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 2 }}>{header}</Label>}
+          <div testId={`dock-content-match-${match.path}-${match.line}`} role="button" tabIndex={0} aria-label={`${match.path} line ${match.line}`}
+            onClick={() => onOpen(match)} onKeyDown={(event) => { if (event.key === 'enter' || event.key === 'space') onOpen(match) }}
+            style={{ display: 'flex', alignItems: 'baseline', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 3, paddingBottom: 3, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+            <Label color={t.textTertiary} size={12} font={FONT_MONO} style={{ flexShrink: 0, minWidth: 28, textAlign: 'right' }}>{match.line}</Label>
+            <div style={{ display: 'flex', flexDirection: 'row', minWidth: 0, overflow: 'hidden' }}>
+              {[match.text.slice(0, match.match_start), match.text.slice(match.match_start, match.match_end), match.text.slice(match.match_end)].map((part, partIndex) => part ? <text key={partIndex} style={{ color: partIndex === 1 ? t.text : t.textSecondary, fontSize: 12, lineHeight: 16, fontFamily: FONT_MONO, whiteSpace: 'pre', flexShrink: 0, ...(partIndex === 1 ? { backgroundColor: t.selected, fontWeight: 600 } : {}) } as never}>{part}</text> : null)}
+            </div>
+          </div>
+        </div>
+      })}
+    </div>
+  </div>
+}

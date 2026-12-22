@@ -9,6 +9,9 @@
 //! Every turn records its model and effort (`turn_settings:<turn>`); when they differ from the previous
 //! turn's on the same account, a `TurnSettingsChanged` line goes before the turn. A harness or account
 //! change already says so with `SessionTransitioned`, so it gets no second line.
+//!
+//! Each turn also records its permission mode and branch; when either differs from the previous turn's (and both
+//! turns recorded it), a `TurnContextChanged` line goes before the turn, whatever the harness or account.
 
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -30,12 +33,37 @@ fn refused(subject: &str, title: &str, hint: &str, detail: &str) -> anyhow::Erro
     ClearRefused(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint)).into()
 }
 
-/// The model and effort a turn ran with, on which account.
+/// The model and effort a turn ran with, on which account, and the context around it: its permission mode and the
+/// branch its working copy was on. The context fields are absent on records from before they were kept; a change is
+/// only marked against a record that has them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct TurnSettings {
     provider: ProviderInstance,
     model: Option<String>,
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+}
+
+/// The branch a thread's working copy is on: its worktree's, else the checkout's `HEAD` read from disk (`.git` as a
+/// directory, or a linked worktree's `gitdir:` file). `None` for a detached head or a folder that is not a checkout.
+fn thread_branch(thread: &Thread) -> Option<String> {
+    if let Some(worktree) = &thread.worktree {
+        return Some(worktree.branch.clone()).filter(|branch| !branch.is_empty());
+    }
+    let cwd = std::path::Path::new(&thread.cwd);
+    let dot_git = cwd.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        let target = pointer.trim().strip_prefix("gitdir:")?.trim();
+        cwd.join(target)
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
 }
 
 fn turn_settings_key(turn_id: TurnId) -> String {
@@ -229,9 +257,16 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// At the start of `turn_id`: remember its model and effort, and mark a change since the previous turn.
+    /// At the start of `turn_id`: remember its model, effort, permission mode and branch, and mark a change since the
+    /// previous turn.
     pub(super) fn record_turn_settings(&self, thread: &Thread, turn_id: TurnId) -> Result<()> {
-        let current = TurnSettings { provider: thread.provider.clone(), model: thread.model.clone(), effort: thread.effort.clone() };
+        let current = TurnSettings {
+            provider: thread.provider.clone(),
+            model: thread.model.clone(),
+            effort: thread.effort.clone(),
+            permission_mode: Some(thread.permission_mode),
+            branch: thread_branch(thread),
+        };
         let encoded = serde_json::to_string(&current)?;
         let previous = self
             .inner
@@ -241,6 +276,7 @@ impl Orchestrator {
             .and_then(|saved| serde_json::from_str::<TurnSettings>(&saved).ok());
         self.inner.store.meta_set_many(&[(&turn_settings_key(turn_id), &encoded), (&last_settings_key(thread.id), &encoded)])?;
         let Some(previous) = previous else { return Ok(()) };
+        self.record_context_change(thread.id, &previous, &current)?;
         // Another harness or account says so with its own notice.
         if previous.provider != current.provider || (previous.model == current.model && previous.effort == current.effort) {
             return Ok(());
@@ -256,6 +292,58 @@ impl Orchestrator {
                 previous_effort: previous.effort,
             },
         )?;
+        Ok(())
+    }
+
+    /// A `TurnContextChanged` line when the permission mode or branch differs from the previous turn's. Either part
+    /// counts only when both turns recorded it, so the first turn after an upgrade marks nothing.
+    fn record_context_change(&self, thread_id: ThreadId, previous: &TurnSettings, current: &TurnSettings) -> Result<()> {
+        let mode = match (previous.permission_mode, current.permission_mode) {
+            (Some(before), Some(now)) if before != now => Some((before, now)),
+            _ => None,
+        };
+        let branch = match (&previous.branch, &current.branch) {
+            (Some(before), Some(now)) if before != now => Some((before.clone(), now.clone())),
+            _ => None,
+        };
+        if mode.is_none() && branch.is_none() {
+            return Ok(());
+        }
+        let (branch, previous_branch) = branch.map_or((None, None), |(before, now)| (Some(now), Some(before)));
+        self.emit(
+            thread_id,
+            None,
+            EventPayload::TurnContextChanged {
+                permission_mode: mode.map(|(_, now)| now),
+                previous_permission_mode: mode.map(|(before, _)| before),
+                branch,
+                previous_branch,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// The session reported the model it runs (`claude-opus-5-5` for the selection `opus`): the turn's saved settings
+    /// take that name, so the next turn, which starts with it, is not marked as a model change.
+    pub(super) fn note_bound_model(&self, thread: &Thread, turn_id: Option<TurnId>, model: &str) -> Result<()> {
+        let mut keys = vec![last_settings_key(thread.id)];
+        keys.extend(turn_id.map(turn_settings_key));
+        for key in keys {
+            let Some(mut saved) = self
+                .inner
+                .store
+                .meta_get(&key)?
+                .filter(|saved| !saved.is_empty())
+                .and_then(|saved| serde_json::from_str::<TurnSettings>(&saved).ok())
+            else {
+                continue;
+            };
+            if saved.provider != thread.provider || saved.model.as_deref() == Some(model) {
+                continue;
+            }
+            saved.model = Some(model.to_owned());
+            self.inner.store.meta_set(&key, &serde_json::to_string(&saved)?)?;
+        }
         Ok(())
     }
 

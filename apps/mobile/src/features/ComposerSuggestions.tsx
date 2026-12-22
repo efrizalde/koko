@@ -30,6 +30,7 @@ import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Segmented } from "../ui/Segmented";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import type { IconName } from "../ui/icons";
 import { IconButton, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
@@ -81,7 +82,7 @@ const ICONS: Record<Row["kind"], IconName> = {
   thread: "text.bubble",
   note: "square.and.pencil",
   task: "checklist",
-  file: "doc.text",
+  file: "doc.plaintext",
   project: "folder",
   model: "cpu",
   pull: "arrow.triangle.pull",
@@ -400,9 +401,9 @@ export function ComposerSuggestions({
             </T>
           )}
         </View>
-        <IconButton name="xmark" size={14} label="Dismiss suggestions" onPress={onDismiss} />
+        <IconButton name="xmark.circle" size={14} label="Dismiss suggestions" onPress={onDismiss} />
       </View>
-      <ScrollView keyboardShouldPersistTaps="always" style={{ maxHeight: 232, borderRadius: radius.md }}>
+      <EdgeFadeScroll keyboardShouldPersistTaps="always" style={{ maxHeight: 232, borderRadius: radius.md }}>
         {rows.length ? (
           <InsetGroup>
             {rows.map((row) => (
@@ -438,7 +439,7 @@ export function ComposerSuggestions({
                     : "No matches. Try another name.")}
           </T>
         )}
-      </ScrollView>
+      </EdgeFadeScroll>
     </View>
   );
 }

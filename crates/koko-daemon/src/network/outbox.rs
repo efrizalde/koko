@@ -59,7 +59,8 @@ impl NetworkHub {
             // moment after the link closed, and an attempt then would claim the item for nothing.
             online: status.online && self.network.peers.link(id).is_some(),
             paused: entry.paused,
-            features: status.presence.map(|presence| presence.features),
+            features: status.presence.as_ref().map(|presence| presence.features.clone()),
+            time_zone: status.presence.and_then(|presence| presence.time_zone),
         })
     }
 }
@@ -106,6 +107,14 @@ impl RemoteHub for NetworkHub {
 
     fn target(&self, id: &str) -> Option<RemoteTarget> {
         self.target_of(id)
+    }
+
+    fn target_removed(&self, id: &str) -> bool {
+        let Some(membership) = self.network.membership() else { return false };
+        if id == membership.machine_id() {
+            return false;
+        }
+        membership.projection().entry(id).is_some_and(|entry| entry.removed.is_some())
     }
 
     fn members(&self) -> Vec<MemberView> {
@@ -156,7 +165,14 @@ impl RemoteHub for NetworkHub {
 
     async fn call(&self, target: &str, method: &str, params: Value) -> Result<Value, CallFailure> {
         let Some(info) = self.target_of(target) else {
-            return Err(CallFailure::Gone("That machine is not in your network any more.".into()));
+            // Only an authoritative removal is final. Absence from the member
+            // list (not yet synced, network unavailable) is retryable, so a
+            // wait is never settled on it.
+            return Err(if self.target_removed(target) {
+                CallFailure::Gone("That machine is not in your network any more.".into())
+            } else {
+                CallFailure::Offline("That machine is not in your network yet.".into())
+            });
         };
         if info.paused {
             return Err(CallFailure::Offline(format!("{} is paused", info.name)));
@@ -219,8 +235,10 @@ pub async fn run(state: AppState) {
     let in_flight: InFlight = Default::default();
     let mut changes = hub.changes();
     loop {
-        pass(&state, &hub, &in_flight).await;
-        let wait = next_wait(&state);
+        let wake_confirmed = pass(&state, &hub, &in_flight).await;
+        // While the strict wake gate holds delegate items (#600), sample it again soon so an
+        // unlock or sustained input releases them promptly, instead of spinning on a due item.
+        let wait = if wake_confirmed { next_wait(&state) } else { crate::schedules::wake::SAMPLE_WHILE_PENDING };
         tokio::select! {
             _ = state.shutdown.cancelled() => return,
             _ = hub.kicked() => {}
@@ -248,12 +266,21 @@ fn announce(state: &AppState, item: &OutboxItem) {
 }
 
 /// One look at the outbox: expire what ran out, fail what can never be delivered, start what is due.
-async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) {
+/// Returns whether the strict wake gate confirmed, so the loop can pace its next sample (#600).
+async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) -> bool {
     let now = Utc::now();
     state.orchestrator.move_sweep();
+    // A dark wake or a locked false wake is not awake for remote runs (#600): delegate items are
+    // not expired, failed, or retried until a real wake confirms, and their clocks get the held
+    // time back then. An authoritative removal still fails them at once. Other kinds keep the
+    // normal sleep behavior.
+    let wake_confirmed = state.orchestrator.remote_wake_confirmed();
     match state.store.outbox_overdue(now) {
         Ok(overdue) => {
             for mut item in overdue {
+                if item.kind == OutboxKind::Delegate && !wake_confirmed {
+                    continue;
+                }
                 let name = hub.target(&item.target).map_or_else(|| "The machine".to_string(), |target| target.name);
                 item.state = OutboxState::Expired;
                 item.last_error = Some(format!("{name} did not come back within {OUTBOX_EXPIRY_DAYS} days."));
@@ -270,6 +297,9 @@ async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) 
         if hub.target(&item.target).is_some() {
             continue;
         }
+        if item.kind == OutboxKind::Delegate && !wake_confirmed && !hub.target_removed(&item.target) {
+            continue;
+        }
         item.state = OutboxState::Failed;
         item.last_error = Some("That machine was removed from your network, so this cannot be delivered.".into());
         item.updated_at = now;
@@ -281,10 +311,13 @@ async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) 
         Ok(due) => due,
         Err(error) => {
             tracing::warn!(target: TARGET, %error, "could not read the outbox");
-            return;
+            return wake_confirmed;
         }
     };
     for item in due {
+        if item.kind == OutboxKind::Delegate && !wake_confirmed {
+            continue;
+        }
         let Some(target) = hub.target(&item.target) else { continue };
         if !target.online || target.paused {
             continue;
@@ -312,6 +345,7 @@ async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) 
             hub.kick();
         });
     }
+    wake_confirmed
 }
 
 async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {

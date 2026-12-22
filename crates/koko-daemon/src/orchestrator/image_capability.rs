@@ -179,6 +179,11 @@ impl Orchestrator {
     pub(crate) async fn queue_blocked(&self, messages: &[methods::QueuedMessage]) -> Vec<methods::QueueBlocked> {
         let mut blocked = Vec::new();
         for queued in messages {
+            // A paused row already says why it waits; a blocked reason
+            // beside it would repeat the wait in other words.
+            if queued.paused {
+                continue;
+            }
             let Some(thread) = self.inner.store.thread_get(queued.thread_id).ok().flatten() else { continue };
             let queued_target = self
                 .inner
@@ -189,34 +194,65 @@ impl Orchestrator {
                 .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok());
             let current_target = self.thread_target(queued.thread_id).map(|state| state.target).ok();
             // A dead queued target holds the message with guidance, unless
-            // the person already picked a live target dispatch can use.
-            if let Some(target) = queued_target.clone().or_else(|| current_target.clone())
-                && let Err(unavailable) = self.send_target_usable(&thread, &target).await
-            {
+            // the person already picked a live target dispatch can use. A
+            // message queued before its target was withdrawn stays held
+            // after a re-enable too (#720), with the same release.
+            let held = match queued_target.clone().or_else(|| current_target.clone()) {
+                Some(target) => match self.send_target_usable(&thread, &target).await {
+                    Err(unavailable) => Some((target, unavailable)),
+                    Ok(()) => self.queued_revoked(queued.id, &target).map(|unavailable| (target, unavailable)),
+                },
+                None => None,
+            };
+            if let Some((target, unavailable)) = held {
                 let mut released = false;
                 if let Some(current) = &current_target
                     && *current != target
                 {
-                    released = self.send_target_usable(&thread, current).await.is_ok();
+                    released = self.queued_revoked(queued.id, current).is_none() && self.send_target_usable(&thread, current).await.is_ok();
                 }
                 if !released {
                     blocked.push(methods::QueueBlocked { message_id: queued.id, reason: unavailable.guidance() });
                     continue;
                 }
             }
-            if image_parts(&queued.message).0 == 0 && super::audio_capability::audio_parts(&queued.message).0 == 0 {
-                continue;
-            }
+            // Dispatch sends on the queued target, releasing to the current
+            // target only within the same harness, so that is what can hold
+            // or release the message here too.
+            let dispatch = queued_target.clone().or_else(|| current_target.clone());
             let mut refusal = None;
             let mut released = false;
-            for target in [queued_target, current_target].into_iter().flatten() {
-                let held = match self.image_refusal(thread.project_id, &target, &queued.message).await {
-                    Some(found) => Some(found.reason()),
-                    None => self.audio_refusal(thread.project_id, &target, &queued.message).await.map(|found| found.reason()),
+            for (target, is_dispatch) in [(dispatch, true), (current_target.clone(), false)] {
+                let Some(target) = target else { continue };
+                if !is_dispatch && Some(&target) == queued_target.as_ref() {
+                    continue;
+                }
+                // A switch target also carries unanswered turns' attachments;
+                // they hold the queued message the same way its own do.
+                let carried = if target.provider != thread.provider
+                    || self
+                        .inner
+                        .store
+                        .meta_get(&format!("handoff_attachments:{}", thread.id))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|saved| !saved.is_empty())
+                {
+                    self.switch_carried_attachments(&thread, &target, &queued.message)
+                } else {
+                    Vec::new()
                 };
-                match held {
-                    Some(found) => refusal = Some(found),
-                    None => released = true,
+                let effective = UserMessage { parts: queued.message.parts.iter().cloned().chain(carried).collect() };
+                let held = match self.image_refusal(thread.project_id, &target, &effective).await {
+                    Some(found) => Some(found.reason()),
+                    None => self.audio_refusal(thread.project_id, &target, &effective).await.map(|found| found.reason()),
+                };
+                if is_dispatch {
+                    refusal = held;
+                } else if held.is_none()
+                    && queued_target.as_ref().is_some_and(|queued| queued.provider.kind == target.provider.kind && *queued != target)
+                {
+                    released = true;
                 }
             }
             if !released && let Some(reason) = refusal {
@@ -239,6 +275,7 @@ mod tests {
             description: None,
             provider: None,
             efforts: Vec::new(),
+            efforts_reported: false,
             default_effort: None,
             is_default,
             parameters: Vec::new(),

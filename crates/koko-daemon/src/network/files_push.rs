@@ -39,6 +39,15 @@ const STAGING: &str = "incoming";
 const STAGING_KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Progress notifications go out at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Longest name component common filesystems accept, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+/// A received top-level name may arrive longer than that (another machine
+/// can allow more UTF-8 bytes for the same name) and is shortened when it
+/// lands. This cap only keeps a manifest name to a sane size.
+const MAX_RECEIVED_NAME_BYTES: usize = 1024;
+/// Final placement is claimed under this lock, so two sends landing at the
+/// same time cannot both pick the same free name and rename onto it.
+static LAND_LOCK: Mutex<()> = Mutex::new(());
 
 // ---- the sender: scanning a source ----
 
@@ -425,8 +434,18 @@ fn forbidden(message: impl Into<String>) -> RpcError {
 
 /// A file or folder name that stays inside one directory.
 pub fn clean_name(name: &str) -> Result<&str, RpcError> {
+    clean_name_within(name, MAX_NAME_BYTES)
+}
+
+/// The top-level name of a send. It may arrive over the byte limit and is
+/// shortened when it lands, so only its shape is checked here.
+fn clean_received_name(name: &str) -> Result<&str, RpcError> {
+    clean_name_within(name, MAX_RECEIVED_NAME_BYTES)
+}
+
+fn clean_name_within(name: &str, max_bytes: usize) -> Result<&str, RpcError> {
     let ok = !name.is_empty()
-        && name.len() <= 255
+        && name.len() <= max_bytes
         && name != "."
         && name != ".."
         && !name.contains(['/', '\\', '\0', ':'])
@@ -435,16 +454,47 @@ pub fn clean_name(name: &str) -> Result<&str, RpcError> {
 }
 
 /// The components of a `/`-separated relative path that cannot climb out of its root.
+///
+/// Backslashes are converted to `/` before any component is checked, on every
+/// platform: on POSIX a backslash is a legal file-name character, so a path
+/// like `..\outside` would otherwise survive normalization here and only
+/// become a parent traversal when a later step (or another machine) treats
+/// the backslash as a separator. A path that still contains a backslash after
+/// that check is refused outright, which also refuses a legitimate POSIX
+/// file name containing a backslash; the error names that tradeoff.
 pub fn clean_relative(path: &str) -> Result<Vec<&str>, RpcError> {
     if path.is_empty() || path.len() > 1024 || path.starts_with('/') {
         return Err(rpc_invalid("A path inside a send must be relative."));
     }
+    if path.contains('\\') {
+        let converted = path.replace('\\', "/");
+        converted.split('/').map(clean_name).collect::<Result<Vec<_>, _>>()?;
+        return Err(rpc_invalid(
+            "A path inside a send cannot contain backslashes: they are treated as path separators on every platform, so a file name containing a backslash cannot be sent this way. Rename the file, or send it in a folder using / separators.",
+        ));
+    }
     path.split('/').map(clean_name).collect()
 }
 
+/// Where a received file lands inside `hold`, resolved from its relative
+/// path alone. This refuses independently of whatever checked the path when
+/// the send was announced: the manifest a landing reads back from disk is
+/// not trusted to have passed that check, and no separator conversion
+/// happens after this point, so a traversal spelled with either separator,
+/// leading or mid-path, cannot climb out of `hold` on any platform.
+pub(crate) fn landed_path(hold: &Path, rel: &str) -> Result<PathBuf, RpcError> {
+    let parts = clean_relative(rel)?;
+    let mut target = hold.to_path_buf();
+    target.extend(parts);
+    if !target.starts_with(hold) {
+        return Err(forbidden("That path leads outside the folder it was sent to."));
+    }
+    Ok(target)
+}
+
 fn check_dest_shape(dest: &PushDest) -> Result<(), RpcError> {
-    if let PushDest::Skill { name, homes, hash, replaces } = dest {
-        return super::skill_sync::check_dest(name, homes, hash, replaces);
+    if let PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } = dest {
+        return super::skill_sync::check_dest(name, homes, hash, replaces, replaces_ordinary);
     }
     if let PushDest::Project { project, subdir } = dest {
         if project.trim().is_empty() {
@@ -475,9 +525,9 @@ fn downloads_root() -> Option<PathBuf> {
 fn resolve_dest(state: &AppState, dest: &PushDest, from_name: &str, create: bool) -> Result<PathBuf, RpcError> {
     match dest {
         // Skills land through `skill_sync::place`; announcing one checks every home it goes to.
-        PushDest::Skill { name, homes, hash, replaces } => {
+        PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } => {
             let roots = state.skill_homes.resolve();
-            super::skill_sync::preflight(&roots, name, homes, hash, replaces)?;
+            super::skill_sync::preflight(&roots, name, homes, hash, replaces, replaces_ordinary)?;
             Ok(state.paths.root.join(STAGING))
         }
         PushDest::Downloads => {
@@ -535,7 +585,7 @@ fn resolve_dest(state: &AppState, dest: &PushDest, from_name: &str, create: bool
 }
 
 fn validate_manifest(params: &PeerFilesBeginParams) -> Result<(), RpcError> {
-    clean_name(&params.name)?;
+    clean_received_name(&params.name)?;
     check_dest_shape(&params.dest)?;
     if params.entries.len() > MAX_PUSH_FILES {
         return Err(rpc_invalid("Too many files in one send."));
@@ -543,7 +593,13 @@ fn validate_manifest(params: &PeerFilesBeginParams) -> Result<(), RpcError> {
     let mut total: u64 = 0;
     let mut seen = std::collections::HashSet::new();
     for entry in &params.entries {
-        let parts = clean_relative(&entry.path)?;
+        // A single file's entry is its top-level name, which may arrive
+        // over the byte limit. Names inside a folder still fit as sent.
+        let parts = if !params.is_folder && entry.path == params.name {
+            vec![clean_received_name(&entry.path)?]
+        } else {
+            clean_relative(&entry.path)?
+        };
         if let Some(reason) = crate::files::refusal(&parts) {
             return Err(forbidden(reason));
         }
@@ -756,7 +812,7 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
         }
         bytes += entry.size;
     }
-    if let PushDest::Skill { name, homes, hash, replaces } = &manifest.dest {
+    if let PushDest::Skill { name, homes, hash, replaces, replaces_ordinary } = &manifest.dest {
         let files: Vec<super::skill_sync::PlaceFile> = manifest
             .entries
             .iter()
@@ -769,19 +825,26 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
             })
             .collect();
         let roots = state.skill_homes.resolve();
-        let placed =
-            match super::skill_sync::place(&roots, &files, name, homes, hash, replaces, &state.paths.root.join(super::skill_sync::BACKUPS))
-            {
-                Ok(placed) => placed,
-                Err(error) => {
-                    // A version the user did not agree to replace: nothing to resume, so the staged bytes go.
-                    if error.code == codes::CONFLICT {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        state.network.files.lock().remove(&id);
-                    }
-                    return Err(error);
+        let placed = match super::skill_sync::place(
+            &roots,
+            &files,
+            name,
+            homes,
+            hash,
+            replaces,
+            replaces_ordinary,
+            &state.paths.root.join(super::skill_sync::BACKUPS),
+        ) {
+            Ok(placed) => placed,
+            Err(error) => {
+                // A version the user did not agree to replace: nothing to resume, so the staged bytes go.
+                if error.code == codes::CONFLICT {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    state.network.files.lock().remove(&id);
                 }
-            };
+                return Err(error);
+            }
+        };
         let skill = SkillLanded { name: name.clone(), hash: hash.clone(), placed };
         let dest_path = skill.placed.first().map(|placed| placed.path.clone()).unwrap_or_default();
         let done = Done { dest_path, files: manifest.entries.len() as u32, bytes, skill: Some(skill) };
@@ -796,8 +859,15 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
     let _ = std::fs::remove_dir_all(&hold);
     std::fs::create_dir(&hold).map_err(RpcError::internal)?;
     let landed = (|| -> Result<PathBuf, RpcError> {
+        let name = clean_received_name(&manifest.name)?;
+        if !manifest.is_folder && manifest.entries.len() != 1 {
+            return Err(rpc_invalid("A single file is one entry."));
+        }
+        // The name as it first lands: exact when it fits, shortened in
+        // whole characters when it arrived over the byte limit.
+        let landed_name = fitted_name(name, "", manifest.is_folder);
         for (index, entry) in manifest.entries.iter().enumerate() {
-            let target = hold.join(entry.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let target = if manifest.is_folder { landed_path(&hold, &entry.path)? } else { hold.join(&landed_name) };
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(RpcError::internal)?;
             }
@@ -806,12 +876,14 @@ fn land(state: &AppState, id: Uuid, manifest: &Manifest) -> Result<PeerFilesFini
                 set_executable(&target);
             }
         }
-        let name = clean_name(&manifest.name)?;
+        // Picking a free name and renaming onto it is one claim, so a
+        // second send landing at the same time numbers past this one.
+        let _claim = LAND_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let final_path = unique_path(&root, name, manifest.is_folder);
         if manifest.is_folder {
             std::fs::rename(&hold, &final_path).map_err(RpcError::internal)?;
         } else {
-            std::fs::rename(hold.join(name), &final_path).map_err(RpcError::internal)?;
+            std::fs::rename(hold.join(&landed_name), &final_path).map_err(RpcError::internal)?;
         }
         Ok(final_path)
     })();
@@ -859,23 +931,59 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `dir/name`, or `dir/name (2)` and up when something is there. A file keeps its extension.
+/// The longest prefix of `text` within `budget` bytes, in whole characters.
+fn trim_to_bytes(text: &str, budget: usize) -> &str {
+    let mut end = budget.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// `name` plus `suffix`, shortened to the byte limit when it would pass it.
+/// Whole characters come off the end of the stem, so a file keeps its
+/// extension and the suffix. A name that already fits is exact. When the
+/// extension alone leaves no room for a stem character, a numbered copy
+/// drops the extension and ends with its number instead.
+fn fitted_name(name: &str, suffix: &str, is_folder: bool) -> String {
+    let (stem, extension) = match (is_folder, name.rsplit_once('.')) {
+        (false, Some((stem, extension))) if !stem.is_empty() => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    if stem.len() + suffix.len() + extension.len() <= MAX_NAME_BYTES {
+        return format!("{stem}{suffix}{extension}");
+    }
+    if extension.len() + suffix.len() < MAX_NAME_BYTES {
+        let stem = trim_to_bytes(stem, MAX_NAME_BYTES - suffix.len() - extension.len());
+        if !stem.is_empty() {
+            return format!("{stem}{suffix}{extension}");
+        }
+    }
+    if !suffix.is_empty() {
+        let stem = trim_to_bytes(stem, MAX_NAME_BYTES - suffix.len());
+        if !stem.is_empty() {
+            return format!("{stem}{suffix}");
+        }
+        return format!("file{suffix}");
+    }
+    trim_to_bytes(name, MAX_NAME_BYTES).to_string()
+}
+
+/// `dir/name`, or `dir/name (2)` and up when something is there. A file keeps
+/// its extension. Every candidate fits the byte limit, and the taken check
+/// runs on the final shortened candidate.
 pub fn unique_path(dir: &Path, name: &str, is_folder: bool) -> PathBuf {
-    let first = dir.join(name);
+    let first = dir.join(fitted_name(name, "", is_folder));
     if std::fs::symlink_metadata(&first).is_err() {
         return first;
     }
-    let (stem, extension) = match (is_folder, name.rsplit_once('.')) {
-        (false, Some((stem, extension))) if !stem.is_empty() => (stem.to_string(), format!(".{extension}")),
-        _ => (name.to_string(), String::new()),
-    };
     for number in 2..10_000 {
-        let candidate = dir.join(format!("{stem} ({number}){extension}"));
+        let candidate = dir.join(fitted_name(name, &format!(" ({number})"), is_folder));
         if std::fs::symlink_metadata(&candidate).is_err() {
             return candidate;
         }
     }
-    dir.join(format!("{stem} ({}){extension}", Uuid::now_v7()))
+    dir.join(fitted_name(name, &format!(" ({})", Uuid::now_v7()), is_folder))
 }
 
 fn abort(state: &AppState, id: Uuid) {
@@ -919,6 +1027,36 @@ mod tests {
     }
 
     #[test]
+    fn landed_paths_reject_traversal_with_either_separator() {
+        let hold = Path::new("/received/hold");
+        // Leading and mid-path traversal, spelled with either separator.
+        // This runs on a POSIX host too, where a backslash is not a
+        // separator: the conversion happens before the check, so the
+        // backslash forms are refused here rather than becoming a
+        // traversal when separators are converted later.
+        for bad in [
+            "../outside.txt",
+            "..\\outside.txt",
+            "a/../../outside.txt",
+            "a\\..\\..\\outside.txt",
+            "a/../b.txt",
+            "a\\..\\b.txt",
+            "/etc/passwd",
+            "\\\\host\\share\\x.txt",
+        ] {
+            assert!(landed_path(hold, bad).is_err(), "{bad:?}");
+        }
+        // A legitimate nested path still resolves, inside the hold.
+        assert_eq!(landed_path(hold, "notes/deep/report.txt").unwrap(), hold.join("notes").join("deep").join("report.txt"));
+        assert_eq!(landed_path(hold, "report.txt").unwrap(), hold.join("report.txt"));
+        // The tradeoff is named: a POSIX file name containing a backslash
+        // is refused, and the error says why and what to do instead.
+        let error = landed_path(hold, "a\\b.txt").unwrap_err();
+        assert!(error.message.contains("backslashes"), "{}", error.message);
+        assert!(error.message.contains("Rename the file"), "{}", error.message);
+    }
+
+    #[test]
     fn a_taken_name_gets_a_number_and_keeps_its_extension() {
         let dir = temp("unique");
         assert_eq!(unique_path(&dir, "a.txt", false), dir.join("a.txt"));
@@ -928,6 +1066,62 @@ mod tests {
         assert_eq!(unique_path(&dir, "a.txt", false), dir.join("a (3).txt"));
         std::fs::create_dir(dir.join("pics")).unwrap();
         assert_eq!(unique_path(&dir, "pics", true), dir.join("pics (2)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_numbered_copy_of_a_near_limit_name_still_fits() {
+        let dir = temp("unique-limit");
+        // Exactly 255 bytes, with multibyte stem characters to trim whole.
+        let name = format!("{}a.txt", "é".repeat(125));
+        assert_eq!(name.len(), MAX_NAME_BYTES);
+        assert_eq!(unique_path(&dir, &name, false), dir.join(&name), "the first copy keeps its exact name");
+        std::fs::write(dir.join(&name), "x").unwrap();
+        let second = unique_path(&dir, &name, false);
+        assert_eq!(second, dir.join(format!("{} (2).txt", "é".repeat(123))));
+        assert!(second.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        // As the number grows past one digit, the stem gives up one more byte.
+        for _ in 2..=9 {
+            std::fs::write(unique_path(&dir, &name, false), "x").unwrap();
+        }
+        let tenth = unique_path(&dir, &name, false);
+        assert!(tenth.file_name().unwrap().to_string_lossy().ends_with(" (10).txt"), "{tenth:?}");
+        assert!(tenth.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        // A folder has no extension to preserve.
+        let folder = format!("{}a", "é".repeat(127));
+        assert_eq!(folder.len(), MAX_NAME_BYTES);
+        std::fs::create_dir(dir.join(&folder)).unwrap();
+        let numbered = unique_path(&dir, &folder, true);
+        assert!(numbered.file_name().unwrap().to_string_lossy().ends_with(" (2)"), "{numbered:?}");
+        assert!(numbered.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_over_limit_name_shortens_then_numbers() {
+        let dir = temp("unique-over");
+        let name = format!("{}.txt", "é".repeat(200));
+        let first = unique_path(&dir, &name, false);
+        assert!(first.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        assert!(first.file_name().unwrap().to_string_lossy().ends_with(".txt"));
+        std::fs::write(&first, "one").unwrap();
+        // A different over-limit name that shortens to the same candidate
+        // lands beside it under a number, with the first copy untouched.
+        let other = format!("{}z.txt", "é".repeat(200));
+        let second = unique_path(&dir, &other, false);
+        assert_ne!(second, first);
+        assert!(second.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        assert!(second.file_name().unwrap().to_string_lossy().ends_with(" (2).txt"), "{second:?}");
+        std::fs::write(&second, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "two");
+        // An extension that alone passes the limit still saves, and its
+        // numbered copy ends with the number.
+        let long_extension = format!("a.{}", "x".repeat(300));
+        let first = unique_path(&dir, &long_extension, false);
+        assert!(first.file_name().unwrap().len() <= MAX_NAME_BYTES);
+        std::fs::write(&first, "x").unwrap();
+        assert_eq!(unique_path(&dir, &long_extension, false), dir.join("a (2)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -978,5 +1172,15 @@ mod tests {
         let mut bad_sum = entry("a", 1);
         bad_sum.sha256 = "zz".into();
         assert!(validate_manifest(&base(vec![bad_sum], true, "d")).is_err());
+        // A top-level name over the byte limit is accepted and shortened
+        // when it lands, for a file and for a folder.
+        let long = format!("{}.txt", "é".repeat(200));
+        assert!(validate_manifest(&base(vec![entry(&long, 3)], false, &long)).is_ok());
+        assert!(validate_manifest(&base(vec![entry("a.txt", 3)], true, &long)).is_ok());
+        // A name inside a folder, an absurd name, and a separator still fail.
+        assert!(validate_manifest(&base(vec![entry(&long, 3)], true, "d")).is_err());
+        let absurd = "x".repeat(MAX_RECEIVED_NAME_BYTES + 1);
+        assert!(validate_manifest(&base(vec![entry(&absurd, 3)], false, &absurd)).is_err());
+        assert!(validate_manifest(&base(vec![entry("a/b.txt", 3)], false, "a/b.txt")).is_err());
     }
 }

@@ -6,12 +6,15 @@
 // Every change of the main view is a step, recorded by one subscription rather
 // than at each place that selects a view. Back/forward restore a step without
 // adding one.
+import { openSideThread, getDock } from '../dock/store.ts'
+import { cancelSideNavigation, requestSideNavigation, sideOwner } from '../dock/sideNavigation.ts'
+import { sidePaneId } from '../transcript/sideChatSelection.ts'
 import { traceThreadClick } from '../perf/startup.ts'
 import { useSyncExternalStore } from 'react'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { machineMemoryKey } from '../../../../packages/koko-client/src/machineTarget.ts'
-import { getFocusedPaneId, getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
-import { cancelSearchJumpsExcept, jumpToSearchHit } from '../find/store.ts'
+import { focusPane, getFocusedPaneId, getPane, getState, machineOfThreadId, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
+import { cancelSearchJumpsExcept, getFind, jumpToSearchHit } from '../find/store.ts'
 import type { SearchJumpTarget } from '../find/model.ts'
 import { patchDraft } from '../composer/store.ts'
 import { chooseMachine } from '../composer/machineTarget.ts'
@@ -22,6 +25,15 @@ import { resolveNewThreadScope } from './newThreadScope.ts'
 import { getNav, setNav, subscribeNav, type NavEntry, type NavHistory, type Page } from './store.ts'
 import { clearThreadUnread } from './manualUnread.ts'
 import { loadView, saveView } from '../environments/workspace.ts'
+import { focusThreadComposer } from '../composer/focus.ts'
+import { focusTerminal } from '../terminal/focus.ts'
+import { focusDocument } from '../tabs/documentFocus.ts'
+import { activeTab } from '../tabs/model.ts'
+import { getGroup, groupsOfThread } from '../split/store.ts'
+import { dialogOpen } from '../dialogs/store.ts'
+import { fullscreenLayerOpen } from '../shell/fullscreenLayer.ts'
+import { navDialogOpen, navMenuOpen } from './overlayState.ts'
+import { refocusTarget, takeThreadRowPress } from './openThreadFocus.ts'
 
 /** Not persisted: history starts fresh with each window. */
 export const NAV_HISTORY_LIMIT = 50
@@ -151,7 +163,14 @@ function record() {
   // A newer navigation cancels a search jump still resolving (#734).
   cancelSearchJumpsExcept(entry.kind === 'thread' ? entry.id : null)
   const previous = getNav().history.entries[getNav().history.index]
+  const navigated = lastKey !== null
   lastKey = key
+  // Any change of view is intentional navigation (opening or creating a
+  // thread, switching project or page, back or forward, a space restore):
+  // an archive hold (#722) ends here, whichever path selected the view, so
+  // no caller can forget it. Archiving itself never changes the view, so
+  // repeated archives keep holding. The first record is boot, not a move.
+  if (navigated && getNav().heldProjects.length) setNav({ heldProjects: [] })
   if (entry.kind === 'thread') clearUnread(entry.id)
   if (booted) saveView(entry)
   if (restoring) return
@@ -267,10 +286,74 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
  * search hit's matched message, #734) the thread opens at that message with
  * the match highlighted; a plain open supersedes any pending jump.
  */
-export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
-  traceThreadClick(id)
+export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null, ownerHint?: string) {
+  const machine = machineOfThreadId(id, machineId)
+  const thread = getState().threads.find(t => t.id === id && t.machineId === machine)
+  const owner = thread ? sideOwner(thread) : ownerHint
+  if (!owner || owner === id) return openThreadInMain(id, machineId, jump)
+  // Opening a side thread is navigation too, even when its owner is already
+  // on screen and the recorded view does not change (#722).
+  if (getNav().heldProjects.length) setNav({ heldProjects: [] })
+
+  cancelSideNavigation()
+  takeThreadRowPress(id)
+  cancelSearchJumpsExcept(null)
   setNav({ page: 'home', settingsOpen: false })
-  if (getState().selectedId !== id) void selectThread(id, machineId)
+  const hosts = groupsOfThread(owner).filter(pane => getPane(pane)?.machineId === machine)
+  if (hosts.length) {
+    if (!hosts.includes(getFocusedPaneId())) focusPane(hosts[0]!)
+  } else if (getState().selectedId !== owner || getState().selectedMachineId !== machine) void selectThread(owner, machineId)
+  if (getState().selectedId !== owner || getState().selectedMachineId !== machine) return
+
+  const host = getFocusedPaneId()
+  const pane = sidePaneId(host, owner, id)
+  openSideThread(owner, id, machine)
+  requestSideNavigation(pane, () => {
+    const dock = getDock(owner, machine)
+    if (getFocusedPaneId() !== host || getState().selectedId !== owner || getState().selectedMachineId !== machine ||
+        !dock.open || dock.tab !== `side:${id}` || getNav().page !== 'home' || getNav().settingsOpen) return
+    if (jump) jumpToSearchHit(pane, id, jump)
+    else if (!navDialogOpen() && !dialogOpen() && !fullscreenLayerOpen() && !getFind(pane)) focusThreadComposer(pane)
+  })
+}
+
+/** Explicit promotion and “Open in main” bypass side-chat routing. */
+export function openThreadInMain(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
+  cancelSideNavigation()
+  traceThreadClick(id)
+  // Opening a thread is intentional navigation: an archive hold (#722) ends.
+  setNav({ page: 'home', settingsOpen: false, heldProjects: [] })
+  const rowPress = takeThreadRowPress(id)
+  // Already open (#771): no selection change, so no focus-on-entry would run
+  // and the keyboard would stay on the sidebar row. Return it to the surface
+  // opening the thread would focus, in the pane already showing it. A search
+  // jump keeps its own landing instead.
+  const leaves = groupsOfThread(id)
+  if (!jump && rowPress?.ordinary !== false && (getState().selectedId === id || leaves.length)) {
+    const paneId = leaves.includes(getFocusedPaneId()) ? getFocusedPaneId() : leaves[0] ?? getFocusedPaneId()
+    const tab = leaves.length ? activeTab(getGroup(paneId)) : null
+    const target = refocusTarget({
+      leaves: leaves.length ? leaves : [paneId],
+      focusedPaneId: getFocusedPaneId(),
+      activeTab: tab ? { kind: tab.kind, ...(tab.kind === 'terminal' ? { terminalId: tab.id } : {}) } : null,
+      pressedTerminalId: rowPress?.terminalId ?? null,
+    })
+    if (target) {
+      focusPane(target.paneId)
+      // After the gesture settles: a menu or palette that opened the thread
+      // closes first, and a dialog, find bar or layer that owns the keyboard
+      // by then is never stolen from.
+      queueMicrotask(() => {
+        const nav = getNav()
+        if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return
+        if (navMenuOpen() || navDialogOpen() || dialogOpen() || fullscreenLayerOpen() || getFind(target.paneId)) return
+        if (getState().selectedId !== id) return
+        if (target.kind === 'terminal') focusTerminal(target.terminalId)
+        else if (target.kind === 'document') focusDocument(target.paneId)
+        else focusThreadComposer(target.paneId)
+      })
+    }
+  } else if (getState().selectedId !== id) void selectThread(id, machineId)
   if (jump) {
     // Selection is synchronous unless leaving the current thread is blocked;
     // then the deferred switch opens the thread plainly rather than jumping late.
@@ -315,8 +398,10 @@ function activeMachineFilter(): string | null {
  * pins the draft's machine so the chip shows it too.
  */
 export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator') {
-  setNav({ page: 'home' })
-  if (projectId) return selectDraft(projectId, purpose)
+  // Creating a thread is intentional navigation: an archive hold (#722) ends.
+  // The draft itself keeps its project visible under hide-empty.
+  setNav({ page: 'home', heldProjects: [] })
+  if (projectId) { void selectDraft(projectId, purpose); return }
   const s = getState()
   const spaceId = activeSpaceId()
   const machineFilter = activeMachineFilter()
@@ -347,19 +432,23 @@ export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator'
 
 /**
  * Put a chat view (a thread or a project's draft, else a free chat) behind the
- * current page without changing the page. Spaces keep their chat this way.
+ * current page without changing the page. Spaces keep their chat this way. The
+ * promise settles when its record has loaded, so a switch can wait on it.
  */
-export function selectChat(entry: NavEntry | undefined) {
+export function selectChat(entry: NavEntry | undefined): Promise<void> {
   if (entry?.kind === 'thread') {
-    if (getState().selectedId !== entry.id) void selectThread(entry.id)
-  } else if (entry?.kind === 'draft' && entry.draft.projectId) selectDraft(entry.draft.projectId, entry.draft.purpose)
-  else selectFreeDraft()
+    if (getState().selectedId !== entry.id) return selectThread(entry.id)
+    return Promise.resolve()
+  }
+  if (entry?.kind === 'draft' && entry.draft.projectId) return selectDraft(entry.draft.projectId, entry.draft.purpose)
+  return selectFreeDraft()
 }
 
 /** `selectFreeDraft`: without a project the composer would fall back to the most recent one. */
-function selectFreeDraft() {
-  selectDraft()
+function selectFreeDraft(): Promise<void> {
+  const done = selectDraft()
   patchDraft({ projectId: null, worktree: null, baseBranch: null })
+  return done
 }
 
 /**
@@ -372,7 +461,7 @@ export function goPage(page: Page) {
   setNav({ settingsOpen: false })
   if (page !== 'home') return setNav({ page })
   if (nav.settingsOpen && nav.page === 'home') return
-  if (nav.page === 'home') return selectFreeDraft()
+  if (nav.page === 'home') { void selectFreeDraft(); return }
   const s = getState()
   if (s.selectedId && !s.threads.some((t) => t.id === s.selectedId) && !getNav().children[s.selectedId]) selectDraft()
   setNav({ page: 'home' })

@@ -26,21 +26,15 @@ import { NOTIFICATION_INSET } from './toastPlacement.ts'
 // `paintTransform` on the card (no render per frame), and it retargets if a toast is dismissed
 // mid-entrance. Under Reduce Motion a toast only fades, 120 ms. A toast is dismissed with its hover
 // close button, not by swiping.
-import {
-  AlertCircleIcon,
-  Alert02Icon,
-  Cancel01Icon,
-  CheckmarkCircle02Icon,
-  InformationCircleIcon,
-} from '@hugeicons/core-free-icons'
 import { useGpuixRequired, useWindowSize, type PublicInstance } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { glyph, Icon } from '../icons.tsx'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import '../native/backdrop.ts'
 import { onWindowVisibility, isWindowVisible } from '../native/visibility.ts'
 import { EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import type { ProblemTone } from '../kit/Problem.tsx'
@@ -242,12 +236,12 @@ const subscribe = (l: () => void) => {
 
 const ICONS: Record<ToastKind, string | null> = {
   default: null,
-  success: glyph(CheckmarkCircle02Icon),
-  info: glyph(InformationCircleIcon),
-  warning: glyph(Alert02Icon),
-  error: glyph(AlertCircleIcon),
+  success: glyph('checkmark-circle-02'),
+  info: glyph('information-circle'),
+  warning: glyph('alert-02'),
+  error: glyph('alert-circle'),
 }
-const CLOSE = glyph(Cancel01Icon)
+const CLOSE = identityGlyph('cancel-01')
 
 /** Mount once, near the end of the window's tree. Renders nothing, and runs nothing, while no toast shows. */
 export function Toaster() {
@@ -381,6 +375,11 @@ function ToastLayer({ layer }: { layer: Layer }) {
   const { item, x, y, lift } = layer
   const renderer = useGpuixRequired()
   const card = useRef<PublicInstance>(null)
+  const occludeRef = useWebOcclusionRef(10, !item.leaving)
+  const setCard = useCallback((node: PublicInstance | null) => {
+    card.current = node
+    occludeRef(node)
+  }, [occludeRef])
   const fade = useFade(item.leaving)
   // Gliding after the stack moved: start where this one was and move to its place.
   const [glide, setGlide] = useState<Glide | null>(null)
@@ -412,7 +411,7 @@ function ToastLayer({ layer }: { layer: Layer }) {
       occlude
       backdrop={BACKING}
     >
-      <div ref={card} paintTransform={fade} onMouseEnter={hoverStack(true)} onMouseLeave={hoverStack(false)}>
+      <div ref={setCard} paintTransform={fade} onMouseEnter={hoverStack(true)} onMouseLeave={hoverStack(false)}>
         <ToastCard item={item} />
       </div>
     </anchored>

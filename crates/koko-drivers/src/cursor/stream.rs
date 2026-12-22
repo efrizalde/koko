@@ -276,6 +276,7 @@ impl Stream {
                 "step-started"
                 | "user-message-appended"
                 | "text-delta"
+                | "refusal-delta"
                 | "thinking-delta"
                 | "partial-tool-call"
                 | "tool-call-started"
@@ -284,8 +285,8 @@ impl Stream {
             }
         }
         match kind {
-            "text-delta" | "thinking-delta" => {
-                let Some(text) = update["text"].as_str().filter(|s| !s.is_empty()) else { return };
+            "text-delta" | "refusal-delta" | "thinking-delta" => {
+                let Some(text) = update["text"].as_str().or_else(|| update["refusal"].as_str()).filter(|s| !s.is_empty()) else { return };
                 let thinking = kind == "thinking-delta";
                 if thinking && self.messages.get(scope).is_some_and(|m| !m.text.is_empty()) {
                     self.flush(scope, out);
@@ -551,6 +552,7 @@ impl Stream {
                 cost_usd: None, // Local billed usage IDs differ from SDK run IDs.
                 duration_ms: result["durationMs"].as_u64().unwrap_or(0),
                 anchors: TurnAnchors { turn_id: self.run.clone(), previous_end: None },
+                partial: false,
             });
             TurnOutcome::Completed
         } else if status == "cancelled" {
@@ -560,6 +562,7 @@ impl Stream {
                 cost_usd: None,
                 duration_ms: result["durationMs"].as_u64().unwrap_or(0),
                 anchors: TurnAnchors { turn_id: self.run.clone(), previous_end: None },
+                partial: false,
             });
             TurnOutcome::Cancelled { checkpointed }
         } else {
@@ -642,12 +645,15 @@ fn context_usage(value: &Value) -> Option<ContextUsage> {
     Some(ContextUsage { used_tokens, window_tokens })
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn usage(value: &Value) -> Usage {
     Usage {
         input_tokens: value["inputTokens"].as_u64().unwrap_or(0),
         output_tokens: value["outputTokens"].as_u64().unwrap_or(0),
         cache_read_tokens: value["cacheReadTokens"].as_u64().unwrap_or(0),
         cache_write_tokens: value["cacheWriteTokens"].as_u64().unwrap_or(0),
+        ..Usage::default()
     }
 }
 
@@ -724,6 +730,24 @@ mod tests {
             |event| matches!(event, DriverEvent::TurnCompleted { usage, .. } if usage.input_tokens == 10 && usage.output_tokens == 3)
         ));
         assert!(stream.exited().is_empty());
+    }
+
+    #[test]
+    fn a_refusal_delta_streams_as_text_and_completes_once() {
+        let mut stream = started();
+        let deltas = update(&mut stream, json!({"type":"refusal-delta","refusal":"I can't help. "}));
+        assert!(matches!(&deltas[0], DriverEvent::TextDelta { delta, .. } if delta == "I can't help. "));
+        update(&mut stream, json!({"type":"refusal-delta","text":"Try rephrasing."}));
+        let events =
+            stream.handle(&json!({"type":"run_completed","result":{"status":"finished","result":"I can't help. Try rephrasing."}}));
+        let completed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                DriverEvent::MessageCompleted { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completed, ["I can't help. Try rephrasing."]);
     }
 
     #[test]
@@ -1159,7 +1183,7 @@ mod tests {
             event,
             DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
-                usage: Usage { input_tokens: 350, output_tokens: 60, cache_read_tokens: 50, cache_write_tokens: 10 },
+                usage: Usage { input_tokens: 350, output_tokens: 60, cache_read_tokens: 50, cache_write_tokens: 10, .. },
                 ..
             }
         )));

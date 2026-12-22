@@ -22,7 +22,7 @@ export function SystemSettings() {
   );
 }
 
-type LimitKey = Exclude<keyof BackgroundSettings, "save_power_on_battery" | "keep_awake_while_working">;
+type LimitKey = Exclude<keyof BackgroundSettings, "save_power_on_battery" | "keep_awake_while_working" | "prewarm_first_turn">;
 /** Each limit's choices; 0 turns it off. The current value joins the list when it isn't one of them. */
 const LIMITS: { key: LimitKey; title: string; choices: number[]; unit: "minutes" | "sessions" }[] = [
   { key: "session_idle_minutes", title: "Release idle agents after", choices: [0, 5, 10, 15, 30, 60, 120], unit: "minutes" },
@@ -119,7 +119,7 @@ function SystemBody() {
       {update && update.status !== "unsupported" && (update.status !== "available" || canAdmin) ? (
         <View style={{ marginTop: space.lg }}>
           <Button
-            icon="arrow.clockwise"
+            icon="square.and.arrow.down"
             busy={busy || ["checking", "updating", "restarting"].includes(update.status)}
             onPress={daemonAction}
           >

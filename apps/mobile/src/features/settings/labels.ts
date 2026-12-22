@@ -7,8 +7,10 @@ import type {
   LimitsStale,
   PermissionMode,
   ProviderUsage,
-  Scope,
+  Usage,
+  UsageRow,
 } from "../../state/protocol";
+import { count } from "../../state/format.ts";
 
 /** The composer's names for permission modes. */
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -55,10 +57,13 @@ const ACCOUNT_STATUS_LABELS: Record<AccountStatus, string> = {
 export const accountStatusLabel = (status: AccountStatus) =>
   ACCOUNT_STATUS_LABELS[status] ?? "Status unknown";
 
-/** True when the phone's token may read the Access settings (tokens, Tailscale). Code-paired phones may not. */
-export function canManageAccess(scopes: readonly Scope[] | null | undefined) {
-  return !!scopes?.includes("access_read");
-}
+/**
+ * Paired-device access for this connection, from the one shared derivation:
+ * `read` lists devices, `writes` changes them. The status line, the Tailscale
+ * switch and the device rows all gate on the same `writes` value.
+ */
+export { deviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
+export type { DeviceAccess } from "../../../../../packages/koko-client/src/deviceAccess.ts";
 
 export type Route = "This computer" | "Tailscale" | "Local network" | "Internet";
 
@@ -103,7 +108,7 @@ export const shortAddress = (url: string) =>
 
 type Limit = NonNullable<ProviderUsage["limits"]>[number];
 
-// Plain limit labels are shared with desktop: Session/Weekly for the primary
+// Plain limit labels are shared with desktop: 5h/Weekly for the primary
 // allowances, the model alone for a model weekly allowance, plan first for
 // plan-specific ones, custom labels untouched.
 export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts";
@@ -131,8 +136,9 @@ export {
   type LimitFillMode,
 } from "../../../../../packages/koko-client/src/limitFill.ts";
 
-/** "Resets in 2h 10m", "Resets in 3d 4h"; null without a reset time. */
-export function resetsLabel(resetsAt: number | null, now: number): string | null {
+/** "Resets in 2h 10m", "Resets in 3d 4h"; the agent's own words when Koko could not read them as a time; null without either. */
+export function resetsLabel(resetsAt: number | null, now: number, text?: string | null): string | null {
+  if (resetsAt == null && text?.trim()) return `Resets ${text.trim()}`;
   if (resetsAt == null) return null;
   const minutes = Math.round((resetsAt * 1000 - now) / 60_000);
   if (minutes <= 0) return "Resets soon";
@@ -155,6 +161,8 @@ export function staleLabel(stale: LimitsStale | undefined, signIn?: { agent: str
       return `Sign in to ${signIn?.agent ?? "the agent"} on ${signIn?.computer || "your computer"} to update limits.`;
     case "from_last_run":
       return "From the last run.";
+    case "network_edge":
+      return "Temporarily blocked by the network. Your login is fine.";
     default:
       return null;
   }
@@ -163,3 +171,32 @@ export function staleLabel(stale: LimitsStale | undefined, signIn?: { agent: str
 /** Choices 1…max for a limit picker. */
 export const rangeChoices = (min: number, max: number) =>
   Array.from({ length: max - min + 1 }, (_, i) => min + i);
+
+/**
+ * Tokens a row processed, on the desktop basis: fresh input, cache reads and
+ * writes, and output. Subagent and other side work is already inside those
+ * totals (the `other_` fields are subsets), so it counts once, never twice.
+ */
+export function processedTokens(usage: Usage): number {
+  return usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens;
+}
+
+/** "1,200 processed tokens · 900 cache read", cache read apart when there is any. */
+export function usageTokenLabel(row: UsageRow): string {
+  const cacheRead = row.usage.cache_read_tokens;
+  return [count(processedTokens(row.usage), "processed token"), cacheRead ? count(cacheRead, "cache read", "cache read") : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The Cost section footer: an API estimate, not the bill, with partial pricing kept plain. */
+export function usageCostFooter(total: UsageRow): string {
+  const basis = "Processed tokens include cache and subagent work.";
+  if (total.unpriced && total.cost_usd === 0 && !total.cost_estimated)
+    return `No price known yet. Tap a model to set one. Priced totals are an API estimate, not your bill. ${basis}`;
+  if (total.unpriced)
+    return `Known amount only, some models have no price yet. Tap a model to set one. API estimate, not your bill. ${basis}`;
+  if (total.cost_estimated)
+    return `API estimate at list or your model prices, not your bill. ${basis}`;
+  return `API estimate from reported tokens, not your bill. ${basis}`;
+}

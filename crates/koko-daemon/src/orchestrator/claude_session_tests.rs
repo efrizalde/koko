@@ -17,6 +17,8 @@ enum ScriptedAnswer {
     /// Bind `fresh-session` and keep working until interrupted. As in Claude Code, an interrupt that comes
     /// before the message is lost.
     Hang,
+    /// Fail the turn with the provider rejecting one named tool call in the history (#1051).
+    RejectedToolCall,
 }
 
 /// How a scripted Claude session takes live model and effort changes.
@@ -46,6 +48,7 @@ struct ScriptedLaunch {
 /// A Claude driver whose sessions resume conversations Claude Code no longer has when `missing` is set.
 #[derive(Default)]
 struct ScriptedClaude {
+    kind: Option<ProviderKind>,
     launches: Arc<std::sync::Mutex<Vec<ScriptedLaunch>>>,
     /// How a session that resumes answers; `None`: as a fresh one.
     missing: Option<ScriptedAnswer>,
@@ -80,6 +83,9 @@ struct ScriptedClaudeSession {
 
 const GONE: &str = "No conversation found with session ID: provider-session";
 
+/// The provider rejecting the `toolu_bad1` call in the resumed history (#1051).
+const REJECTED_TOOL: &str = "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.0: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_bad1. Each `tool_use` block must have a corresponding `tool_result` block in the next message.\"}}";
+
 #[async_trait::async_trait]
 impl AgentSession for ScriptedClaudeSession {
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> koko_drivers::Result<()> {
@@ -106,7 +112,8 @@ impl AgentSession for ScriptedClaudeSession {
                         cost_usd: None,
                         duration_ms: 1,
                         anchors: TurnAnchors::default(),
-                    },
+                        partial: false,
+},
                 ],
                 ScriptedAnswer::MissingConversationResult => {
                     vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None, accounting: None }, exit(GONE)]
@@ -124,6 +131,9 @@ impl AgentSession for ScriptedClaudeSession {
                     ]
                 }
                 ScriptedAnswer::Hang => vec![DriverEvent::SessionBound { session_id: "fresh-session".into(), model: None }],
+                ScriptedAnswer::RejectedToolCall => {
+                    vec![DriverEvent::TurnFailed { error: REJECTED_TOOL.into(), problem: None, accounting: None }]
+                }
             };
             for event in script {
                 let _ = events.send(event).await;
@@ -142,7 +152,8 @@ impl AgentSession for ScriptedClaudeSession {
                     cost_usd: None,
                     duration_ms: 1,
                     anchors: TurnAnchors::default(),
-                })
+                    partial: false,
+})
                 .await;
         }
         self.inner.interrupt().await
@@ -181,12 +192,12 @@ impl AgentSession for ScriptedClaudeSession {
 #[async_trait::async_trait]
 impl koko_drivers::AgentDriver for ScriptedClaude {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::ClaudeCode
+        self.kind.unwrap_or(ProviderKind::ClaudeCode)
     }
 
     async fn probe(&self, _binary: Option<&PathBuf>) -> ProviderStatus {
         ProviderStatus {
-            kind: ProviderKind::ClaudeCode,
+            kind: self.kind(),
             display_name: "Claude Code".into(),
             available: true,
             binary_path: None,

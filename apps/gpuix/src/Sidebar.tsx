@@ -13,18 +13,20 @@ import { highlightRing } from './kit/highlightRing.ts'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
-import { buildRows, type Row } from './sidebar/model.ts'
+import { buildRows, type Row, type SidebarInput } from './sidebar/model.ts'
+import { planOpens, revealPlan } from './sidebar/reveal.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
-import { attentionItems, belowFoldAttention, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { attentionItems, belowFoldAttention, isUnread, manualUnreadRecord, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
 import { dismissAllAttention } from './nav/manualUnread.ts'
 import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
-import { DisclosureGroup, diffRows, liveGroups, markDisclosure, withGroups, rowHeight, type Group } from './sidebar/motion.tsx'
+import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
+import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
 import { Rise } from './motion/kit.tsx'
-import { ARRIVAL_LEAD, TreeMotion, TreeRise, type TreeMotionState } from './tree/Tree.tsx'
+import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
   accent,
@@ -57,6 +59,7 @@ import { useSpaces } from './spaces/store.ts'
 import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
+import { A } from './motion/actionGlyphs.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
 function childLayoutSelector() {
@@ -96,16 +99,20 @@ export function Sidebar() {
   const selectedId = useApp((s) => s.selectedId)
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
+  const paletteOpen = useNav((s) => s.paletteOpen)
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
   const sidebarView = useNav(s => s.sidebarView)
   const hideEmptyProjects = useNav(s => s.hideEmptyProjects)
+  const heldProjects = useNav(s => s.heldProjects)
   const activityCollapsed = useNav(s => s.activityCollapsed)
   const settled = useNav(s => s.settled)
   const pending = useNav((s) => s.pending)
   const activity = useNav(s => s.sidebarView === 'activity' || s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
+  const manualUnread = useNav((s) => s.manualUnread)
+  const manualRecord = useMemo(() => manualUnreadRecord(manualUnread), [manualUnread])
   const dismissed = useNav((s) => s.dismissed)
   const filter = useNav((s) => s.filter)
   const attentionFilter = useNav((s) => s.attentionFilter)
@@ -125,25 +132,25 @@ export function Sidebar() {
   const expanded = useNav((s) => s.sidebarExpanded)
 
   const onHome = page === 'home'
-  const rows = useMemo(
-    () =>
-      buildRows({
-        projects,
-        threads,
-        selectedId: onHome ? selectedId : null,
-        draft: onHome && !selectedId ? draft : null,
-        collapsed,
-        showAll,
-        omitted,
-        expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending },
-        archivedCounts,
-        goneCopies: goneCopiesOf,
-        now: Date.now(),
-        space: { id: space?.id ?? null, count: spaceCount },
-      }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, activityCollapsed, settled, pending],
+  const rowInput = useMemo<SidebarInput>(
+    () => ({
+      projects,
+      threads,
+      selectedId: onHome ? selectedId : null,
+      draft: onHome && !selectedId ? draft : null,
+      collapsed,
+      showAll,
+      omitted,
+      expanded,
+      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
+      archivedCounts,
+      goneCopies: goneCopiesOf,
+      now: Date.now(),
+      space: { id: space?.id ?? null, count: spaceCount },
+    }),
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
   )
+  const rows = useMemo(() => buildRows(rowInput), [rowInput])
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
     setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
@@ -190,22 +197,23 @@ export function Sidebar() {
     prefetchVisible(keys.flatMap((key) => { const thread = threadRows.current.get(key); return thread ? [thread] : [] }))
   }, [])
 
-  // Rows a disclosure adds or removes travel as one block for the tween; rows
-  // for threads that just appeared rise in. Adjusted during render (not in an
-  // effect) so the first frame of the change is already the animated one.
+  // Keep virtual row identities stable through disclosures. Only entering rows rise.
   const [seen, setSeen] = useState(rows)
-  const [groups, setGroups] = useState<Group[]>([])
   const [risen, setRisen] = useState<ReadonlySet<string>>(() => new Set())
   if (seen !== rows) {
     setSeen(rows)
-    const change = diffRows(seen, rows)
-    const kept = groups.length ? liveGroups(groups, rows) : groups
-    if (change.groups.length || kept.length !== groups.length) setGroups([...kept, ...change.groups])
+    const arrivals = arrivingRows(seen, rows)
     const stillRisen = [...risen].filter((k) => threadMap.has(k))
-    if (change.risen.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...change.risen]))
+    if (arrivals.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...arrivals]))
   }
-  const finish = useCallback((id: number) => setGroups((gs) => gs.filter((g) => g.id !== id)), [])
   const effectiveSelectedId = onHome ? selectedId : null
+  // Show current thread: hidden with no current thread, while searching
+  // (the palette), or when the thread is outside the sidebar's current
+  // scope. The plan names only the disclosures on its own path.
+  const currentPlan = useMemo(
+    () => (effectiveSelectedId && !paletteOpen ? revealPlan(rowInput, rows, effectiveSelectedId) : null),
+    [rowInput, rows, effectiveSelectedId, paletteOpen],
+  )
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
   const [stickyKey, setStickyKey] = useState<string | null>(null)
@@ -218,14 +226,14 @@ export function Sidebar() {
   const [cursorKey, setCursorKey] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, PublicInstance>())
   const cursorKeys = useMemo(() => focusableRowKeys(rows), [rows])
-  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode, groups })
-  cursorLive.current = { rows, cursorKeys, cursorKey, listNode, groups }
+  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode })
+  cursorLive.current = { rows, cursorKeys, cursorKey, listNode }
   const focusRow = useCallback((key: string): boolean => {
     const el = rowRefs.current.get(key)
     if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id); return true }
     // Not mounted: scroll its entry into the window, then focus once it mounts.
     const live = cursorLive.current
-    const index = withGroups(live.rows, live.groups).findIndex((item) => item.kind === 'group' ? item.rows.some((r) => r.key === key) : item.row.key === key)
+    const index = live.rows.findIndex(row => row.key === key)
     if (index < 0 || !live.listNode) return false
     renderer?.scrollToItem?.(live.listNode.id, index)
     setTimeout(() => { const mounted = rowRefs.current.get(key); if (mounted) renderer?.focusElement?.(mounted.id) }, 90)
@@ -286,32 +294,63 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
+  // A pending reveal waits for the opened groups to list the row, then
+  // scrolls only this list (never the transcript, never focus or selection)
+  // and outlines the row briefly. Switching threads or searching cancels it.
+  // The scroll is the list's instant jump and the outline is a static ring,
+  // so Reduce Motion needs no separate path.
+  const [revealedId, setRevealedId] = useState<string | null>(null)
+  const [pendingReveal, setPendingReveal] = useState<{ id: string; scroll: boolean; nonce: number } | null>(null)
+  const revealTimers = useRef<{ outline?: ReturnType<typeof setTimeout>; pending?: ReturnType<typeof setTimeout> }>({})
+  const cancelReveal = useCallback(() => {
+    clearTimeout(revealTimers.current.outline)
+    clearTimeout(revealTimers.current.pending)
+    setPendingReveal(null)
+    setRevealedId(null)
+  }, [])
+  useEffect(() => { cancelReveal() }, [effectiveSelectedId, paletteOpen, cancelReveal])
+  useEffect(() => () => {
+    clearTimeout(revealTimers.current.outline)
+    clearTimeout(revealTimers.current.pending)
+  }, [])
+  const revealCurrent = useCallback(() => {
+    const id = effectiveSelectedId
+    const plan = currentPlan
+    if (!id || !plan) return
+    if (planOpens(plan)) {
+      markDisclosure()
+      if (plan.projectId && getState().collapsed[plan.projectId]) toggleProjectState(plan.projectId)
+      setNav((s) => ({
+        ...(plan.group?.kind === 'older' ? { olderOpen: { ...s.olderOpen, [plan.group.projectId]: true } } : {}),
+        ...(plan.group?.kind === 'snoozed' ? { snoozedOpen: { ...s.snoozedOpen, [plan.group.projectId]: true } } : {}),
+        ...(plan.showAllProjectId ? { sidebarShowAll: { ...s.sidebarShowAll, [plan.showAllProjectId]: true } } : {}),
+        ...(plan.activitySection ? { activityCollapsed: { ...s.activityCollapsed, [plan.activitySection]: false } } : {}),
+        ...(plan.ancestors.length ? { sidebarExpanded: { ...s.sidebarExpanded, ...Object.fromEntries(plan.ancestors.map((ancestor) => [ancestor, true])) } } : {}),
+      }))
+    }
+    clearTimeout(revealTimers.current.pending)
+    revealTimers.current.pending = setTimeout(() => setPendingReveal(null), 2000)
+    setPendingReveal((prev) => ({ id, scroll: planOpens(plan) || !visibleKeys.includes(id), nonce: (prev?.nonce ?? 0) + 1 }))
+  }, [effectiveSelectedId, currentPlan, visibleKeys])
+  useEffect(() => {
+    if (!pendingReveal) return
+    if (pendingReveal.id !== effectiveSelectedId) { setPendingReveal(null); return }
+    const index = rows.findIndex((row) => (row.kind === 'thread' || row.kind === 'child') && row.thread.id === pendingReveal.id)
+    if (index < 0 || !listNode) return
+    // Two rows of context above it; an already visible row only outlines.
+    if (pendingReveal.scroll) renderer?.scrollToItem?.(listNode.id, Math.max(0, index - 2))
+    clearTimeout(revealTimers.current.pending)
+    setPendingReveal(null)
+    setRevealedId(pendingReveal.id)
+    clearTimeout(revealTimers.current.outline)
+    revealTimers.current.outline = setTimeout(() => setRevealedId(null), 1600)
+  }, [pendingReveal, rows, listNode, renderer, effectiveSelectedId])
+  const ctx: RowContext = { selectedId: effectiveSelectedId, revealedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
-    const items = withGroups(rows, groups)
     const keep = new Set<string>()
     let headerKey: string | undefined
-    const next: SidebarWindowEntry[] = items.map((item) => {
-      if (item.kind === 'group') {
-        const key = `group:${item.group.id}`
-        keep.add(key)
-        return {
-          key,
-          headerKey,
-          height: item.group.height,
-          pinned: true,
-          render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
-            {/* The block drifts and fades; inside it each row's connectors draw and the rows fade in turn (`../tree`). */}
-            {item.rows.map((row, i) => (
-              <TreeMotion.Provider key={row.key} value={groupMotion(item.group, i, item.rows.length)}>
-                <TreeRise>{blockRow(row, ctx)}</TreeRise>
-              </TreeMotion.Provider>
-            ))}
-          </DisclosureGroup>,
-        }
-      }
-      const row = item.row
+    const next: SidebarWindowEntry[] = rows.map((row) => {
       if (row.kind === 'project' || row.kind === 'section') headerKey = row.open ? row.key : undefined
       else if (row.kind === 'recents') headerKey = undefined
       const key = row.key
@@ -321,8 +360,9 @@ export function Sidebar() {
       const isRisen = risen.has(key)
       const focused = cursorKey === key
       const rowSelected = row.kind === 'thread' || row.kind === 'child' ? effectiveSelectedId === row.thread.id : false
-      const rowUnread = row.kind === 'thread' ? !!unread[row.thread.id] : false
+      const rowUnread = row.kind === 'thread' ? isUnread(row.thread, { unread, manualUnread: manualRecord }) : false
       const rowDraft = row.kind === 'thread' ? !!composerDrafts[`thread:${row.thread.id}`] : row.kind === 'project' ? row.hasDraft : false
+      const rowRevealed = (row.kind === 'thread' || row.kind === 'child') && revealedId === row.thread.id
       const cached = entryCache.current.get(key)
       if (
         cached &&
@@ -334,6 +374,7 @@ export function Sidebar() {
         cached.selected === rowSelected &&
         cached.unread === rowUnread &&
         cached.hasDraft === rowDraft &&
+        cached.revealed === rowRevealed &&
         cached.kb === kb &&
         cached.toggleChildren === toggleChildren &&
         cached.toggleMore === toggleMore &&
@@ -345,6 +386,7 @@ export function Sidebar() {
       }
       const rowCtx: RowContext = {
         selectedId: rowSelected ? effectiveSelectedId : null,
+        revealedId: rowRevealed ? revealedId : null,
         cursorKey: focused ? key : null,
         unread: rowUnread && row.kind === 'thread' ? { [row.thread.id]: true } : EMPTY_UNREAD,
         composerDrafts: rowDraft && row.kind === 'thread' ? { [`thread:${row.thread.id}`]: true } : EMPTY_DRAFTS,
@@ -373,6 +415,7 @@ export function Sidebar() {
         selected: rowSelected,
         unread: rowUnread,
         hasDraft: rowDraft,
+        revealed: rowRevealed,
         kb,
         toggleChildren,
         toggleMore,
@@ -386,7 +429,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, finish])
+  }, [rows, effectiveSelectedId, revealedId, cursorKey, unread, manualRecord, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -408,16 +451,30 @@ export function Sidebar() {
         const row = rowByKey.get(entry.key)
         return { thread: row?.kind === 'thread' ? row.thread : null, visible: visible.has(entry.key) }
       }),
-      { unread, attentionDismissals, pending, now: attentionNow },
+      { unread, manualUnread: manualRecord, attentionDismissals, pending, now: attentionNow },
     )
-  }, [entries, rows, visibleKeys, unread, attentionDismissals, pending, attentionNow])
+  }, [entries, rows, visibleKeys, unread, manualRecord, attentionDismissals, pending, attentionNow])
 
   return (
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <div style={{ display: 'flex', alignItems: 'center', paddingTop: 8, paddingBottom: 4, paddingLeft: 6, paddingRight: 8 }}>
         <MachineFilter />
+        {currentPlan && (
+          <SidebarIconButton
+            icon={N.revealCurrent}
+            motion="revealCurrent"
+            size="sm"
+            glyph={15}
+            label="Show current thread"
+            tooltip="Show current thread"
+            tooltipSide="bottom"
+            onClick={revealCurrent}
+            testId="sidebar-reveal-current"
+          />
+        )}
         <SidebarIconButton
           icon={N.search}
+          motion="search"
           size="sm"
           glyph={15}
           label="Search"
@@ -432,6 +489,7 @@ export function Sidebar() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 6 }}>
         <PrimaryAction
           icon={N.newThread}
+          motion="newThread"
           label="New chat"
           shortcut={['⌘', 'N']}
           active={freeDraftSelected}
@@ -439,7 +497,7 @@ export function Sidebar() {
           onClick={() => newThread()}
           testId="new-chat"
         />
-        <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
+        <PrimaryAction icon={N.resume} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
@@ -480,17 +538,10 @@ export function Sidebar() {
 
 /** A child that just started: its connectors draw once the old last child's elbow has turned into a tee. */
 const ARRIVE: TreeMotionState = { mode: 'enter', index: 0, count: 1, lead: ARRIVAL_LEAD, rise: 0 }
-const groupMotions = new WeakMap<Group, TreeMotionState[]>()
-/** One stable motion per row of an animating disclosure group (the rows fade only; the block already drifts). */
-function groupMotion(group: Group, index: number, count: number): TreeMotionState {
-  let list = groupMotions.get(group)
-  if (!list) groupMotions.set(group, (list = []))
-  return (list[index] ??= { mode: group.mode === 'open' ? 'enter' : 'leave', index, count, rise: 0 })
-}
-
 /** Project rows slide as a block while a project is dragged (`sidebar/reorder.tsx`). */
 type RowContext = {
   selectedId: string | null
+  revealedId: string | null
   cursorKey?: string | null
   unread: NavState['unread']
   composerDrafts: NavState['composerDrafts']
@@ -511,6 +562,7 @@ type CachedRowEntry = {
   selected: boolean
   unread: boolean
   hasDraft: boolean
+  revealed: boolean
   kb: RowKeyboard
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
@@ -546,7 +598,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     case 'thread': {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
-        a.activityProject === o.activityProject && a.settle === o.settle &&
+        a.activityProject === o.activityProject && a.activityProjectName === o.activityProjectName && a.settle === o.settle &&
         a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
     }
     case 'child': {
@@ -607,10 +659,12 @@ function renderRow(row: Row, ctx: RowContext) {
           childrenOpen={row.childrenOpen}
           nested={row.nested}
           activityProject={row.activityProject}
+          activityProjectName={row.activityProjectName}
           settle={row.settle}
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
+          revealed={ctx.revealedId === row.thread.id}
           unread={!!ctx.unread[row.thread.id]}
           hasDraft={!!ctx.composerDrafts[`thread:${row.thread.id}`]}
           onToggleChildren={ctx.toggleChildren}
@@ -630,6 +684,7 @@ function renderRow(row: Row, ctx: RowContext) {
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
+          revealed={ctx.revealedId === row.thread.id}
           onToggleChildren={ctx.toggleChildren}
           kb={ctx.kb}
           cursorFocused={focused}
@@ -668,6 +723,7 @@ function NotificationBell() {
   // The bell covers the active space; the rail's dots cover the others.
   const threads = useMemo(() => allThreads.filter((thread) => inSpace(thread.project_id, everyProject, spaceId)), [allThreads, everyProject, spaceId])
   const unread = useNav((s) => s.unread)
+  const manualUnread = useNav((s) => s.manualUnread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
   const pending = useNav((s) => s.pending)
   const attentionNow = useNav((s) => s.attentionNow)
@@ -675,7 +731,7 @@ function NotificationBell() {
   const mentionReminders = useNav((s) => s.mentionReminders)
   const mentions = useMemo(() => orderedMentionReminders(mentionReminders), [mentionReminders])
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
-  const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
+  const items = useMemo(() => attentionItems(threads, { unread, manualUnread: manualUnreadRecord(manualUnread), attentionDismissals, pending, now: attentionNow }), [threads, unread, manualUnread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
   const toggle = () => setNav({ attentionFilter: !getNav().attentionFilter })
   const dismissAll = () => dismissAllAttention(items)
@@ -689,6 +745,7 @@ function NotificationBell() {
       <div style={{ position: 'relative', display: 'flex' }}>
       <SidebarIconButton
         icon={N.bell}
+        motion="bell"
         size="sm"
         glyph={15}
         active={active}
@@ -709,7 +766,8 @@ function NotificationBell() {
               <MenuItem
                 key={reminder.id}
                 id={`mention-${reminder.id}`}
-                icon={N.bell}
+                icon={A.mentionJump}
+                motion="mentionJump"
                 label={reminder.preview}
                 description={thread?.title || 'Group thread'}
                 testId={`mention-reminder-${reminder.id}`}
@@ -721,15 +779,16 @@ function NotificationBell() {
             <MenuItem
               key={`dismiss-${groupId}`}
               id={`mention-dismiss-${groupId}`}
-              icon={N.check}
+              icon={N.dismissMentions}
+              motion="dismissMentions"
               label={`Dismiss mentions in ${threads.find((t) => t.id === groupId)?.title || 'this group'}`}
               keepOpen
               onSelect={() => dismissGroupMentionReminders(groupId)}
             />
           ))}
           <MenuLabel>Notifications</MenuLabel>
-          <MenuItem id="toggle" icon={N.bell} label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
-          <MenuItem id="dismiss" icon={N.check} label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
+          <MenuItem id="toggle" icon={A.notifications} motion="notifications" label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
+          <MenuItem id="dismiss" icon={N.check} motion="dismissAll" label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
         </ContextMenu>
       )}
     </div>
@@ -739,6 +798,7 @@ function NotificationBell() {
 /** New chat / Resume session (`PrimaryAction`): ⌘N appears on hover. */
 function PrimaryAction({
   icon,
+  motion,
   label,
   shortcut,
   active,
@@ -747,6 +807,7 @@ function PrimaryAction({
   testId,
 }: {
   icon: string
+  motion: IconMotion
   label: string
   shortcut?: string[]
   active?: boolean
@@ -755,6 +816,7 @@ function PrimaryAction({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const [hover, setHover] = useState(false)
   const [focused, setFocused] = useState(false)
   return (
@@ -790,7 +852,7 @@ function PrimaryAction({
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
-      <div style={markSlot}>
+      <div style={markSlot} paintTransform={iconMotionTransform?.(motion, hover || focused || !!active)}>
         <Icon source={icon} size={14} color={active ? t.text : resting(t)} />
       </div>
       <Label color={active ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>

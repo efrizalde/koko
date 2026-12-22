@@ -1,15 +1,15 @@
 // Questions and input forms in the request family: blocking questions from a harness (`UserInputPanel`), the form-shaped
 // requests (`ui_select`, `ui_confirm`, `ui_input`, `ui_editor`, MCP elicitation) and non-blocking async questions.
 // A question is the card's title, with the rest of its Markdown as a body. Its options are the family's numbered rows; the
-// last row, "Something else…", becomes the answer field in place. The focused option's preview sits beside the rows when the
+// last row, "Something else…" (or "Add a note…" beside a picked option), becomes the answer field in place. The focused option's preview sits beside the rows when the
 // card is at least 640 pt wide, else under the focused row. Attach adds an image, a window capture or a file to the answer (the
 // "Point for me" kinds, `attach.ts`), which the daemon passes to the agent as paths. Spec: `.koko-artifacts/ade-69-71/qcard/`.
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { problemSentence } from '../problems/sentence.ts'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
-import { useGpuixRequired } from '@gpuix/react'
+import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { array, normalizedResponse, questionResponse, questionsFor, record, string, type QuestionOption } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalRequest, AsyncQuestionRequest, QuestionDeadline, ThreadId, UserInputAttachment } from '../../../../packages/koko-client/src/types.ts'
 import { defaultOption, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -22,7 +22,7 @@ import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { FieldShell, TextField } from '../kit/Field.tsx'
 import { isSecretElicitationField } from '../../../../packages/koko-client/src/elicitationSecrets.ts'
-import { Label } from '../ui.tsx'
+import { Label, proseDirectionStyle } from '../ui.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
 import { Icon, ICONS } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
@@ -32,7 +32,9 @@ import { pressTransform } from '../motion/press.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import type { Theme } from '../theme.ts'
 import { githubSyntax, markdownTheme, syntaxProfile } from '../transcript/kit.tsx'
-import { captureWindow, uploadImage, uploadImageFile } from './attach.ts'
+import { captureWindow, imageType, uploadImage, uploadImageFile } from './attach.ts'
+import { emptyImageFileNotice } from '../composer/clipboard.ts'
+import { statSync } from 'node:fs'
 import { openScreenRecordingSettings, screenRecordingGranted } from '../pick/screenRecording.ts'
 import { CardShell, DigitKey, ExpandLink, HintText, Hints, Kbd, OptionList, OptionRow, RequestHeader, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { focusCard } from './ui.ts'
@@ -41,6 +43,7 @@ import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
 import { clearQuestionDraft, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** "Wait for me": a quiet pill after the countdown; the question then waits with no deadline (`requests.act hold`). Gone once held. */
 function WaitForMe({ approvalId, disabled }: { approvalId: string; disabled: boolean }) {
@@ -80,6 +83,16 @@ interface Spec {
 type Held = UserInputAttachment & { key: string }
 
 const plain = (label: string) => [{ text: label }]
+
+/** The answer values one question sends, in order. A single choice that accepts a
+ *  written answer may send its picked option and then its note; an exact or secret
+ *  question sends the pick alone. Multi-choice is unchanged. */
+export function questionAnswers(spec: Pick<Spec, 'multiple' | 'custom' | 'secret'>, selected: string[], customText: string): string[] {
+  const note = customText.trim()
+  if (spec.multiple) return note ? [...selected, note] : selected
+  if (selected.length && note && spec.custom && !spec.secret) return [selected[0]!, note]
+  return selected.length ? selected : note ? [note] : []
+}
 
 /** A line that starts a Markdown block (a list, heading, quote, table or fence), never part of the title. */
 const BLOCK = /^\s*([-+*]\s|\d+[.)]\s|#|>|\||```|~~~)/
@@ -144,11 +157,24 @@ function questionMarkdown(t: Theme, chip: string, kind: QuestionMarkdown) {
   return theme
 }
 
+/** A bounded region that opens at its top whenever the question it belongs to changes. The same node is reused
+ *  across steps, so without this the previous question's scroll offset carries into the next one (and back).
+ *  Keyed only on question identity: re-renders within one question never fight the reader's scrolling. */
+function useScrollTopOnQuestion(questionKey: string) {
+  const renderer = useGpuixRequired()
+  const region = useRef<PublicInstance | null>(null)
+  useLayoutEffect(() => {
+    if (region.current) renderer.scrollTo?.(region.current.id, 0, 0)
+  }, [questionKey, renderer])
+  return region
+}
+
 /** The question's body under the title, bounded: a long body scrolls inside the card. */
-function QuestionBody({ text }: { text: string }) {
+function QuestionBody({ text, indent = 34, questionKey }: { text: string; indent?: number; questionKey: string }) {
   const k = useCardTokens()
+  const region = useScrollTopOnQuestion(questionKey)
   return (
-    <div testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: 34, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
+    <div ref={region} testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: indent, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
       <FencedMarkdown source={text} theme={questionMarkdown(k.t, k.chipBg, 'body')} style={{ color: k.t.textSecondary, userSelect: 'text' }} />
     </div>
   )
@@ -165,8 +191,9 @@ const previewSource = (p: ReturnType<typeof readPreview>, lines: string[]) => p.
 
 /** The focused row's preview. `inline` (B): under the row on the text column, six lines then "Show all N lines" (⌘E). `pane` (A):
  *  beside the rows at their height (4 to 12 lines), scrolling inside, and saying so when the focused row has none. */
-function PreviewWell({ option, own, layout, expanded, onToggle }: { option: QuestionOption | undefined; /** The free answer is focused. */ own: boolean; layout: 'inline' | 'pane'; expanded: boolean; onToggle: () => void }) {
+function PreviewWell({ option, own, layout, expanded, onToggle, questionKey }: { option: QuestionOption | undefined; /** The free answer is focused. */ own: boolean; layout: 'inline' | 'pane'; expanded: boolean; onToggle: () => void; questionKey: string }) {
   const k = useCardTokens()
+  const region = useScrollTopOnQuestion(questionKey)
   const preview = option?.preview ? readPreview(option.preview) : null
   const clamped = layout === 'inline' && !!preview && !expanded && preview.lines.length > PREVIEW_LINES
   useExpandShortcut(layout === 'inline' && !!preview && preview.lines.length > PREVIEW_LINES, onToggle)
@@ -183,7 +210,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle }: { option: Ques
     return (
       <div testId="question-preview" style={{ position: 'relative', display: 'flex', flexGrow: 1.05, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 4 * CODE_LINE + 2 * WELL_PAD, maxHeight: 12 * CODE_LINE + 2 * WELL_PAD, ...shell }}>
         {preview
-          ? <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', overflowY: 'scroll', minWidth: 0, ...pad }}>{body}</div>
+          ? <div ref={region} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', overflowY: 'scroll', minWidth: 0, ...pad }}>{body}</div>
           : (
             <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingLeft: 12, paddingRight: 12 }}>
               <Label color={k.t.textTertiary} size={12} lineHeight={16}>{own ? 'Your own answer has no preview' : 'No preview'}</Label>
@@ -196,7 +223,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle }: { option: Ques
   if (!preview) return null
   return (
     <div testId="question-preview" style={{ position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 2, marginLeft: 42, marginRight: 8, marginBottom: 6, ...pad, ...shell }}>
-      <div edgeFade={clamped && EDGE_FADE ? { bottom: 26 } : undefined} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(expanded ? { maxHeight: 220, overflowY: 'scroll' } : {}) }}>{body}</div>
+      <div ref={region} edgeFade={clamped && EDGE_FADE ? { bottom: 26 } : undefined} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(expanded ? { maxHeight: 220, overflowY: 'scroll' } : {}) }}>{body}</div>
       {(clamped || (expanded && preview.lines.length > PREVIEW_LINES)) && <ExpandLink testId="question-preview-expand" expanded={expanded} label={`Show all ${preview.lines.length} lines`} onClick={onToggle} />}
       {language}
     </div>
@@ -237,7 +264,11 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   }
   const file = () => run(async () => {
     const path = (await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Attach' }))?.[0]
-    if (path) onAdd({ kind: 'file', name: basename(path), path })
+    if (!path) return
+    // An empty image picked as a plain file is refused like one picked as an
+    // image; other empty files attach as before.
+    if (imageType(path)?.startsWith('image/') && !statSync(path, { throwIfNoEntry: false })?.size) throw new Error(emptyImageFileNotice(basename(path)))
+    onAdd({ kind: 'file', name: basename(path), path })
   })
   const off = disabled || busy || full
   const label = full ? `Up to ${MAX_ATTACHMENTS} attachments` : 'Attach an image, window or file'
@@ -252,8 +283,8 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   if (off) return button(false)
   return (
     <Menu testId="question-attach-menu" side="top" align="end" minWidth={200} fit="switch" rootStyle={{ flexGrow: 0, flexShrink: 0 }} trigger={button}>
-      <MenuItem id="image" icon={G.image} label="Image…" testId="question-attach-image" onSelect={image} />
-      {process.platform === 'darwin' && <MenuItem id="window" icon={ICONS.window} label="Window capture…" testId="question-attach-window" onSelect={window} />}
+      <MenuItem id="image" icon={A.attachImageAnswer} label="Image…" testId="question-attach-image" onSelect={image} />
+      {process.platform === 'darwin' && <MenuItem id="window" icon={A.windowCapture} label="Window capture…" testId="question-attach-window" onSelect={window} />}
       <MenuItem id="file" icon={G.file} label="File…" testId="question-attach-file" onSelect={file} />
     </Menu>
   )
@@ -264,11 +295,11 @@ const sendFailed = (e: unknown) => problemSentence(e, { action: 'send your answe
 
 /** Rough widths of the footer's parts (GPUIX cannot measure before it paints): the hint drops "↑ ↓ to move" first, then goes
  *  entirely, before any action button would have to shrink. */
-const W = { attach: 28, decline: 60, back: 62, gap: 6, primary: { Send: 64, Next: 62, Review: 78, 'Sending…': 92 } as Record<string, number> }
+const W = { attach: 28, decline: 60, back: 62, gap: 6, primary: { Send: 64, 'Send answer': 120, Next: 62, Review: 78, 'Sending…': 92 } }
 const HINT = { move: 100, choose: 116, toggle: 106, send: 76, back: 196, newline: 124 }
 
 /** One step per question, then a review with several. Rows are picked with digits, ↑ ↓ or a click; Return runs the primary. */
-function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
+function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onHide?: () => void; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
   const k = useCardTokens()
   const [attached, setAttached] = useState<Record<string, Held[]>>({})
   const [attachError, setAttachError] = useState('')
@@ -291,6 +322,13 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     return kept?.custom ? [[q.id, kept.custom]] : []
   })))
   const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  // A pick the user made themselves (a click or a digit), not the arrival row or an
+  // arrow passing over it. Only an explicit pick survives opening the note field, so
+  // typing a note on arrival still answers with the note alone, as before.
+  const [explicit, setExplicit] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => {
+    const kept = savedAnswer(q)
+    return kept?.touched && kept.selected.length ? [[q.id, true]] : []
+  })))
   const [step, setStep] = useState(() => {
     if (!saved) return 0
     const open = specs.findIndex((q) => {
@@ -333,11 +371,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   const reviewing = step === specs.length
   const q = specs[step]
   const draft = (s: Spec) => custom[s.id]?.trim() ?? ''
-  const answersFor = (s: Spec): string[] => {
-    const picked = selected[s.id] ?? []
-    if (s.multiple) return draft(s) ? [...picked, draft(s)] : picked
-    return picked.length ? picked : draft(s) ? [draft(s)] : []
-  }
+  const answersFor = (s: Spec): string[] => questionAnswers(s, selected[s.id] ?? [], custom[s.id] ?? '')
   const attachmentsFor = (s: Spec): Held[] => attached[s.id] ?? []
   // A question that takes a written answer may be answered with attachments alone ("which looks right?" → a screenshot).
   const answered = (s: Spec) => answersFor(s).length > 0 || (s.custom && attachmentsFor(s).length > 0)
@@ -350,7 +384,8 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   // One question sends straight away; several go step by step to a review.
   const direct = specs.length === 1
   const last = step === specs.length - 1
-  const primary = busy ? 'Sending…' : reviewing || direct ? 'Send' : last ? 'Review' : 'Next'
+  const asyncQuestion = draftKey?.startsWith('async:')
+  const primary = busy ? 'Sending…' : reviewing || direct ? (asyncQuestion ? 'Send answer' : 'Send') : last ? 'Review' : 'Next'
   const goto = (next: number) => {
     setStep(next)
     setExpanded(false)
@@ -371,8 +406,9 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     if (!q || fieldRow < 0) return
     setCursor(fieldRow)
     setEditing(true)
-    // In single choice the typed answer replaces the picked one.
-    if (!q.multiple) setSelected((current) => ({ ...current, [q.id]: [] }))
+    // An explicitly picked option stays, and the field is its note. Without one,
+    // the typed answer replaces the arrival row, as before.
+    if (!q.multiple && !explicit[q.id]) setSelected((current) => ({ ...current, [q.id]: [] }))
   }
   const closeField = () => {
     if (!q?.options.length) return
@@ -388,14 +424,19 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     setExpanded(false)
     if (index === fieldRow) {
       if (how === 'choose') openField()
-      else if (!q.multiple) setSelected((current) => ({ ...current, [q.id]: [] }))
       return
     }
     setEditing(false)
     const option = q.options[index]
     if (!option) return
     const current = selected[q.id] ?? []
-    if (!q.multiple) setSelected({ ...selected, [q.id]: [option.label] })
+    if (!q.multiple) {
+      // Choosing the picked option again drops it where a note can stand alone,
+      // leaving a note-only answer; choosing any option marks the pick explicit.
+      const drop = how === 'choose' && hasField(q) && !!explicit[q.id] && current.includes(option.label)
+      setSelected({ ...selected, [q.id]: drop ? [] : [option.label] })
+      if (how === 'choose') setExplicit((marks) => ({ ...marks, [q.id]: !drop }))
+    }
     else if (how === 'choose') setSelected({ ...selected, [q.id]: current.includes(option.label) ? current.filter((v) => v !== option.label) : [...current, option.label] })
   }
   const onKey = (e: { key?: string; modifiers?: { cmd?: boolean } }): boolean => {
@@ -425,6 +466,8 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     setAttached((current) => ({ ...current, [s.id]: [...(current[s.id] ?? []), { ...item, key: crypto.randomUUID() }].slice(0, MAX_ATTACHMENTS) }))
   }
   const detach = (s: Spec, key: string) => setAttached((current) => ({ ...current, [s.id]: (current[s.id] ?? []).filter((item) => item.key !== key) }))
+  // Step plus id: ids can repeat across a sequence, and going back must also reopen at the top.
+  const questionKey = q ? `${step}:${q.id}` : 'review'
   const split = q ? splitQuestion(q.title, q.header) : { title: '', body: '' }
   const body = q?.multiple ? (split.body ? `${split.body}\n\nSelect all that apply.` : 'Select all that apply.') : split.body
   const previews = !reviewing && !!q?.options.some((option) => option.preview)
@@ -435,7 +478,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   const toggleExpanded = () => setExpanded((open) => !open)
 
   // The footer: hints on the lead edge, actions on the trailing edge; the hint gives way before a button would shrink.
-  const actionsWidth = (canAttach ? W.attach + W.gap : 0) + (onDecline ? W.decline + W.gap : 0) + (step > 0 ? W.back + W.gap : 0) + (W.primary[primary] ?? 80)
+  const actionsWidth = (canAttach ? W.attach + W.gap : 0) + (onDecline ? W.decline + W.gap : 0) + (step > 0 ? W.back + W.gap : 0) + W.primary[primary]
   const room = width ? width - 32 - actionsWidth - W.gap : Infinity
   const fieldHint = !q?.options.length
     ? { full: HINT.send + HINT.newline, short: HINT.send }
@@ -464,9 +507,10 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     </>
   } else hint = <HintText>The agent is waiting for your answer.</HintText>
 
+  const noteBesidePick = !!q && !q.multiple && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
   const field = q && fieldRow >= 0 && (
     <TextArea
-      label="Your answer" testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder="Type your answer" minRows={1} maxRows={4}
+      label={noteBesidePick ? 'Add a note' : 'Your answer'} testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder={noteBesidePick ? 'Add a note' : 'Type your answer'} minRows={1} maxRows={4}
       style={{ fontSize: 13, fontWeight: 400 }} disabled={busy}
       interceptKeys={['enter', 'escape']}
       onChange={(v) => { pause.touch(); setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom((current) => ({ ...current, [q.id]: v })) }}
@@ -477,15 +521,19 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
     />
   )
   const preview = (layout: 'inline' | 'pane') => q && (
-    <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} />
+    <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} questionKey={questionKey} />
   )
+  // Keep long or rich choices stacked. The custom button enters the same editable row as digit 3.
+  const inline = asyncQuestion && direct && q && rows === 2 && !q.multiple && !previews && !deadline
+    && !editing && !draft(q) && !canAttach && width >= 520
+    && q.options.every(option => !option.description && option.label.length * 8 + 72 < width / 2)
   const list = q && (
-    <OptionList label={q.header || split.title} bleed={wide ? 'start' : 'both'} style={wide ? { marginTop: 0, flexGrow: 1, flexShrink: 1, flexBasis: 0 } : undefined}>
+    <OptionList label={q.header || split.title} bleed={wide ? 'start' : 'both'} style={inline ? { flexDirection: 'row', gap: 8, marginTop: 4 } : wide ? { marginTop: 0, flexGrow: 1, flexShrink: 1, flexBasis: 0 } : undefined}>
       {q.options.flatMap((option, i) => {
         const picked = (selected[q.id] ?? []).includes(option.label)
         const row = (
           <OptionRow
-            key={option.label} n={q.multiple ? undefined : i + 1} label={plain(option.label)} description={option.description} testId={`question-option-${i}`}
+            key={option.label} quiet={asyncQuestion} enterHint={!asyncQuestion} n={q.multiple ? undefined : i + 1} label={plain(option.label)} description={option.description} testId={`question-option-${i}`}
             tag={deadline && defaults(q) === i ? 'Default' : undefined}
             role={q.multiple ? 'checkbox' : 'radio'} highlighted={!q.multiple && picked} checked={q.multiple && picked}
             cursor={q.multiple && cursor === i} focused={ring && cursor === i} disabled={busy} dim={busy}
@@ -493,12 +541,13 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
             onClick={() => choose(i, 'choose')}
           />
         )
+        if (inline) return [<div testId={`question-inline-${i}`} key={option.label} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0 }}>{row}</div>]
         return previews && !wide && cursor === i ? [row, preview('inline')] : [row]
       })}
-      {fieldRow >= 0 && (
+      {!inline && fieldRow >= 0 && (
         <OptionRow
-          key="free" n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
-          label={plain(draft(q) ? custom[q.id]!.trim() : 'Something else…')} muted
+          key="free" quiet={asyncQuestion} enterHint={!asyncQuestion && !(selected[q.id] ?? []).length} n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
+          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
           highlighted={!q.multiple && !editing && !(selected[q.id] ?? []).length && !!draft(q)} checked={q.multiple && !!draft(q)}
           cursor={q.multiple && cursor === fieldRow && !editing} focused={ring && cursor === fieldRow && !editing} disabled={busy} dim={busy}
           lead={q.multiple ? <DigitKey n="+" highlighted={editing || !!draft(q)} /> : undefined}
@@ -510,10 +559,24 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
   )
   return (
     <CardShell
-      testId="question-panel" onKey={onKey} onWidth={setWidth} onFocusChange={setFocused} onPointerDown={() => setPointer(true)}
+      testId="question-panel" compact={asyncQuestion} onKey={onKey} onWidth={setWidth} onFocusChange={setFocused} onPointerDown={() => setPointer(true)}
       {...(deadline ? { onPointerEnter: () => pause.hover(true), onPointerLeave: () => pause.hover(false), onFocusIn: pause.touch } : {})}
     >
-      <RequestHeader
+      {asyncQuestion ? (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
+          <text style={{ color: k.t.text, fontSize: 14, fontWeight: 600, lineHeight: 20, marginTop: 2, flexGrow: 1, flexShrink: 1, minWidth: 0, ...(reviewing ? {} : proseDirectionStyle(split.title)) }}>
+            {reviewing ? 'Review your answers' : split.title}
+          </text>
+          {count > 1 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>{`${count} requests`}</Label>}
+          {!direct && <div testId="question-step"><Label color={k.t.textSecondary} size={12} lineHeight={24}>
+            {reviewing ? `${specs.length} answered` : `${step + 1} of ${specs.length}`}
+          </Label></div>}
+          {width >= 520 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>Work continues</Label>}
+          {onHide && <Tip label="Hide while I read" size={24}>
+            <IconButton size="sm" icon={T.chevronDown} label="Hide while I read" testId="request-hide" onClick={onHide} />
+          </Tip>}
+        </div>
+      ) : <RequestHeader
         glyph={T.question} wrap
         title={reviewing ? 'Review your answers' : split.title}
         badge={count > 1 ? `${count} requests` : undefined}
@@ -523,18 +586,18 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
             <Label color={k.t.textTertiary} size={12} lineHeight={16} weight={500} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${step + 1} of ${specs.length}`}</Label>
           </div>
         )}
-      />
-      {!reviewing && body && <QuestionBody text={body} />}
+      />}
+      {!reviewing && body && <QuestionBody text={body} questionKey={questionKey} indent={asyncQuestion ? 0 : 34} />}
       {reviewing ? (
         <Well>
           {specs.map((s, index) => (
             <div key={s.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, paddingTop: 4, paddingBottom: 4 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-                <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0 }}>{splitQuestion(s.title, s.header).title}</text>
-                <text style={{ color: k.t.text, fontSize: 13, lineHeight: 18, minWidth: 0, userSelect: 'text' }}>{s.secret ? 'Hidden answer' : answersFor(s).join('\n')}</text>
+                <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0, ...proseDirectionStyle(splitQuestion(s.title, s.header).title) }}>{splitQuestion(s.title, s.header).title}</text>
+                <text style={{ color: k.t.text, fontSize: 13, lineHeight: 18, minWidth: 0, userSelect: 'text', ...(s.secret ? {} : proseDirectionStyle(answersFor(s).join('\n'))) }}>{s.secret ? 'Hidden answer' : answersFor(s).join('\n')}</text>
                 {attachmentsFor(s).length > 0 && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, minWidth: 0 }}>{`With ${attachmentsFor(s).map((item) => item.name).join(', ')}`}</text>}
               </div>
-              <IconButton icon={T.pencil} label={`Edit answer to ${splitQuestion(s.title, s.header).title}`} size="sm" onClick={() => goto(index)} />
+              <IconButton icon={A.editAnswer} label={`Edit answer to ${splitQuestion(s.title, s.header).title}`} size="sm" onClick={() => goto(index)} />
             </div>
           ))}
         </Well>
@@ -553,9 +616,11 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
         </div>
       )}
       <Hints
-        actions
+        actions={!asyncQuestion}
         error={error || attachError}
-        left={hint}
+        left={inline && fieldRow >= 0
+          ? <Button variant={cursor === fieldRow ? 'secondary' : 'ghost'} size="sm" disabled={busy} testId="question-row-custom" onClick={() => choose(fieldRow, 'choose')}>{noteBesidePick ? 'Add a note' : 'Custom answer'}</Button>
+          : hint}
         right={
           <div style={{ display: 'flex', alignItems: 'center', gap: W.gap, flexShrink: 0 }}>
             {canAttach && <AttachMenu disabled={busy} full={held.length >= MAX_ATTACHMENTS} onAdd={attach(q!)} onError={setAttachError} onTouch={pause.touch} />}
@@ -719,13 +784,13 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
 }
 
 /** Async questions stay open while the agent works; picking never submits. */
-export function AsyncQuestionPanel({ threadId, request, count }: { threadId: ThreadId; request: AsyncQuestionRequest; count: number }) {
+export function AsyncQuestionPanel({ threadId, request, count, onHide }: { threadId: ThreadId; request: AsyncQuestionRequest; count: number; onHide?: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   return (
     <QuestionCard
       count={count} busy={busy} error={error}
-      draftKey={`async:${request.id}`} threadId={threadId}
+      draftKey={`async:${request.id}`} threadId={threadId} onHide={onHide}
       specs={request.questions.map((q, i): Spec => ({ id: String(i), title: q.title, options: q.options.map((label) => ({ label, description: '' })), multiple: false, custom: true, secret: false }))}
       onSend={async (answers) => {
         if (busy) return

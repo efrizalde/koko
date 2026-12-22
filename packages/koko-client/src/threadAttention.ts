@@ -22,9 +22,16 @@ export interface ThreadPending {
 export interface AttentionSignals {
   /** Threads whose turn finished while the reader looked elsewhere. */
   unread?: Readonly<Record<string, unknown>>;
+  /** Threads the person marked unread by hand (#50), a subset of `unread`:
+   *  a manual mark asks for the reader even when the last turn was silent. */
+  manualUnread?: Readonly<Record<string, unknown>>;
   /** The `last_seq` at which the reader waved a blocked or failed thread off; newer events bring it back. */
   attentionDismissals?: Readonly<Record<string, number>>;
   pending?: Readonly<Record<string, ThreadPending>>;
+  /** Group threads holding unsettled personal mentions (#443), valued by when the newest landed. A mentioned
+   * thread is never folded away (settled, snoozed, older) and leads the lists it joins until the mention is
+   * seen or dismissed; it does not change the attention kind, which stays about the thread's own state. */
+  mentions?: Readonly<Record<string, string>>;
   /** The clock failed-thread expiry is judged against (ms epoch). Absent: the wall clock. Live surfaces pass a ticking value so markers clear without a restart. */
   now?: number;
 }
@@ -63,6 +70,20 @@ function failedAttentionExpiresAt(thread: Thread): number | null {
   return Number.isNaN(at) ? null : at + FAILED_ATTENTION_TTL_MS;
 }
 
+/**
+ * Whether a thread reads as unread: an automatic finished-unseen mark, unless
+ * the last turn finished silently (#990). The persisted policy is the
+ * fallback when live activity is gone (a disconnect, a cold start from a
+ * cached list), so a silent turn never resurfaces; a manual mark is the
+ * person's own ask and always reads unread. Blocked and failed attention
+ * never read this: a request or a failure after a silent turn still asks.
+ */
+export function isUnread(thread: Thread, signals: AttentionSignals): boolean {
+  if (signals.manualUnread?.[thread.id]) return true;
+  if (thread.last_turn_attention === "silent") return false;
+  return !!signals.unread?.[thread.id];
+}
+
 /** Desktop `threadAttentionKind` over a client's unread marks and dismissals. A delegated agent that waits blocks its parent. */
 export function attentionKind(thread: Thread, signals: AttentionSignals): AttentionKind | null {
   if (thread.parent_thread_id || thread.subagent || thread.status === "archived") return null;
@@ -71,7 +92,7 @@ export function attentionKind(thread: Thread, signals: AttentionSignals): Attent
       ? "blocked"
       : thread.status === "failed"
         ? "failed"
-        : thread.status === "idle" && signals.unread?.[thread.id]
+        : thread.status === "idle" && isUnread(thread, signals)
           ? "done"
           : null;
   if (!kind) return null;
@@ -109,7 +130,7 @@ export function threadAttention(thread: Thread, signals: AttentionSignals): Thre
   return {
     kind: attentionKind(thread, signals),
     badge: pendingBadge(thread.status, signals.pending?.[thread.id]),
-    unread: thread.status !== "archived" && !!signals.unread?.[thread.id] && !isSnoozed(thread, signals.now ?? Date.now()),
+    unread: thread.status !== "archived" && isUnread(thread, signals) && !isSnoozed(thread, signals.now ?? Date.now()),
   };
 }
 
@@ -152,6 +173,13 @@ export function markUnreadSignals(signals: AttentionSignals, threadId: string): 
   return { unread, attentionDismissals };
 }
 
+/** The manual-mark record attention reads beside `unread` (#990): every device's manual marks by thread. */
+export function manualUnreadRecord(manual: readonly { thread_id: string }[] | undefined): Record<string, true> {
+  const record: Record<string, true> = {};
+  for (const mark of manual ?? []) record[mark.thread_id] = true;
+  return record;
+}
+
 /** The unread record attention reads: finished-unseen marks plus every device's manual mark (#50). */
 export function mergeUnread(
   automatic: Readonly<Record<string, unknown>> | undefined,
@@ -161,6 +189,31 @@ export function mergeUnread(
   for (const id of Object.keys(automatic ?? {})) if (automatic?.[id]) unread[id] = true;
   for (const mark of manual ?? []) unread[mark.thread_id] = true;
   return unread;
+}
+
+/**
+ * The threads one mark-all-as-read sweep clears: unread, awake, and in the
+ * caller's scope (`inScope`, e.g. this machine's threads on desktop; absent
+ * means every thread listed). Snoozed threads keep their mark so the dot
+ * resurfaces when they wake, and children, subagents, and archived threads
+ * never carry one. The header control's enabled state reads this same list,
+ * so it is dimmed exactly when a sweep would clear nothing.
+ */
+export function markAllReadTargets<T extends Thread>(
+  threads: readonly T[],
+  signals: AttentionSignals,
+  inScope?: (thread: T) => boolean,
+): T[] {
+  const now = signals.now ?? Date.now();
+  return threads.filter(
+    (thread) =>
+      isUnread(thread, signals) &&
+      !thread.parent_thread_id &&
+      !thread.subagent &&
+      thread.status !== "archived" &&
+      !isSnoozed(thread, now) &&
+      (inScope?.(thread) ?? true),
+  );
 }
 
 /** This device's manual mark on a thread, if it made one. */
@@ -221,7 +274,7 @@ export function belowFoldAttention(
     if (!thread || seen.has(thread.id)) continue;
     seen.add(thread.id);
     if (attentionKind(thread, signals) === "blocked") waiting.push(thread);
-    else if (thread.status !== "archived" && !thread.parent_thread_id && !thread.subagent && signals.unread?.[thread.id])
+    else if (thread.status !== "archived" && !thread.parent_thread_id && !thread.subagent && isUnread(thread, signals))
       unread.push(thread);
   }
   const named = waiting.length ? { kind: "waiting" as const, threads: waiting } : unread.length ? { kind: "unread" as const, threads: unread } : null;

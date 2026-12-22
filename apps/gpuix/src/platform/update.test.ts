@@ -7,7 +7,8 @@ import path from 'node:path'
 import { appImageName } from './linuxPackage.ts'
 import { verifyMinisign } from './minisign.ts'
 import { relaunchEnv } from '../shell/daemon.ts'
-import { assertBundleVersion, assertSignedRelease, assertWindowsInstaller, feed, manualUpdate, PLATFORM_KEY, platformKey, readFeed, readTrack, remindUntil, reminderSuppresses, removeStaleInstallers, replaceAppImage, replaceBundle, stageWindowsInstaller, windowsInstall, windowsInstallerCommand } from './update.ts'
+import { canReuseDaemon, waitForIdle } from '../shell/compatibility.ts'
+import { applyWithDaemon, assertBundleVersion, assertSignedRelease, assertWindowsInstaller, drainBeforeUpdate, drainBlockersText, feed, manualUpdate, PLATFORM_KEY, platformKey, readFeed, readTrack, remindUntil, reminderSuppresses, removeStaleInstallers, replaceAppImage, replaceBundle, stageWindowsInstaller, windowsInstall, windowsInstallerCommand } from './update.ts'
 import { archive, fakeBundle, testKey } from './verify.feed.ts'
 
 let root = ''
@@ -258,4 +259,68 @@ test('remind me tomorrow silences one version for one day and never a newer one'
   expect(reminderSuppresses(reminder, '0.9.3', now)).toBe(false)
   expect(reminderSuppresses(null, '0.9.2', now)).toBe(false)
   expect(reminderSuppresses({ version: '0.9.2', until: Number.NaN }, '0.9.2', now)).toBe(false)
+})
+
+test('installing drains the local daemon first and names what still blocks it', async () => {
+  const blocker = (category: string, count?: number) => ({ category, ...(count === undefined ? {} : { count }), detail: '' })
+  const client = (report: unknown) => {
+    const calls: Array<[string, unknown]> = []
+    return { calls, call: async (method: string, params: unknown) => { calls.push([method, params]); return report } }
+  }
+  // Settled: admission stays closed for the swap, and the daemon picks the bounded wait.
+  const settled = client({ epoch: 1, settled: true, deferred: false, cancelled: false, blockers: [blocker('turns', 0)] })
+  expect(await drainBeforeUpdate(settled as never)).toBe(true)
+  expect(settled.calls).toEqual([['daemon.drain', { reason: 'an update' }]])
+  // Deferred: the install is refused with every blocking category and its count; unknown is never zero.
+  const deferred = client({ epoch: 2, settled: false, deferred: true, cancelled: false, blockers: [blocker('turns', 2), blocker('terminals', 1), blocker('remote'), blocker('scheduler', 0)] })
+  await expect(drainBeforeUpdate(deferred as never)).rejects.toThrow('2 turns, 1 terminal, deliveries to other machines in flight (unknown)')
+  // Cancelled by a person answering a request: also refused, and said so.
+  const cancelled = client({ epoch: 3, settled: false, deferred: false, cancelled: true, blockers: [blocker('interactions', 1)] })
+  await expect(drainBeforeUpdate(cancelled as never)).rejects.toThrow('Someone is using Koko on this machine (1 request waiting for you)')
+  expect(drainBlockersText([])).toBe('work that could not be read')
+  // Remote blockers name the machines the deliveries are headed to.
+  expect(drainBlockersText([{ category: 'remote', count: 2, detail: '', devices: ['laptop', 'studio'] } as never])).toBe('2 deliveries to other machines in flight (laptop, studio)')
+  // Nothing to drain: no local connection yet, or a daemon too old to know the method.
+  expect(await drainBeforeUpdate(null)).toBe(false)
+  const old = { call: async () => { throw Error('Method not found: daemon.drain') } }
+  expect(await drainBeforeUpdate(old as never)).toBe(false)
+  // A drain that cannot be checked at all waits rather than restarting into unknown work.
+  const offline = { call: async () => { throw Error('connection closed') } }
+  await expect(drainBeforeUpdate(offline as never)).rejects.toThrow('could not check the work running on this machine')
+})
+
+const proof = { version: '0.9.4', protocol_version: 1, verified_versions: [], min_daemon_version: '0.9.4', requires_coordinated_restart: false }
+const daemon = { version: '0.9.1', protocol_version: 1 }
+
+test('a matching target protocol permits reuse even outside the release probe list', () => {
+  expect(canReuseDaemon('0.9.4', daemon, proof)).toBe(true)
+  expect(canReuseDaemon('0.9.4', daemon, { ...proof, verified_versions: ['0.9.3'] })).toBe(true)
+  expect(canReuseDaemon('0.9.4', { ...daemon, protocol_version: 2 }, proof)).toBe(false)
+  for (const evidence of [null, {}, { ...proof, version: '0.9.5' }, { ...proof, protocol_version: 2 },
+    { ...proof, requires_coordinated_restart: true }, { ...proof, requires_coordinated_restart: undefined }]) {
+    expect(canReuseDaemon('0.9.4', daemon, evidence)).toBe(false)
+  }
+})
+
+test('a compatible install skips the drain, missing evidence drains and a failed swap reopens admission', async () => {
+  const methods: string[] = []
+  const client = { call: async (method: string) => {
+    methods.push(method)
+    if (method === 'daemon.info') return daemon
+    if (method === 'daemon.activity') return { running_threads: 0, queued_messages: 0, live_sessions: 0, idle_sessions: 0, terminals: 0 }
+    return { settled: true }
+  } }
+  const update = { version: proof.version, notes: null, entry: { url: '', signature: '' } }
+  await applyWithDaemon({ ...update, compatibility: proof }, client as never, async () => { methods.push('apply') })
+  expect(methods.splice(0)).toEqual(['daemon.info', 'apply'])
+  await expect(applyWithDaemon(update, client as never, async () => { throw Error('swap failed') })).rejects.toThrow('swap failed')
+  expect(methods).toEqual(['daemon.info', 'daemon.activity', 'daemon.drain', 'daemon.drain_cancel'])
+})
+
+test('new work resets the 30 second grace period', async () => {
+  let time = 0
+  await waitForIdle(async () => ({
+    running_threads: time === 25000 ? 1 : 0, queued_messages: 0, live_sessions: 0, idle_sessions: 0, terminals: 0, connections: 1,
+  }), async ms => { time += ms }, () => time)
+  expect(time).toBe(60000)
 })

@@ -1,6 +1,7 @@
 // Routes to a machine: ordering, the plain-HTTP rules, relay routes, and the
-// well-known identity check that must pass before any credential is sent to an
-// address (machine-network design §3.2 and §3.4). Pure; no sockets, no timers.
+// well-known identity check that must pass before the target's credential is
+// sent to an address (machine-network design §3.2 and §3.4). Pure; no sockets,
+// no timers.
 import { httpBase } from "./address.ts";
 import type { MachineId, Route, RouteKind } from "./types.ts";
 
@@ -153,7 +154,7 @@ export function relayRoute(viaUrl: string, via: MachineId, target: MachineId): R
   return { kind: "relay", url: `${base(viaUrl)}/relay/${encodeURIComponent(target)}`, via };
 }
 
-/** Where the unauthenticated identity document of a route is served. */
+/** Where the identity document of a route is served; a relay member authenticates the caller first. */
 export function wellKnownUrl(route: Route, nonce: string): string {
   const at = route.kind === "relay" ? `/http${WELL_KNOWN_PATH}` : WELL_KNOWN_PATH;
   return `${base(route.url)}${at}?nonce=${encodeURIComponent(nonce)}`;

@@ -3,7 +3,7 @@
 // threads and activity, and the reader's sidebar preferences. App state
 // (projects, threads, the open thread) stays in `state.ts`.
 import { useSyncExternalStore } from 'react'
-import { mergeUnread, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { manualUnreadRecord, mergeUnread, type AttentionSignals, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type { MentionReminder } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import type {
   MachineId,
@@ -74,6 +74,12 @@ export interface NavState {
    *  the project, its name and icon, its place in the order, and the new-thread
    *  picker are untouched, and a new or restored thread brings it back. Default off. */
   hideEmptyProjects: boolean
+  /** Projects an archive just emptied (#722): held in place so rows below do
+   *  not jump under the pointer during cleanup. Intentional navigation
+   *  (opening or creating a thread, switching project, page, or space, back
+   *  or forward, sort, or filter) clears the hold in `setNav` and in the
+   *  history recorder (`nav/history.ts`); repeated archives add to it. */
+  heldProjects: string[]
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
   /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
@@ -145,6 +151,7 @@ const initialNav: NavState = {
   snoozeWokeSeen: {},
   sidebarView: 'projects',
   hideEmptyProjects: false,
+  heldProjects: [],
   activityCollapsed: {},
   settled: {},
   sidebarShowAll: {},
@@ -178,6 +185,19 @@ const listeners = new Set<() => void>()
 
 export const getNav = () => nav
 
+/** The signals the shared attention model reads, from one nav state: every surface builds them here so grouping matches. */
+export function navAttentionSignals(
+  state: Pick<NavState, 'unread' | 'attentionDismissals'> & Partial<Pick<NavState, 'manualUnread' | 'pending' | 'attentionNow'>> = nav,
+): AttentionSignals {
+  return {
+    unread: state.unread,
+    manualUnread: manualUnreadRecord(state.manualUnread),
+    attentionDismissals: state.attentionDismissals,
+    pending: state.pending,
+    now: state.attentionNow,
+  }
+}
+
 export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavState>)) {
   const given = typeof patch === 'function' ? patch(nav) : patch
   // `unread` is derived: writers set `automaticUnread` or `manualUnread`, and
@@ -192,6 +212,11 @@ export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavS
       && Object.keys(merged).every((id) => nav.unread[id])
     next.unread = same ? nav.unread : merged
   }
+  // Changing sort, filter, view, machine, or space is intentional navigation:
+  // an archive hold (#722) ends and live ordering resumes at once.
+  const releasesHold = (['filter', 'attentionFilter', 'hideEmptyProjects', 'sidebarView', 'machineFilter', 'projectOrder', 'spaceId'] as const)
+    .some((key) => next[key] !== undefined && next[key] !== nav[key])
+  if (releasesHold && next.heldProjects === undefined && nav.heldProjects.length) next.heldProjects = []
   let changed = false
   for (const key in next) if (next[key as keyof NavState] !== nav[key as keyof NavState]) changed = true
   if (!changed) return
@@ -213,12 +238,12 @@ export function useNav<T>(select: (s: NavState) => T): T {
   return useSyncExternalStore(subscribeNav, () => select(nav))
 }
 
-/** For the composer: mark or clear an unsent draft so the sidebar shows its pencil. */
-export function setComposerDraft(key: string, present: boolean) {
-  if (!!nav.composerDrafts[key] === present) return
-  const composerDrafts = { ...nav.composerDrafts }
-  if (present) composerDrafts[key] = true
-  else delete composerDrafts[key]
+/** The sidebar's draft marks, replaced whole from the drafts store (`composer/drafts.ts`): one source, so
+ *  a draft a reload restored is listed again and a sent draft leaves no stale pencil. */
+export function setComposerDrafts(composerDrafts: Record<string, true>) {
+  const current = nav.composerDrafts
+  const keys = Object.keys(composerDrafts)
+  if (keys.length === Object.keys(current).length && keys.every((key) => current[key])) return
   setNav({ composerDrafts })
 }
 

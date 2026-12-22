@@ -33,6 +33,9 @@ import { isMessagePinned, setMessagePin } from "../state/pins";
 import type { ThreadState } from "../state/transcript";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
+import { AttachmentPreviewPager } from "./AttachmentPreviewPager";
+import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
@@ -73,18 +76,18 @@ function bubbleMenu(
       : []),
     ...(text.trim()
       ? [
-          { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
+          { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
           { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
         ]
       : []),
     ...(text.trim() && shareImage
-      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId, true) }]
+      ? [{ title: "Share as image", icon: "square.and.arrow.up" as const, onPress: () => void shareImage(text, threadId, true) }]
       : []),
     ...(text.trim()
       ? [
           {
             title: "Save to note",
-            icon: "doc.badge.plus" as const,
+            icon: "note.text.badge.plus" as const,
             onPress: () => {
               const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
               void createNote({ projectId, body: text })
@@ -272,6 +275,41 @@ export function UserMessageBubble({
     if (view) parts.current.set(key, view);
     else parts.current.delete(key);
   };
+  // Several previewable attachments page together in message order; a
+  // single one keeps its existing preview exactly.
+  const attachmentPreview = () => {
+    if (viewing === null) return null;
+    const items = previewableAttachments(block.message.parts);
+    if (items.length > 1)
+      return (
+        <AttachmentPreviewPager
+          parts={block.message.parts}
+          initialPartIndex={viewing}
+          threadId={threadId}
+          localUriFor={(partIndex) => localUris.current.get(partIndex)}
+          onClose={() => setViewing(null)}
+        />
+      );
+    const part = block.message.parts[viewing]!;
+    if (part.type === "attachment" && items[0]?.kind === "text")
+      return (
+        <AttachmentTextPreview
+          assetId={part.asset_id}
+          name={part.name}
+          size={part.size}
+          owner={{ threadId }}
+          onClose={() => setViewing(null)}
+        />
+      );
+    return (
+      <Lightbox
+        source={imageSource(part, localUris.current.get(viewing), { threadId })}
+        thumbnailSource={thumbnailSource(part, { threadId })}
+        label="Attached image"
+        onClose={() => setViewing(null)}
+      />
+    );
+  };
   return (
     <>
       <Animated.View
@@ -395,6 +433,7 @@ export function UserMessageBubble({
                     part={entries[0]!.part}
                     localUri={localUris.current.get(entries[0]!.index)}
                     owner={{ threadId }}
+                    onOpenAttachment={() => setViewing(entries[0]!.index)}
                   />
                 )}
               </View>
@@ -464,14 +503,7 @@ export function UserMessageBubble({
           </T>
         )}
       </Animated.View>
-      {viewing !== null && (
-        <Lightbox
-          source={imageSource(block.message.parts[viewing]!, localUris.current.get(viewing), { threadId })}
-          thumbnailSource={thumbnailSource(block.message.parts[viewing]!, { threadId })}
-          label="Attached image"
-          onClose={() => setViewing(null)}
-        />
-      )}
+      {attachmentPreview()}
     </>
   );
 }

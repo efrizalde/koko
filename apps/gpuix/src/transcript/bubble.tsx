@@ -17,13 +17,17 @@ import { openSaveToNote } from '../notes/store.ts'
 import { useApp, usePaneId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
+import { maskSensitiveText } from '../privacy/mask.ts'
+import { useMaskSensitive } from '../privacy/setting.ts'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { useControls } from '../kit/controls.ts'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import { T } from './glyphs.ts'
+import { useAssetSource } from './assetSource.ts'
+import { ImageViewer } from '../motion/ImageMorph.tsx'
 import { ResponseImage } from './images.tsx'
-import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
+import { assetPath, mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
 import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
@@ -42,27 +46,34 @@ import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
 import { N } from '../nav/glyphs.ts'
-import { TokenText, tokenSegments } from './InlineTokens.tsx'
+import { AttachmentStrip } from '../composer/AttachmentStrip.tsx'
+import { inlinePreviews, TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { scheduleCaptionLabel, scheduleRow } from '../../../../packages/koko-client/src/scheduledPrompt.ts'
 import { goPage } from '../nav/history.ts'
+import { Tip } from '../nav/overlay.tsx'
+import { eventHint } from './eventLines.ts'
+import { useWaveArrival, WavyLine } from './WavyLine.tsx'
 import { useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
 import { keyboardAnswer } from '../requests/Panel.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
-export function CopyAction({ text, testId }: { text: string; testId?: string }) {
+export function CopyAction({ text, testId, code = false }: { text: string; testId?: string; code?: boolean }) {
   const t = useTheme()
   const [copied, setCopied] = useState(false)
   useTranscriptRowLease(copied)
   return (
-    <IconButton
+    <MessageAction
+      tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
-      label="Copy message"
+      label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       icon={T.copy}
+      motion={code ? 'copyCode' : 'copyMessage'}
       size="sm"
       disabled={!text}
       onClick={() => {
@@ -74,7 +85,7 @@ export function CopyAction({ text, testId }: { text: string; testId?: string }) 
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
         <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
       </SwapOnChange>
-    </IconButton>
+    </MessageAction>
   )
 }
 
@@ -83,7 +94,7 @@ export function SaveToNoteAction({ text, testId }: { text: string; testId?: stri
   const threadId = useApp((s) => s.selectedId)
   const title = useApp((s) => s.open.thread?.title ?? '')
   const enabled = !!text && !!threadId
-  return <IconButton testId={testId} label="Save to note" icon={T.note} glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
+  return <MessageAction testId={testId} label="Save to note" icon={A.saveNote} motion="saveNote" glyph={13.5} size="sm" disabled={!enabled} onClick={() => openSaveToNote({ text, threadTitle: title, threadId: threadId! })} />
 }
 
 /** An inline image part (older messages) or one stored outside the event log (#298). */
@@ -127,7 +138,6 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   useEffect(() => () => { if (focusTimer.current) clearTimeout(focusTimer.current) }, [])
   const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
-  const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
   // A scheduled run's prompt folds into its caption (#393); the fold is row state, so recycling keeps it.
   const schedule = scheduleRow(parts)
@@ -135,6 +145,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const [overflowing, setOverflowing] = useState(false)
   // Decided once on mount: only a bubble sent just now plays the send animation.
   const fresh = useFresh(at)
+  const waveArrival = useWaveArrival(fresh)
   // The new chat's first message: a stand-in flies here from the composer (`draft/Morph.tsx`). This row mounts invisible at its
   // final place, reports where its text box and images are, and shows itself in the frame the stand-in lands.
   // Keyed by the message id when there is one: the new chat's bubble starts as a pending send and becomes the daemon's
@@ -155,12 +166,16 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
     return () => stops.forEach((stop) => stop())
   }, [flight, flightKey, renderer])
   const text = useMemo(() => messageText(parts), [parts])
+  // Masking paints over detected secrets in the sent message; copy actions keep the original.
+  const masking = useMaskSensitive()
+  const shown = (value: string) => masking ? maskSensitiveText(value) : value
   // Short one-line messages with `code` spans get chips like desktop's inline code.
   const chips = useMemo(() => {
     if (text.length > 70 || text.includes('\n') || !/`[^`]+`/.test(text)) return null
     return text.split(/(`[^`]+`)/).filter(Boolean).map((seg) => seg.length > 2 && seg.startsWith('`') && seg.endsWith('`') ? { code: true, text: seg.slice(1, -1) } : { code: false, text: seg })
   }, [text])
-  const tokens = useMemo(() => tokenSegments(parts), [parts])
+  const [previewImage, setPreviewImage] = useState<ContentPart | null>(null)
+  const tokens = useMemo(() => tokenSegments(parts, setPreviewImage), [parts])
   const plainText = useMemo(() => parts.map((p) => (p.type === 'text' ? p.text : '')).join(''), [parts])
   // A sent file quote (#411) renders as a highlighted excerpt under its file/range header, not raw fence text.
   const fileQuotes = useMemo(() => splitFileQuotes(text), [text])
@@ -169,23 +184,14 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
   useOpenForFind(findTarget?.generation ?? 0, scheduleOpen, setScheduleOpen)
-  useEffect(() => {
-    if (expanded) return
-    // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
-    // row re-measures once on mount, and wrapping or font changes are already in the number.
-    const timer = setTimeout(() => {
-      if (!body.current) return
-      const bounds = renderer.getElementBounds?.(body.current.id)
-      if (bounds) setOverflowing(clampOverflows(bounds.height, TEXT.lineHeight, clampLines))
-    }, 30)
-    return () => clearTimeout(timer)
-  }, [text, clampLines, expanded, renderer])
   const inbound = threadMessagePart(parts)
   const results = agentResultItems(parts)
   const systemRow = parts.find((p): p is Extract<ContentPart, { type: 'system_row' }> => p.type === 'system_row')
   if (inbound) return <InboundMessage part={inbound} at={at} />
   if (results) return <DelegatedResults items={results} at={at} />
-  const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => p.type === 'image' || p.type === 'media' || p.type === 'attachment')
+  // Keep the file reachable when a quote replaces the inline token renderer.
+  const inline = inlinePreviews(hasFileQuote ? null : tokens)
+  const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => !inline.images.has(p) && (p.type === 'image' || p.type === 'media' || (p.type === 'attachment' && !inline.files.has(p.asset_id))))
   const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
   const shut = !expanded
   const openSchedule = () => {
@@ -202,46 +208,61 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: schedule ? 8 : 20 }}>
       {schedule ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%' }}>
-          <div
-            testId="schedule-caption"
-            role="button"
-            tabIndex={0}
-            aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
-            aria-expanded={scheduleOpen}
-            onClick={() => setScheduleOpen(!scheduleOpen)}
-            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
-            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3, marginLeft: -6, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
-          >
-            <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
-            <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
-            <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
-            <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+        // A scheduled run is an event line (`WavyLine.tsx`): "∿∿ ◷ From schedule Daily triage · Prompt ⌄  Open ∿∿".
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <WavyLine side="left" transform={waveArrival?.left} />
+          <div paintTransform={waveArrival?.label} style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 1, minWidth: 0 }}>
+            <Tip label={eventHint(at) ?? schedule.text} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>
+              <div
+                testId="schedule-caption"
+                role="button"
+                tabIndex={0}
+                aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
+                aria-expanded={scheduleOpen}
+                onClick={() => setScheduleOpen(!scheduleOpen)}
+                onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
+                style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
+              >
+                <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
+                <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
+                <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
+                <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+              </div>
+            </Tip>
+            {schedule.schedule_id && (
+              <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
+            )}
+            {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
           </div>
-          {schedule.schedule_id && (
-            <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
-          )}
-          {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
+          <WavyLine side="right" transform={waveArrival?.right} />
         </div>
       ) : systemRow && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
-          <Label color={muted(t, 0.7)} size={12}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+          <WavyLine side="left" transform={waveArrival?.left} />
+          <Label color={muted(t, 0.7)} size={12} truncate style={{ flexShrink: 1, minWidth: 0 }}>
             {systemRow.text}
           </Label>
-          <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+          <WavyLine side="right" transform={waveArrival?.right} />
         </div>
       )}
+
       {(!schedule || scheduleOpen) && (text || files.length > 0) && (
         <Rise kind="send" play={fresh && !flight} paint={flight ? { initial: false, animate: { opacity: flightHidden ? 0 : 1 }, transition: { duration: 0 }, retain: true } : undefined} style={{ alignItems: 'flex-end', width: '100%' }}>
           <div
             testId="user-bubble"
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1, paddingBottom: FOOTER_HEIGHT, marginBottom: -FOOTER_HEIGHT }}
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1, maxWidth: '80%', position: 'relative', opacity: pending ? 0.7 : 1 }}
           >
+            {inline.cards.length > 0 && <AttachmentStrip sent items={inline.cards.map(({ label, imagePart, filePart, attachment, open }) => ({
+              label, name: filePart?.name ?? attachment?.name ?? (imagePart?.type === 'attachment' ? imagePart.name : label),
+              image: imagePart?.type === 'image' ? partImageSource(imagePart) : undefined,
+              assetPath: imagePart?.type === 'attachment' ? '/assets/' + encodeURIComponent(imagePart.asset_id)
+                : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
+              open: attachment ? () => setTextPreview(attachment) : open,
+            }))} />}
             {files.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: 240, marginBottom: 4 }}>
                 {files.map((p, i) => flight ? (
                   // Only on the flight's row: a box per file, so its rect can be reported (the structure never changes after mount).
                   <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
@@ -264,7 +285,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               <div
                 ref={flight ? (node) => { fillNode.current = node } : undefined}
                 {...(source && !pending ? {
-                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user' }),
+                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                   ...messageMenuHandlers(renderer, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
                 } : {})}
                 style={{
@@ -287,11 +308,15 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                     screen readers reach all of it), only the paint stops, under a fade. */}
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
-                    <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
+                    {/* Measure the full body when layout arrives, even if the send was confirmed before first paint. */}
+                    <div
+                      onLayout={({ height }) => { if (height !== undefined) setOverflowing(clampOverflows(height, TEXT.lineHeight, clampLines)) }}
+                      style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}
+                    >
                       {hasFileQuote ? (
                         <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
                           {fileQuotes.map((segment, i) => segment.kind === 'text' ? (
-                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{segment.text}</text>
+                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{shown(segment.text)}</text>
                           ) : (
                             <div key={i} testId="file-quote-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
                               <div testId="file-quote-open" role="button" tabIndex={0} aria-label={`Open ${fileQuoteLabel(segment)}`}
@@ -307,15 +332,15 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                             </div>
                           ))}
                         </div>
-                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} onOpenAttachment={setTextPreview} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
-                                <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{seg.text}</text>
+                                <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{shown(seg.text)}</text>
                               </div>
-                            : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{seg.text}</text>)}
+                            : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{shown(seg.text)}</text>)}
                         </div>
-                      ) : <text style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{text}</text>}
+                      ) : <text style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{shown(text)}</text>}
                     </div>
                   </div>
                   {shut && overflowing && !g.on && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 49, pointerEvents: 'none', background: { type: 'linear-gradient', angle: 180, stops: [{ color: clear(bubbleFill), position: 0 }, { color: bubbleFill, position: 1 }] } }} />}
@@ -328,9 +353,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               </div>
             )}
 
-            {/* Hover footer below the bubble (`absolute top-full right-0 pt-1`). The owner's own bounds
-                reach down over it (`FOOTER_HEIGHT` padding, cancelled by the margin), so the pointer keeps
-                hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
+            {/* Keep the footer in flow so short bubbles still cover all actions on hover. */}
             <div
               testId="user-footer"
               onFocus={handleFocusIn}
@@ -338,13 +361,12 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
               paintTransform={revealTransform(hover || focused, false)}
               style={{
-                position: 'absolute',
-                right: 2,
-                bottom: 0,
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
+                minHeight: FOOTER_HEIGHT,
                 paddingTop: 4,
+                paddingRight: 2,
                 ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
                 ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}
@@ -358,10 +380,11 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 {clockTime(at)}
               </Label>
               {edit && (
-                <IconButton
+                <MessageAction
                   testId="user-edit"
                   label={edit.disabled ? 'Edit from here (available when this thread finishes)' : 'Edit from here'}
-                  icon={T.pencil}
+                  icon={A.editFromHere}
+                  motion="editFromHere"
                   glyph={13.5}
                   size="sm"
                   disabled={edit.disabled}
@@ -384,10 +407,30 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           </div>
         </Rise>
       )}
+      {previewImage && <ChipImagePreview part={previewImage} close={() => setPreviewImage(null)} />}
       {textPreview && <AttachmentTextPreview assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
     </div>
   )
 })
+
+function ChipImagePreview({ part, close }: { part: ContentPart; close: () => void }) {
+  if (part.type === 'image') return <ImageViewer testId="image-lightbox" src={partImageSource(part)} label="Attached image" from={null} source={() => null} onClose={close} />
+  const path = part.type === 'attachment' ? '/assets/' + encodeURIComponent(part.asset_id) : part.type === 'media' ? assetPath(mediaSource(part.media)) : null
+  return path ? <AssetPreview key={path} path={path} label={part.type === 'attachment' ? part.name : 'Attached image'} close={close} /> : null
+}
+
+function AssetPreview({ path, label, close }: { path: string; label: string; close: () => void }) {
+  const image = useAssetSource(path)
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => {
+    if (!image.source) return
+    let active = true
+    void image.loadFull().then(src => { if (active) setFull(src) })
+    return () => { active = false }
+  }, [image.source])
+  if (!image.source) return <Button variant="ghost" size="sm" onClick={close}>{image.failed ? 'Image unavailable · Dismiss' : 'Loading image… Cancel'}</Button>
+  return <ImageViewer testId="image-lightbox" src={full ?? image.source} label={label} from={null} source={() => null} onClose={close} />
+}
 
 /** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
 function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: string; assetId?: string; onPreview?: () => void; durationMs?: number | null; audio?: boolean }) {

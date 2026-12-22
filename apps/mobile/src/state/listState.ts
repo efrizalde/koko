@@ -4,6 +4,7 @@
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
 import {
   canMarkUnread,
+  manualUnreadRecord,
   mergeUnread,
   nextFailedAttentionExpiry,
   ownManualMark,
@@ -16,6 +17,7 @@ import {
   addMentionReminder,
   dismissGroupMentions,
   mentionReminderFromEvent,
+  newestMentionAtByGroup,
   settleMentionReminder,
 } from "../../../../packages/koko-client/src/mentionReminders";
 import { IdleCompactionTurns } from "../../../../packages/koko-client/src/compaction";
@@ -92,7 +94,7 @@ export function useListState() {
 
 /** The signals `threadAttention` reads. */
 export function attentionSignals(s: ListState = state): AttentionSignals {
-  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending, now: s.attentionNow };
+  return { unread: s.unread, manualUnread: manualUnreadRecord(s.manualUnread), attentionDismissals: s.attentionDismissals, pending: s.pending, mentions: newestMentionAtByGroup(s.mentionReminders), now: s.attentionNow };
 }
 
 function hydrate() {
@@ -140,7 +142,9 @@ onThreadEvent((event) => {
     case "turn_completed": {
       if (event.stop_reason !== "completed" || event.quiet || isThreadOpen(event.thread_id)) return;
       const thread = getState().threads.find((t) => t.id === event.thread_id);
-      if (!thread || thread.parent_thread_id || state.automaticUnread[event.thread_id]) return;
+      // A late turn end after archiving changes nothing: no unread dot
+      // brings the thread back into the activity lists.
+      if (!thread || thread.status === "archived" || thread.parent_thread_id || state.automaticUnread[event.thread_id]) return;
       publish({ automaticUnread: { ...state.automaticUnread, [event.thread_id]: true } });
       return;
     }
@@ -148,13 +152,23 @@ onThreadEvent((event) => {
     case "thread_updated":
       if (isChildThread(event.thread)) upsertChild(event.thread);
       return;
-    case "thread_archived":
+    case "thread_archived": {
+      // Its needs-attention state clears at once, before the next activity
+      // re-read; an unread dot it already had stays until it is read.
+      const patch: Partial<ListState> = {};
       if (state.children[event.thread_id]) {
         const children = { ...state.children };
         delete children[event.thread_id];
-        publish({ children });
+        patch.children = children;
       }
+      if (state.pending[event.thread_id]) {
+        const pending = { ...state.pending };
+        delete pending[event.thread_id];
+        patch.pending = pending;
+      }
+      if (Object.keys(patch).length) publish(patch);
       return;
+    }
     case "runtime_task_started":
       if (event.task.kind === "agent") void loadChildren(event.thread_id);
       return;
@@ -243,6 +257,18 @@ export function markUnread(id: string) {
       // An older daemon keeps the old local mark.
       if (unsupported(error)) publish({ automaticUnread: { ...state.automaticUnread, [id]: true } });
     });
+}
+/**
+ * The daemon refused a stale archive (#1085): activity landed that this
+ * phone never saw, and its turn-completed event may never have arrived
+ * here, so the row reads unread until the thread is opened. A thread on
+ * screen, a child thread and an already-unread row are left as they are.
+ */
+export function noteUnseenActivity(id: string) {
+  if (isThreadOpen(id) || state.automaticUnread[id]) return;
+  const thread = getState().threads.find((t) => t.id === id);
+  if (thread?.parent_thread_id || thread?.status === "archived") return;
+  publish({ automaticUnread: { ...state.automaticUnread, [id]: true } });
 }
 export function markRead(id: string) {
   if (state.automaticUnread[id]) {

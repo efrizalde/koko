@@ -4,7 +4,8 @@ import { Icon, ICONS } from '../icons.tsx'
 import { DockSection } from '../dock/Notes.tsx'
 import { muted } from '../nav/overlay.tsx'
 import { activeEnvironment } from '../shell/environment.ts'
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { VIEWPORT_PRESETS, isViewportSizeValid, parseViewportField } from '../../../../packages/koko-client/src/previewViewport.ts'
 import type { PreviewOpenRequestedNotification, PreviewServersListResult } from '../../../../packages/koko-client/src/types.ts'
 import { getState, localClient, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
@@ -19,7 +20,9 @@ import { discoveredServers, projectRootsOnMachines, serverTestId, startServerDis
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
+import { glyph, identityGlyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+const DISMISS_ICON = identityGlyph('cancel-01'), RECENT_REMOVE_ICON = identityGlyph('cancel-01'), HIDE_BAR_ICON = glyph('chevron-down')
 import { ink, Label, useTheme } from '../ui.tsx'
 import { revealTransform } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
@@ -43,6 +46,7 @@ import { MiniResize, type MiniCorner } from './MiniResize.tsx'
 import { MiniChrome } from './MiniChrome.tsx'
 import { PreviewChrome } from './Chrome.tsx'
 import { PreviewFindBar } from './FindBar.tsx'
+import { PreviewConsolePanel } from './ConsolePanel.tsx'
 import { closePreviewFind, openPreviewFind, stepPreviewFind } from './controls.ts'
 import { PortForwardBar } from './PortForwardBar.tsx'
 import { SlowLoadStrip } from './SlowLoad.tsx'
@@ -51,9 +55,7 @@ import { recoverRecordings } from './recorder.ts'
 import { addressPath } from './remote.ts'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
 import { PreviewStateView } from './States.tsx'
-import { PictureInPictureIcon } from '@hugeicons/core-free-icons'
-import { glyph } from '../icons.tsx'
-const PIP = glyph(PictureInPictureIcon)
+const PIP = glyph('picture-in-picture')
 
 /** Desktop `DockEmpty` in the preview body: a block parent, so it sits at the top (`py-10`), not centred. */
 function FloatingState({ children }: { children: ReactNode }) {
@@ -66,14 +68,16 @@ function FloatingState({ children }: { children: ReactNode }) {
   </div>
 }
 import { forgetRecent, recentsKeyForThread, useRecents } from './recents.ts'
+import { bookmarkFocusAfterRemove, removeBookmark, saveBookmark, useBookmarks, type PreviewBookmark } from './bookmarks.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { load, save } from '../shell/persist.ts'
 import { isAltGrText, isMacKeys, isPrimary, isPrimaryChord } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function PreviewPane({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId)
   const entry = s.entries[s.index]
-  const key = recentsKeyForThread(threadId), recents = useRecents(key).slice(0, 8)
+  const key = recentsKeyForThread(threadId), recents = useRecents(key).slice(0, 8), bookmarks = useBookmarks()
   const [visible, setVisible] = useState(isWindowVisible), [now, setNow] = useState(Date.now)
   const [results, setResults] = useState<MachineServers[]>([])
   const [showAll, setShowAll] = useState(false)
@@ -103,20 +107,30 @@ export function PreviewPane({ threadId }: { threadId: string }) {
   useEffect(() => { setShowAll(false) }, [s.serversOn, threadId])
   useEffect(() => { if (s.serversOn && !chosen) setPreview(threadId, { serversOn: undefined }) }, [s.serversOn, chosen?.machineId, threadId])
   const openServer = (server: DiscoveredServer) => void openRemoteServer(threadId, { id: server.machine.machineId, name: shortMachineName(server.machine.name), port: server.port, path: addressPath(server.url), scheme: new URL(server.url).protocol === 'https:' ? 'https' : 'http' })
+  // Bookmark focus: opening one lands on the address control, removing one on the next row (or the address).
+  const { renderer } = useGpuix(), addressRef = useRef<PublicInstance | null>(null), bookmarkRows = useRef(new Map<string, PublicInstance>())
+  const focusElement = (el: PublicInstance | null | undefined) => { if (el) renderer?.focusElement?.(el.id) }
+  const openBookmark = async (bookmark: PreviewBookmark) => { await openPreview(threadId, bookmark.address); focusElement(addressRef.current) }
+  const removeBookmarkRow = (bookmark: PreviewBookmark) => {
+    const next = bookmarkFocusAfterRemove(bookmarks, bookmark.id)
+    focusElement(next ? bookmarkRows.current.get(next) : addressRef.current)
+    removeBookmark(bookmark.id)
+  }
   return <div testId="dock-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-    <PreviewChrome threadId={threadId} />
+    <PreviewChrome threadId={threadId} addressRef={addressRef} />
     <PreviewFindBar threadId={threadId} />
+    <PreviewConsolePanel threadId={threadId} />
     <RecordStrip threadId={threadId} />
     {entry && s.device && <DeviceToolbar threadId={threadId} />}
     {s.error && <div testId="preview-error" style={{ padding: 12 }}><Label color={t.red} size={12}>{s.error}</Label></div>}
     {s.forwardOpen && <PortForwardBar threadId={threadId} />}
     {entry?.machine && <SlowLoadStrip threadId={threadId} />}
     {!entry && <ServersBar threadId={threadId} chosenId={s.serversOn} />}
-    {s.wsFailed && !s.wsNoticeDismissed && entry?.proxy && <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, height: 28 }}><Label color={t.textSecondary} size={11} truncate>{`Live reload isn't connected through ${environment.name}. Reload to see changes.`}</Label><Button variant="ghost" size="sm" onClick={() => previewCommand(threadId, 'reload')}>Reload</Button><IconButton icon={N.x} label="Dismiss" size="sm" onClick={() => setPreview(threadId, { wsNoticeDismissed: true })} /></div>}
+    {s.wsFailed && !s.wsNoticeDismissed && entry?.proxy && <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, height: 28 }}><Label color={t.textSecondary} size={11} truncate>{`Live reload isn't connected through ${environment.name}. Reload to see changes.`}</Label><Button variant="ghost" size="sm" onClick={() => previewCommand(threadId, 'reload')}>Reload</Button><IconButton icon={A.dismissNotice} motion="dismissNotice" label="Dismiss" size="sm" onClick={() => setPreview(threadId, { wsNoticeDismissed: true })} /></div>}
     {s.permission ? <PreviewStateView threadId={threadId} />
     : s.busy && s.load.phase !== 'waiting' ? <DockEmpty icon={N.globe} title="Opening preview…" />
     : entry ? s.floating ? <FloatingState><Button size="sm" testId="preview-return" onClick={() => setPreview(threadId, { floating: false })}>Return to tab</Button></FloatingState> : s.load.phase !== 'ready' || !webHost.available ? <PreviewStateView threadId={threadId} /> : <PreviewSlot threadId={threadId} kind="dock" />
-    : sorted.length || recents.length || unavailable.length ? <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}><div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 16, paddingBottom: 16 }}>
+    : sorted.length || recents.length || bookmarks.length || unavailable.length ? <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}><div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 16, paddingBottom: 16 }}>
       <DockSection label={chosen ? `Servers on ${shortMachineName(chosen.name)}` : 'Servers on all machines'} count={sorted.length} />
       {searching && <Label color={t.textSecondary} size={12} style={{ paddingLeft: 14, paddingBottom: 8 }}>Looking for servers…</Label>}
       {unavailable.map(result => <Label key={result.machine.machineId} color={t.textSecondary} size={12} lineHeight={18} style={{ paddingLeft: 14, paddingBottom: 8 }}>{`${shortMachineName(result.machine.name)} · ${result.phase === 'offline' ? 'Offline' : 'Could not scan. Retrying…'}`}</Label>)}
@@ -128,6 +142,9 @@ export function PreviewPane({ threadId }: { threadId: string }) {
         </div>)}
       </div>
       {!showAll && sorted.length > 12 && <Button variant="ghost" size="sm" onClick={() => setShowAll(true)}>{`Show ${sorted.length - 12} more`}</Button>}
+      {bookmarks.length > 0 && <><DockSection label="Bookmarks" count={bookmarks.length} /><div style={{ display: 'flex', flexDirection: 'column', marginLeft: 12, marginRight: 12, padding: 4, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
+        {bookmarks.map((bookmark, index) => <BookmarkRow key={bookmark.id} bookmark={bookmark} index={index} open={() => void openBookmark(bookmark)} remove={() => removeBookmarkRow(bookmark)} rowRef={el => { if (el) bookmarkRows.current.set(bookmark.id, el); else bookmarkRows.current.delete(bookmark.id) }} />)}
+      </div></>}
       {recents.length > 0 && <><DockSection label="Recent" /><div style={{ display: 'flex', flexDirection: 'column', marginLeft: 12, marginRight: 12, padding: 4, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
         {recents.map((recent, index) => <RecentRow key={recentIdentity(recent)} recent={recent} offline={!!recent.machine && (machines.find(machine => machine.machineId === recent.machine!.id)?.offline ?? true)} index={index} now={now} open={() => void (recent.machine ? openRemoteServer(threadId, recent.machine) : openPreview(threadId, recent.value))} forget={() => forgetRecent(key, recent)} />)}
       </div></>}
@@ -148,6 +165,36 @@ function ServersBar({ threadId, chosenId }: { threadId: string; chosenId?: strin
     <Button size="sm" variant="ghost" testId="preview-forward-open" onClick={() => setPreview(threadId, { forwardOpen: true, forwardMachine: chosenId && chosenId !== machines.find(m => m.isLocal)?.machineId ? chosenId : undefined })}>Forward a port…</Button>
   </div>
 }
+
+function BookmarkRow({ bookmark, index, open, remove, rowRef }: { bookmark: PreviewBookmark; index: number; open: () => void; remove: () => void; rowRef: (el: PublicInstance | null) => void }) {
+  const t = useTheme(), { renderer } = useGpuix(), [editing, setEditing] = useState(false), [title, setTitle] = useState(bookmark.title), [address, setAddress] = useState(bookmark.address)
+  const titleField = useRef<PublicInstance | null>(null), editButton = useRef<PublicInstance | null>(null), returnFocus = useRef(false)
+  // Opening the editor focuses its title; closing it returns focus to the Edit button that opened it.
+  useEffect(() => { if (editing && titleField.current) renderer?.focusElement?.(titleField.current.id) }, [editing, renderer])
+  useEffect(() => {
+    if (editing || !returnFocus.current) return
+    returnFocus.current = false
+    if (editButton.current) renderer?.focusElement?.(editButton.current.id)
+  }, [editing, renderer])
+  const close = () => { returnFocus.current = true; setEditing(false) }
+  if (editing) return <div testId={`preview-bookmark-editor-${index}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+    <TextField ref={titleField} testId={`preview-bookmark-title-${index}`} label="Bookmark title" value={title} onChange={setTitle} />
+    <TextField testId={`preview-bookmark-address-${index}`} label="Bookmark address" value={address} onChange={setAddress} mono />
+    <div style={{ display: 'flex', gap: 6 }}>
+      <Button size="sm" variant="primary" testId={`preview-bookmark-save-${index}`} disabled={!address.trim()} onClick={() => { saveBookmark({ id: bookmark.id, title, address }); close() }}>Save</Button>
+      <Button size="sm" variant="ghost" onClick={() => { setTitle(bookmark.title); setAddress(bookmark.address); close() }}>Cancel</Button>
+      <div style={{ flexGrow: 1 }} />
+      <Button size="sm" variant="ghost" testId={`preview-bookmark-remove-${index}`} onClick={remove}>Remove</Button>
+    </div>
+  </div>
+  return <div style={{ display: 'flex', alignItems: 'center', height: 44, gap: 8, paddingLeft: 10, paddingRight: 10, borderRadius: 6, hover: { backgroundColor: t.hover } }}>
+    <div ref={rowRef} testId={`preview-bookmark-${index}`} role="button" tabIndex={0} aria-label={bookmark.title} onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center', gap: 10, cursor: 'pointer', borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') }, ...pressRow(t, t.hover) }}>
+      <Icon source={glyph('star-filled')} size={13} color={t.textSecondary} />
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={ink(t, 0.9)} size={14} lineHeight={21} truncate>{bookmark.title}</Label><Label color={muted(t, 0.7)} size={13} lineHeight={19.5} truncate>{bookmark.address}</Label></div>
+    </div>
+    <Button ref={editButton} size="sm" variant="ghost" testId={`preview-bookmark-edit-${index}`} onClick={() => setEditing(true)}>Edit</Button>
+  </div>
+}
 function RecentRow({ recent, offline, index, now, open, forget }: { recent: PreviewRecent; offline: boolean; index: number; now: number; open: () => void; forget: () => void }) {
   const t = useTheme(), [hover, setHover] = useState(false)
   const title = recent.title ?? (recent.kind === 'file' ? recent.value.split('/').pop() : new URL(recent.value).host) ?? recent.value
@@ -156,7 +203,7 @@ function RecentRow({ recent, offline, index, now, open, forget }: { recent: Prev
   return <div onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} style={{ display: 'flex', alignItems: 'center', height: 44, gap: 8, paddingLeft: 10, paddingRight: 10, borderRadius: 6, hover: { backgroundColor: t.hover } }}>
     <div testId={`preview-recent-${index}`} role="button" tabIndex={0} onClick={open} onFocus={() => setHover(true)} onBlur={() => setHover(false)} onKeyDown={e => { if (e.key === 'enter') open() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center', gap: 10, cursor: 'pointer', borderRadius: 6, ...pressRow(t, t.hover) }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: 5, backgroundColor: t.v('--color-background-elevated-secondary') }}><Icon source={recent.kind === 'file' ? ICONS.file : N.globe} size={13} color={t.textSecondary} /></div><div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={ink(t, 0.9)} size={14} lineHeight={21} truncate>{title}</Label><Label color={muted(t, 0.7)} size={13} lineHeight={19.5} truncate>{`${recent.machine ? `${recent.machine.name} · ` : ''}${location} · ${offline ? 'Offline' : ago}`}</Label></div>
-    </div>{offline && <Button size="sm" variant="ghost" testId={`preview-recent-retry-${index}`} onClick={open}>Retry</Button>}<div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><IconButton testId={`preview-forget-${index}`} icon={N.x} label={`Remove ${title} from recent`} size="sm" onFocus={() => setHover(true)} onBlur={() => setHover(false)} onClick={forget} /></div>
+    </div>{offline && <Button size="sm" variant="ghost" testId={`preview-recent-retry-${index}`} onClick={open}>Retry</Button>}<div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><IconButton testId={`preview-forget-${index}`} icon={RECENT_REMOVE_ICON} motion="removeRecent" label={`Remove ${title} from recent`} size="sm" onFocus={() => setHover(true)} onBlur={() => setHover(false)} onClick={forget} /></div>
   </div>
 }
 function DeviceToolbar({ threadId }: { threadId: string }) {
@@ -164,7 +211,7 @@ function DeviceToolbar({ threadId }: { threadId: string }) {
   const [width, setWidth] = useState(String(s.width)), [height, setHeight] = useState(String(s.height))
   useEffect(() => { setWidth(String(s.width)); setHeight(String(s.height)) }, [s.width, s.height])
   const commit = () => { const w = parseViewportField(width), h = parseViewportField(height); if (w !== null && h !== null && isViewportSizeValid(w, h)) setPreview(threadId, { width: w, height: h, preset: null, error: null }); else { setWidth(String(s.width)); setHeight(String(s.height)); setPreview(threadId, { error: 'Use dimensions from 240–3840.' }) } }
-  return <div testId="preview-device-toolbar" style={{ display: 'flex', height: 32, alignItems: 'center', gap: 4, paddingLeft: 8, paddingRight: 8 }}><Menu testId="preview-device-preset" trigger={open => <PickerChip size="sm" open={open}>{VIEWPORT_PRESETS.find(p => p.id === s.preset)?.label ?? 'Responsive'}</PickerChip>}><MenuItem id="responsive" label="Responsive" onSelect={() => setPreview(threadId, { preset: null })} />{VIEWPORT_PRESETS.map(p => <MenuItem key={p.id} id={p.id} label={`${p.label} · ${p.w} × ${p.h}`} onSelect={() => setPreview(threadId, { width: p.w, height: p.h, preset: p.id })} />)}</Menu><TextField testId="preview-width" label="Width" value={width} onChange={setWidth} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Label color={t.textSecondary} size={11}>×</Label><TextField testId="preview-height" label="Height" value={height} onChange={setHeight} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Button variant="ghost" size="sm" testId="preview-rotate" onClick={() => setPreview(threadId, { width: s.height, height: s.width })}>Rotate</Button><IconButton icon={N.x} size="sm" label="Hide device toolbar" onClick={() => setPreview(threadId, { device: false })} /></div>
+  return <div testId="preview-device-toolbar" style={{ display: 'flex', height: 32, alignItems: 'center', gap: 4, paddingLeft: 8, paddingRight: 8 }}><Menu testId="preview-device-preset" trigger={open => <PickerChip size="sm" open={open}>{VIEWPORT_PRESETS.find(p => p.id === s.preset)?.label ?? 'Responsive'}</PickerChip>}><MenuItem id="responsive" label="Responsive" onSelect={() => setPreview(threadId, { preset: null })} />{VIEWPORT_PRESETS.map(p => <MenuItem key={p.id} id={p.id} label={`${p.label} · ${p.w} × ${p.h}`} onSelect={() => setPreview(threadId, { width: p.w, height: p.h, preset: p.id })} />)}</Menu><TextField testId="preview-width" label="Width" value={width} onChange={setWidth} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Label color={t.textSecondary} size={11}>×</Label><TextField testId="preview-height" label="Height" value={height} onChange={setHeight} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Button variant="ghost" size="sm" testId="preview-rotate" onClick={() => setPreview(threadId, { width: s.height, height: s.width })}>Rotate</Button><IconButton icon={HIDE_BAR_ICON} motion="hideDeviceBar" size="sm" label="Hide device toolbar" onClick={() => setPreview(threadId, { device: false })} /></div>
 }
 function revealBrowser(session: string) {
   const tab = browserTab(session)
@@ -274,7 +321,7 @@ function MiniBody({ threadId, entry, corner, size, available, setSize }: { threa
   }, [hover])
   return <div onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
     {s.load.phase === 'ready' && webHost.available ? <PreviewSlot threadId={threadId} kind="mini" /> : <PreviewStateView threadId={threadId} />}
-    {(hover || shown) && <MiniChrome title={s.pageTitle || entry.title} otherThread={selectedElsewhere ? threadTitle : undefined} revealed={hover} onHover={setOverHeader}><IconButton icon={N.panelRight} size="sm" testId="preview-mini-return" label="Return to tab" onClick={() => { setPreview(threadId, { floating: false }); revealBrowser(threadId) }} /><IconButton icon={N.x} size="sm" testId="preview-mini-close" label="Close preview" onClick={() => { setPreview(threadId, { floating: false }) }} /></MiniChrome>}
+    {(hover || shown) && <MiniChrome title={s.pageTitle || entry.title} otherThread={selectedElsewhere ? threadTitle : undefined} revealed={hover} onHover={setOverHeader}><IconButton icon={N.panelRight} motion="returnTab" size="sm" testId="preview-mini-return" label="Return to tab" onClick={() => { setPreview(threadId, { floating: false }); revealBrowser(threadId) }} /><IconButton icon={A.closePreview} motion="closePreview" size="sm" testId="preview-mini-close" label="Close preview" onClick={() => { setPreview(threadId, { floating: false }) }} /></MiniChrome>}
     <MiniResize corner={corner} size={size} bounds={available} onResize={next => { setSize(next); save('koko.preview.size', next) }} />
   </div>
 }

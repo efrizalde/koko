@@ -4,8 +4,7 @@
 // with `github.pr.detail` from the project that owns its repository, once per card mount, and kept per pull request so a
 // remounted row (virtual list, reload) draws at once. It reads again when a row mounts or the window shows after a minute,
 // on Try again, and after a merge.
-import { GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { assessPullRequest, checksBrief, checksDotLabel, PR_STATE_WORDS, resolvePrStateKind, type PrStateKind } from '../../../../packages/koko-client/src/pullRequests.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import type { MergeMethod, PrChecksSummary, PrDetailResult, PullRequestLink } from '../../../../packages/koko-client/src/types.ts'
@@ -17,6 +16,8 @@ import { glyph, Icon } from '../icons.tsx'
 import { popTransform } from '../kit/Pop.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { Dialog, DialogHeader, MenuItem } from '../nav/overlay.tsx'
+import { eventHint, eventShown, useEventDensity } from './eventLines.ts'
+import { WavyRow } from './WavyLine.tsx'
 import { getNav } from '../nav/store.ts'
 import { raisedRim, useGlass } from '../platform/glass.ts'
 import { onWindowVisibility } from '../native/visibility.ts'
@@ -35,19 +36,31 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { alpha, fg, muted, TEXT } from './kit.tsx'
 
-const EXTERNAL = glyph(LinkSquare02Icon)
-const BRANCH = glyph(GitBranchIcon)
-const STATE_GLYPHS: Record<PrStateKind, string> = { open: glyph(GitPullRequestIcon), draft: glyph(GitPullRequestDraftIcon), conflicts: G.conflict, merged: glyph(GitMergeIcon), closed: glyph(GitPullRequestClosedIcon) }
+const EXTERNAL = glyph('link-square-02')
+const BRANCH = glyph('git-branch')
+const STATE_GLYPHS: Record<PrStateKind, string> = { open: glyph('git-pull-request'), draft: glyph('git-pull-request-draft'), conflicts: G.conflict, merged: glyph('git-merge'), closed: glyph('git-pull-request-closed') }
 /** A card shows what it read up to this long ago before it reads again. */
 const FRESH_MS = 60_000
 const KEPT = 32
 
 type Entry = { target: PrTarget | null; detail?: PrDetailResult; error?: Error; at: number }
 const cache = new Map<string, Entry>()
+const cacheListeners = new Set<() => void>()
+const subscribeCache = (listener: () => void) => { cacheListeners.add(listener); return () => { cacheListeners.delete(listener) } }
 const keyOf = (link: PullRequestLink) => `${link.owner.toLowerCase()}/${link.repo.toLowerCase()}#${link.number}`
 function remember(key: string, entry: Entry) {
   cache.delete(key); cache.set(key, entry)
   while (cache.size > KEPT) cache.delete(cache.keys().next().value!)
+  for (const listener of cacheListeners) listener()
+}
+
+export function setPullDetailForTest(link: PullRequestLink, detail: PrDetailResult) {
+  remember(keyOf(link), { target: null, detail, at: Date.now() })
+}
+
+export function resetPullCacheForTest() {
+  cache.clear()
+  for (const listener of cacheListeners) listener()
 }
 
 /** The pull request behind `link`: its owning project (null when no known project has the repository) and its detail. */
@@ -179,7 +192,7 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 8, paddingTop: 9, paddingBottom: 9, backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface) }}>
         <StateTile kind={kind} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-          <div role="link" onClick={e => {
+          <div role="link" testId={`pr-card-title-${keyOf(link)}`} onClick={e => {
             if (e.modifiers?.ctrl || e.modifiers?.cmd || !target) return openUrl(link.url)
             if (!openTabFromPane(pane.id, { kind: 'pr', ...target })) openPullTab(target)
           }} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: 'pointer' }}>
@@ -202,8 +215,7 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
             const off = allowed.length > 0 && !allowed.includes(m)
             return <MenuItem key={m} id={m} testId={`pr-card-merge-${m}`} label={METHOD_LABELS[m]} description={off ? 'Turned off for this repository' : undefined} checked={m === method} disabled={off} onSelect={() => pick(m)} />
           })}>{METHOD_LABELS[method]}</SplitButton>}
-          {target && <Button testId={`pr-card-open-${keyOf(link)}`} size="sm" onClick={() => { if (!openTabFromPane(pane.id, { kind: 'pr', ...target })) openPullTab(target) }}>Open</Button>}
-          <IconButton testId="pr-card-github" label="Open in browser" icon={EXTERNAL} size="sm" onClick={() => openUrl(link.url)} />
+          <IconButton testId="pr-card-github" label="Open in browser" icon={EXTERNAL} motion="openBrowser" size="sm" onClick={() => openUrl(link.url)} />
         </div>
       </div>
       {entry?.error && !detail && <div style={{ padding: 8, borderTopWidth: 1, borderColor: raisedRim(g, border) }}><ProblemLine testId="pr-card-problem" error={entry.error} action="load this pull request" retry={refresh} projectId={target?.projectId} /></div>}
@@ -212,7 +224,29 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
   )
 })
 
+/** "∿∿ ⛙ #42 merged ∿∿" drawn after the turn footer once GitHub reports it merged or closed: where the work this turn opened ended up. */
+export const PrStateWave = memo(function PrStateWave({ link }: { link: PullRequestLink }) {
+  const t = useTheme()
+  const density = useEventDensity()
+  const key = keyOf(link)
+  const entry = useSyncExternalStore(subscribeCache, () => cache.get(key))
+  const detail = entry?.detail
+  const pr = detail?.pull_request
+  const kind = pr ? resolvePrStateKind(pr, detail?.merge_state_status ?? pr.merge_state_status) : null
+  if (!eventShown(density, 'important') || !pr || (kind !== 'merged' && kind !== 'closed')) return null
+  const text = `#${pr.number} ${PR_STATE_WORDS[kind].toLowerCase()}`
+  const by = kind === 'merged' ? detail?.merged_by : undefined
+  const at = kind === 'merged' ? detail?.merged_at : detail?.closed_at
+  return (
+    <WavyRow testId="pr-state" ariaLabel={`Pull request ${text}`} fresh={false} hint={eventHint(at, by ? `By ${by}` : undefined)}>
+      <Icon source={STATE_GLYPHS[kind]} size={12} color={stateColor(t, kind)} />
+      <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{text}</Label>
+    </WavyRow>
+  )
+})
+
 const MERGE_METHODS: MergeMethod[] = ['merge', 'squash', 'rebase']
+
 const METHOD_LABELS: Record<MergeMethod, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' }
 const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase and merge' } as const
 

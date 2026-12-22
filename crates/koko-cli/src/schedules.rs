@@ -275,6 +275,8 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
             } else {
                 match (run.outcome, run.thread_id) {
                     _ if run.queued => println!("queued behind the turn in progress"),
+                    // Answered on accept (#497): the run launches on the keeping machine.
+                    (ScheduleRunOutcome::Starting, _) => println!("starting run {}", run.id),
                     (ScheduleRunOutcome::Started, Some(thread)) => println!("started thread {thread}"),
                     (ScheduleRunOutcome::Succeeded, _) => {
                         println!("script finished");

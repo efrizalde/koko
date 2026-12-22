@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Orchestrator;
+use super::{ApprovalOutcome, Orchestrator};
 
 pub(crate) const LIST_TOOL: &str = "koko_pending_questions";
 pub(crate) const ANSWER_TOOL: &str = "koko_answer_question";
@@ -226,11 +226,10 @@ impl Orchestrator {
         let response = encode_answers(&approval, &answers, |_| None).map_err(|message| anyhow!(message))?;
         let by = RequestAnswerer { thread_id: caller.id, title: answerer_title(caller) };
         match self.respond_approval_as(approval.id, ApprovalDecision::Submit { response }, Some(by)).await {
-            Ok(()) => Ok(json!({ "status": "answered", "thread_id": child.id, "title": child.title })),
-            Err(error) if self.inner.store.approval_get(approval.id)?.is_some_and(|(_, resolved)| resolved) => {
-                tracing::debug!(%error, "a child question was answered first");
-                Ok(self.too_late(approval.id))
-            }
+            Ok(ApprovalOutcome::Settled) => Ok(json!({ "status": "answered", "thread_id": child.id, "title": child.title })),
+            // The user (or another settler) answered first: that answer
+            // stands, and this one changed nothing.
+            Ok(ApprovalOutcome::AlreadySettled) => Ok(self.too_late(approval.id)),
             Err(error) => Err(error),
         }
     }

@@ -4,13 +4,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   PLATFORMS, generateSboms, parseCargoLock, parsePnpmLock, sbomName, verifyRelease, writeIntegrity,
 } from './release-sbom.mjs'
 
 const commit = 'a'.repeat(40)
 const identity = { version: '0.2.5', tag: 'release-v0.2.5', commit, workflow: '.github/workflows/release.yml' }
-const root = new URL('..', import.meta.url).pathname
+const root = fileURLToPath(new URL('..', import.meta.url))
 
 test('parses Cargo.lock packages, checksums and dependency edges', () => {
   const packages = parseCargoLock(`

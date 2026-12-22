@@ -88,10 +88,10 @@ export const TableBlock = memo(function TableBlock({ table, copy = copyTableForm
           minWidth={224}
           onOpenChange={setOpen}
           trigger={(menuOpen) => (
-            <Tip label="Copy table" size={24}>
+            <Tip label={copied ? 'Copied' : 'Copy table'} size={24}>
               <div
                 role="button"
-                aria-label="Copy table"
+                aria-label={copied ? 'Copied' : 'Copy table'}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen || undefined}
                 style={{
@@ -112,7 +112,7 @@ export const TableBlock = memo(function TableBlock({ table, copy = copyTableForm
         >
           <MenuLabel>Copy table</MenuLabel>
           {FORMATS.map(({ format, label, description }) => (
-            <MenuItem key={format} id={format} testId={`table-copy-${format}`} icon={T.copy} label={label} description={description} onSelect={() => run(format)} />
+            <MenuItem key={format} id={format} testId={`table-copy-${format}`} icon={T.copyTable} motion="copyTable" label={label} description={description} onSelect={() => run(format)} />
           ))}
         </Menu>
       </div>

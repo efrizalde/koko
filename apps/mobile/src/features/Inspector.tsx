@@ -28,12 +28,12 @@ import { isFreeChatProject } from "../state/protocol";
 
 const TABS: { key: InspectorTab; label: string; icon: IconName }[] = [
   { key: "changes", label: "Changes", icon: "doc.badge.plus" },
-  { key: "files", label: "Files", icon: "folder" },
+  { key: "files", label: "Files", icon: "folder.badge.gearshape" },
   { key: "terminal", label: "Terminal", icon: "terminal" },
   { key: "preview", label: "Preview", icon: "globe" },
   { key: "tasks", label: "Agents", icon: "person.2" },
-  { key: "notes", label: "Notes", icon: "square.and.pencil" },
-  { key: "recap", label: "Recap", icon: "clock.arrow.circlepath" },
+  { key: "notes", label: "Notes", icon: "doc.text" },
+  { key: "recap", label: "Recap", icon: "doc.text.magnifyingglass" },
 ];
 const threadOf = (snapshot: ThreadState) => snapshot.thread;
 const tasksOf = (snapshot: ThreadState) => snapshot.tasks;
@@ -161,7 +161,7 @@ function Inspector({ threadId }: { threadId: string }) {
           </View>
         </View>
         <IconButton
-          name="xmark"
+          name="sidebar.trailing"
           label="Hide inspector"
           onPress={closeInspector}
         />
@@ -243,7 +243,7 @@ function Inspector({ threadId }: { threadId: string }) {
               )}
               {tab.key === "files" &&
                 (project ? (
-                  <Files project={project} threadId={threadId} />
+                  <Files project={project} threadId={threadId} active={active} />
                 ) : (
                   <View style={{ padding: 16 }}>
                     {thread && !isFreeChatProject(thread.project_id) ? (

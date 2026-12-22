@@ -148,6 +148,27 @@ pub fn normalize_edit_path(cwd: &Path, raw: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// The real location a tool-reported path names, as an absolute path:
+/// relative paths resolve against `cwd`, `.` and `..` resolve lexically,
+/// and symlinks resolve through the longest existing ancestor (so a link
+/// inside `cwd` pointing out, and a reported path through a link pointing
+/// in, both classify by where the file actually is). `None` for empty
+/// input and non-file URLs. Only path metadata is touched, never contents.
+pub fn resolve_edit_path(cwd: &Path, raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("file://").unwrap_or(raw);
+    if raw.is_empty() || raw.contains("://") || raw.contains('\0') {
+        return None;
+    }
+    Some(real(&lexical(&cwd.join(raw))))
+}
+
+/// The real location of a folder itself, for comparing resolved edit paths
+/// against the folders a thread owns.
+pub fn resolve_folder(folder: &Path) -> PathBuf {
+    real(&lexical(folder))
+}
+
 fn canonical_name(name: &str) -> String {
     name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
 }
@@ -593,6 +614,44 @@ mod tests {
         // A path really outside still fails.
         let outside = dir.path().join("elsewhere/a.rs");
         assert_eq!(normalize_edit_path(&link, outside.to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn resolve_classifies_absolute_and_relative_paths_by_real_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd_real = resolve_folder(&cwd);
+        let dir_real = resolve_folder(dir.path());
+        assert_eq!(resolve_edit_path(&cwd, cwd.join("src/a.rs").to_str().unwrap()), Some(cwd_real.join("src").join("a.rs")));
+        assert_eq!(resolve_edit_path(&cwd, "src/../lib/a.rs"), Some(cwd_real.join("lib").join("a.rs")));
+        assert_eq!(resolve_edit_path(&cwd, "../other/a.rs"), Some(dir_real.join("other").join("a.rs")));
+        assert_eq!(
+            resolve_edit_path(&cwd, dir.path().join("repository/a.rs").to_str().unwrap()),
+            Some(dir_real.join("repository").join("a.rs"))
+        );
+        assert_eq!(resolve_edit_path(&cwd, "https://example.com/a"), None);
+        assert_eq!(resolve_edit_path(&cwd, "  "), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_follows_symlinks_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("repo");
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // A link inside the folder pointing out: edits through it are outside.
+        std::os::unix::fs::symlink(&outside, inside.join("link-out")).unwrap();
+        let resolved = resolve_edit_path(&inside, "link-out/a.rs").unwrap();
+        assert_eq!(resolved, resolve_folder(&outside).join("a.rs"));
+        assert!(!resolved.starts_with(resolve_folder(&inside)));
+        // A reported path through a link pointing in: the edit is inside.
+        std::os::unix::fs::symlink(&inside, dir.path().join("link-in")).unwrap();
+        let reported = dir.path().join("link-in/src/a.rs");
+        let resolved = resolve_edit_path(&inside, reported.to_str().unwrap()).unwrap();
+        assert!(resolved.starts_with(resolve_folder(&inside)), "{resolved:?}");
     }
 
     #[test]

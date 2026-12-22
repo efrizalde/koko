@@ -36,6 +36,7 @@ import { PartialProblem, PrLoading, Problem } from './PrStates.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
 import { publishSurfaceReference, stripUrlCredentials } from '../nav/copySurface.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** One project or member that didn't list: `text` names it for the partial list, `error` keeps its `Problem`. */
 interface LoadError { /** "Project" or "Project / member", for the headline's list. */ name: string; text: string; error: unknown; projectId: string }
@@ -44,6 +45,7 @@ type Filter = 'open' | 'merged' | 'closed' | 'all'
 const FILTERS = [['open', 'Open'], ['merged', 'Merged'], ['closed', 'Closed'], ['all', 'All']] as const
 const cache = new Map<string, { until: number; rows: PullRequest[]; errors: LoadError[] }>()
 let lastSelection: PrTarget | null = null
+let appliedPullFocus = 0
 /** A group project's members can repeat a pull request number. */
 const refOf = (projectId: string, number: number, repo?: string) => `${projectId}${repo ? `/${repo}` : ''}:${number}`
 /** The repositories chosen per group project, kept across launches (`list/model.ts`, bounded). */
@@ -61,6 +63,8 @@ function PullRequestsList() {
   const projects = useSpaceProjects()
   const connected = useApp(s => s.status === 'open')
   const peek = useNav(s => s.pullsPeek)
+  const pullFocus = usePullsTab(s => s.pull)
+  const pullFocusSeq = usePullsTab(s => s.pullSeq)
   const [filter, setFilter] = useState<Filter>('open')
   const [requestedScope, setScope] = useState<Scope>(ALL_PROJECTS)
   const scope = availableScope(projects, requestedScope)
@@ -147,6 +151,14 @@ function PullRequestsList() {
     return m
   }, [data, filter])
   const open = (r: Row) => { const next = targetOf(r.project, r.pr); lastSelection = next; setSelection(next) }
+  // A followed pull request's notice opens it here, even when the list filter would hide it.
+  useEffect(() => {
+    if (!pullFocus || pullFocusSeq <= appliedPullFocus) return
+    appliedPullFocus = pullFocusSeq
+    lastSelection = pullFocus
+    setSelection(pullFocus)
+    setFilter('all')
+  }, [pullFocus, pullFocusSeq])
   const back = () => { lastSelection = null; setSelection(null) }
   useEffect(() => addWindowKeyHandler(e => {
     if (isPrimaryNotAltGr(e.modifiers) && e.key === 'f') { if (!wide) back(); renderer?.focusElement?.(search.current?.id ?? 0); return true }
@@ -163,7 +175,7 @@ function PullRequestsList() {
   const failure = !data?.rows.length && data?.errors.length === 1 && targets.length === 1 && !isGroup(targets[0]!) ? data.errors[0] : undefined
   return <div {...PR_SCROLL_LAYOUT} testId="page-pulls" onMouseMove={measure} style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     {(wide || !selection) && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
-      <PullsHeader><ProjectFilter projects={projects.filter(hasPullRequests)} scope={scope} remembered={remembered} counts={counts} onChange={changeScope} compact={wide && list.width < HEADER_COMPACT_PULLS} /><IconButton testId="pr-refresh" icon={N.refresh} label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="pr-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary}/> : <Icon source={N.refresh} size={16} color={t.iconSecondary}/>}</SwapOnChange></IconButton></PullsHeader>
+      <PullsHeader><ProjectFilter projects={projects.filter(hasPullRequests)} scope={scope} remembered={remembered} counts={counts} onChange={changeScope} compact={wide && list.width < HEADER_COMPACT_PULLS} /><IconButton testId="pr-refresh" icon={A.refreshPulls} motion="refreshPulls" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon testId="pr-refresh-spinner" source={N.refresh} size={16} color={t.iconSecondary}/> : <Icon source={N.refresh} size={16} color={t.iconSecondary}/>}</SwapOnChange></IconButton></PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         {scopeProject && isGroup(scopeProject) && <RepoChips project={scopeProject} scope={scope} onChange={changeScope} />}
         <div style={{ ...row, gap: 6 }}>

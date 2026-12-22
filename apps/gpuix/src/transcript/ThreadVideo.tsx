@@ -9,7 +9,6 @@
 //   downloaded first, `actOnThreadFile`) or a web address: the system's player or browser.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { PlayIcon, SquareArrowExpand01Icon, Video01Icon } from '@hugeicons/core-free-icons'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { formatBytes } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
@@ -35,10 +34,11 @@ import { openTarget, osLabels } from '../platform/os.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 import { actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
 import { muted } from './kit.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
-const PLAY = glyph(PlayIcon)
-const VIDEO = glyph(Video01Icon)
-const EXPAND = glyph(SquareArrowExpand01Icon)
+const PLAY = glyph('play')
+const VIDEO = glyph('video-01')
+const EXPAND = glyph('square-arrow-expand-01')
 /** The viewer's frame: 16:9, as large as the image viewer allows. The page letterboxes any other shape in black. */
 const FRAME = { width: 1920, height: 1080 }
 const INLINE_WIDTH = 440
@@ -440,7 +440,7 @@ export function VideoViewer({ threadId, path, label, onClose, finalFocus }: { th
           <div testId="video-viewer-bar" style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 80, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
             <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
             <BarButton label={osLabels().reveal.replace('Reveal', 'Show')} testId="video-viewer-reveal" right={44} onPress={() => void actOnThreadFile(threadId, path, 'reveal')} icon={N.folderOpen} />
-            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={N.x} />
+            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={A.closeDialog} />
           </div>
         </div>
       </div>

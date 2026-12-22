@@ -15,19 +15,23 @@ export type { SettingsSectionId }
 export const LANDING_HOLD_MS = 700
 
 let target: SettingsSectionId | null = null
+let controlTarget: string | null = null
 let landed: { section: SettingsSectionId; at: number } | null = null
+let landedControl: { control: string; at: number } | null = null
 const listeners = new Set<() => void>()
 const notify = () => { for (const listener of listeners) listener() }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
 /** The section the next Settings page should land on; `null` forgets a link that never landed. */
-export function aimAt(section: SettingsSectionId | null) {
-  if (target === section) return
+export function aimAt(section: SettingsSectionId | null, control?: string | null) {
+  if (target === section && controlTarget === (control ?? null)) return
   target = section
+  controlTarget = control ?? null
   notify()
 }
 
 export const pendingSection = () => target
+export const pendingControl = () => controlTarget
 
 /** The Settings page's list, for a landing section to know when GPUIX has built it. */
 export const SettingsList = createContext<RefObject<PublicInstance | null> | null>(null)
@@ -62,11 +66,43 @@ export function revealHeader(renderer: object, list: RefObject<PublicInstance | 
  */
 export function land(section: SettingsSectionId, scroll: () => void, focus?: () => void) {
   if (target !== section) return
+  if (controlTarget) {
+    // A control inside this section is the real target. Give its row a beat to
+    // mount and land itself; if it never does (conditionally hidden), fall
+    // back to the section so the result never dead-lands.
+    const control = controlTarget
+    setTimeout(() => { if (target === section && controlTarget === control) { controlTarget = null; land(section, scroll, focus) } }, 600)
+    return
+  }
   target = null
   scroll()
   if (focus) setTimeout(focus, 80)
   if (!REDUCED_MOTION && PATCHED_NATIVE) landed = { section, at: Date.now() }
   notify()
+}
+
+/** The aimed control row mounted: scroll to it once, focus it, and tint it briefly. */
+export function landControl(control: string, scroll: () => void, focus?: () => void) {
+  if (controlTarget !== control) return
+  controlTarget = null
+  target = null
+  scroll()
+  if (focus) setTimeout(focus, 80)
+  if (!REDUCED_MOTION && PATCHED_NATIVE) landedControl = { control, at: Date.now() }
+  notify()
+}
+
+/** Whether this control row is being landed on, and whether its tint is up. */
+export function useControlLanding(control: string | undefined) {
+  const state = useSyncExternalStore(subscribe, () => (control && controlTarget === control ? 'aimed' : control && landedControl?.control === control ? landedControl.at : null))
+  const [lit, setLit] = useState(false)
+  useEffect(() => {
+    if (typeof state !== 'number') return
+    setLit(true)
+    const timer = setTimeout(() => { setLit(false); if (landedControl?.at === state) landedControl = null }, LANDING_HOLD_MS)
+    return () => clearTimeout(timer)
+  }, [state])
+  return { aimed: state === 'aimed', lit }
 }
 
 /** Whether this section is being landed on (Settings → the link's target), and whether its tint is up. */

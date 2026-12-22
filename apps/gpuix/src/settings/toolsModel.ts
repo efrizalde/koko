@@ -1,6 +1,6 @@
 // Settings › Tools (#202): the MCP gateway's servers (#201). Everything here is pure, so the page's order,
 // wording and form checks are tested without a window (`toolsModel.test.ts`).
-import type { McpGatewayOperation, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import type { McpGatewayOperation, McpGatewayProcess, McpGatewayServer, McpGatewayServerView, McpGatewayValue, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
 
 /** The harnesses that receive gateway tools. Pi lists only Koko's own tools and Antigravity uses one global entry. */
@@ -10,7 +10,7 @@ export type Tone = 'normal' | 'warning' | 'danger'
 
 /** Servers that need the person come first: a missing token, then a failure, then the rest by name. */
 export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayServerView[] {
-  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length ? 0 : view.status.state === 'failed' ? 1 : 2
+  const rank = (view: McpGatewayServerView) => view.status.state === 'needs_sign_in' || view.status.missing_secrets?.length || view.status.missing_variables?.length ? 0 : view.status.state === 'failed' ? 1 : 2
   return [...views].sort((a, b) => rank(a) - rank(b) || a.server.name.localeCompare(b.server.name))
 }
 
@@ -18,7 +18,12 @@ export function serverOrder(views: readonly McpGatewayServerView[]): McpGatewayS
 export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { line: string; tone: Tone; fix: 'add_token' | 'check' | null } {
   const { status, server } = view
   const missing = status.missing_secrets ?? []
+  const variables = status.missing_variables ?? []
+  // A missing secret and a missing environment variable are different fixes, so the line
+  // names each kind. Edit is already on the row; no second button for the variable case.
+  if (missing.length && variables.length) return { line: `Needs secret ${missing.join(', ')} and environment variable ${variables.join(', ')}. Edit it to enter the secret, and set the variable for Koko or add a default.`, tone: 'warning', fix: 'add_token' }
   if (missing.length) return { line: `Needs ${missing.join(', ')}. Edit it to enter the value.`, tone: 'warning', fix: 'add_token' }
+  if (variables.length) return { line: `Needs environment variable${variables.length > 1 ? 's' : ''} ${variables.join(', ')}. Set ${variables.length > 1 ? 'them' : 'it'} for Koko, or edit the server to add a default.`, tone: 'warning', fix: null }
   if (!gatewayOn) return { line: 'Off while the gateway is off.', tone: 'normal', fix: null }
   if (server.enabled === false) return { line: 'Turned off.', tone: 'normal', fix: null }
   switch (status.state) {
@@ -31,7 +36,9 @@ export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { 
     case 'needs_sign_in': return { line: status.problem ?? 'The server refused Koko’s credentials.', tone: 'warning', fix: 'add_token' }
     case 'failed': return { line: status.problem ?? 'It didn’t start.', tone: 'danger', fix: 'check' }
     case 'off': return { line: 'Turned off.', tone: 'normal', fix: null }
-    default: return { line: 'Starts when a thread that may use it begins a turn.', tone: 'normal', fix: 'check' }
+    default: return status.stopped_idle
+      ? { line: 'Stopped because no thread used it for a while. It starts again when a thread needs it.', tone: 'normal', fix: 'check' }
+      : { line: 'Starts when a thread that may use it begins a turn.', tone: 'normal', fix: 'check' }
   }
 }
 
@@ -40,6 +47,14 @@ export function transportSummary(server: McpGatewayServer): string {
   const transport = server.transport
   if (transport.kind === 'http') return transport.url
   return [transport.command, ...(transport.args ?? [])].join(' ')
+}
+
+/** How the server's processes run, for the row's second line. Only a command can run once per thread. */
+export function processSummary(view: McpGatewayServerView): string | null {
+  if (view.server.transport.kind !== 'stdio') return null
+  const chosen = view.server.process ?? 'auto'
+  const mode = view.per_thread ? 'One process per thread' : 'One shared process'
+  return chosen === 'auto' ? `${mode} (automatic)` : mode
 }
 
 /** Who may use it, in words. */
@@ -71,9 +86,13 @@ export interface ServerForm {
   harnesses: ProviderKind[] | null
   /** Kept as they were: the page has no thread picker. */
   threads: string[] | null
+  /** One process for every thread, or one per thread; `auto` decides by whether the server drives a browser. */
+  process: McpGatewayProcess
+  /** Keep a local server running while no thread uses it, instead of stopping it after a quiet period. */
+  keepRunning: boolean
 }
 
-export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null })
+export const emptyForm = (): ServerForm => ({ name: '', enabled: true, kind: 'stdio', command: '', args: '', cwd: '', url: '', values: [], projects: null, harnesses: null, threads: null, process: 'auto', keepRunning: false })
 
 export function formFromServer(server: McpGatewayServer): ServerForm {
   const transport = server.transport
@@ -90,6 +109,8 @@ export function formFromServer(server: McpGatewayServer): ServerForm {
     projects: server.scope?.projects ?? null,
     harnesses: server.scope?.harnesses ?? null,
     threads: server.scope?.threads ?? null,
+    process: server.process ?? 'auto',
+    keepRunning: server.keep_running === true,
   }
 }
 
@@ -131,7 +152,7 @@ export function serverFromForm(form: ServerForm): { server: McpGatewayServer } |
     if (!command) return { problem: 'Enter the command that starts the server.' }
     const cwd = form.cwd.trim()
     const args = form.args.split('\n').map((line) => line.trim()).filter(Boolean)
-    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope } }
+    return { server: { name: form.name.trim(), enabled: form.enabled, transport: { kind: 'stdio', command, ...(args.length ? { args } : {}), ...(cwd ? { cwd } : {}), ...(Object.keys(values).length ? { env: values } : {}) }, scope, ...(form.process !== 'auto' ? { process: form.process } : {}), ...(form.keepRunning ? { keep_running: true } : {}) } }
   }
   const url = form.url.trim()
   if (!url) return { problem: 'Enter the server’s address.' }

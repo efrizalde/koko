@@ -21,6 +21,7 @@ import {
   passwordCopy,
   passwordMeta,
   passwordPurpose,
+  permissionAppName,
   permissionGrantedTitle,
   permissionPane,
   permissionStillOffMeta,
@@ -50,6 +51,7 @@ import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitiv
 import { haptics } from "../ui/haptics";
 import { MONO, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** The harness's short name in card copy ("Decline and tell Claude …"). */
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", omp: "Pi", cursor: "Cursor" };
@@ -194,7 +196,7 @@ function StatusLine({ text, trailing, done = false }: { text: string; trailing?:
   const { colors } = useTheme();
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }} accessibilityLiveRegion="polite">
-      <Icon name={done ? "checkmark.circle" : "clock"} size={15} color={done ? colors.positive : colors.secondary} />
+      <Icon name={done ? "checkmark.circle.fill" : "clock"} size={15} color={done ? colors.positive : colors.secondary} />
       <T variant="subhead" tone="secondary" style={{ flex: 1 }}>
         {text}
       </T>
@@ -205,11 +207,7 @@ function StatusLine({ text, trailing, done = false }: { text: string; trailing?:
 
 /** "14:12 left", re-rendered once a second while on screen. */
 function TimeLeft({ endsAt }: { endsAt: string }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useForegroundNow(1000);
   const left = Date.parse(endsAt) - now;
   if (Number.isNaN(left)) return null;
   return (
@@ -291,7 +289,7 @@ export function LoginRequestCard({ approval, input }: { approval: ApprovalReques
   if (view === "done")
     return (
       <RequestCardShell>
-        <RequestHeader icon="checkmark.circle" tone="positive" title={`${loginDoneTitle(input.service, progress?.account)} on ${computer}`} chip={chip} />
+        <RequestHeader icon="checkmark.circle.fill" tone="positive" title={`${loginDoneTitle(input.service, progress?.account)} on ${computer}`} chip={chip} />
         <StatusLine done text={`${agent} is continuing.`} />
       </RequestCardShell>
     );
@@ -311,7 +309,7 @@ export function LoginRequestCard({ approval, input }: { approval: ApprovalReques
               </Text>
               <Button
                 size="medium"
-                icon={copied ? "checkmark" : "doc.on.doc"}
+                icon={copied ? "checkmark.circle.fill" : "doc.on.doc"}
                 onPress={() => {
                   void Clipboard.setStringAsync(progress.user_code!).then(() => {
                     setCopied(true);
@@ -591,7 +589,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
   const well = (
     <Well
       rows={[
-        { key: "App", value: input.app },
+        { key: "App", value: permissionAppName(input) },
         ...(input.bundle_id || input.app_path ? [{ key: "Identity", value: (input.bundle_id ?? input.app_path)!, mono: true }] : []),
         { key: "Setting", value: input.pane_label },
       ]}
@@ -601,7 +599,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
   if (view === "done")
     return (
       <RequestCardShell>
-        <RequestHeader icon="checkmark.circle" tone="positive" title={permissionGrantedTitle(input)} chip={chip} />
+        <RequestHeader icon="checkmark.circle.fill" tone="positive" title={permissionGrantedTitle(input)} chip={chip} />
         <StatusLine done text={`${agent} is continuing.`} />
       </RequestCardShell>
     );
@@ -639,7 +637,7 @@ export function PermissionRequestCard({ approval, input }: { approval: ApprovalR
       {well}
       {!off && (
         <T variant="footnote" tone="secondary">
-          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${input.app} with +` : ""}, then turn on ${input.app}.${input.relaunch ? ` macOS applies it after ${input.app} restarts.` : ""}`}
+          {`On your Mac, open System Settings › ${input.pane_label}${input.needs_app_added ? ` and add ${permissionAppName(input)} with +` : ""}, then turn on the switch next to ${permissionAppName(input)}.${input.relaunch ? ` macOS applies it after ${permissionAppName(input)} restarts.` : ""}`}
         </T>
       )}
       <ErrorBanner error={shown} />
@@ -727,7 +725,7 @@ function PickBrowser({ approval, folder }: { approval: ApprovalRequest; folder: 
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, minHeight: 44 }}>
         {!!path && (
           <Tap label="Up one folder" onPress={() => setPath(path.split("/").slice(0, -1).join("/"))} style={{ alignItems: "center" }}>
-            <Icon name="chevron.left" size={16} color={colors.accent} />
+            <Icon name="arrow.uturn.up" size={16} color={colors.accent} />
           </Tap>
         )}
         <T variant="code" tone="secondary" numberOfLines={1} ellipsizeMode="head" style={{ flex: 1 }}>

@@ -2,20 +2,22 @@
 // for diff line comments (#105).
 import { expect, test } from 'bun:test'
 import {
+  diffCommentTruncated,
   firstChangedLine,
+  MAX_QUOTED_LINES,
   quoteRange,
   reanchorComment,
   serializeDiffComment,
   serializeDiffComments,
   type DiffComment,
 } from './diffComments.ts'
-import {
-  clearDiffComments,
-  diffCommentsFor,
-  queueDiffComment,
-  revalidateDiffComments,
-  staleDiffComments,
-} from './diffCommentQueue.ts'
+import { createDiffCommentQueue } from './diffCommentQueue.ts'
+
+function queueStore(initial?: unknown) {
+  let saved: Record<string, DiffComment[]> | undefined
+  const store = createDiffCommentQueue(() => initial, (queues) => { saved = queues })
+  return { store, saved: () => saved }
+}
 
 const PATCH = `diff --git a/src/a.ts b/src/a.ts
 --- a/src/a.ts
@@ -100,21 +102,80 @@ test('a stale comment says the code changed since, in its block', () => {
   expect(text).toContain('refers to code that has changed since it was written; check whether it still applies')
 })
 
+test('a quote past the cap says so in the block, flagged or legacy', () => {
+  const wide = Array.from({ length: MAX_QUOTED_LINES + 5 }, (_, i) => `+line ${i + 1}`).join('\n')
+  const patch = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1,${MAX_QUOTED_LINES + 5} @@\n${wide}\n`
+  const quoted = quoteRange(patch, 'src/a.ts', 'new', 1, MAX_QUOTED_LINES + 5)
+  expect(quoted).toHaveLength(MAX_QUOTED_LINES)
+  expect(quoteRange(patch, 'src/a.ts', 'new', 1, MAX_QUOTED_LINES + 5, MAX_QUOTED_LINES + 1)).toHaveLength(MAX_QUOTED_LINES + 1)
+  const flagged = comment({ startLine: 1, endLine: MAX_QUOTED_LINES + 5, quoted, truncated: true })
+  const legacy = comment({ startLine: 1, endLine: MAX_QUOTED_LINES + 5, quoted })
+  for (const entry of [flagged, legacy]) {
+    expect(diffCommentTruncated(entry)).toBe(true)
+    expect(serializeDiffComment(entry)).toContain(`Quote truncated to the first ${MAX_QUOTED_LINES} lines of this range.`)
+  }
+  expect(diffCommentTruncated(comment())).toBe(false)
+  expect(serializeDiffComment(comment())).not.toContain('Quote truncated')
+  const { store } = queueStore({ t1: [flagged, { ...flagged, id: 'c2', truncated: 'yes' }] })
+  expect(store.commentsFor('t1')).toEqual([flagged])
+})
+
+test('a moved truncated quote keeps its range width', () => {
+  const moved = PATCH.replace('@@ -1,4 +1,4 @@', '@@ -1,4 +3,4 @@')
+  const next = reanchorComment(comment({ endLine: 9, truncated: true }), moved)
+  expect(next.stale).toBe(false)
+  expect(next.startLine).toBe(4)
+  expect(next.endLine).toBe(11)
+  expect(next.truncated).toBe(true)
+})
+
 test('quoted backticks cannot close the fence early', () => {
   const text = serializeDiffComment(comment({ quoted: [{ kind: 'add', text: '```' }] }))
   expect(text).toContain('````diff\n+```\n````')
 })
 
 test('the queue revalidates only its own source and file', () => {
-  clearDiffComments('t1')
-  queueDiffComment('t1', comment())
-  queueDiffComment('t1', comment({ id: 'c2', source: 'turn' }))
-  revalidateDiffComments('t1', 'src/a.ts', 'thread', PATCH.replace('const b = 3', 'const b = 30'))
-  const [thread, turn] = diffCommentsFor('t1')
+  const { store } = queueStore()
+  store.queue('t1', comment())
+  store.queue('t1', comment({ id: 'c2', source: 'turn' }))
+  store.revalidate('t1', 'src/a.ts', 'thread', PATCH.replace('const b = 3', 'const b = 30'))
+  const [thread, turn] = store.commentsFor('t1')
   expect(thread!.stale).toBe(true)
   expect(turn!.stale).toBe(false)
-  staleDiffComments('t1', 'turn')
-  expect(diffCommentsFor('t1')[1]!.stale).toBe(true)
-  clearDiffComments('t1')
-  expect(diffCommentsFor('t1')).toEqual([])
+  store.stale('t1', 'turn')
+  expect(store.commentsFor('t1')[1]!.stale).toBe(true)
+  store.clear('t1')
+  expect(store.commentsFor('t1')).toEqual([])
+})
+
+test('queued comments survive a restart through the saved state', () => {
+  const first = queueStore()
+  first.store.queue('t1', comment())
+  first.store.queue('t2', comment({ id: 'c2', stale: true }))
+  first.store.update('t1', 'c1', { text: 'edited before restart' })
+  const restarted = queueStore(first.saved())
+  expect(restarted.store.commentsFor('t1')).toEqual([{ ...comment(), text: 'edited before restart' }])
+  expect(restarted.store.commentsFor('t2')).toEqual([comment({ id: 'c2', stale: true })])
+  restarted.store.remove('t2', 'c2')
+  restarted.store.clear('t1')
+  expect(restarted.saved()).toBeUndefined()
+})
+
+test('saved comments that do not match the shape are dropped, not trusted', () => {
+  const { store } = queueStore({
+    t1: [
+      comment(),
+      comment(),
+      { ...comment({ id: 'c2' }), side: 'sideways' },
+      { ...comment({ id: 'c3' }), quoted: [{ kind: 'add' }] },
+      { ...comment({ id: 'c4' }), startLine: 0 },
+      'not a comment',
+    ],
+    t2: 'not a queue',
+    '': [comment({ id: 'c5' })],
+  })
+  expect(store.commentsFor('t1')).toEqual([comment()])
+  expect(store.commentsFor('t2')).toEqual([])
+  expect(queueStore('junk').store.commentsFor('t1')).toEqual([])
+  expect(queueStore(undefined).store.commentsFor('t1')).toEqual([])
 })

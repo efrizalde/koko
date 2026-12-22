@@ -1,164 +1,142 @@
-// Sidebar, rail and title-bar glyphs: the same Hugeicons the desktop maps in
-// `lib/kit/icons.tsx` (names in the comments), at the kit stroke (2.25; folders
-// 2). Pass to `<Icon source={…}>`.
-import {
-  Analytics01Icon,
-  AppWindowMacIcon,
-  Archive02Icon,
-  ArrowDataTransferHorizontalIcon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  ArrowTurnBackwardIcon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Delete02Icon,
-  Download04Icon,
-  ImageUploadIcon,
-  CheckListIcon,
-  TimeScheduleIcon,
-  CheckmarkCircle02Icon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  Clock01Icon,
-  CommandIcon,
-  Copy01Icon,
-  Edit03Icon,
-  FilterIcon,
-  Folder01Icon,
-  FolderAddIcon,
-  FoldersIcon,
-  RepositoryIcon,
-  Alert02Icon,
-  File02Icon,
-  ViewIcon,
-  LinkSquare02Icon,
-  FolderOpenIcon,
-  GitBranchIcon,
-  GitForkIcon,
-  GitPullRequestIcon,
-  Globe02Icon,
-  Home01Icon,
-  InformationCircleIcon,
-  LaptopIcon,
-  Loading03Icon,
-  Moon02Icon,
-  MoreHorizontalIcon,
-  Note01Icon,
-  Notification03Icon,
-  PencilEdit02Icon,
-  PinIcon,
-  PlusSignIcon,
-  RefreshIcon,
-  Search01Icon,
-  ServerStack01Icon,
-  Settings01Icon,
-  SidebarLeft01Icon,
-  SidebarRightIcon,
-  SquareSplitHorizontalIcon,
-  SquareSplitVerticalIcon,
-  LayoutTwoColumnIcon,
-  StopIcon,
-  Sun03Icon,
-  Tick02Icon,
-  UserGroupIcon,
-  SearchAddIcon,
-  SearchMinusIcon,
-  SearchFocusIcon,
-  Tag01Icon,
-} from '@hugeicons/core-free-icons'
-import { filled, glyph } from '../icons.tsx'
+// Sidebar, rail and title-bar glyphs by meaning (`icons/meanings.ts`).
+// Pass to `<Icon source={…}>`.
+import { glyph, identityGlyph } from '../icons.tsx'
 
 export const N = {
-  home: glyph(Home01Icon),
-  note: glyph(Note01Icon),
+  home: glyph('home-01'),
+  note: glyph('feather'),
   /** `ListChecksIcon` = CheckList. */
-  tasks: glyph(CheckListIcon),
-  schedules: glyph(TimeScheduleIcon),
-  pullRequest: glyph(GitPullRequestIcon),
+  tasks: glyph('check-list'),
+  schedules: glyph('calendar-range'),
+  pullRequest: glyph('git-pull-request'),
   /** `AnalyticsIcon`. */
-  usage: glyph(Analytics01Icon),
-  settings: glyph(Settings01Icon),
-  search: glyph(Search01Icon),
-  bell: glyph(Notification03Icon),
-  laptop: glyph(LaptopIcon),
-  server: glyph(ServerStack01Icon),
-  globe: glyph(Globe02Icon),
-  /** `NewThreadIcon` = PencilEdit02. */
-  newThread: glyph(PencilEdit02Icon),
+  usage: glyph('chart-column-increasing'),
+  settings: glyph('settings-01'),
+  search: glyph('search-01'),
+  /** Show current thread: a crosshair on the row, not the search magnifier. */
+  revealCurrent: glyph('crosshair'),
+  /** Thread goal: a target with its arrow, not the Tasks check-list. */
+  goal: glyph('target-02'),
+  bell: glyph('notification-03'),
+  laptop: glyph('laptop'),
+  server: glyph('server-stack-01'),
+  globe: glyph('globe-02'),
+  /** `NewThreadIcon`: chat bubble with plus. */
+  newThread: glyph('chat-add-01'),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
-  pencil: glyph(Edit03Icon),
-  clock: glyph(Clock01Icon),
-  folder: glyph(Folder01Icon, 2),
-  folderOpen: glyph(FolderOpenIcon, 2),
+  pencil: glyph('edit-03'),
+  clock: glyph('clock-01'),
+  /** Thread events: an activity pulse, not another clock circle. */
+  events: glyph('activity-01'),
+  folder: glyph('folder-01',2),
+  folderOpen: glyph('folder-open',2),
   /** Add project: a folder with a plus. */
-  folderAdd: glyph(FolderAddIcon, 2),
+  folderAdd: glyph('folder-add',2),
   /** Group projects (several repositories under one folder): stacked folders. */
-  folders: glyph(FoldersIcon, 2),
+  folders: glyph('folders',2),
+  /** Group project mark: stacked layers, not another folder. */
+  groupMark: glyph('layers-01'),
+  /** Resume session: rewind, not another clock circle. */
+  resume: glyph('rewind'),
+  /** Mark all read: bare double tick, no circle. */
+  markAllRead: glyph('check-check'),
   /** One git repository of a group. */
-  repo: glyph(RepositoryIcon),
+  repo: glyph('repository'),
   /** A missing member, an outside change. */
-  alert: glyph(Alert02Icon),
+  alert: glyph('alert-02'),
   /** An instructions file (AGENTS.md, CLAUDE.md). */
-  file: glyph(File02Icon),
+  file: glyph('file-02'),
   /** Preview. */
-  eye: glyph(ViewIcon),
+  eye: glyph('eye'),
   /** Opens elsewhere (GitHub, Finder). */
-  external: glyph(LinkSquare02Icon),
-  chevronRight: glyph(ChevronRightIcon),
-  chevronDown: glyph(ChevronDownIcon),
-  arrowLeft: glyph(ArrowLeft01Icon),
-  arrowRight: glyph(ArrowRight01Icon),
-  arrowUp: glyph(ArrowUp01Icon),
-  arrowDown: glyph(ArrowDown01Icon),
+  external: glyph('link-square-02'),
+  chevronRight: glyph('chevron-right'),
+  chevronDown: glyph('chevron-down'),
+  arrowLeft: glyph('arrow-left-01'),
+  arrowRight: glyph('arrow-right-01'),
+  arrowUp: glyph('arrow-up-01'),
+  arrowDown: glyph('arrow-down-01'),
   /** `ArchiveIcon` = Archive02. */
-  archive: glyph(Archive02Icon),
+  archive: glyph('archive-02'),
   /** Export a thread as a ZIP. */
-  download: glyph(Download04Icon),
+  download: glyph('download-04'),
   /** `Trash2Icon` = Delete02 (Delete space). */
-  trash: glyph(Delete02Icon),
+  trash: glyph('trash'),
   /** The space editor's image well. */
-  imageUpload: glyph(ImageUploadIcon),
-  pin: glyph(PinIcon),
-  pinFilled: filled(PinIcon),
+  imageUpload: glyph('image-upload'),
+  pin: glyph('pin'),
+  pinFilled: glyph('pin-filled'),
   /** `WorktreeIcon` = GitFork. */
-  worktree: glyph(GitForkIcon),
-  branch: glyph(GitBranchIcon),
+  worktree: glyph('git-fork'),
+  branch: glyph('git-branch'),
   /** `UsersIcon` = UserGroup (Create coordinator). */
-  users: glyph(UserGroupIcon),
-  filter: glyph(FilterIcon),
-  tag: glyph(Tag01Icon),
-  plus: glyph(PlusSignIcon),
+  users: glyph('user-group'),
+  filter: glyph('filter-add'),
+  tag: glyph('tag-01'),
+  plus: glyph('plus-sign'),
   /** `HandoffIcon`. */
-  handoff: glyph(ArrowDataTransferHorizontalIcon),
+  handoff: glyph('arrow-data-transfer-horizontal'),
   /** `EllipsisIcon`. */
-  ellipsis: glyph(MoreHorizontalIcon),
+  ellipsis: glyph('more'),
   /** `PanelRightCloseIcon` = SidebarRight. */
-  panelRight: glyph(SidebarRightIcon),
+  panelRight: glyph('sidebar-right'),
   /** `WindowIcon` = AppWindowMac. */
-  window: glyph(AppWindowMacIcon),
+  window: glyph('app-window-mac'),
   /** `LayoutSidebarIcon` = SidebarLeft01. */
-  layoutSidebar: glyph(SidebarLeft01Icon),
-  /** Split right / Open to the right: hugeicons' `SquareSplitHorizontal` draws the vertical divider (a left | right split). */
-  splitRight: glyph(SquareSplitHorizontalIcon),
+  layoutSidebar: glyph('sidebar-left-01'),
+  /** Split right / Open to the right: the `square-split-horizontal` meaning draws the vertical divider (a left | right split). */
+  splitRight: glyph('square-split-horizontal'),
   /** Split down / Open below: `SquareSplitVertical` draws the horizontal divider. */
-  splitDown: glyph(SquareSplitVerticalIcon),
+  splitDown: glyph('square-split-vertical'),
   /** `BackToParentIcon` = ArrowTurnBackward. */
-  backToParent: glyph(ArrowTurnBackwardIcon),
-  stop: filled(StopIcon),
-  copy: glyph(Copy01Icon),
-  check: glyph(Tick02Icon),
-  x: glyph(Cancel01Icon),
+  backToParent: glyph('arrow-turn-backward'),
+  stop: glyph('stop-filled'),
+  copy: glyph('copy-01'),
+  check: glyph('tick-02'),
+  x: identityGlyph('cancel-01'),
   /** `Columns2Icon` = LayoutTwoColumn. */
-  columns: glyph(LayoutTwoColumnIcon),
-  command: glyph(CommandIcon),
-  info: glyph(InformationCircleIcon),
-  refresh: glyph(RefreshIcon),
-  loader: glyph(Loading03Icon),
-  circleCheck: glyph(CheckmarkCircle02Icon),
-  sun: glyph(Sun03Icon),
-  moon: glyph(Moon02Icon),
-  zoomIn: glyph(SearchAddIcon),
-  zoomOut: glyph(SearchMinusIcon),
-  actualSize: glyph(SearchFocusIcon),
+  columns: glyph('layout-two-column'),
+  command: glyph('command'),
+  info: glyph('information-circle'),
+  refresh: glyph('rotate-clockwise'),
+  loader: glyph('loading-03'),
+  circleCheck: glyph('checkmark-circle-02'),
+  sun: glyph('sun-03'),
+  moon: glyph('moon-02'),
+  /** Wake a snoozed thread: an alarm clock, not the notifications bell. */
+  wake: glyph('alarm-clock'),
+  /** Mark unread: closed mail, not the open mail envelope. */
+  markUnread: glyph('inbox-unread'),
+  /** Activity view: a pulse line, not the resume clock. */
+  activity: glyph('activity-01'),
+  /** Recap: history, not the clock. */
+  recap: glyph('history'),
+  /** Find in thread: a searched file, not the palette magnifier. */
+  find: glyph('file-search'),
+  /** Agent settings: a robot, not the app gear or a brain. */
+  agentSettings: glyph('robot-01'),
+  /** Remove project: a folder leaving, not archive. */
+  removeProject: glyph('folder-remove',2),
+  /** Fork to another machine: a laptop arriving. */
+  forkMachine: glyph('laptop-add'),
+  /** Continue on another machine: laptops in sync. */
+  continueMachine: glyph('laptop-phone-sync'),
+  /** Projects view: a folder library, not the add-group stack. */
+  projectsView: glyph('folder-library',2),
+  /** A mention of you: a notification bubble, not the bell. */
+  mention: glyph('notification-bubble'),
+  /** Dismiss mentions: double check, not an award badge. */
+  dismissMentions: glyph('check-check'),
+  /** Custom snooze: a calendar clock, not the resume clock. */
+  snoozeCustom: glyph('calendar-clock'),
+  /** Fork a thread: a branch sprouting, not the worktree fork. */
+  forkThread: glyph('git-branch-plus'),
+  /** Thread status shapes: each state owns a silhouette, never a coloured dot. */
+  statusPending: glyph('hourglass'),
+  statusFailed: glyph('octagon-x'),
+  statusMonitoring: glyph('radar-02'),
+  statusUnread: glyph('inbox-unread'),
+  zoomIn: glyph('zoom-in'),
+  zoomOut: glyph('zoom-out'),
+  actualSize: glyph('search-focus'),
 } as const

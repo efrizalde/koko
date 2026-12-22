@@ -1,6 +1,8 @@
 // A full-screen image viewer for attached and agent images: pinch to zoom (about the fingers),
 // drag when zoomed, double-tap to toggle 2.5×, flick down to close at 1×. Release carries the
 // finger's velocity; scale past the limits rubber-bands and recoils (liquid-gooey weight).
+// Inside a message's attachment pager a sideways swipe at 1× pages instead; zoomed, the same
+// drag pans and never pages.
 import { Modal, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
 import { useState } from "react";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
@@ -13,6 +15,12 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { DURATION, RECOIL, SHEET, withMomentum } from "../components/liquid/motion";
+import {
+  PAGE_MAX_SCALE,
+  PAGE_SWIPE_FLICK_VELOCITY,
+  PAGE_SWIPE_FLICK_X,
+  PAGE_SWIPE_MIN_X,
+} from "../state/attachmentPager";
 import { Button, IconButton, T } from "../ui/primitives";
 import { Busy } from "../ui/Busy";
 import { useTheme } from "../ui/theme";
@@ -20,17 +28,25 @@ import { AuthedImage } from "../ui/AuthedImage";
 
 const MAX_SCALE = 5;
 
-export function Lightbox({
+/** The zoomable image itself, without a modal or header: the single-image Lightbox and the attachment pager each frame it. */
+export function LightboxImage({
   source,
   thumbnailSource,
   label,
   onClose,
+  onPageSwipe,
+  canPagePrevious = false,
+  canPageNext = false,
 }: {
   source: ImageSourcePropType | undefined;
   /** The thumbnail already shown behind the preview; it stays visible (and the preview stays openable from it) while the original loads or fails. */
   thumbnailSource?: ImageSourcePropType | undefined;
   label: string;
   onClose: () => void;
+  /** Paging through a message's attachments: a sideways swipe at fit scale steps -1 or 1. Absent, the viewer is single, as before. */
+  onPageSwipe?: (step: -1 | 1) => void;
+  canPagePrevious?: boolean;
+  canPageNext?: boolean;
 }) {
   // The original's fetch state (#395): first load keeps its fetching state;
   // a failure with a thumbnail already shown offers retry in place, busy
@@ -55,6 +71,7 @@ export function Lightbox({
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
   const dismiss = useSharedValue(0);
+  const paging = !!onPageSwipe;
   const settle = (s: number) => {
     "worklet";
     const clamped = Math.min(MAX_SCALE, Math.max(1, s));
@@ -81,65 +98,116 @@ export function Lightbox({
       startY.value = y.value;
     })
     .onUpdate((event) => {
-      if (scale.value > 1.01) {
+      if (scale.value > PAGE_MAX_SCALE) {
         x.value = startX.value + event.translationX;
         y.value = startY.value + event.translationY;
-      } else dismiss.value = Math.max(0, event.translationY);
+      } else if (paging && Math.abs(event.translationX) > Math.abs(event.translationY)) {
+        // Sideways at fit scale is a page drag. Toward an end with no page it
+        // rubber-bands at a third, like the zoom limits.
+        const hasPage = event.translationX < 0 ? canPageNext : canPagePrevious;
+        x.value = hasPage ? event.translationX : event.translationX / 3;
+        dismiss.value = 0;
+      } else {
+        x.value = 0;
+        dismiss.value = Math.max(0, event.translationY);
+      }
     })
     .onEnd((event) => {
-      if (scale.value > 1.01) {
+      if (scale.value > PAGE_MAX_SCALE) {
         const limitX = ((scale.value - 1) * width) / 2;
         const limitY = ((scale.value - 1) * height) / 2;
         x.value = withSpring(Math.max(-limitX, Math.min(limitX, x.value + event.velocityX * 0.15)), withMomentum(RECOIL, event.velocityX));
         y.value = withSpring(Math.max(-limitY, Math.min(limitY, y.value + event.velocityY * 0.15)), withMomentum(RECOIL, event.velocityY));
+        return;
+      }
+      // The same rule `swipePageStep` tests, with its constants: a clear
+      // sideways travel or flick pages, anything else settles back.
+      const sideways = Math.abs(event.translationX);
+      const travelled = sideways >= PAGE_SWIPE_MIN_X;
+      const flicked =
+        sideways >= PAGE_SWIPE_FLICK_X &&
+        Math.abs(event.velocityX) >= PAGE_SWIPE_FLICK_VELOCITY &&
+        Math.sign(event.velocityX) === Math.sign(event.translationX);
+      const step =
+        paging && sideways > Math.abs(event.translationY) && (travelled || flicked)
+          ? event.translationX < 0
+            ? 1
+            : -1
+          : 0;
+      if (step !== 0 && onPageSwipe && (step === 1 ? canPageNext : canPagePrevious)) {
+        x.value = 0;
+        dismiss.value = 0;
+        scheduleOnRN(onPageSwipe, step as -1 | 1);
       } else if (dismiss.value > 120 || event.velocityY > 900) {
         dismiss.value = withTiming(height, { duration: DURATION.exit }, () => scheduleOnRN(onClose));
-      } else dismiss.value = withSpring(0, withMomentum(SHEET, event.velocityY));
+      } else {
+        x.value = withSpring(0, withMomentum(SHEET, event.velocityX));
+        dismiss.value = withSpring(0, withMomentum(SHEET, event.velocityY));
+      }
     });
   const doubleTap = Gesture.Tap()
     .numberOfTaps(2)
-    .onEnd(() => settle(scale.value > 1.01 ? 1 : 2.5));
+    .onEnd(() => settle(scale.value > PAGE_MAX_SCALE ? 1 : 2.5));
   const gestures = Gesture.Simultaneous(pinch, pan, doubleTap);
   const imageStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: x.value }, { translateY: y.value + dismiss.value }, { scale: scale.value }],
   }));
   const backdropStyle = useAnimatedStyle(() => ({ opacity: 1 - Math.min(0.6, dismiss.value / 400) }));
   return (
+    <>
+      <Animated.View style={[{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.background }, backdropStyle]} />
+      <GestureDetector gesture={gestures}>
+        <Animated.View style={[{ flex: 1 }, imageStyle]}>
+          {thumbnailSource && !loaded && (
+            <AuthedImage source={thumbnailSource} accessibilityLabel={label} resizeMode="contain" fadeDuration={0} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
+          )}
+          <AuthedImage
+            key={attempt}
+            source={source}
+            accessibilityLabel={label}
+            resizeMode="contain"
+            fadeDuration={0}
+            style={{ flex: 1, width: "100%", opacity: loaded ? 1 : 0 }}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+          />
+          {!loaded && !failed && !thumbnailSource && (
+            <View pointerEvents="none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 8 }}>
+              <Busy accessibilityLabel="Loading image" />
+              <T variant="footnote" tone="secondary">Loading image…</T>
+            </View>
+          )}
+          {(failed || retrying) && (
+            <View style={{ position: "absolute", left: 0, right: 0, bottom: insets.bottom + 32, alignItems: "center", gap: 8 }}>
+              <T variant="footnote" tone="secondary">{retrying ? "Loading the full image…" : "The full image couldn't load."}</T>
+              <Button size="medium" busy={retrying} disabled={retrying} onPress={retry}>
+                Try again
+              </Button>
+            </View>
+          )}
+        </Animated.View>
+      </GestureDetector>
+    </>
+  );
+}
+
+export function Lightbox({
+  source,
+  thumbnailSource,
+  label,
+  onClose,
+}: {
+  source: ImageSourcePropType | undefined;
+  thumbnailSource?: ImageSourcePropType | undefined;
+  label: string;
+  onClose: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <GestureHandlerRootView style={{ flex: 1 }}>
-        <Animated.View style={[{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.background }, backdropStyle]} />
         <View style={{ flex: 1 }} accessibilityViewIsModal>
-          <GestureDetector gesture={gestures}>
-            <Animated.View style={[{ flex: 1 }, imageStyle]}>
-              {thumbnailSource && !loaded && (
-                <AuthedImage source={thumbnailSource} accessibilityLabel={label} resizeMode="contain" fadeDuration={0} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
-              )}
-              <AuthedImage
-                key={attempt}
-                source={source}
-                accessibilityLabel={label}
-                resizeMode="contain"
-                fadeDuration={0}
-                style={{ flex: 1, width: "100%", opacity: loaded ? 1 : 0 }}
-                onLoad={() => setLoaded(true)}
-                onError={() => setFailed(true)}
-              />
-              {!loaded && !failed && !thumbnailSource && (
-                <View pointerEvents="none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 8 }}>
-                  <Busy accessibilityLabel="Loading image" />
-                  <T variant="footnote" tone="secondary">Loading image…</T>
-                </View>
-              )}
-              {(failed || retrying) && (
-                <View style={{ position: "absolute", left: 0, right: 0, bottom: insets.bottom + 32, alignItems: "center", gap: 8 }}>
-                  <T variant="footnote" tone="secondary">{retrying ? "Loading the full image…" : "The full image couldn't load."}</T>
-                  <Button size="medium" busy={retrying} disabled={retrying} onPress={retry}>
-                    Try again
-                  </Button>
-                </View>
-              )}
-            </Animated.View>
-          </GestureDetector>
+          <LightboxImage source={source} thumbnailSource={thumbnailSource} label={label} onClose={onClose} />
           <View style={{ position: "absolute", top: insets.top + 8, right: 16 }}>
             <IconButton name="xmark" label="Close image" onPress={onClose} />
           </View>

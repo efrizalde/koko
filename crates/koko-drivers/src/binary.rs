@@ -1,11 +1,21 @@
 //! Locate provider executables. Never installs anything.
 
-use koko_protocol::process::NoWindow;
+use koko_protocol::process::{NoWindow, strip_spawn_env};
 use std::path::{Path, PathBuf};
 
 use koko_protocol::ProviderKind;
 
 use crate::{DriverError, Result};
+
+/// A second look for a program PATH missed, registered by the daemon: on Windows it re-reads the
+/// registry Path and the usual tool folders and widens the process PATH, so an agent installed
+/// after the daemon started is found without a restart. It says whether a retry is worth it.
+type PathRefresher = fn(&str) -> bool;
+static PATH_REFRESHER: std::sync::OnceLock<PathRefresher> = std::sync::OnceLock::new();
+
+pub fn set_path_refresher(refresher: PathRefresher) {
+    let _ = PATH_REFRESHER.set(refresher);
+}
 
 pub fn resolve(kind: ProviderKind, override_path: Option<&PathBuf>) -> Result<PathBuf> {
     resolve_with_home(kind, override_path, user_home().as_deref())
@@ -19,10 +29,12 @@ fn resolve_with_home(kind: ProviderKind, override_path: Option<&PathBuf>, home: 
         }
         return Err(DriverError::BinaryNotFound(expanded.display().to_string()));
     }
-    which::which(kind.default_binary())
-        .ok()
-        .or_else(|| installed_location(kind))
-        .ok_or_else(|| DriverError::BinaryNotFound(kind.default_binary().to_string()))
+    let program = kind.default_binary();
+    let found = which::which(program).ok().or_else(|| installed_location(kind));
+    // A configured override never reaches here: it errors above rather than falling back to PATH.
+    let found =
+        found.or_else(|| PATH_REFRESHER.get().is_some_and(|refresh| refresh(program)).then(|| which::which(program).ok()).flatten());
+    found.ok_or_else(|| DriverError::BinaryNotFound(program.to_string()))
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -130,9 +142,14 @@ pub fn command(bin: impl AsRef<Path>) -> tokio::process::Command {
     if let Some(target) = unwrap_cmd_shim(bin) {
         let mut command = tokio::process::Command::new(target.program).no_window();
         command.args(target.args);
+        strip_spawn_env(&mut command);
         return command;
     }
-    tokio::process::Command::new(bin).no_window()
+    let mut command = tokio::process::Command::new(bin).no_window();
+    // A provider child never inherits Koko's control-plane variables or injection hooks, in
+    // any casing. Deliberate per-child variables are set after this and still apply.
+    strip_spawn_env(&mut command);
+    command
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -264,6 +281,33 @@ pub fn at_least(found: &str, required: (u64, u64, u64)) -> bool {
     parse_semver(found).map(|v| v >= required).unwrap_or(false)
 }
 
+/// Why Auto must not run on this CLI version, or `None` when it may: at or
+/// above `required`, or when the version cannot be read (a custom or wrapped
+/// binary keeps today's behavior rather than locking the person out). The
+/// refusal names both versions and says updating enables Auto, so a session
+/// is never started under approval behavior the person did not pick.
+pub(crate) fn auto_mode_refusal(kind: ProviderKind, version: Option<&str>, required: (u64, u64, u64)) -> Option<DriverError> {
+    let found = parse_semver(version?)?;
+    if found >= required {
+        return None;
+    }
+    let name = crate::failure::label(kind);
+    let detail = format!(
+        "Auto needs {name} {}.{}.{} or newer; the installed version is {}.{}.{}. \
+         Update {name} to enable Auto, or choose another permission mode.",
+        required.0, required.1, required.2, found.0, found.1, found.2
+    );
+    Some(DriverError::problem(
+        koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::UpdateNeeded, detail.clone())
+            .with_subject(crate::failure::tool_name(kind))
+            .with_copy(format!("Update {name} to use Auto"), detail)
+            .with_action(
+                koko_protocol::rpc::ProblemAction::new("update_agent", format!("Update {name}"))
+                    .with_params(serde_json::json!({ "provider": crate::failure::tool_name(kind) })),
+            ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +366,26 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(version.as_deref(), Some("agy 1.5.27 updater=true"));
+    }
+
+    #[test]
+    fn auto_refuses_only_a_readable_version_below_the_minimum() {
+        let refusal = auto_mode_refusal(ProviderKind::ClaudeCode, Some("2.1.110 (Claude Code)"), (2, 1, 111)).unwrap();
+        let text = refusal.to_string();
+        assert!(text.contains("2.1.111") && text.contains("2.1.110") && text.contains("Update Claude Code to enable Auto"), "{text}");
+        let refusal = auto_mode_refusal(ProviderKind::Codex, Some("codex-cli 0.123.9"), (0, 124, 0)).unwrap();
+        let text = refusal.to_string();
+        assert!(text.contains("0.124.0") && text.contains("0.123.9") && text.contains("Update Codex to enable Auto"), "{text}");
+        for (kind, version, required) in [
+            (ProviderKind::ClaudeCode, Some("2.1.111 (Claude Code)"), (2, 1, 111)),
+            (ProviderKind::ClaudeCode, Some("2.2.0"), (2, 1, 111)),
+            (ProviderKind::Codex, Some("codex-cli 0.124.0"), (0, 124, 0)),
+            (ProviderKind::Codex, Some("codex-cli 1.0.0"), (0, 124, 0)),
+            (ProviderKind::ClaudeCode, Some("custom build"), (2, 1, 111)),
+            (ProviderKind::Codex, None, (0, 124, 0)),
+        ] {
+            assert!(auto_mode_refusal(kind, version, required).is_none(), "{kind:?} {version:?}");
+        }
     }
 
     #[test]

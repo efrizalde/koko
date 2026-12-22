@@ -1,6 +1,5 @@
 // The Pull requests page's three tabs, "Pull requests", "Actions" (ADE-97) and "Issues" (#217), drawn in the list column's 46 px header where
 // the page title was. Each tab's own header controls follow them.
-import { Folder01Icon } from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
 import { glyph } from '../icons.tsx'
 import { Tabs } from '../kit/Tabs.tsx'
@@ -17,7 +16,7 @@ export const HEADER_COMPACT_ACTIONS = 416
  *  stay inside the column, so no button runs past its border. */
 export const PULLS_LIST_MIN = 368
 /** The compact picker's glyph: the kit's folder at the standard icon stroke, matching the header's other icon buttons. */
-export const FOLDER = glyph(Folder01Icon)
+export const FOLDER = glyph('folder-01')
 
 const ITEMS = [{ key: 'pulls', label: 'Pull requests', testId: 'pulls-tab-pulls' }, { key: 'actions', label: 'Actions', testId: 'pulls-tab-actions' }, { key: 'issues', label: 'Issues', testId: 'pulls-tab-issues' }]
 

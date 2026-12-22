@@ -10,6 +10,7 @@ import { isFreeChatProject, type Project, type Space, type SpaceId } from '../..
 import { currentEntry, goPage, isNavEntryValid, sameNavEntry, selectChat } from '../nav/history.ts'
 import { getNav, setNav, subscribeNav, type NavEntry } from '../nav/store.ts'
 import { getState, subscribe, useApp } from '../state.ts'
+import { toast } from '../shell/toasts.tsx'
 import { getSpaces, subscribeSpaces } from './store.ts'
 
 /**
@@ -70,6 +71,54 @@ export function onSpaceSwitched(listener: () => void): () => void {
 
 let switching = false
 
+/** The switch target whose indicator is showing, after the delay below. Null for fast switches. */
+let switchIndicator: SpaceId | null = null
+const switchIndicatorListeners = new Set<() => void>()
+function setSwitchIndicator(id: SpaceId | null) {
+  if (switchIndicator === id) return
+  switchIndicator = id
+  for (const listener of switchIndicatorListeners) listener()
+}
+export const getSwitchIndicator = () => switchIndicator
+export function useSwitchIndicator(): SpaceId | null {
+  return useSyncExternalStore(
+    (listener) => { switchIndicatorListeners.add(listener); return () => switchIndicatorListeners.delete(listener) },
+    () => switchIndicator,
+  )
+}
+export const SWITCH_INDICATOR_DELAY_MS = 150
+
+/** The newest switch; an older one settling must not clear its indicator. */
+let switchGeneration = 0
+
+/**
+ * Run one switch with feedback: the indicator appears only if the work is still
+ * running after the delay, and a failure rolls back and says to try again. A
+ * rollback that returns false was skipped because the reader already moved on,
+ * so it stays quiet. The work itself owns terminals and workspace trees;
+ * neither is touched here.
+ */
+export async function runSwitchFeedback(id: SpaceId, work: () => void | Promise<void>, rollback: () => boolean | void | Promise<boolean | void>): Promise<boolean> {
+  const generation = ++switchGeneration
+  const timer = setTimeout(() => { if (generation === switchGeneration) setSwitchIndicator(id) }, SWITCH_INDICATOR_DELAY_MS)
+  try {
+    await work()
+    return true
+  } catch {
+    let rolledBack = true
+    try {
+      rolledBack = (await rollback()) !== false
+    } catch {
+      // The restore itself failed; the toast below is still the honest signal.
+    }
+    if (rolledBack) toast.error('Could not switch project', { description: 'Try again.' })
+    return false
+  } finally {
+    clearTimeout(timer)
+    if (generation === switchGeneration) setSwitchIndicator(null)
+  }
+}
+
 /** The project a view belongs to, when it has one. */
 function entryProject(entry: NavEntry): string | undefined {
   if (entry.kind === 'draft') return entry.draft.projectId
@@ -122,18 +171,42 @@ function selectQuietly(chat: NavEntry | undefined) {
 export function switchSpace(id: SpaceId, via: 'pointer' | 'keyboard'): boolean {
   const { spaces } = getSpaces()
   if (id === currentSpaceId() || !spaces.some((space) => space.id === id)) return false
-  if (via === 'keyboard') setNav({ keyboardNav: true })
   const previous = currentSpaceId()
   const chat = chatEntry()
-  const spaceViews = { ...getNav().spaceViews }
+  const before = getNav()
+  const spaceViews = { ...before.spaceViews }
   if (previous && entryBelongs(chat, previous)) spaceViews[previous] = chat
-  switching = true
-  try {
-    setNav({ spaceId: id, spaceViews, settingsOpen: false, paletteOpen: false })
-    selectChat(chatOf(id))
-  } finally {
-    switching = false
-  }
+  const target: NavEntry = chatOf(id) ?? { kind: 'draft', draft: {} }
+  let ok = false
+  void runSwitchFeedback(id, async () => {
+    if (via === 'keyboard') setNav({ keyboardNav: true })
+    let load: Promise<void>
+    switching = true
+    try {
+      setNav({ spaceId: id, spaceViews, settingsOpen: false, paletteOpen: false })
+      load = selectChat(target)
+    } finally {
+      switching = false
+    }
+    ok = true
+    // The switch lands when the target chat record loads. Until then the
+    // delayed indicator can show, and a failed read rolls back below.
+    await load
+  }, async () => {
+    // The reader already moved on while the record loaded; never yank them back.
+    if (currentSpaceId() !== id || !sameNavEntry(chatEntry(), target)) return false
+    let load: Promise<void>
+    switching = true
+    try {
+      setNav({ spaceId: before.spaceId, spaceViews: before.spaceViews, settingsOpen: before.settingsOpen, paletteOpen: before.paletteOpen, keyboardNav: before.keyboardNav })
+      load = selectChat(chat)
+    } finally {
+      switching = false
+    }
+    await load
+    return true
+  })
+  if (!ok) return false
   for (const listener of switched) listener()
   return true
 }

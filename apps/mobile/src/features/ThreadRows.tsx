@@ -9,7 +9,8 @@ import { childState, delegationRoleLabel } from "../../../../packages/koko-clien
 import { router } from "expo-router";
 import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
-import { attentionSignals, dismissAttention, markRead, markUnread, useListState } from "../state/listState";
+import { attentionSignals, dismissAttention, dismissGroupMentionReminders, markRead, markUnread, settleMention, useListState } from "../state/listState";
+import { requestPinJump } from "../state/pins";
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
@@ -31,6 +32,7 @@ import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
 import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { threadMachineWord } from "../state/threadMachineModel";
+import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
 
@@ -50,6 +52,17 @@ function AttentionBadge({ text }: { text: string }) {
         {text}
       </T>
     </View>
+  );
+}
+
+/** Unseen personal mentions in this group (#443): a quiet `@` on the row itself, apart from the unread dot. */
+function MentionHint({ count }: { count: number }) {
+  const { colors } = useTheme();
+  if (!count) return null;
+  return (
+    <T variant="caption" accessible={false} style={{ color: colors.accent, fontWeight: "700" }}>
+      {count > 1 ? `@${count}` : "@"}
+    </T>
   );
 }
 
@@ -88,6 +101,7 @@ function CompactThreadRow({
   tags,
   mark,
   unread,
+  mentions = 0,
   meta,
   badge,
   selected,
@@ -105,6 +119,7 @@ function CompactThreadRow({
   tags?: readonly string[] | null;
   mark: React.ReactNode;
   unread: boolean;
+  mentions?: number;
   meta?: string;
   badge: string | null;
   selected: boolean;
@@ -140,6 +155,7 @@ function CompactThreadRow({
               )
             : title}
         </T>
+        <MentionHint count={mentions} />
         {unread ? <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
         {badge ? (
           <AttentionBadge text={badge} />
@@ -259,19 +275,26 @@ function open(thread: Thread, variant: ThreadRowContext["variant"]) {
 export const ThreadListRow = memo(ThreadListRowView, sameRow);
 
 /**
- * `threadRows()` makes fresh row objects on every recompute, so a plain memo never
- * hit and a fold or "Show more" re-rendered every visible row. Compare what the
- * row shows instead.
+ * `threadRows()` makes fresh row objects and the list a fresh context on every
+ * recompute, so identity comparisons never hit and one thread's change
+ * re-rendered every visible row. Compare what the row shows instead: the
+ * context's answers for this thread, not the context object. Callbacks are
+ * not compared; both callers pass stable setters, so a skipped row's handlers
+ * stay correct. Activity the row subscribes to itself re-renders it directly.
  */
 function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadRow; ctx: ThreadRowContext }) {
-  return (
-    a.ctx === b.ctx &&
-    a.row.thread === b.row.thread &&
-    a.row.depth === b.row.depth &&
-    a.row.childCount === b.row.childCount &&
-    a.row.open === b.row.open &&
-    a.row.child === b.row.child
-  );
+  const shown = ({ row, ctx }: { row: ThreadRow; ctx: ThreadRowContext }) =>
+    threadRowShown({
+      row,
+      variant: ctx.variant,
+      query: ctx.query,
+      showProject: ctx.showProject,
+      selected: ctx.activeId === row.thread.id,
+      projectName: ctx.projectName(row.thread),
+      machine: ctx.machine?.(row.thread.id),
+      working: ctx.activity ? threadHasActivity(row.thread, ctx.activity) : undefined,
+    });
+  return sameThreadRowShown(shown(a), shown(b));
 }
 
 function ThreadListRowView({
@@ -302,6 +325,7 @@ function ThreadListRowView({
   // The sidebar's 12 pt mark: the same status or agent, smaller.
   let mark: React.ReactNode;
   let unread = false;
+  let mentionCount = 0;
   let subtitle: string;
   let badge: string | null = null;
   let label: string;
@@ -316,15 +340,22 @@ function ThreadListRowView({
     );
     mark = <StatusGlyph phase={state.phase as StatusPhase} size={12} animated={state.phase === "working" || state.phase === "waiting"} />;
     const kind = thread.delegation ? delegationRoleLabel(thread.delegation.role) : "Subagent";
-    subtitle = preview.prFact ? `${kind} · ${state.word} · ${preview.prFact}` : `${kind} · ${state.word}`;
-    label = [untitled(thread), `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
+    // A cached row from an offline machine is dimmed and says Offline; its last status word is
+    // stale until the machine catches up, so it stays hidden rather than claiming Done/Working.
+    subtitle = home?.offline ? `${kind} · Offline` : preview.prFact ? `${kind} · ${state.word} · ${preview.prFact}` : `${kind} · ${state.word}`;
+    label = [untitled(thread), home?.offline ? `${kind} · Offline` : `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
   } else {
     const attention = threadAttention(thread, attentionSignals(list));
-    badge = attention.badge;
-    const running = threadHasActivity(thread, ctx.activity ?? appActivity);
-    const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
-    const failed = attention.kind === "failed";
-    const word = waiting ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
+    const threadMentions = list.mentionReminders.filter((r) => r.group_id === thread.id);
+    mentionCount = threadMentions.length;
+    const newestMention = [...threadMentions].sort((a, b) => b.at.localeCompare(a.at) || b.seq - a.seq)[0];
+    const stale = !!home?.offline;
+    badge = stale ? null : attention.badge;
+    unread = !stale && attention.unread;
+    const running = !stale && threadHasActivity(thread, ctx.activity ?? appActivity);
+    const waiting = !stale && (attention.kind === "blocked" || thread.status === "awaiting-approval");
+    const failed = !stale && attention.kind === "failed";
+    const word = waiting ? null : stale ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -332,7 +363,7 @@ function ThreadListRowView({
     ) : failed ? (
       <StatusGlyph phase="failed" />
     ) : (
-      <AgentMark thread={thread} unread={attention.unread} />
+      <AgentMark thread={thread} unread={unread} />
     );
     mark = waiting ? (
       <StatusGlyph phase="waiting" size={12} animated />
@@ -343,7 +374,6 @@ function ThreadListRowView({
     ) : (
       <ProviderMark kind={thread.provider.kind} size={12} />
     );
-    unread = attention.unread;
     const withProject = ctx.variant === "list" || ctx.showProject;
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
     // A thread another machine started by a fork or a delegation says where it came from.
@@ -359,18 +389,42 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 
     menu.push(...threadMenuItems(thread, { refresh: () => refresh(home?.machineId), onError: ctx.onError, older }));
     // Mark unread is hidden while the thread waits or errored: it already asks for the reader.
     if (attention.unread)
-      menu.splice(1, 0, { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) });
+      menu.splice(1, 0, { title: "Mark as read", icon: "envelope.open", onPress: () => markRead(thread.id) });
     else if (canMarkUnread(thread, attentionSignals()))
-      menu.splice(1, 0, { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
+      menu.splice(1, 0, { title: "Mark as unread", icon: "envelope.badge", onPress: () => markUnread(thread.id) });
     if (attention.kind === "blocked" || attention.kind === "failed")
       menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
+    if (newestMention) {
+      menu.splice(
+        0,
+        0,
+        {
+          title: "Jump to mention",
+          icon: "bell",
+          onPress: () => {
+            // Viewing the original settles exactly this reminder; the draft is untouched.
+            settleMention(newestMention.id);
+            requestPinJump(thread.id, {
+              message_id: newestMention.message_id,
+              turn_id: newestMention.turn_id,
+              seq: newestMention.seq,
+              role: newestMention.role,
+              preview: newestMention.preview,
+              pinned_at: newestMention.at,
+            });
+            open(thread, ctx.variant);
+          },
+        },
+        { title: "Dismiss mentions", icon: "checkmark.circle", onPress: () => dismissGroupMentionReminders(thread.id) },
+      );
+    }
 
     if (ctx.variant === "list" && thread.status !== "archived")
       swipe = {
@@ -392,7 +446,7 @@ function ThreadListRowView({
             tone: "neutral",
             full: true,
             onPress: () => {
-              void archiveThread(thread.id, restoredSortTime(thread)).catch(fail);
+              void archiveThread(thread.id, restoredSortTime(thread), thread.last_seq).catch(fail);
             },
           },
         ],
@@ -410,6 +464,7 @@ function ThreadListRowView({
           tags={child ? undefined : thread.tags}
           mark={mark}
           unread={unread}
+          mentions={mentionCount}
           meta={child ? undefined : relativeTime(restoredSortTime(thread))}
           badge={badge}
           selected={ctx.activeId === thread.id}
@@ -436,7 +491,14 @@ function ThreadListRowView({
         chips={child ? undefined : <TagChips tags={thread.tags} />}
         leading={leading}
         meta={child ? undefined : relativeTime(restoredSortTime(thread))}
-        trailing={badge ? <AttentionBadge text={badge} /> : undefined}
+        trailing={
+          badge || mentionCount ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <MentionHint count={mentionCount} />
+              {badge ? <AttentionBadge text={badge} /> : null}
+            </View>
+          ) : undefined
+        }
         dimmed={home?.offline}
         selected={ctx.activeId === thread.id}
         label={label}

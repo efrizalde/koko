@@ -2,7 +2,6 @@
 // rows: a status letter badge, the file name, its directory in MONO (middle-truncated) and a
 // tabular +n −m. Group threads get one section per repository. Tapping a file shows its patch
 // in place, so the screen works the same full-screen and in the iPad inspector.
-import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import { Linking, View, useWindowDimensions } from "react-native";
 import { confirm } from "../ui/Alert";
@@ -24,12 +23,14 @@ import {
 import { prPlan, repoPullRows } from "../state/groups";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { count } from "../state/format";
+import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
 import { Code } from "../ui/Markdown";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
 import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
+import { openPullPage } from "./openPull";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
 
@@ -180,22 +181,39 @@ export function Changes({ threadId }: { threadId: string }) {
   const [failure, setFailure] = useState<{ problem: ProblemModel; retry: () => void } | null>(null);
   const fail = (e: unknown, action: string | { action: string; goal?: string }, retry: () => void) =>
     setFailure({ problem: problemFor(e, action, { params: { thread_id: threadId } }), retry });
+  // Overlapping reloads commit by latest success, not latest start (#1072):
+  // a reload that succeeds still lands when a newer one failed or is pending.
+  const refreshKey = `changes:${threadId}`;
+  useEffect(
+    () =>
+      gitStatusRefreshes.subscribe<{ diff: Diff; status: GitStatus }>(refreshKey, (snapshot) => {
+        setDiff(snapshot.diff);
+        setStatus(snapshot.status);
+        setFailure(null);
+      }),
+    [refreshKey],
+  );
   async function reload() {
     setBusy(true);
     try {
-      const [d, s] = await Promise.all([
-        // A thread with no finished turn has no checkpoint to diff against yet: nothing changed.
-        rpc("threads.diff", { thread_id: threadId, include_patch: false }).catch((e) => {
-          if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
-          throw e;
-        }),
-        rpc("git.status", { thread_id: threadId }),
-      ]);
-      setDiff(d);
-      setStatus(s);
-      setFailure(null);
-    } catch (e) {
-      fail(e, "load the changes", () => void reload());
+      const result = await gitStatusRefreshes.refresh(
+        refreshKey,
+        async () => {
+          const [diff, status] = await Promise.all([
+            // A thread with no finished turn has no checkpoint to diff against yet: nothing changed.
+            rpc("threads.diff", { thread_id: threadId, include_patch: false }).catch((e) => {
+              if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
+              throw e;
+            }),
+            rpc("git.status", { thread_id: threadId }),
+          ]);
+          return { diff, status };
+        },
+        () => {},
+      );
+      if ("error" in result && gitStatusRefreshes.committedSequence(refreshKey) < result.sequence) {
+        fail(result.error, "load the changes", () => void reload());
+      }
     } finally {
       setBusy(false);
     }
@@ -239,7 +257,7 @@ export function Changes({ threadId }: { threadId: string }) {
         title: "View",
         onPress: () =>
           thread?.project_id
-            ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(r.number), threadId } })
+            ? openPullPage({ projectId: thread.project_id, number: r.number, threadId })
             : void Linking.openURL(r.url),
       });
       await reload();
@@ -368,7 +386,7 @@ export function Changes({ threadId }: { threadId: string }) {
                 <ListRow
                   title="Commit changes"
                   subtitle={status.dirty_files ? count(status.dirty_files, "uncommitted file") : "Working tree is clean"}
-                  leading="checkmark.circle"
+                  leading="point.topleft.down.to.point.bottomright.curvepath"
                   disabled={!status.dirty_files}
                   onPress={() => setComposing((v) => !v)}
                 />
@@ -381,9 +399,10 @@ export function Changes({ threadId }: { threadId: string }) {
                     chevron
                     onPress={() =>
                       thread?.project_id
-                        ? router.push({
-                            pathname: "/pull",
-                            params: { projectId: thread.project_id, number: String(status.pull_request!.number), threadId },
+                        ? openPullPage({
+                            projectId: thread.project_id,
+                            number: status.pull_request!.number,
+                            threadId,
                           })
                         : void Linking.openURL(status.pull_request!.url)
                     }
@@ -392,7 +411,7 @@ export function Changes({ threadId }: { threadId: string }) {
                   <ListRow
                     title="Create a draft pull request"
                     subtitle={status.remote_url ? "Commits, pushes this branch and opens a draft on GitHub" : "Add a GitHub remote on your computer first"}
-                    leading="arrow.triangle.pull"
+                    leading="arrow.up.doc"
                     disabled={!status.remote_url || busy}
                     onPress={() =>
                       confirm({
@@ -503,7 +522,7 @@ function GroupedChanges({
           <ListRow
             title="Commit changes"
             subtitle={dirty.length ? `Uncommitted: ${commitDetail(dirty.reduce((n, repo) => n + repo.dirty_files, 0), dirty.length)}` : "Every repository is clean"}
-            leading="checkmark.circle"
+            leading="point.topleft.down.to.point.bottomright.curvepath"
             disabled={!dirty.length}
             onPress={onCommit}
           />
@@ -511,7 +530,7 @@ function GroupedChanges({
             <ListRow
               title={prButtonLabel(plan.create.length)}
               subtitle={prCaption(plan.create, plan.unchanged, plan.noRemote)}
-              leading="arrow.triangle.pull"
+              leading="arrow.up.doc"
               onPress={() => onCreatePrs(plan.create.length)}
             />
           )}

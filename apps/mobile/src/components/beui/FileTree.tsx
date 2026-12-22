@@ -5,6 +5,8 @@ import { Pressable, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import type { FileEntry } from "../../state/protocol";
 import { Icon, T } from "../../ui/primitives";
+import { formatBytes } from "../../../../../packages/koko-client/src/textPreview";
+import { formatChangedAt } from "../../state/fileSortModel";
 import { radius, useTheme } from "../../ui/theme";
 export type FlatFileTreeItem = {
   item: FileEntry;
@@ -62,10 +64,18 @@ export function FileTreeRow({
   const { colors } = useTheme();
   const reduced = useReducedMotion();
   const folder = row.item.kind === "directory";
+  // Quiet meta under the name, so the name keeps the full row width at large
+  // text sizes: size and change date for files, date only for folders.
+  // Missing values render absent, never as zero or epoch.
+  const changed = formatChangedAt(row.item.modified_at);
+  const meta = [
+    ...(!folder && row.item.size != null ? [formatBytes(row.item.size)] : []),
+    ...(changed ? [changed] : []),
+  ].join(" · ");
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${row.item.name}${folder ? ", folder" : ""}`}
+      accessibilityLabel={`${row.item.name}${folder ? ", folder" : ""}${meta ? `, ${meta}` : ""}`}
       accessibilityState={{ selected, ...(folder ? { expanded } : {}) }}
       onPress={onPress}
       style={({ pressed }) => ({
@@ -110,13 +120,20 @@ export function FileTreeRow({
         )}
       </View>
       <Icon
-        name={folder ? (expanded ? "folder.fill" : "folder") : "doc.text"}
+        name={folder ? (expanded ? "folder.fill" : "folder") : "doc.plaintext"}
         size={19}
         color={folder ? colors.secondary : colors.muted}
       />
-      <T variant="footnote" numberOfLines={1} style={{ flex: 1 }}>
-        {row.item.name}
-      </T>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <T variant="footnote" numberOfLines={1}>
+          {row.item.name}
+        </T>
+        {!!meta && (
+          <T variant="caption" tone="muted" numberOfLines={1}>
+            {meta}
+          </T>
+        )}
+      </View>
       {loading && <Busy size="small" color={colors.secondary} />}
     </Pressable>
   );

@@ -4,8 +4,11 @@
 //! every 30 s (so a clock jump or a wake from sleep is noticed), and after every change. A due run is claimed
 //! by moving the schedule's `next_run_at` on in the same transaction that records the run, guarded by the due
 //! time it read, so a due time runs once even across a restart. The new thread's id and the message id are
-//! fixed at the claim. A daemon that stops between the claim and the start marks the run failed when it is
-//! back (T3 Code's rule), unless the run's message did reach its thread here; the next due time still runs.
+//! fixed at the claim. A daemon that stops between the claim and the start recovers the run when it is
+//! back: one whose message reached its thread here is recorded as started, a prompt-only timed run that
+//! reached nothing is launched again with the same run, thread and message ids (which dedupe wherever
+//! the first attempt did land), and a run whose check or script may already have done work, a manual
+//! run, and a run of a paused schedule are marked failed and never rerun.
 //!
 //! **Confirmed wake** (#419). After the machine suspends, a due run waits unclaimed until the wake is
 //! confirmed: the screen unlocking, sustained input, a stable-awake sampling window, or a longer locked
@@ -20,10 +23,10 @@
 //! **Finish-relative intervals and bounded runs** (#299). An `after_finish` timing is due its interval
 //! after the previous run ends, however it ends (completed, failed, stopped, skipped at launch, or a
 //! missed run skipped on wake); while that run goes, the schedule has no due time, so missed-run rules
-//! can never double-fire it, and a restart that cut its launch off before any accepted receipt restores
-//! the saved due time instead of counting an attempt. At most [`MAX_PARALLEL_RUNS`] runs of this machine's
-//! schedules execute at once; due runs past the cap wait unclaimed, in due order, with the wait on the
-//! schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
+//! can never double-fire it, and a restart that cut its launch off before any accepted receipt launches
+//! the same run again instead of counting a second attempt. At most [`MAX_PARALLEL_RUNS`] runs of this
+//! machine's schedules execute at once; due runs past the cap wait unclaimed, in due order, with the
+//! wait on the schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
 //! for a slot the same way. A run on a machine that does not report its end frees its slot and restarts
 //! its interval at launch, since its finish can never be known here.
 //!
@@ -98,8 +101,10 @@
 //! refused at once, and the run is stopped and recorded failed with the block as its reason, surfaced to
 //! clients as an attention notification even when the schedule is otherwise quiet. Two blocked runs in a
 //! row pause the schedule with the reason on it (`paused_reason`); a successful run or a manual resume
-//! clears the count. Pausing never deletes the schedule or its history. Run now is attended and waits as
-//! an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! clears the count. The run result carrying its reason, the count, and the pause commit in one
+//! transaction, so a restart between counting and recording cannot lose the notice or the pause, and a
+//! stale writer cannot overwrite a committed result. Pausing never deletes the schedule or its
+//! history. Run now is attended and waits as an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
 //! `schedules.permission_block.v1`, and its block comes home in the reported failure.
 //!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
@@ -118,20 +123,22 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use koko_protocol::methods::{self, Empty, Method, PeerSchedulesAdopt, PeerSchedulesStart};
 use koko_protocol::*;
-use koko_store::ScheduleClaim;
+use koko_store::{ScheduleClaim, ScheduleRunBlockEffect};
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::Orchestrator;
 use super::group_transfer::MatchFor;
 use super::remote_delegation::CallFailure;
+use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod list;
 mod proposal;
 mod shared;
 
+pub(crate) use list::TOOL as SCHEDULE_LIST_TOOL;
 pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 
 /// A run later than this after its due time counts as missed.
@@ -339,29 +346,11 @@ impl Orchestrator {
         self.inner.schedules.kick.notify_one();
     }
 
-    /// Blocked runs in a row for this schedule (#460), kept across restarts in `meta`.
-    fn permission_blocks(&self, id: ScheduleId) -> u32 {
-        self.inner
-            .store
-            .meta_get(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"))
-            .ok()
-            .flatten()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// One more blocked run in a row (#460); returns the new count.
-    fn record_permission_block(&self, id: ScheduleId) -> u32 {
-        let count = self.permission_blocks(id).saturating_add(1);
-        if let Err(error) = self.inner.store.meta_set(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"), &count.to_string()) {
-            tracing::warn!(schedule = %id, %error, "could not record a schedule's permission block");
-        }
-        count
-    }
-
-    /// A successful run or a manual resume clears the blocked-run count (#460).
-    pub(super) fn clear_permission_blocks(&self, id: ScheduleId) {
-        let _ = self.inner.store.meta_delete_prefix(&format!("{PERMISSION_BLOCKS_PREFIX}{id}"));
+    /// The `meta` key of a schedule's blocked runs in a row (#460), kept across restarts. The
+    /// count itself is only written inside the store transaction that finishes a run (or the one
+    /// that saves a manual resume), never on its own.
+    pub(super) fn permission_blocks_key(id: ScheduleId) -> String {
+        format!("{PERMISSION_BLOCKS_PREFIX}{id}")
     }
 
     fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
@@ -488,10 +477,19 @@ impl Orchestrator {
     }
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
-    pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
+    pub async fn schedule_create_routed(&self, mut draft: ScheduleDraft) -> Result<Schedule> {
         match self.adopting_member(&draft.machine, &draft.timing, draft.delivery) {
             Some(target) => {
-                let schedule = self.new_schedule(draft)?;
+                // An empty zone follows the keeper (#732), not this forwarding machine: carry the
+                // keeper's zone from its presence, or leave it empty for the keeper to fill on adopt.
+                let follows_keeper = draft.time_zone.trim().is_empty();
+                if follows_keeper {
+                    draft.time_zone = target.time_zone.clone().unwrap_or_default();
+                }
+                let mut schedule = self.new_schedule(draft)?;
+                if follows_keeper && target.time_zone.is_none() {
+                    schedule.time_zone.clear();
+                }
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
             }
             None => self.schedule_create(draft).map(|schedule| self.stamp(schedule)),
@@ -580,6 +578,11 @@ impl Orchestrator {
             draft.machine = ScheduleMachine::Fixed { machine_id: target.id.clone(), name: target.name.clone() };
             draft
         });
+        // As on a forwarded create: an empty zone follows the new keeper (#732).
+        let follows_keeper = draft.time_zone.trim().is_empty();
+        if follows_keeper {
+            draft.time_zone = target.time_zone.clone().unwrap_or_default();
+        }
         let zone = self.validate_draft(&mut draft)?;
         let runs = store.schedule_runs(schedule.id, 500)?;
         if runs.iter().any(|run| run.outcome == ScheduleRunOutcome::Starting) {
@@ -612,6 +615,9 @@ impl Orchestrator {
             last_run: None,
             ..schedule.clone()
         };
+        if follows_keeper && target.time_zone.is_none() {
+            moved.time_zone.clear();
+        }
         if !keeps_thread {
             moved.thread_id = None;
             moved.thread_machine_id.clear();
@@ -737,11 +743,21 @@ impl Orchestrator {
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         schedule.waiting_reason = None;
+        let follows_keeper = schedule.time_zone.trim().is_empty();
         let mut draft = schedule.draft();
-        self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
+        let zone = self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
             Some(ScheduleError::Invalid(reason)) => RpcError::invalid_params(reason.clone()),
             _ => internal(error),
         })?;
+        // The keeper fills an empty zone with its own (#732) and re-reads a wall-clock timing in
+        // it, so a forwarded schedule never keeps the sender's zone or a due time read in it.
+        schedule.time_zone = draft.time_zone.clone();
+        if follows_keeper
+            && schedule.enabled
+            && matches!(schedule.timing, ScheduleTiming::Daily { .. } | ScheduleTiming::Weekly { .. } | ScheduleTiming::Cron { .. })
+        {
+            schedule.next_run_at = Self::first_due(&draft, &zone, Utc::now()).map_err(internal)?;
+        }
         let runs: Vec<ScheduleRun> = params
             .runs
             .into_iter()
@@ -875,12 +891,15 @@ impl Orchestrator {
             schedule.paused_reason = None;
             schedule.moved_thread = None;
         }
-        if !self.inner.store.schedule_save(&schedule)? {
+        // A manual resume starts the permission-block count over (#460), in the same transaction
+        // as the save, so a restart cannot leave the old count behind.
+        let saved = if resumed {
+            self.inner.store.schedule_save_and_clear_meta(&schedule, &Self::permission_blocks_key(schedule.id))?
+        } else {
+            self.inner.store.schedule_save(&schedule)?
+        };
+        if !saved {
             return Err(ScheduleError::NotFound.into());
-        }
-        if resumed {
-            // A manual resume starts the permission-block count over (#460).
-            self.clear_permission_blocks(schedule.id);
         }
         self.publish_schedule(schedule.id);
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
@@ -1280,8 +1299,9 @@ impl Orchestrator {
         }
     }
 
-    /// Settle the runs a daemon claimed and did not finish starting (T3 Code's rule: they failed). One whose
-    /// message reached a thread on this machine before the stop did start, and is recorded so.
+    /// Settle the runs a daemon claimed and did not finish starting. One whose message reached a thread
+    /// on this machine before the stop did start, and is recorded so. A prompt-only timed run that
+    /// reached nothing runs after the restart instead of failing; the rest keep the failed marking.
     pub(crate) async fn schedules_recover(&self) {
         let starting = match self.inner.store.schedule_runs_starting() {
             Ok(starting) => starting,
@@ -1299,24 +1319,28 @@ impl Orchestrator {
                 continue;
             }
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
-            // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
-            // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
-            // twice, and a paused schedule or a manual run keeps the failed marking below.
-            // A run with a check or script may already have done work when the host stopped, so it
-            // is never rerun; only a prompt-only launch that reached nothing is restored.
-            if delivered.is_none()
+            let schedule = self.inner.store.schedule_get(run.schedule_id).ok().flatten();
+            // A prompt-only timed run claimed but never accepted runs after the restart, the same
+            // as if the stop had been a crash. An accepted launch (delivered) never
+            // runs twice, and a paused schedule or a manual run keeps the failed marking below. A run
+            // with a check or script may already have done work when the host stopped, so it is never
+            // rerun; only a prompt-only launch that reached nothing is recovered.
+            let recoverable = delivered.is_none()
                 && !run.queued
                 && run.trigger != ScheduleRunTrigger::Manual
-                && let Some(due) = run.due_at
-                && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
-                && schedule.enabled
-                && schedule.pre_run_check.is_none()
-                && schedule.script.is_none()
-                && schedule.timing.after_finish_minutes().is_some()
-                && matches!(self.inner.store.schedule_restore_due(run.id, run.schedule_id, due), Ok(true))
-            {
-                let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
-                self.publish_schedule(run.schedule_id);
+                && run.due_at.is_some()
+                && schedule
+                    .as_ref()
+                    .is_some_and(|schedule| schedule.enabled && schedule.pre_run_check.is_none() && schedule.script.is_none());
+            if recoverable && let Some(schedule) = schedule.clone() {
+                // Launch the same run again. The claim already moved the next due time on, so the
+                // recovered slot cannot double-fire, and whatever next due time stands now (an edit,
+                // or a later slot claimed after a long stop) is left alone. The run, thread and
+                // message ids dedupe wherever the first attempt did land: here the receipts above say
+                // it reached nothing, and on another machine the same ids are sent again to the same
+                // machine, so an accepted prompt is recorded as started and never delivered twice.
+                let this = self.clone();
+                tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
                 continue;
             }
             match delivered {
@@ -1341,7 +1365,11 @@ impl Orchestrator {
                 _ => {
                     run.outcome = ScheduleRunOutcome::Failed;
                     run.queued = false;
-                    run.reason = Some(RESTART_REASON.into());
+                    // A check or script may already have done work, so say that instead of claiming
+                    // the run never started.
+                    let command_may_have_run = delivered.is_none()
+                        && schedule.as_ref().is_some_and(|schedule| schedule.pre_run_check.is_some() || schedule.script.is_some());
+                    run.reason = Some(if command_may_have_run { COMMAND_RESTART_REASON } else { RESTART_REASON }.into());
                     run.ended_at = Some(Utc::now());
                     // It never reached a thread, so it has none to open.
                     run.thread_id = None;
@@ -1509,7 +1537,21 @@ impl Orchestrator {
     }
 
     /// Run now: one run outside the timing. Waits until it started (or was skipped) and returns it.
+    /// This is the local caller's shape (#497): it can watch the launch finish.
     pub async fn schedule_run_now(&self, id: ScheduleId) -> Result<ScheduleRun> {
+        self.schedule_run_now_inner(id, false).await
+    }
+
+    /// Run now for a caller on another machine or device (#497): answer as soon as the run is
+    /// accepted, with its record persisted and the change broadcast, and launch in the background.
+    /// A slow pre-run check or turn start then cannot outlast the link and read as a failure that
+    /// invites a duplicate run; progress arrives through the normal schedule changes, and a run
+    /// cut off after acceptance settles through the restart recovery like any other.
+    pub async fn schedule_run_now_accepted(&self, id: ScheduleId) -> Result<ScheduleRun> {
+        self.schedule_run_now_inner(id, true).await
+    }
+
+    async fn schedule_run_now_inner(&self, id: ScheduleId, return_on_accept: bool) -> Result<ScheduleRun> {
         let schedule = self.inner.store.schedule_get(id)?.ok_or(ScheduleError::NotFound)?;
         if let Some(repo) = &schedule.repo
             && !repo.approved()
@@ -1590,11 +1632,20 @@ impl Orchestrator {
             output: None,
         };
         let message_id = Uuid::now_v7();
+        let run_id = run.id;
         let claimed = self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id });
         // The claimed run counts itself from here; the reservation only covered the claim.
         *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
         if !claimed? {
             return Err(ScheduleError::NotFound.into());
+        }
+        // The accepted run is visible before it launches (#497), not only once the launch lands.
+        self.publish_schedule(id);
+        if return_on_accept {
+            let this = self.clone();
+            tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
+            // The persisted record, as accepted: starting, with its run id.
+            return self.inner.store.schedule_run_get(run_id)?.ok_or_else(|| ScheduleError::NotFound.into());
         }
         // Boxed: the launch future is large enough to overflow a test thread's stack when inlined into callers.
         Ok(Box::pin(self.schedule_launch(&schedule, run, message_id)).await)
@@ -1683,7 +1734,17 @@ impl Orchestrator {
             run = merged;
             outcome = run.outcome;
         }
-        if let Err(error) = self.inner.store.schedule_run_update(&run) {
+        // A successful run clears the permission-block count (#460) in the same transaction as
+        // its result; every other launch outcome is a plain guarded run write.
+        let recorded = if outcome == ScheduleRunOutcome::Succeeded {
+            self.inner
+                .store
+                .schedule_run_finish(&run, ScheduleRunBlockEffect::Clear { key: &Self::permission_blocks_key(schedule.id) })
+                .map(|finish| finish.written)
+        } else {
+            self.inner.store.schedule_run_update(&run)
+        };
+        if let Err(error) = recorded {
             tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
         }
         if let Some(ended) = run.ended_at {
@@ -1698,8 +1759,6 @@ impl Orchestrator {
         self.publish_schedule(schedule.id);
         // A completed script run spends a one-time schedule, as a completed turn does.
         if outcome == ScheduleRunOutcome::Succeeded {
-            // A successful run clears the permission-block count (#460).
-            self.clear_permission_blocks(schedule.id);
             self.schedule_spend_once(&run);
         }
         run
@@ -2105,6 +2164,7 @@ impl Orchestrator {
         let provider = self.schedule_provider_here(&launch.provider);
         // Boxed, as the calls above: inline, these futures made this one big enough to overflow a 2 MB stack.
         let thread = Box::pin(self.create_thread(methods::ThreadsCreateParams {
+            roots: None,
             pin_account: provider.instance != "default",
             project_id: Some(project_id),
             provider,
@@ -2170,7 +2230,7 @@ impl Orchestrator {
                 && self.inner.store.approvals_pending(Some(thread_id))?.is_empty()
                 && self.inner.store.queue_list(Some(thread_id))?.is_empty();
             if safe {
-                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone() };
+                let queued_message = methods::QueuedMessage { id: launch.message_id, thread_id, message: message.clone(), paused: false };
                 match self.steer_from(queued_message, super::SteerSource::Koko, None).await {
                     Ok(sent) if !sent.queued => {
                         return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: false });
@@ -2189,7 +2249,7 @@ impl Orchestrator {
             }
             let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
             self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
-            self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
+            self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message, paused: false })?;
             return Ok(ScheduleLaunchResult::Started { thread_id, check_output, queued: steer });
         }
         if launch.fresh_session {
@@ -2526,13 +2586,23 @@ impl Orchestrator {
             blocked.entry(root_turn).or_insert_with(|| permission_block_reason(&approval.tool_name)).clone()
         };
         let decision = ApprovalDecision::Deny { reason: Some(PERMISSION_DENIED_GUIDANCE.into()) };
-        if let Err(error) = self.respond_approval(approval.id, decision).await {
+        match self.respond_approval(approval.id, decision).await {
+            Ok(ApprovalOutcome::Settled) => {}
             // A person answered in the same moment: their answer stands and the run is not blocked.
-            if matches!(self.inner.store.approval_get(approval.id), Ok(Some((_, true)))) && !already_blocked {
-                self.inner.schedules.permission_blocked_turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&root_turn);
-                return;
+            Ok(ApprovalOutcome::AlreadySettled) => {
+                if !already_blocked {
+                    self.inner
+                        .schedules
+                        .permission_blocked_turns
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&root_turn);
+                    return;
+                }
             }
-            tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            Err(error) => {
+                tracing::warn!(thread_id = %root_thread, %error, "could not refuse an unattended permission request");
+            }
         }
         if already_blocked {
             return; // The first refusal stops the run; this one only had to not wait.
@@ -2831,20 +2901,33 @@ impl Orchestrator {
             run.reason = Some(reason);
         }
         let ended = run.ended_at.expect("set above");
-        store.schedule_run_update(&run)?;
         // Permission blocks (#460): a success clears the count; a block counts toward pausing the
         // schedule and is surfaced at once, even when the schedule is otherwise quiet. A manual run is
-        // attended, so it never counts as a block (its failure cannot carry the block reason).
+        // attended, so it never counts as a block (its failure cannot carry the block reason). The
+        // result, the count, and the pause commit in one transaction, guarded by the run still
+        // being unfinished: a repeated or late report writes nothing and counts nothing.
+        let blocks_key = Self::permission_blocks_key(run.schedule_id);
+        let blocked = failed && run.trigger != ScheduleRunTrigger::Manual && run.reason.as_deref().is_some_and(is_permission_block_reason);
+        let effect = if !failed {
+            ScheduleRunBlockEffect::Clear { key: &blocks_key }
+        } else if blocked {
+            ScheduleRunBlockEffect::Count {
+                key: &blocks_key,
+                pause_after: PERMISSION_BLOCK_PAUSE_AFTER,
+                paused_reason: PERMISSION_PAUSED_REASON,
+                now: ended,
+            }
+        } else {
+            ScheduleRunBlockEffect::Keep
+        };
+        let finish = store.schedule_run_finish(&run, effect)?;
+        if !finish.written {
+            return Ok(());
+        }
         let mut attention = None;
-        if !failed {
-            self.clear_permission_blocks(run.schedule_id);
-        } else if run.trigger != ScheduleRunTrigger::Manual
-            && let Some(reason) = &run.reason
-            && is_permission_block_reason(reason)
-        {
-            let blocks = self.record_permission_block(run.schedule_id);
-            attention = Some(reason.clone());
-            if blocks >= PERMISSION_BLOCK_PAUSE_AFTER && store.schedule_pause(run.schedule_id, PERMISSION_PAUSED_REASON, Utc::now())? {
+        if blocked {
+            attention = run.reason.clone();
+            if finish.paused {
                 tracing::info!(schedule = %run.schedule_id, "paused after repeated unattended permission blocks");
                 attention = Some(PERMISSION_PAUSED_REASON.to_string());
             }
@@ -2884,6 +2967,9 @@ const FRESH_SUFFIX: &str = ":fresh";
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
 const RESTART_REASON: &str = "Koko stopped before this run started. It was not rerun, and the next run is on schedule.";
+/// A run whose check or script may already have done work when Koko stopped: never rerun, and say why.
+const COMMAND_RESTART_REASON: &str =
+    "Koko stopped after this run's check or script may have started, so it was not rerun. The next run is on schedule.";
 /// A run cut off by the host stopping, as against a person's cancel ("The run was stopped.").
 const HOST_STOPPED_REASON: &str =
     "Koko stopped while this run was going, so it was cut off. It was not rerun, and the next run is on schedule.";

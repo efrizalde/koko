@@ -4,7 +4,7 @@
 // `QuestionSteps`) and non-blocking async questions (`AsyncQuestionPanel`).
 // Copy, choices and the RPCs (`approvals.respond`, `threads.answer`,
 // `threads.interrupt`) are the desktop's.
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { expiredQuestion, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
@@ -49,7 +49,7 @@ import { frostBackdrop, frostFill, frostQuietTheme, useGlass } from '../platform
 
 const EMPTY: never[] = []
 /** `--composer-radius` (1.2rem). */
-const RADIUS = 19.2
+const RADIUS = 14
 
 /** Whether the first pending request replaces the composer input (`hideInput`) once it is shown: not while the reader is
  *  typing, when it waits for a pause (`requests/typingGuard.ts`). */
@@ -86,6 +86,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   const questions = useApp((s) => s.open.pendingQuestions ?? EMPTY)
   const running = useApp((s) => s.open.thread?.status === 'running' || s.open.thread?.status === 'awaiting-approval')
   const queued = useComposer((d) => d.queued[threadId] ?? EMPTY)
+  const queuedHold = useComposer((d) => d.queuedHolds[threadId] ?? null)
   // A model switch can hold or release a queued image message; re-read the
   // queue (and its blocked reasons) when the thread's model changes.
   const model = useApp((s) => s.open.thread?.id === threadId ? `${s.open.thread.provider.kind}:${s.open.thread.model ?? ''}` : '')
@@ -115,7 +116,7 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   useCardHoldEffects(arrived, held || collapsed)
   const activity = useRequestActivity(threadId)
   // Subagents, background tasks, helpers and queued follow-ups share one tray (`ComposerTray`) in this surface.
-  const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued }
+  const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued, queuedHold }
   const showTray = trayVisible(tray)
   const request = !!(approval || questions[0] || (proposal && !waiting))
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
@@ -171,14 +172,14 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
       {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : proposal ? 1 : questions.length} onExpand={expand} /></PanelEnter>}
-      {collapsible && !proposal && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
+      {collapsible && approval && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
       {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
           Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
-      {request && <div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', width: '100%' }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>
+      {request && <div style={{ display: 'flex', flexDirection: 'column', width: '100%', ...(collapsed ? { height: 0, overflow: 'hidden', pointerEvents: 'none' } as const : {}) }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>
         {proposal && scheduleId ? <ScheduleCard key={proposal.id} schedule={proposal} onHide={() => collapseRequest(scheduleId)} collapsed={collapsed} /> : approval ? (
           <ApprovalRequestCard threadId={threadId} approval={approval} count={pending.length} />
         ) : (
-          <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} />
+          <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} onHide={() => collapseRequest(questions[0]!.id)} />
         )}
       </PanelEnter></div>}
     </StackedPanel></PanelPresence>
@@ -210,10 +211,9 @@ function QueueSlivers({ count }: { count: number }) {
   return <>{count > 2 && sliver('84%', 0.45)}{sliver('88.7%', 0.7)}</>
 }
 
-/** `chat-composer-stacked-top`: the composer's glass at half strength, top corners
- *  rounded, inset by the composer radius, open at the bottom where the input
- *  continues it. Whole-window glass frosts it like the composer (class `composer`); else it is opaque. */
+/** A separate card above the input. A collapsed activity tray stays mounted for its footer toggle. */
 export function StackedPanel({ children, closed }: { children: ReactNode; closed: boolean }) {
+  const [empty, setEmpty] = useState(false)
   const t = useTheme()
   const g = useGlass()
   const border = g.on ? g.frostRim : t.variant === 'dark' ? 'rgba(252, 252, 252, 0.052)' : 'rgba(13, 13, 13, 0.076)'
@@ -221,28 +221,25 @@ export function StackedPanel({ children, closed }: { children: ReactNode; closed
   return (
     <div
       testId="thread-request"
+      onLayout={event => { if (event.height !== undefined) setEmpty(event.height <= 2) }}
       backdrop={frostBackdrop(g, 'composer', RADIUS - 1)}
       style={{
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
-        // `.composer-panel-stack` (kit.css:2780) inside the `w-14/15` stacked frame:
-        // min(14/15 of the column, column − 2 × radius), centred, open or closed.
-        // Open, it overlaps the input by 1px (`-mb-px`) so the two read as one shell.
-        width: '93.333%',
+        width: '100%',
         alignSelf: 'center',
-        marginBottom: closed ? 0 : -1,
+        marginBottom: closed || empty ? 0 : 6,
         backgroundColor: fill,
-        borderWidth: 1,
-        borderBottomWidth: closed ? 1 : 0,
+        borderWidth: empty ? 0 : 1,
         borderColor: border,
         borderTopLeftRadius: RADIUS - 1,
         borderTopRightRadius: RADIUS - 1,
-        borderBottomLeftRadius: closed ? RADIUS - 1 : 0,
-        borderBottomRightRadius: closed ? RADIUS - 1 : 0,
+        borderBottomLeftRadius: RADIUS - 1,
+        borderBottomRightRadius: RADIUS - 1,
       }}
     >
-      <GlassEdge radius={RADIUS - 1} color={g.frostHighlight} />
+      {!empty && <GlassEdge radius={RADIUS - 1} color={g.frostHighlight} />}
       {/* Quiet text (counters, hints, placeholders, disabled buttons) stays readable on the frost at the glass floor. */}
       <ThemeScope theme={frostQuietTheme(t, g, fill)}>{children}</ThemeScope>
     </div>

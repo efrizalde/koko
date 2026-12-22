@@ -264,9 +264,9 @@ async fn clean_thread_worktree(thread: &Thread, cleanup: &ThreadCleanupSettings)
 
 /// `git worktree list` of one repository: each linked worktree's path and branch. The main checkout is left out.
 fn linked_worktrees(repo: &Path) -> Vec<(PathBuf, Option<String>)> {
-    let Ok(output) =
-        std::process::Command::new("git").no_window().arg("-C").arg(repo).args(["worktree", "list", "--porcelain", "-z"]).output()
-    else {
+    let mut command = std::process::Command::new("git").no_window();
+    koko_git::scrub_git_env_std(&mut command);
+    let Ok(output) = command.arg("-C").arg(repo).args(["worktree", "list", "--porcelain", "-z"]).output() else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -448,11 +448,14 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: "dev server".into(),
@@ -478,6 +481,7 @@ mod tests {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),

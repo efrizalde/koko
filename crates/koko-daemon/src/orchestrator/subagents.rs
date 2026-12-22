@@ -291,6 +291,7 @@ impl Orchestrator {
                 let parent = self.subagent_parent(&router, root, task);
                 let now = Utc::now();
                 let thread = Thread {
+                    roots: Vec::new(),
                     id: Uuid::now_v7(),
                     project_id: root_thread.project_id,
                     title: clip_title(&task.title, 160),
@@ -316,6 +317,7 @@ impl Orchestrator {
                     snoozed_until: None,
                     snoozed_indefinitely: false,
                     snooze_woke_at: None,
+                    last_turn_attention: None,
                     archived_with: None,
                     diff_layout: None,
                     interaction_mode: Default::default(),

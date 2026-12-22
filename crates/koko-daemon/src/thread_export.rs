@@ -773,6 +773,12 @@ fn stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M").to_string()
 }
 
+/// Something that happened to the thread between turns, as one line of its own: the export's form of the transcript's
+/// wavy event rows ("--- New session ---"). Plain text on both sides, so it never reads as a heading or a rule.
+fn event_line(text: &str) -> String {
+    format!("\n--- {text} ---\n")
+}
+
 /// One transcript row as Markdown. Text arrives already scrubbed from the
 /// spool; tool input and output are previewed, with the full values in
 /// `thread.json`.
@@ -882,30 +888,37 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             let state = if resolution.is_some() { "opened" } else { "not opened" };
             format!("\n> Browser — {} ({state})\n", request.url)
         }
-        TranscriptEntry::Reverted { commit, files_restored, .. } => {
-            format!(
-                "\n> Reverted to {} ({})\n",
-                &commit[..12.min(commit.len())],
-                if *files_restored { "files restored" } else { "conversation only" }
-            )
-        }
+        TranscriptEntry::Reverted { commit, files_restored, .. } => event_line(&format!(
+            "Rewound to {} ({})",
+            &commit[..12.min(commit.len())],
+            if *files_restored { "files restored" } else { "conversation only" }
+        )),
         TranscriptEntry::OutsideRepoChanged { repos, .. } => {
             let names: Vec<&str> = repos.iter().map(|repo| repo.repo.as_str()).collect();
             format!("\n> Changed outside the worktree: {}\n", names.join(", "))
+        }
+        TranscriptEntry::OutsideEditsDetected { edits, .. } => {
+            let folders = if edits.folders.is_empty() { String::new() } else { format!(" in {}", edits.folders.join(", ")) };
+            format!(
+                "\n> Detected {} edited {} outside this folder{}, not shown here\n",
+                edits.files,
+                if edits.files == 1 { "file" } else { "files" },
+                folders
+            )
         }
         TranscriptEntry::PullRequestLinked { link, .. } => {
             format!("\n> Pull request: [{}/{}#{}]({})\n", link.owner, link.repo, link.number, link.url)
         }
         TranscriptEntry::Rotation { handoff, pending, .. } => {
-            let mut out = if *pending { "\n> Context refresh started\n".to_string() } else { "\n> Context refreshed\n".to_string() };
+            let mut out = event_line(if *pending { "Context refresh started" } else { "Context refreshed" });
             if let Some(handoff) = handoff.as_deref().filter(|text| !text.trim().is_empty()) {
                 out.push_str(&format!("\n<details><summary>Handoff</summary>\n\n{}\n\n</details>\n", handoff.trim()));
             }
             out
         }
-        TranscriptEntry::SessionCleared { .. } => "\n> New session\n".to_string(),
+        TranscriptEntry::SessionCleared { .. } => event_line("New session"),
         TranscriptEntry::Forked { source_title, .. } => {
-            format!("\n---\n\n_Forked from {source_title}: history above is copied, below is this thread's own._\n")
+            event_line(&format!("Forked from {source_title}: history above is copied, below is this thread's own"))
         }
         TranscriptEntry::SettingsChanged { model, effort, .. } => {
             let mut parts = Vec::new();
@@ -915,8 +928,21 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             if let Some(effort) = effort {
                 parts.push(format!("effort {effort}"));
             }
-            format!("\n> Settings changed: {}\n", parts.join(", "))
+            event_line(&format!("Settings changed: {}", parts.join(", ")))
         }
+        TranscriptEntry::ContextChanged { permission_mode, previous_permission_mode, branch, previous_branch, .. } => {
+            let mut out = String::new();
+            if let Some(mode) = permission_mode {
+                let from = previous_permission_mode.map(|before| format!("{} → ", before.label())).unwrap_or_default();
+                out.push_str(&event_line(&format!("Permissions: {from}{}", mode.label())));
+            }
+            if let Some(branch) = branch {
+                let from = previous_branch.as_deref().map(|before| format!(" (was {before})")).unwrap_or_default();
+                out.push_str(&event_line(&format!("Now on branch {branch}{from}")));
+            }
+            out
+        }
+        TranscriptEntry::AgentUpdated { provider, .. } => event_line(&format!("{} updated", provider.display_name())),
         TranscriptEntry::History { from_machine_name, from_title, items, omitted, .. } => {
             let mut out = format!("\n## Earlier, on {from_machine_name}: {from_title}\n");
             for item in items {
@@ -1308,6 +1334,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };

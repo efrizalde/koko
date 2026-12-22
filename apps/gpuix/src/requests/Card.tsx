@@ -11,7 +11,7 @@ import { pressTransform } from '../motion/press.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { FONT_MONO } from '../theme.ts'
-import { Label, truncatedDirectionStyle, useTheme } from '../ui.tsx'
+import { Label, proseDirectionStyle, useTheme } from '../ui.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
@@ -73,7 +73,7 @@ export const GLYPHS: Record<CardModel['glyph'], string> = {
 /** The card's root: one focusable element that answers the card's keys while it has focus itself. A card that arrives while nothing
  *  has focus and nobody is typing takes focus; one that arrives while the composer has focus never steals it (the composer routes
  *  the same keys). */
-export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys, onPointerEnter, onPointerLeave, onFocusIn, onPointerDown, onFocusChange, onWidth }: { testId: string; onKey?: (event: { key?: string; modifiers?: { cmd?: boolean; alt?: boolean; ctrl?: boolean; shift?: boolean } }) => boolean | void; children: ReactNode; stealFocus?: boolean; /** ⌘ keys besides ⌘E that reach `onKey` (⌘C copies a sign-in code). */ cmdKeys?: string[]; onPointerEnter?: () => void; onPointerLeave?: () => void; /** A key or click landed in the card (pauses a countdown). */ onFocusIn?: () => void; /** A click landed in or outside the card: a row's focus ring hides until the next key, as `:focus-visible` would. */ onPointerDown?: () => void; /** The root itself gained or lost keyboard focus. */ onFocusChange?: (focused: boolean) => void; /** The card's own width, after the first paint and on every resize. */ onWidth?: (width: number) => void }) {
+export function CardShell({ testId, compact = false, onKey, children, stealFocus = true, cmdKeys, onPointerEnter, onPointerLeave, onFocusIn, onPointerDown, onFocusChange, onWidth }: { testId: string; compact?: boolean; onKey?: (event: { key?: string; modifiers?: { cmd?: boolean; alt?: boolean; ctrl?: boolean; shift?: boolean } }) => boolean | void; children: ReactNode; stealFocus?: boolean; /** ⌘ keys besides ⌘E that reach `onKey` (⌘C copies a sign-in code). */ cmdKeys?: string[]; onPointerEnter?: () => void; onPointerLeave?: () => void; /** A key or click landed in the card (pauses a countdown). */ onFocusIn?: () => void; /** A click landed in or outside the card: a row's focus ring hides until the next key, as `:focus-visible` would. */ onPointerDown?: () => void; /** The root itself gained or lost keyboard focus. */ onFocusChange?: (focused: boolean) => void; /** The card's own width, after the first paint and on every resize. */ onWidth?: (width: number) => void }) {
   const renderer = useGpuixRequired()
   const root = useRef<import('@gpuix/react').PublicInstance | null>(null)
   // GPUIX reports no focus event for a programmatic focus: the card says so itself when it takes focus, answers a key, or loses a click.
@@ -119,7 +119,7 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
         if (isPrimary(m) && e.key !== 'e' && !cmdKeys?.includes(e.key ?? '')) return
         if (onKey?.(e)) e.preventDefault()
       }}
-      style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingLeft: 16, paddingRight: 16, paddingTop: 14, paddingBottom: 12 }}
+      style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingLeft: 16, paddingRight: 16, paddingTop: compact ? 8 : 14, paddingBottom: compact ? 8 : 12 }}
     >
       {children}
     </div>
@@ -151,7 +151,7 @@ export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, 
           {success ? <SuccessCheck size={14} color={k.add} /> : tileMark ?? <Icon source={glyph} size={14} color={k.c.kbd.fg} />}
         </div>
         <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-          <text style={{ color: k.t.text, fontSize: 14, lineHeight: 20, fontWeight: 600, fontFamily: '.SystemUIFont', minWidth: 0 }}>{title}</text>
+          <text style={{ color: k.t.text, fontSize: 14, lineHeight: 20, fontWeight: 600, fontFamily: '.SystemUIFont', minWidth: 0, ...proseDirectionStyle(title) }}>{title}</text>
         </div>
         {badge && (
           <div style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 7, paddingRight: 7, borderRadius: 999, flexShrink: 0, backgroundColor: k.c.acc(k.t.variant === 'light' ? 0.1 : 0.2) }}>
@@ -169,7 +169,7 @@ export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, 
         )}
       </div>
       {meta && (
-        <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0 }}>{meta}</text>
+        <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0, ...proseDirectionStyle(meta) }}>{meta}</text>
       )}
       {error && (
         <text testId="request-error" style={{ color: k.del, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0 }}>{error.replace(/`/g, '')}</text>
@@ -401,7 +401,7 @@ export function NotesWell({ preview }: { preview: string }) {
   const shown = split.items.slice(0, 5)
   return (
     <Well indent={34} style={{ gap: 2 }}>
-      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0, ...truncatedDirectionStyle(split.text, false) }}>{split.text}</text>}
+      {split.text && <text style={{ color: k.arg, fontSize: 12, lineHeight: 17.4, fontFamily: '.SystemUIFont', lineClamp: 3, minWidth: 0, ...proseDirectionStyle(split.text) }}>{split.text}</text>}
       {shown.map((item, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 9, marginTop: i === 0 && split.text ? 4 : 0 }}>
           <div style={{ width: 12, height: 12, borderRadius: 3.5, flexShrink: 0, boxShadow: rimShadow(k.c.ink(0.3), 1.25), backgroundColor: item.checked ? k.c.ink(0.3) : 'rgba(0, 0, 0, 0)' }} />
@@ -430,7 +430,7 @@ export function WellFor({ well, expanded, onToggle }: { well: WellSpec | null; e
 
 /** A row's label: words, with commands in the inline code chip. Pieces wrap like running text. */
 export function RowLabel({ parts, color, weight, code }: { parts: Part[]; color: string; weight: number; code: string }) {
-  if (parts.length === 1 && !parts[0]!.code) return <text style={{ color, fontSize: 13, lineHeight: 18, fontWeight: weight, fontFamily: '.SystemUIFont', minWidth: 0, userSelect: 'none', pointerEvents: 'none' }}>{parts[0]!.text}</text>
+  if (parts.length === 1 && !parts[0]!.code) return <text style={{ color, fontSize: 13, lineHeight: 18, fontWeight: weight, fontFamily: '.SystemUIFont', minWidth: 0, userSelect: 'none', pointerEvents: 'none', ...proseDirectionStyle(parts[0]!.text) }}>{parts[0]!.text}</text>
   return (
     <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minWidth: 0, pointerEvents: 'none' }}>
       {parts.flatMap((part, i) => part.code
@@ -457,13 +457,14 @@ export function DigitKey({ n, highlighted }: { n: number | string; highlighted: 
  * gutter, so the tint runs from x 8 with radius 10 (18 − 8); the lead (digit, checkbox) is centred in a 24 column at x 16, and the
  * label starts at x 50, the header title's edge; trailing glyphs end at W − 16.
  */
-export function OptionRow({ n, label, description, highlighted, dim, sending, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
+export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
   n?: number
   label: Part[]
   /** A small capsule after the label ("Default"). */
   tag?: string
   description?: string
   highlighted: boolean
+  quiet?: boolean
   dim?: boolean
   sending?: boolean
   onClick: () => void
@@ -490,8 +491,8 @@ export function OptionRow({ n, label, description, highlighted, dim, sending, on
   const k = useCardTokens()
   const tall = !!children || !!description
   const editing = field !== undefined
-  const fg = highlighted ? k.highlightFg : muted ? k.t.textSecondary : k.t.text
-  const weight = highlighted || checked ? 600 : 500
+  const fg = highlighted && !quiet ? k.highlightFg : muted ? k.t.textSecondary : k.t.text
+  const weight = (highlighted && !quiet) || checked ? 600 : 500
   const labelNode = <RowLabel parts={label} color={fg} weight={weight} code={highlighted ? k.c.acc(0.2) : k.chipBg} />
   return (
     <div
@@ -502,7 +503,7 @@ export function OptionRow({ n, label, description, highlighted, dim, sending, on
         display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, borderRadius: 10, minWidth: 0,
         paddingLeft: 8, paddingRight: 8, paddingTop: 7, paddingBottom: tall ? 8 : 7,
         opacity: dim ? 0.38 : 1, cursor: disabled ? 'default' : editing ? 'text' : 'pointer',
-        backgroundColor: editing ? k.editFill : highlighted ? k.highlight : cursor ? k.hover : 'rgba(0, 0, 0, 0)',
+        backgroundColor: editing ? k.editFill : highlighted ? (quiet ? k.c.acc(0.09) : k.highlight) : cursor ? k.hover : 'rgba(0, 0, 0, 0)',
         ...(focused || editing ? { outlineWidth: 2, outlineColor: k.c.focus, outlineOffset: 0 } : {}),
         ...(highlighted || disabled || editing ? {} : { hover: { backgroundColor: k.hover } }),
       }}
@@ -523,7 +524,7 @@ export function OptionRow({ n, label, description, highlighted, dim, sending, on
               </div>
             )
             : labelNode}
-        {description && !editing && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0, pointerEvents: 'none' }}>{description}</text>}
+        {description && !editing && <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', minWidth: 0, pointerEvents: 'none', ...proseDirectionStyle(description) }}>{description}</text>}
         {children}
       </div>
       {sending

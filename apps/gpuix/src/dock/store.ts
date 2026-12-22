@@ -4,10 +4,11 @@ import { useSyncExternalStore } from 'react'
 import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
 import { closeActiveTab, closeTerminal, fileTabBuffer, openTab, tabsInView } from '../tabs/open.ts'
 import { getActiveRegion } from '../nav/focusRegions.ts'
-import { getBuffer } from './fileBuffers.ts'
+import { fileTabActivity, getBuffer } from './fileBuffers.ts'
 import { fileLeaveBlocked } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 import type { Tab } from '../tabs/model.ts'
+import { clampPanelWidth, flushSharedPanelWidth, getSharedPanelWidth, PANEL_WIDTH_DEFAULT, setSharedPanelWidthEnabled, setSharedPanelWidthValue, subscribeSharedPanelWidth } from './sharedWidth.ts'
 
 export type DockTab = 'agents' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices'
   | `side:${string}` | `browser:${string}` | `terminal:${string}` | `file:${'thread' | 'project'}:${string}` | `diff:${string}`
@@ -32,7 +33,7 @@ export interface DockState {
   labels?: Partial<Record<DockTab, string>>
   preview?: DockTab
 }
-const DEFAULT: DockState = { open: false, tabs: [], tab: null, width: 538, instant: false }
+const DEFAULT: DockState = { open: false, tabs: [], tab: null, width: PANEL_WIDTH_DEFAULT, instant: false }
 const TABS: DockTab[] = ['agents', 'side', 'activity', 'changes', 'explorer', 'project', 'map', 'notes', 'tasks', 'artifacts', 'links', 'devices']
 export function sideThreadId(tab: DockTab | null) {
   return tab?.startsWith('side:') ? tab.slice(5) : null
@@ -44,7 +45,7 @@ function restoreChoice(item: Partial<DockState>, owner: string, legacy = false):
     const side = sideThreadId(tab)
     if (TABS.includes(tab) || (side && side !== owner && /^[\w-]+$/.test(side)) || (!legacy && dockDocument(tab))) tabs.add(tab)
   }
-  const width = typeof item.width === 'number' && Number.isFinite(item.width) ? Math.max(416, Math.min(1600, item.width)) : DEFAULT.width
+  const width = typeof item.width === 'number' && Number.isFinite(item.width) ? clampPanelWidth(item.width) : DEFAULT.width
   const ordered = [...tabs]
   const labels = ordered.filter(id => typeof item.labels?.[id] === 'string').map(id => [id, item.labels![id]!.slice(0, 80)])
   return { open: item.open === true, tabs: ordered, tab: item.tab && tabs.has(item.tab) ? item.tab : ordered[0] ?? null, width, instant: false,
@@ -91,6 +92,8 @@ if (legacy.length) {
 }
 const listeners = new Set<() => void>()
 const emit = () => { for (const listener of listeners) listener() }
+// A shared-width change (this window, or another one telling us) re-widths every thread at once.
+subscribeSharedPanelWidth(emit)
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export { subscribe as subscribeDock }
 /** Dock states loaded this session, for following their terminals (#115). A thread never opened has none loaded. */
@@ -100,8 +103,10 @@ function ownerMachine(id: string | null) {
   const state = getState()
   return state.selectedId === id ? state.selectedMachineId : machineOfThreadId(id)
 }
-export function getDock(id: string | null, machine = ownerMachine(id)) {
-  const key = id ? threadSyncKey(id, machine) : 'home'
+const dockKey = (id: string | null, machine?: string) => id ? threadSyncKey(id, machine) : 'home'
+/** The thread's own stored dock, width included, whether or not the shared width is in use. */
+function getStoredDock(id: string | null, machine = ownerMachine(id)) {
+  const key = dockKey(id, machine)
   const cached = choices.get(key)
   if (cached) return cached
   const item = load<Partial<DockState> | null>(storageKey(key), null)
@@ -110,13 +115,41 @@ export function getDock(id: string | null, machine = ownerMachine(id)) {
   choices.set(key, restored)
   return restored
 }
+const effective = new Map<string, { stored: DockState; width: number; state: DockState }>()
+/**
+ * The dock as shown: while the shared panel width is on (`sharedWidth.ts`), every thread shows
+ * that width and its own stored width is left untouched underneath, ready to return when the
+ * setting goes off. The derived state is cached so subscribers see a stable object.
+ */
+export function getDock(id: string | null, machine = ownerMachine(id)) {
+  const stored = getStoredDock(id, machine)
+  const shared = getSharedPanelWidth()
+  if (!shared.enabled || shared.width === null || stored.width === shared.width) return stored
+  const key = dockKey(id, machine)
+  const cached = effective.get(key)
+  if (cached && cached.stored === stored && cached.width === shared.width) return cached.state
+  const state = { ...stored, width: shared.width }
+  effective.set(key, { stored, width: shared.width, state })
+  return state
+}
+/** Turn the shared panel width on or off, seeding it from the current thread's own width. */
+export function setSharePanelWidth(next: boolean) {
+  setSharedPanelWidthEnabled(next, getStoredDock(getState().selectedId).width)
+}
 export function useDock(id: string | null) {
   const machine = useApp(s => s.selectedId === id ? s.selectedMachineId : undefined)
   return useSyncExternalStore(subscribe, () => getDock(id, machine))
 }
 export function setDock(id: string | null, patch: Partial<DockState>, machine = ownerMachine(id)) {
-  const key = id ? threadSyncKey(id, machine) : 'home'
-  const current = getDock(id, machine)
+  const key = dockKey(id, machine)
+  // While sharing is on, a resize writes the shared width, never the thread's own stored width.
+  if (patch.width !== undefined && getSharedPanelWidth().enabled) {
+    setSharedPanelWidthValue(patch.width)
+    const { width: _shared, ...rest } = patch
+    if (!Object.keys(rest).length) return
+    patch = rest
+  }
+  const current = getStoredDock(id, machine)
   const next = { ...current, ...patch }
   if (next.tabs === current.tabs && next.tab === current.tab && next.open === current.open && next.width === current.width && next.instant === current.instant && next.labels === current.labels && next.preview === current.preview) return
   if (next.tabs !== current.tabs) {
@@ -149,6 +182,7 @@ export function chooseTab(id: string | null, tab: DockTab, instant?: boolean) {
 export function openSideThread(ownerId: string, targetId: string, machine = ownerMachine(ownerId)) {
   if (ownerId === targetId) return
   const tab: DockTab = `side:${targetId}`
+  if (guardDockSwitch(ownerId, tab, () => openSideThread(ownerId, targetId, machine))) return
   const { tabs } = getDock(ownerId, machine)
   setDock(ownerId, { open: true, tab, tabs: tabs.includes(tab) ? tabs : [...tabs, tab] }, machine)
 }
@@ -164,6 +198,12 @@ export function dirtyDockBuffer(id: string | null, tab: DockTab) {
   const doc = dockDocument(tab)
   const key = doc && fileTabBuffer(id, doc)
   return key && getBuffer(key)?.dirty ? key : null
+}
+/** The buffer key behind a dock file tab, dirty or not (its tab's save state reads from it). */
+export function dockBufferKey(id: string | null, tab: DockTab) {
+  if (!tab.startsWith('file:')) return null
+  const doc = dockDocument(tab)
+  return doc ? fileTabBuffer(id, doc) : null
 }
 export function openDockFile(id: string, tab: `file:${'thread' | 'project'}:${string}` | `diff:${string}`, preview = false) {
   if (guardDockSwitch(id, tab, () => openDockFile(id, tab, preview))) return
@@ -187,6 +227,9 @@ export function closeFocusedTab() {
 export function closeTab(id: string | null, tab: DockTab, machine = ownerMachine(id)) {
   const current = getDock(id, machine)
   if (!current.tabs.includes(tab)) return
+  // A save or reload in flight keeps its tab: the close slot spins, and ⌘W waits with it.
+  const activity = fileTabActivity(dockBufferKey(id, tab))
+  if (activity === 'saving' || activity === 'reloading') return
   const buffer = dirtyDockBuffer(id, tab)
   const doc = dockDocument(tab)
   if (buffer && doc?.kind === 'file') {
@@ -217,8 +260,11 @@ export function dockGeometry(windowWidth: number, sidebarWidth: number, preferre
 export interface DockDrag { id: string | null; x: number; width: number; max: number }
 let drag: DockDrag | null = null
 export function startDockDrag(value: DockDrag) { drag = value; emit() }
-export function finishDockDrag() { if (drag) { drag = null; emit() } }
+export function finishDockDrag() { if (drag) { drag = null; flushSharedPanelWidth(); emit() } }
 export function useDockDrag() { return useSyncExternalStore(subscribe, () => drag) }
 export function moveDockDrag(x: number) {
-  if (drag) setDock(drag.id, { width: Math.min(drag.max, Math.max(DOCK_MIN, drag.width + drag.x - x)) })
+  // `drag.width` is the preferred width, which a narrow window may display clamped to `drag.max`:
+  // dragging wider there must not shrink the stored (possibly shared) width down to that maximum,
+  // and dragging narrower reduces the preference itself.
+  if (drag) setDock(drag.id, { width: Math.min(Math.max(drag.max, drag.width), Math.max(DOCK_MIN, drag.width + drag.x - x)) })
 }

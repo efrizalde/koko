@@ -319,6 +319,7 @@ mod tests {
             online,
             paused,
             features: features.map(|list| list.iter().map(|feature| feature.to_string()).collect()),
+            time_zone: None,
         };
         let ready = [features::TOOLS_FORWARD_V1, features::COMPUTER_USE_V1];
         let targets = [
@@ -369,6 +370,8 @@ mod tests {
             "koko_html_preview",
             "koko_task_claim",
             "koko_runtime_tasks",
+            "koko_schedule_list",
+            "koko_schedule_propose",
             "koko_pending_questions",
             "koko_answer_question",
             "koko_agent_capabilities",

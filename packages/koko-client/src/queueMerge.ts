@@ -36,7 +36,9 @@ export function isMergeableQueued(item: QueuedMessage): boolean {
  * dispatch settings before applying). */
 export function canMergeQueued(items: readonly QueuedMessage[], id: MessageId): boolean {
   const at = items.findIndex((item) => item.id === id);
-  return at > 0 && isMergeableQueued(items[at - 1]!) && isMergeableQueued(items[at]!);
+  // Rows whose paused states differ never merge: a merge must not
+  // unpause a paused follow-up or pause an unpaused one.
+  return at > 0 && !!items[at - 1]!.paused === !!items[at]!.paused && isMergeableQueued(items[at - 1]!) && isMergeableQueued(items[at]!);
 }
 
 const isAttachment = (part: ContentPart) => part.type === "attachment" || part.type === "image" || part.type === "media";

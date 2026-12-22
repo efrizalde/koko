@@ -238,6 +238,13 @@ pub struct ProviderModel {
     /// Effort values accepted for this model, in the provider's preferred order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    /// Whether the source reported this model's effort tiers at all.
+    /// Empty `efforts` with this false means no tier information was
+    /// provided (a custom connection or a bare model list), never that
+    /// the model takes no effort; empty with this true means the source
+    /// reported that there are no tiers to choose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub efforts_reported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
     #[serde(default)]
@@ -361,6 +368,16 @@ pub enum PermissionMode {
 impl PermissionMode {
     pub const ALL: [PermissionMode; 4] =
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
+
+    /// The mode in the words the pickers use.
+    pub fn label(self) -> &'static str {
+        match self {
+            PermissionMode::Supervised => "Ask before acting",
+            PermissionMode::AcceptEdits => "Allow edits",
+            PermissionMode::Auto => "Automatic",
+            PermissionMode::FullAccess => "Full access",
+        }
+    }
 }
 
 /// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
@@ -489,8 +506,102 @@ pub struct Project {
     /// A group's members' identities, sorted. Empty for single projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoIdentity>,
+    /// Additional folders anywhere on this machine, in display order (#997). The main folder
+    /// (`path`) is never listed here and stays the project's identity, icon and default working
+    /// directory. Empty for a project without additions. Only `projects.roots.apply` changes it;
+    /// `projects.update` and an omitted field never do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<ProjectRoot>,
+    /// Bumped by every `projects.roots.apply`; an edit must name the revision it started from.
+    /// Absent means 0 (never edited).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub roots_revision: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+pub type ProjectRootId = Uuid;
+
+/// What an agent may do in an additional folder. New folders default to read-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RootAccess {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+impl RootAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RootAccess::ReadOnly => "read_only",
+            RootAccess::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read_only" => Some(RootAccess::ReadOnly),
+            "read_write" => Some(RootAccess::ReadWrite),
+            _ => None,
+        }
+    }
+
+    /// The narrower of two grants: a choice, a parent or a project edit can only take access away.
+    pub fn narrowest(self, other: RootAccess) -> RootAccess {
+        if self == RootAccess::ReadWrite && other == RootAccess::ReadWrite { RootAccess::ReadWrite } else { RootAccess::ReadOnly }
+    }
+}
+
+/// A thread's record of one additional folder, fixed when the thread starts (#997).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRoot {
+    pub root_id: ProjectRootId,
+    /// The alias when the thread started; history keeps it after a rename or removal.
+    pub alias: String,
+    /// The folder the project named when the thread started.
+    pub source_path: String,
+    /// Where this thread works in it: `source_path` in local mode, the thread's worktree of it in
+    /// worktree mode.
+    pub effective_path: String,
+    /// The access this thread was given: never wider than the project's at start.
+    pub access: RootAccess,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    /// This thread's worktree of the folder's checkout (worktree mode, Git, read and write).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeInfo>,
+    /// Branch the worktree forked from, or the branch checked out at start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+}
+
+/// One additional folder of a project (#997): a Git checkout or a plain folder anywhere on the
+/// daemon's machine, attached to the main project by logical membership, never by moving files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRoot {
+    /// Stable and opaque. A folder removed and added again gets a fresh id.
+    pub id: ProjectRootId,
+    /// Unique within the project, ignoring case; presentation only, never used to resolve a path.
+    pub alias: String,
+    /// The canonical absolute folder the user selected. A subfolder of a checkout keeps its own
+    /// scope: it is never widened to the checkout's top level.
+    pub path: String,
+    /// The folder is inside a Git work tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    /// The Git top level when it differs from `path` (the folder is a subfolder of a checkout).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_top_level: Option<String>,
+    /// Default access for new threads.
+    #[serde(default)]
+    pub access: RootAccess,
+    /// `ok` or `missing` from the last probe; additional folders are never `not_git`.
+    pub status: MemberStatus,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -704,6 +815,37 @@ impl DiffLayout {
     }
 }
 
+/// How the last finished turn asks for the reader (#990). `silent` turns
+/// (a quiet scheduled check, an idle compaction) never enter the
+/// needs-attention list, even after a disconnect or a cold start from a
+/// cached list; `notify` turns follow the ordinary unread rules. Absent
+/// means no policy: no turn has finished, a new turn is running, or the
+/// last turn failed or was interrupted, and ordinary rules apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnAttentionPolicy {
+    Silent,
+    Notify,
+}
+
+impl TurnAttentionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnAttentionPolicy::Silent => "silent",
+            TurnAttentionPolicy::Notify => "notify",
+        }
+    }
+
+    /// A stored value this build does not know reads as no policy, never an error.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("silent") => Some(TurnAttentionPolicy::Silent),
+            Some("notify") => Some(TurnAttentionPolicy::Notify),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -761,6 +903,11 @@ pub struct Thread {
     /// that holds one worktree per included member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<ThreadMember>,
+    /// The project's additional folders this thread may use (#997), fixed when it starts and never
+    /// widened afterwards: a later project edit can only narrow what a resumed session gets. Empty
+    /// for threads of projects without additions and for threads from before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<ThreadRoot>,
     /// Set when another machine started this thread (a remote delegation, a forwarded call). Only a
     /// daemon sets it, from the live session, and it never changes. Absent for work the user started here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -806,6 +953,13 @@ pub struct Thread {
     /// reminder per snooze; a new snooze clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_woke_at: Option<DateTime<Utc>>,
+    /// The last finished turn's attention policy (#990), persisted on the
+    /// thread so cached lists group the same as live ones. Only the turn
+    /// lifecycle writes it (a turn starting clears it, a turn ending sets
+    /// it, a failure clears it); a thread upsert never touches it, so a
+    /// stale copy cannot resurrect a silent turn as needing attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_attention: Option<TurnAttentionPolicy>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -1864,14 +2018,43 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// Reasoning tokens, already counted inside `output_tokens`. Stored apart
+    /// so the split stays visible without changing the output total.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reasoning_tokens: u64,
+    /// The part of each total spent beyond the main agent loop: subagents,
+    /// compaction, and side requests such as a refused model retry. Each
+    /// `other_` count is a subset of its total, never an addition to it, so
+    /// totals count that work once and the main part is total minus other.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_output_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_cache_write_tokens: u64,
 }
 
 impl Usage {
     pub fn add(&mut self, other: &Usage) {
-        self.input_tokens += other.input_tokens;
-        self.output_tokens += other.output_tokens;
-        self.cache_read_tokens += other.cache_read_tokens;
-        self.cache_write_tokens += other.cache_write_tokens;
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+        self.other_input_tokens = self.other_input_tokens.saturating_add(other.other_input_tokens);
+        self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
+        self.other_cache_read_tokens = self.other_cache_read_tokens.saturating_add(other.other_cache_read_tokens);
+        self.other_cache_write_tokens = self.other_cache_write_tokens.saturating_add(other.other_cache_write_tokens);
+    }
+
+    /// Tokens spent beyond the main agent loop, all kinds together.
+    pub fn other_tokens(&self) -> u64 {
+        self.other_input_tokens
+            .saturating_add(self.other_output_tokens)
+            .saturating_add(self.other_cache_read_tokens)
+            .saturating_add(self.other_cache_write_tokens)
     }
 }
 
@@ -2254,6 +2437,20 @@ pub struct PermissionRequestInput {
     /// Where the app is, when Koko found it (for "show in Finder").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_path: Option<String>,
+    /// The name the System Settings list shows for the app, read from its
+    /// bundle. `None` when Koko could not determine it; clients then show
+    /// `app` as the agent named it and do not guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_name: Option<String>,
+    /// The app's own icon as a small PNG data URI, read from its bundle.
+    /// `None` when it cannot be read; clients show the generic tile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon: Option<String>,
+    /// Position in a two-grant flow (`also_pane`): 1 or 2 of `steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
     pub reason: String,
     /// The pane's name as System Settings shows it, e.g. "Privacy & Security › Camera".
     pub pane_label: String,
@@ -2829,6 +3026,40 @@ impl ApprovalRequest {
             _ => decision.clone(),
         }
     }
+
+    /// The request as it may be stored, broadcast or shown on any surface.
+    /// Credential values in the tool input, the summary, the suggestions and
+    /// the questions are replaced by [`REDACTED_SECRET`]; names, structure
+    /// and the rest of a command stay readable, so the person can still see
+    /// what they are approving. Only the live delivery to the waiting tool
+    /// or provider uses the original input, which the daemon never needs
+    /// from this copy: it answers by id.
+    pub fn redacted_detail(&self) -> Self {
+        let mut out = self.clone();
+        out.summary = redact_approval_text(&out.summary);
+        out.input = redact_approval_value(&out.input, false);
+        out.suggestions = out.suggestions.iter().map(|value| redact_approval_value(value, false)).collect();
+        for question in &mut out.questions {
+            question.id = redact_approval_text(&question.id);
+            question.question = redact_approval_text(&question.question);
+            if let Some(header) = &mut question.header {
+                *header = redact_approval_text(header);
+            }
+            for option in &mut question.options {
+                option.label = redact_approval_text(&option.label);
+                if let Some(description) = &mut option.description {
+                    *description = redact_approval_text(description);
+                }
+                if let Some(preview) = &mut option.preview {
+                    *preview = redact_approval_text(preview);
+                }
+                if let Some(value) = &mut option.value {
+                    *value = redact_approval_text(value);
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Words of a field name: camelCase, snake_case, kebab-case, and spaces all split.
@@ -2924,6 +3155,385 @@ fn redact_form_content(schema: &Value, content: &mut serde_json::Map<String, Val
             }
             None if name_signals_secret(key) => *value = Value::String(REDACTED_SECRET.into()),
             None => {}
+        }
+    }
+}
+
+/// Whether a key names a credential value: the secret words above, plus the
+/// header and session names tool input carries (`Authorization`, `Cookie`,
+/// `session_key`, `signing_key`). A bare `key` does not count: `env_key`
+/// holds a variable's name, not its value.
+fn credential_key(name: &str) -> bool {
+    if name_signals_secret(name) {
+        return true;
+    }
+    let words = secret_name_words(name);
+    if words
+        .iter()
+        .any(|word| matches!(word.as_str(), "authorization" | "authentication" | "cookie" | "cookies" | "bearer" | "pwd" | "auth"))
+    {
+        return true;
+    }
+    if ["session", "signing", "encryption", "secret"].iter().any(|first| words.windows(2).any(|pair| pair[0] == *first && pair[1] == "key"))
+    {
+        return true;
+    }
+    let joined = words.concat();
+    matches!(
+        joined.as_str(),
+        "setcookie"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "sessionkey"
+            | "signingkey"
+            | "encryptionkey"
+            | "clientsecret"
+            | "secretkey"
+    )
+}
+
+/// An `env`/`environment` object: variable names are kept, every value is
+/// replaced, whatever the variable is called.
+fn env_container(name: &str) -> bool {
+    matches!(secret_name_words(name).concat().as_str(), "env" | "environment" | "envvars" | "environmentvariables")
+}
+
+/// A `SCREAMING_SNAKE` name, the environment-variable shape.
+fn env_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// One tool-input value with credential values replaced. `sensitive` means
+/// the value sits under a credential-named key whose shape is a schema or a
+/// container: descriptive fields (`type`, `title`) stay, while the fields
+/// that carry a value (`default`, `example`, `const`, `enum`, `value`) go.
+fn redact_approval_value(value: &Value, sensitive: bool) -> Value {
+    match value {
+        Value::String(text) => Value::String(if sensitive { REDACTED_SECRET.into() } else { redact_approval_text(text) }),
+        Value::Number(_) | Value::Bool(_) | Value::Null => {
+            if sensitive && !value.is_boolean() && !value.is_null() {
+                Value::String(REDACTED_SECRET.into())
+            } else {
+                value.clone()
+            }
+        }
+        Value::Array(items) => {
+            // An environment tuple: ["NAME", value]. The name stays.
+            if items.len() == 2
+                && let Some(name) = items[0].as_str()
+                && (env_name(name) || credential_key(name))
+            {
+                return Value::Array(vec![items[0].clone(), Value::String(REDACTED_SECRET.into())]);
+            }
+            let mut out = Vec::with_capacity(items.len());
+            let mut redact_next = false;
+            for item in items {
+                if redact_next {
+                    out.push(Value::String(REDACTED_SECRET.into()));
+                    redact_next = false;
+                    continue;
+                }
+                // An argv flag that takes a credential as the next word:
+                // ["--api-key", value]. The flag stays readable.
+                if let Some(flag) = item.as_str()
+                    && flag.starts_with('-')
+                    && credential_key(flag.trim_start_matches('-'))
+                {
+                    redact_next = true;
+                }
+                out.push(redact_approval_value(item, sensitive));
+            }
+            Value::Array(out)
+        }
+        Value::Object(object) => {
+            // A {name|key, value} pair naming a credential or an environment
+            // variable: keep the name, replace the value.
+            let pair_name = ["name", "key"].iter().find_map(|field| object.get(*field).and_then(Value::as_str));
+            let pair_sensitive = pair_name.is_some_and(|name| env_name(name) || credential_key(name));
+            let mut out = serde_json::Map::with_capacity(object.len());
+            for (key, value) in object {
+                let cleaned = if pair_sensitive && key == "value" {
+                    Value::String(REDACTED_SECRET.into())
+                } else if env_container(key) {
+                    match value {
+                        Value::Object(vars) => {
+                            Value::Object(vars.keys().map(|name| (name.clone(), Value::String(REDACTED_SECRET.into()))).collect())
+                        }
+                        other => redact_approval_value(other, sensitive),
+                    }
+                } else if sensitive && matches!(key.as_str(), "default" | "example" | "const" | "enum" | "value") {
+                    redact_approval_value(value, true)
+                } else if credential_key(key) {
+                    match value {
+                        // A schema or container under a credential name keeps
+                        // its shape; only its value-carrying fields go.
+                        Value::Object(_) | Value::Array(_) => redact_approval_value(value, true),
+                        // A flag or a count is not a credential: `secret: true`
+                        // marks a masked prompt, `token_count` is a size.
+                        Value::Bool(_) | Value::Null => value.clone(),
+                        Value::Number(_)
+                            if !matches!(
+                                secret_name_words(key).concat().as_str(),
+                                "password" | "passwd" | "pwd" | "pin" | "passphrase"
+                            ) =>
+                        {
+                            value.clone()
+                        }
+                        _ => Value::String(REDACTED_SECRET.into()),
+                    }
+                } else {
+                    redact_approval_value(value, sensitive && matches!(key.as_str(), "properties" | "items"))
+                };
+                out.insert(key.clone(), cleaned);
+            }
+            Value::Object(out)
+        }
+    }
+}
+
+/// Free text (a command, a summary, a diff, a question) with credential
+/// values replaced and everything else left as written: no truncation, so
+/// what is being approved stays readable.
+fn redact_approval_text(text: &str) -> String {
+    let out = redact_private_keys(text);
+    let out = redact_url_credentials(&out);
+    let out = redact_bearer_values(&out);
+    let out = redact_assignments(&out);
+    redact_known_tokens(&out)
+}
+
+fn redact_private_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(start) = rest.find("-----BEGIN") else {
+            out.push_str(rest);
+            return out;
+        };
+        let Some(header_end) = rest[start..].find("PRIVATE KEY-----") else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(REDACTED_SECRET);
+        let after_header = start + header_end + "PRIVATE KEY-----".len();
+        rest = match rest[after_header..].find("-----END") {
+            Some(end) => match rest[after_header + end..].find("-----") {
+                Some(close) => &rest[after_header + end + close + 5..],
+                None => "",
+            },
+            None => "",
+        };
+    }
+}
+
+/// `scheme://user:password@host` and `scheme://token@host`: the userinfo
+/// goes, the host and path stay. Query values are assignments and are
+/// handled there (`?token=...`).
+fn redact_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(scheme_end) = rest.find("://") else {
+            out.push_str(rest);
+            return out;
+        };
+        let authority_start = scheme_end + 3;
+        let authority = &rest[authority_start..];
+        let authority_len = authority.find(['/', '?', '#', ' ', '\t', '\n', '"', '\'', '<', '>', ')', ']']).unwrap_or(authority.len());
+        let authority = &authority[..authority_len];
+        match authority.rfind('@') {
+            Some(at) if at > 0 => {
+                out.push_str(&rest[..authority_start]);
+                out.push_str(REDACTED_SECRET);
+                rest = &rest[authority_start + at..];
+            }
+            _ => {
+                out.push_str(&rest[..authority_start]);
+                rest = &rest[authority_start..];
+            }
+        }
+    }
+}
+
+/// `Bearer <value>` / `Basic <value>`: the scheme stays, the value goes.
+/// A short plain word after the scheme is prose, not a credential.
+fn redact_bearer_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let found = ["bearer ", "basic "].iter().filter_map(|word| lower.find(word).map(|at| (at, word.len()))).min_by_key(|(at, _)| *at);
+        let Some((at, word_len)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        let value_start = at + word_len;
+        let value = &rest[value_start..];
+        let value_len = value
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '+' | '/' | '=' | '-'))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let candidate = &value[..value_len];
+        let credential_shaped = value_len >= 8
+            || (value_len >= 4 && candidate.chars().any(|c| c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '+' | '/' | '=')));
+        out.push_str(&rest[..value_start]);
+        if credential_shaped {
+            out.push_str(REDACTED_SECRET);
+            rest = &rest[value_start + value_len..];
+        } else {
+            rest = &rest[value_start..];
+        }
+    }
+}
+
+/// `NAME=value`, `name: value`, `"name": "value"` and `--flag value`
+/// assignments whose name marks a credential. The name and the shape stay;
+/// only the value goes. A `Cookie:` header's whole value goes, pairs and
+/// all, to the end of its line or quote.
+fn redact_assignments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let boundary = index == 0 || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+        // Optional leading dashes (a flag) or a quote (a JSON key).
+        let mut key_start = index;
+        while key_start < bytes.len() && bytes[key_start] == b'-' && key_start - index < 2 {
+            key_start += 1;
+        }
+        let quote = if key_start == index && matches!(bytes[index], b'"' | b'\'') { Some(bytes[index]) } else { None };
+        if quote.is_some() {
+            key_start += 1;
+        }
+        if boundary && key_start < bytes.len() && (bytes[key_start].is_ascii_alphabetic() || bytes[key_start] == b'_') {
+            let mut key_end = key_start;
+            while key_end < bytes.len() && (bytes[key_end].is_ascii_alphanumeric() || matches!(bytes[key_end], b'_' | b'-' | b'.')) {
+                key_end += 1;
+            }
+            let key = &text[key_start..key_end];
+            let mut cursor = key_end;
+            if let Some(quote) = quote
+                && cursor < bytes.len()
+                && bytes[cursor] == quote
+            {
+                cursor += 1;
+            }
+            let mut separator = cursor;
+            while separator < bytes.len() && matches!(bytes[separator], b' ' | b'\t') {
+                separator += 1;
+            }
+            let flagged = key_start > index && quote.is_none();
+            let separated = separator < bytes.len() && (matches!(bytes[separator], b'=' | b':') || (flagged && separator > cursor));
+            if separated && credential_key(key) {
+                let mut value_start = if matches!(bytes[separator], b'=' | b':') { separator + 1 } else { separator };
+                while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+                    value_start += 1;
+                }
+                // A cookie header carries every pair on the line.
+                if secret_name_words(key).concat() == "cookie" || secret_name_words(key).concat() == "setcookie" {
+                    let mut value_end = value_start;
+                    while value_end < bytes.len() && !matches!(bytes[value_end], b'\n' | b'\r' | b'"' | b'\'') {
+                        value_end += 1;
+                    }
+                    if value_end > value_start {
+                        out.push_str(&text[index..value_start]);
+                        out.push_str(REDACTED_SECRET);
+                        index = value_end;
+                        continue;
+                    }
+                }
+                let value_quote = (value_start < bytes.len() && matches!(bytes[value_start], b'"' | b'\'')).then(|| bytes[value_start]);
+                let value_begin = if value_quote.is_some() { value_start + 1 } else { value_start };
+                // A value already redacted by an earlier pass is one
+                // placeholder, closing bracket and all: redaction is
+                // idempotent, so a stored copy read back never grows one.
+                let mut value_end =
+                    if text[value_begin..].starts_with(REDACTED_SECRET) { value_begin + REDACTED_SECRET.len() } else { value_begin };
+                while value_end < bytes.len() {
+                    let byte = bytes[value_end];
+                    if Some(byte) == value_quote {
+                        break;
+                    }
+                    if value_quote.is_none()
+                        && matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b',' | b';' | b'&' | b'}' | b']' | b')')
+                    {
+                        break;
+                    }
+                    value_end += 1;
+                }
+                // `Bearer`/`Basic` as the value is the bearer pass's shape:
+                // leave the scheme for it rather than eating it here.
+                let value = &text[value_begin..value_end];
+                if value_end > value_begin && !value.eq_ignore_ascii_case("bearer") && !value.eq_ignore_ascii_case("basic") {
+                    out.push_str(&text[index..value_begin]);
+                    out.push_str(REDACTED_SECRET);
+                    index = value_end;
+                    continue;
+                }
+            }
+        }
+        let ch_len = text[index..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&text[index..index + ch_len]);
+        index += ch_len;
+    }
+    out
+}
+
+/// Known credential shapes, wherever they appear, even under a name that
+/// says nothing (`FOO=sk-...`, a pasted token in a question).
+fn redact_known_tokens(text: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "github_pat_",
+        "sk-ant-",
+        "sk-proj-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+        "glpat-",
+        "npm_",
+        "pypi-",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let found = PREFIXES
+            .iter()
+            .filter_map(|prefix| rest.find(prefix).map(|at| (at, prefix.len())))
+            .chain(rest.find("AKIA").map(|at| (at, 4)))
+            .chain(rest.find("AIza").map(|at| (at, 4)))
+            .chain(rest.find("eyJ").map(|at| (at, 3)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, prefix_len)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        let tail = &rest[at + prefix_len..];
+        let tail_len =
+            tail.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).map(char::len_utf8).sum::<usize>();
+        // A JWT or a long prefixed token; short lookalikes are ordinary words.
+        if tail_len >= 12 {
+            out.push_str(&rest[..at]);
+            out.push_str(REDACTED_SECRET);
+            rest = &rest[at + prefix_len + tail_len..];
+        } else {
+            out.push_str(&rest[..at + prefix_len]);
+            rest = &rest[at + prefix_len..];
         }
     }
 }
@@ -3442,6 +4052,15 @@ pub enum TranscriptEntry {
         repos: Vec<OutsideRepoChange>,
         at: DateTime<Utc>,
     },
+    /// This turn's tool records show edits outside the thread's folder; the
+    /// turn diff cannot show them, so clients note it under the turn.
+    OutsideEditsDetected {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        edits: OutsideEdits,
+        at: DateTime<Utc>,
+    },
     /// A pull request this turn created or pushed to; clients draw a live card under the turn.
     PullRequestLinked {
         turn_id: TurnId,
@@ -3502,6 +4121,32 @@ pub enum TranscriptEntry {
         previous_effort: Option<String>,
         at: DateTime<Utc>,
     },
+    /// The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it
+    /// followed. Each pair is present only when that part changed.
+    ContextChanged {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch: Option<String>,
+        at: DateTime<Utc>,
+    },
+    /// A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):
+    /// shown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.
+    AgentUpdated {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        provider: ProviderKind,
+        at: DateTime<Utc>,
+    },
+
     /// What a thread moved here with "Continue on…" said and did on its first machine.
     History {
         turn_id: TurnId,
@@ -3591,6 +4236,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// With `notifications` on, skip plain finished turns and keep only
+    /// approvals, questions, and failures. Off by default.
+    pub notifications_needs_you_only: bool,
     /// Show OS notifications when a terminal command finishes or fails, or
     /// a terminal's program exits (#115). Independent of `notifications`.
     pub terminal_notifications: bool,
@@ -3749,6 +4397,14 @@ impl ModelPrice {
             + per_million(usage.output_tokens, self.output_per_million)
             + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
             + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+    }
+
+    /// What cache reads saved against the full input price. Absent when
+    /// no cache-read price is set or nothing was read from cache.
+    pub fn cache_saved(&self, usage: &Usage) -> Option<f64> {
+        let read = self.cache_read_per_million?;
+        let saved = usage.cache_read_tokens as f64 * (self.input_per_million - read) / 1_000_000.0;
+        (usage.cache_read_tokens > 0 && saved > 0.0).then_some(saved)
     }
 }
 
@@ -4444,6 +5100,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            notifications_needs_you_only: false,
             terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
@@ -4500,6 +5157,12 @@ pub struct BackgroundSettings {
     /// never blocks sleep the user asks for, and never wakes a sleeping
     /// machine. Off by default: it spends battery to protect unattended work.
     pub keep_awake_while_working: bool,
+    /// Start the provider session for a new local chat while its first
+    /// message is being written, so sending does not pay the full startup
+    /// cost. The session is adopted only when the first turn starts exactly
+    /// as predicted; it counts against `max_idle_sessions` and expires when
+    /// the draft is abandoned.
+    pub prewarm_first_turn: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -4511,6 +5174,7 @@ impl Default for BackgroundSettings {
             daemon_idle_exit_minutes: 0,
             save_power_on_battery: false,
             keep_awake_while_working: false,
+            prewarm_first_turn: true,
         }
     }
 }
@@ -4800,6 +5464,24 @@ pub struct OutsideRepoChange {
     pub head_moved: bool,
 }
 
+/// Files a turn's tool records show it edited outside the thread's folder
+/// (see `EventPayload::OutsideEditsDetected`). The turn diff cannot show
+/// them, so clients say so quietly instead of looking like nothing changed.
+/// Only paths the turn's own tool records named are counted; shell writes
+/// are not tracked, so this is a detected count, never a complete one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideEdits {
+    /// Distinct edited paths outside the thread's folder.
+    pub files: u32,
+    /// The folders those paths sit in, first seen first, capped; the file
+    /// count above is never capped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// More folders than `folders` lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more_folders: bool,
+}
+
 /// A GitHub pull request a turn created or pushed to (see `EventPayload::PullRequestLinked`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PullRequestLink {
@@ -4982,6 +5664,32 @@ pub struct UsageLimit {
     pub used_percent: f64,
     pub window_minutes: Option<u64>,
     pub resets_at: Option<i64>,
+    /// The harness's own words for the reset when they could not be read as a
+    /// time, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.
+    /// Absent whenever `resets_at` is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_text: Option<String>,
+}
+
+impl UsageLimit {
+    /// Carry the reset over from a newer reading of the same window at `now`
+    /// (Unix seconds). A reported time wins and clears any text. Reported text
+    /// replaces a time that has passed, but not one still ahead. A reading that
+    /// reports neither keeps what was known.
+    pub fn take_reset_from(&mut self, newer: &UsageLimit, now: i64) {
+        match (newer.resets_at, &newer.resets_text) {
+            (Some(at), _) => {
+                self.resets_at = Some(at);
+                self.resets_text = None;
+            }
+            (None, Some(_)) if self.resets_at.is_some_and(|at| at > now) => {}
+            (None, Some(text)) => {
+                self.resets_at = None;
+                self.resets_text = Some(text.clone());
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// A provider question that does not pause the running turn.
@@ -5568,6 +6276,88 @@ mod orchestration_tests {
     }
 
     #[test]
+    fn approval_detail_redacts_credential_values_and_keeps_the_shape() {
+        let mut request = card(
+            "Bash",
+            serde_json::json!({
+                "command": format!("API_KEY=live-value-1 curl -H 'Authorization: Bearer {}' -H 'Cookie: session=cookie-value-3' https://user:url-value-4@example.test/deploy?token=query-value-5&region=eu --api-key flag-value-6 && make deploy", ["bearer", "value-2"].join("-")),
+                "env": { "DEPLOY_KEY": "env-value-7", "REGION": "eu" },
+                "headers": { "Authorization": "Bearer header-value-8", "Accept": "application/json" },
+                "api_key": "field-value-9",
+                "nested": [{ "name": "DB_PASSWORD", "value": "pair-value-10" }, ["SIGNING_KEY", "tuple-value-11"]],
+                "argv": ["deploy", "--token", "argv-value-12", "--region", "eu"],
+                "description": "Deploy with the saved password",
+                "secret": true,
+                "token_count": 42
+            }),
+        );
+        request.summary = "run: API_KEY=summary-value-13 make deploy".into();
+        request.suggestions = vec![
+            serde_json::json!({ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "API_KEY=rule-value-14 make:*" }] }),
+        ];
+        let shown = request.redacted_detail();
+        let text = serde_json::to_string(&shown).unwrap();
+        for value in [
+            "live-value-1",
+            "bearer-value-2",
+            "cookie-value-3",
+            "pass-value-4",
+            "query-value-5",
+            "flag-value-6",
+            "env-value-7",
+            "header-value-8",
+            "field-value-9",
+            "pair-value-10",
+            "tuple-value-11",
+            "argv-value-12",
+            "summary-value-13",
+            "rule-value-14",
+        ] {
+            assert!(!text.contains(value), "{value} leaked in {text}");
+        }
+        // The shape stays readable: names, host, flags and ordinary values survive.
+        assert_eq!(
+            shown.input["command"],
+            "API_KEY=[redacted] curl -H 'Authorization: Bearer [redacted]' -H 'Cookie: [redacted]' https://[redacted]@example.test/deploy?token=[redacted]&region=eu --api-key [redacted] && make deploy"
+        );
+        assert_eq!(shown.input["env"], serde_json::json!({ "DEPLOY_KEY": REDACTED_SECRET, "REGION": REDACTED_SECRET }));
+        assert_eq!(shown.input["headers"]["Accept"], "application/json");
+        assert_eq!(shown.input["description"], "Deploy with the saved password");
+        assert_eq!(shown.input["secret"], true, "a masked-prompt flag is not a credential");
+        assert_eq!(shown.input["token_count"], 42);
+        assert_eq!(shown.summary, "run: API_KEY=[redacted] make deploy");
+        // Idempotent: a stored copy read back and shown again is unchanged.
+        assert_eq!(serde_json::to_string(&shown.redacted_detail()).unwrap(), text);
+    }
+
+    #[test]
+    fn approval_detail_keeps_form_schemas_and_daemon_card_names() {
+        // A form schema names its secret fields; the schema itself is not a
+        // credential, but a default value inside it is.
+        let form = card(
+            "mcp_elicitation",
+            serde_json::json!({ "message": "Connect", "requestedSchema": { "type": "object", "required": ["api_key"], "properties": {
+                "api_key": { "type": "string", "title": "API key", "default": "default-value-1" },
+                "name": { "type": "string", "title": "Name" }
+            } } }),
+        );
+        let shown = form.redacted_detail();
+        assert_eq!(shown.input["requestedSchema"]["properties"]["api_key"]["title"], "API key");
+        assert_eq!(shown.input["requestedSchema"]["properties"]["api_key"]["default"], REDACTED_SECRET);
+        assert_eq!(shown.input["requestedSchema"]["required"], serde_json::json!(["api_key"]));
+        // A secret-request card names the variable it will write; that name
+        // is the point of the card and stays.
+        let secret = card(
+            SECRET_REQUEST_TOOL,
+            serde_json::json!({ "label": "Stripe key", "reason": "Billing", "env_key": "STRIPE_KEY", "file": ".env", "replaces": true }),
+        );
+        assert_eq!(secret.redacted_detail().input, secret.input);
+        // Known token shapes go even under a name that says nothing.
+        let pasted = card("Bash", serde_json::json!({ "command": "deploy --with sk-live-abcdefghijklmnop" }));
+        assert_eq!(pasted.redacted_detail().input["command"], "deploy --with [redacted]");
+    }
+
+    #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
         let row = ContentPart::SystemRow {
             kind: SystemRowKind::CoordinatorSetup,
@@ -5779,5 +6569,31 @@ mod compaction_settings_tests {
         assert!(with(50).is_ok() && with(95).is_ok());
         assert!(with(49).unwrap_err().contains("between 50% and 95%"));
         assert!(with(96).is_err());
+    }
+
+    #[test]
+    fn reset_text_fills_in_only_where_no_time_is_ahead() {
+        let limit = |resets_at: Option<i64>, text: Option<&str>| UsageLimit {
+            name: "This week".into(),
+            used_percent: 4.0,
+            window_minutes: Some(10080),
+            resets_at,
+            resets_text: text.map(str::to_string),
+        };
+        let reset = |l: &UsageLimit| (l.resets_at, l.resets_text.clone());
+        let text = || Some("Dec 25, 4pm".to_string());
+        let mut known = limit(Some(200), None);
+        known.take_reset_from(&limit(None, Some("Dec 25, 4pm")), 100);
+        assert_eq!(reset(&known), (Some(200), None), "a time still ahead beats text");
+        known.take_reset_from(&limit(None, Some("Dec 25, 4pm")), 300);
+        assert_eq!(reset(&known), (None, text()), "text replaces a time that passed");
+        known.take_reset_from(&limit(None, None), 300);
+        assert_eq!(reset(&known), (None, text()), "a reading without a reset keeps the text");
+        known.take_reset_from(&limit(Some(900), None), 300);
+        assert_eq!(reset(&known), (Some(900), None), "a reported time clears the text");
+        let wire = serde_json::to_value(&known).unwrap();
+        assert!(wire.get("resets_text").is_none(), "absent text stays off the wire: {wire}");
+        let old: UsageLimit = serde_json::from_str(r#"{"name":"5h","used_percent":1.0,"window_minutes":300,"resets_at":null}"#).unwrap();
+        assert_eq!(old.resets_text, None, "limits stored before the field still read");
     }
 }

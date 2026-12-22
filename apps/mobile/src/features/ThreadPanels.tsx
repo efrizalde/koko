@@ -2,15 +2,21 @@
 // limit (switch to another account and continue), and a permission change waiting for the turn
 // to end (stop and apply now). Both read `threads.target.get`, refreshed when the thread's status changes.
 import { randomUUID } from "expo-crypto";
+import { router } from "expo-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { AccountSummary, Thread, ThreadTargetState } from "../state/protocol";
 import { hasSignIn } from "../../../../packages/koko-client/src/machineAgents";
-import { armedHarnessSwitchLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
+import { armedHarnessSwitchLabel, harnessSwitchExecuting, harnessSwitchProgressLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { errorText, loadThread, rpc, threadMachine } from "../state/runtime";
 import { MenuButton } from "../ui/ActionMenu";
 import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { limitPanelActive, recoveryTimeLabel, waitingUntil } from "../state/errorCardModel";
+import { setLimitPanelActive } from "../state/limitPanel";
+import { rememberArmedSwitch, takeArmedSwitch } from "../state/armedSwitch";
+import { usePendingSends } from "../state/pendingSends";
+import { Busy } from "../ui/Busy";
 
 const PERMISSION_NAMES: Record<string, string> = {
   supervised: "Ask before acting",
@@ -51,34 +57,59 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     fetchedAt.current = now;
     let alive = true;
     rpc("threads.target.get", { thread_id: id })
-      .then((result) => alive && setTarget(result))
+      .then((result) => {
+        rememberArmedSwitch(id, result);
+        if (alive) setTarget(result);
+      })
       .catch(() => alive && setTarget(null));
     return () => {
       alive = false;
     };
   }, [id, thread]);
+  // Leaving the thread without sending lapses its armed harness switch
+  // (#218), like Cancel; the daemon checks the arm's identity, so a pick
+  // made after reopening survives this signal. No new control: Cancel
+  // stays the one action on the panel.
+  useEffect(() => {
+    if (!id) return;
+    return () => {
+      const armedId = takeArmedSwitch(id);
+      if (armedId) void rpc("threads.target.lapse_armed", { thread_id: id, armed_switch_id: armedId }).catch(() => {});
+    };
+  }, [id]);
+  const panelActive = limitPanelActive(target);
+  useEffect(() => {
+    if (!id) return;
+    setLimitPanelActive(id, panelActive);
+    return () => setLimitPanelActive(id, false);
+  }, [id, panelActive]);
   if (!thread || !target) return null;
   return (
     <>
-      {!!pendingNextTurn(thread, target) && <ArmedSwitch thread={thread} target={target} onApplied={setTarget} />}
-      {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={setTarget} />}
-      {target.quota_limited && <LimitRecovery thread={thread} />}
+      {!!pendingNextTurn(thread, target) && <ArmedSwitch thread={thread} target={target} onApplied={(next) => { rememberArmedSwitch(thread.id, next); setTarget(next); }} />}
+      {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={(next) => { rememberArmedSwitch(thread.id, next); setTarget(next); }} />}
+      {panelActive && <LimitRecovery thread={thread} target={target} />}
     </>
   );
 }
 
-/** The pending next-turn pick (#496, armed harness switch #218): nothing has changed yet; the next send uses it, Cancel leaves it untouched. */
+/** The pending next-turn pick (#496, armed harness switch #218): nothing has changed yet; the next send uses it, Cancel leaves it untouched. Once that send is in flight the switch is executing inside it, so the same panel says the handoff is being written and Cancel goes away until the send settles. */
 function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: ThreadTargetState; onApplied: (next: ThreadTargetState | null) => void }) {
   const { colors } = useTheme();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const harnessSwitch = target.target.provider.kind !== thread.provider.kind;
+  const executing = harnessSwitch && harnessSwitchExecuting(usePendingSends(thread.id));
   return (
     <Panel>
       <View style={{ flexDirection: "row", gap: space.sm, alignItems: "center" }}>
         <Icon name="arrow.triangle.swap" size={16} color={colors.secondary} />
         <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
-          {target.target.provider.kind !== thread.provider.kind ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
+          {executing ? harnessSwitchProgressLabel(target.target) : harnessSwitch ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
         </T>
+        {executing ? (
+          <Busy size="small" color={colors.secondary} accessibilityLabel="Switching harness" />
+        ) : (
         <Button
           size="medium"
           busy={busy}
@@ -99,8 +130,9 @@ function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: Th
         >
           Cancel
         </Button>
+        )}
       </View>
-      <ErrorBanner error={error} />
+      {!executing && <ErrorBanner error={error} />}
     </Panel>
   );
 }
@@ -142,7 +174,7 @@ function PermissionChange({ thread, target, onApplied }: { thread: Thread; targe
   );
 }
 
-function LimitRecovery({ thread }: { thread: Thread }) {
+function LimitRecovery({ thread, target }: { thread: Thread; target: ThreadTargetState }) {
   const { colors } = useTheme();
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
   const [selected, setSelected] = useState("");
@@ -166,20 +198,23 @@ function LimitRecovery({ thread }: { thread: Thread }) {
       (!hasSignIn(account.provider.kind) || (account.status !== "needs_sign_in" && account.status !== "signed_out")),
   );
   const choice = options.find((account) => account.provider.instance === selected) ?? options[0];
+  const until = waitingUntil(target);
   return (
     <Panel>
       <View style={{ flexDirection: "row", gap: space.sm }}>
         <Icon name="exclamationmark.triangle" size={16} color={colors.warning} />
         <View style={{ flex: 1, gap: space["2xs"] }}>
           <T variant="subhead" style={{ fontWeight: "500" }}>
-            Account usage limit reached
+            {until ? "Waiting for the usage limit to reset" : "Account usage limit reached"}
           </T>
           <T variant="footnote" tone="secondary">
-            {choice
-              ? "Choose another account to continue the interrupted task in this conversation."
-              : accounts === null
-                ? "Looking for another account…"
-                : "Add another account on your computer to continue, or wait for the limit to reset."}
+            {until
+              ? `This task continues on its own ${recoveryTimeLabel(until)}. Switch model or account to continue sooner, or cancel the wait.`
+              : choice
+                ? "Choose another account to continue the interrupted task in this conversation."
+                : accounts === null
+                  ? "Looking for another account…"
+                  : "Add another account on your computer to continue, or wait for the limit to reset."}
           </T>
         </View>
       </View>
@@ -220,6 +255,30 @@ function LimitRecovery({ thread }: { thread: Thread }) {
             }}
           >
             Switch and continue
+          </Button>
+        </View>
+      )}
+      {until && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Button
+            size="medium"
+            onPress={() => router.push({ pathname: "/composer-options", params: { section: "model", threadId: thread.id } })}
+          >
+            Switch model
+          </Button>
+          <Button
+            size="medium"
+            busy={busy}
+            onPress={() => {
+              setBusy(true);
+              setError("");
+              rpc("threads.interrupt", { thread_id: thread.id })
+                .then(() => loadThread(thread.id))
+                .catch((e) => setError(errorText(e, "cancel the wait")))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Cancel wait
           </Button>
         </View>
       )}

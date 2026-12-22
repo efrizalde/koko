@@ -15,11 +15,8 @@
 // - Placement: `alignItemWithTrigger` (the desktop default, mouse-opened) lays the popup over the trigger with
 //   the selected row's text on the trigger's value text (popup 1px right of the trigger, rows `anchor + 20`
 //   wide), kept 10px inside the window. Otherwise it opens 4px below (`side`/`align`, composer: `end`).
-// - Motion: the desktop popup has no transition classes (`document.getAnimations()` is empty while it opens and
-//   closes). GPUIX adds a small one for popups opened with the pointer (the motion phase asks for more life than
-//   the desktop has): a paint-only scale from 0.98 with an opacity fade, 150 ms `--ease-out` in and 80 ms out,
-//   about the trigger side (about the selected row's centre when the popup is laid over the trigger). A popup
-//   opened from the keyboard (Enter, Space, ↑/↓) and every close by key appear and disappear at once.
+// - The popup fades and scales from its trigger, 150 ms in and 80 ms out on a pointer dismissal.
+//   A keyboard dismissal (Escape, Tab, Enter, Space) unmounts it at once.
 //
 // Keyboard (Base UI Select): on the trigger Enter, Space, ↓ and ↑ open; a typed letter selects the next
 // matching option without opening. In the popup ↑/↓, Home/End move the highlight (skipping disabled rows), a
@@ -117,16 +114,8 @@ export function Select({
   const reveal = useRef(false)
   const escape = useEscapeLayer(open)
   useSettingsModal(open)
-  // Motion only for a popup the pointer opened and closed. `key` is the last input kind (a key press or a mouse press); the
-  // popup stays mounted through its exit (`leaving`) unless the close came from the keyboard.
-  const key = useRef(false)
-  const [still, setStill] = useState(false)
   const [present, setPresent] = useState(false)
-  const instantClose = useRef(false)
-  if (open) {
-    if (!present) setPresent(true)
-    instantClose.current = false
-  } else if (present && instantClose.current) setPresent(false)
+  if (open && !present) setPresent(true)
   const leaving = !open && present
 
   const s = SURFACE[surface]
@@ -136,7 +125,7 @@ export function Select({
   const selected = options.find((o): o is SelectOption => isOption(o) && o.value === value)
 
   const focusTrigger = () => { if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id) }
-  const setOpen = (next: boolean) => {
+  const setOpen = (next: boolean, instant = false) => {
     if (next) {
       // The padding-free wrapper: a padded element's reported bounds start at its content box.
       const b = rootRef.current ? renderer?.getElementBounds?.(rootRef.current.id) : null
@@ -144,16 +133,17 @@ export function Select({
       // Base UI highlights the selected option when the popup opens.
       setActive(selected && !selected.disabled ? selected.value : null)
       reveal.current = true
-      setStill(key.current)
-    } else instantClose.current = key.current
+    }
     setOpenState(next)
+    // Keyboard dismissal drops the popup now; pointer keeps it for the exit (`leaving`).
+    if (!next && instant) setPresent(false)
     if (!next) focusTrigger()
   }
   const commit = (next: string) => {
     if (valueProp === undefined) setOwn(next)
     if (next !== value) onValueChange?.(next)
   }
-  const pick = (v: string) => { const o = enabled.find((e) => e.value === v); if (!o) return; commit(v); setOpen(false) }
+  const pick = (v: string, instant = false) => { const o = enabled.find((e) => e.value === v); if (!o) return; commit(v); setOpen(false, instant) }
   const move = (to: 'next' | 'prev' | 'first' | 'last') => {
     if (!enabled.length) return
     const i = enabled.findIndex((o) => o.value === active)
@@ -217,7 +207,7 @@ export function Select({
         width="100%"
         input={{
           role: 'combobox', tabIndex: disabled ? -1 : 0,
-          onMouseDown: () => { key.current = false; pressedWhileOpen.current = open },
+          onMouseDown: () => { pressedWhileOpen.current = open },
           onClick: () => {
             if (disabled) return
             if (dismissedByOutside.current) { dismissedByOutside.current = false; return }
@@ -225,7 +215,6 @@ export function Select({
             setOpen(!open)
           },
           onKeyDown: (e: { key: string }) => {
-            key.current = true
             if (disabled || open) return
             if (e.key === 'enter' || e.key === 'space' || e.key === 'down' || e.key === 'up') return setOpen(true)
             const c = printable(e as never)
@@ -247,7 +236,6 @@ export function Select({
             : { side, align: align ?? (surface === 'composer' ? 'end' : 'start'), sideOffset })}
           kind="tooltip"
           material="none"
-          still={still}
           leaving={leaving}
           onLeft={() => setPresent(false)}
           fit="snap"
@@ -257,22 +245,19 @@ export function Select({
           role="listbox"
           tabIndex={0}
           autoFocus
-          onMouseDown={() => { key.current = false }}
           onMouseDownOutside={() => {
-            key.current = false
             dismissedByOutside.current = true
             queueMicrotask(() => { dismissedByOutside.current = false })
             setOpen(false)
           }}
           onKeyDown={(e) => {
-            key.current = true
-            if (e.key === 'escape') { if (escape.claim()) setOpen(false) }
-            else if (e.key === 'tab') setOpen(false)
+            if (e.key === 'escape') { if (escape.claim()) setOpen(false, true) }
+            else if (e.key === 'tab') setOpen(false, true)
             else if (e.key === 'down') move('next')
             else if (e.key === 'up') move('prev')
             else if (e.key === 'home') move('first')
             else if (e.key === 'end') move('last')
-            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active)
+            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active, true)
             else {
               const c = printable(e)
               const hit = c ? typeahead(c, active) : undefined

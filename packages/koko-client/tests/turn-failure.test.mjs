@@ -20,6 +20,30 @@ test("a failed turn carries its problem into the turn end for every kind", () =>
   }
 });
 
+test("a failed turn reports how long it worked, from its message to the failure", () => {
+  const started = applyEvent(emptyThreadState(), {
+    seq: 1, turn_id: T, at: AT, kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "go" }] },
+  });
+  const failed = applyEvent(started, { seq: 2, turn_id: T, at: "2026-11-06T10:47:30Z", kind: "turn_failed", error: "out of credits" });
+  assert.equal(endOf(failed).durationMs, 47.5 * 60_000);
+  // Without the turn's message in view there is nothing to measure from.
+  assert.equal(endOf(fold({ kind: "turn_failed", error: "out of credits" })).durationMs, 0);
+});
+
+test("a resumed turn that fails is timed from its reopening", () => {
+  let state = applyEvent(emptyThreadState(), {
+    seq: 1, turn_id: T, at: AT, kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "go" }] },
+  });
+  state = applyEvent(state, {
+    seq: 2, turn_id: T, at: "2026-11-06T10:05:00Z", kind: "turn_completed", stop_reason: "completed",
+    usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }, cost_usd: null, duration_ms: 300_000,
+  });
+  state = applyEvent(state, { seq: 3, turn_id: T, at: "2026-11-06T10:30:00Z", kind: "turn_resumed" });
+  state = applyEvent(state, { seq: 4, turn_id: T, at: "2026-11-06T10:32:00Z", kind: "turn_failed", error: "out of credits" });
+  const ends = state.blocks.filter((block) => block.kind === "turn_end");
+  assert.deepEqual(ends.map((end) => end.durationMs), [300_000, 120_000]);
+});
+
 test("a failure from before problems existed projects without one", () => {
   const end = endOf(fold({ kind: "turn_failed", error: "Provider disconnected" }));
   assert.equal(end.error, "Provider disconnected");
@@ -96,6 +120,17 @@ test("rate limits, a lost connection and an old agent name the agent and what to
   const old = describeTurnFailure(failure({ kind: "update_needed", subject: "claude" }), { provider: "claude-code" });
   assert.equal(old.title, "Update Claude Code");
   assert.deepEqual(old.action, { id: "update_agent", label: "Update Claude Code", params: { provider: "claude" } });
+});
+
+test("a temporary network-edge block names the block, keeps the login fine and offers no sign-in", () => {
+  const view = describeTurnFailure(failure({ kind: "offline", subject: "network_edge" }), { provider: "claude-code" });
+  assert.equal(view.title, "Claude Code was temporarily blocked by the network");
+  assert.match(view.body, /not a login problem: your login is fine/);
+  assert.match(view.body, /Send a message to continue/);
+  assert.equal(view.action.id, "retry");
+  const codex = describeTurnFailure(failure({ kind: "offline", subject: "network_edge" }), { provider: "codex", phone: true });
+  assert.equal(codex.title, "Codex was temporarily blocked by the network");
+  assert.equal(codex.action, undefined);
 });
 
 test("a request refused for its size says the follow-up continues without the attachments", () => {

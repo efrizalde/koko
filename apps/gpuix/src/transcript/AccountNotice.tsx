@@ -12,9 +12,14 @@ import { requireThreadClient, threadClientOrNull, useApp } from '../state.ts'
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { fg, muted, Para, ROW_LINE, RowIcon } from './kit.tsx'
+import { useFresh } from './motion.tsx'
+import { WavyRow } from './WavyLine.tsx'
 
-export function AccountNoticeRow({ threadId, text, notice }: { threadId: ThreadId; text: string; notice: AccountNotice }) {
+/** `wave`: the settled line between turns (`Transcript.tsx`), drawn as a wavy event row; without it, the live row inside the
+ *  running turn's work tree. */
+export function AccountNoticeRow({ threadId, text, notice, wave, at }: { threadId: ThreadId; text: string; notice: AccountNotice; wave?: boolean; at?: string }) {
   const t = useTheme()
+  const fresh = useFresh(at)
   const tree = useTreeSlot()
   const provider = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.provider : s.threads.find((thread) => thread.id === threadId)?.provider))
   const undo = notice.kind === 'account_switched' && !notice.superseded && !!provider && provider.kind === notice.to.kind && provider.instance === notice.to.instance
@@ -37,14 +42,22 @@ export function AccountNoticeRow({ threadId, text, notice }: { threadId: ThreadI
   // The thread's own machine decides: an older daemon there hides the button.
   const canContinue = waiting && !!threadClientOrNull(threadId)?.info?.features?.includes(ACCOUNT_WAIT_CONTINUE_FEATURE)
   const continueNow = () => run('continue now', async () => { await requireThreadClient(threadId).call('threads.account_wait.continue', { thread_id: threadId }) })
+  const actions = (undo || waiting) && <>
+    {canContinue && <RowAction testId="account-wait-continue" label="Continue now" aria="Continue now on the same account" busy={busy} onClick={continueNow} />}
+    <RowAction testId={undo ? 'account-undo' : 'account-wait-cancel'} label={undo ? 'Undo' : 'Cancel'} aria={undo ? 'Undo the account switch' : 'Cancel the wait'} busy={busy} onClick={undo ? switchBack : stop} />
+  </>
+  if (wave) return (
+    <WavyRow testId={`account-notice-${notice.kind}`} role={waiting ? 'status' : 'separator'} ariaLabel={text} fresh={fresh}>
+      <svg source={icon} style={{ width: 12, height: 12, flexShrink: 0, color: muted(t) }} />
+      <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{text}</Label>
+      {actions && <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginLeft: 2 }}>{actions}</div>}
+    </WavyRow>
+  )
   return (
     <div testId={`account-notice-${notice.kind}`} paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
       <RowIcon box={20} size={16} source={icon} color={muted(t)} />
       <Para color={muted(t)} lineHeight={ROW_LINE} selectable style={{ flexShrink: 1, minWidth: 0 }}>{text}</Para>
-      {(undo || waiting) && <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: ROW_LINE, flexShrink: 0 }}>
-        {canContinue && <RowAction testId="account-wait-continue" label="Continue now" aria="Continue now on the same account" busy={busy} onClick={continueNow} />}
-        <RowAction testId={undo ? 'account-undo' : 'account-wait-cancel'} label={undo ? 'Undo' : 'Cancel'} aria={undo ? 'Undo the account switch' : 'Cancel the wait'} busy={busy} onClick={undo ? switchBack : stop} />
-      </div>}
+      {actions && <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: ROW_LINE, flexShrink: 0 }}>{actions}</div>}
       {tree.lines}
     </div>
   )

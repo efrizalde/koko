@@ -47,6 +47,7 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   chipInsertionEdit,
+  COMPOSER_TRIGGER_AFTER,
   createComposerMentionReference,
   insideFencedCode,
   skillTriggerAt,
@@ -71,14 +72,18 @@ import { toastProblem } from '../problems/toast.ts'
 import { copyKey, copySkillHere, isCopying, useCopies } from './copyHere.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
-import { removalEdit, standingTokens, type Range } from './attached.ts'
+import { attachmentQuery, inPromptOrder, removalEdit, standingTokens, type Range } from './attached.ts'
 import { getState, localClient, machineOfProjectId, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
 import { useMachineLive } from '../machines/away.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
+import { EDGE_FADE } from '../native/local-build.ts'
 import { G } from './glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
-import { muted, PICKER_RADIUS, PopupLayer, popoverStyle, SectionLabel } from './Menu.tsx'
+import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
+
+/** Closing punctuation or a closing bracket: a completed chip sits against it with no space between. */
+const CLOSING_AFTER_CARET = new RegExp(`[${COMPOSER_TRIGGER_AFTER}]`)
 
 export interface SlashCommand {
   name: string
@@ -86,6 +91,9 @@ export interface SlashCommand {
   hint: string
   icon: string
   run: () => void
+  /** Checked before the typed token leaves the draft; false refuses the
+   *  command (it has already shown why) and keeps the draft exactly as typed. */
+  canRun?: () => boolean
   /** A harness command: typed into the prompt as `/invocation` rather than run here. */
   insert?: boolean
   invocation?: string
@@ -200,13 +208,16 @@ export function useCompletion({
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
   const [threadRefs, setThreadRefs] = useState<ComposerThreadReference[]>(() => referenceDrafts.get(draftKey)?.threads ?? [])
   const [pullRefs, setPullRefs] = useState<ComposerPullReference[]>(() => referenceDrafts.get(draftKey)?.pulls ?? [])
+  const hasText = text.length > 0
   useEffect(() => {
-    if (!text) { referenceDrafts.delete(draftKey); return }
     referenceDrafts.delete(draftKey)
+    if (!hasText) return
     referenceDrafts.set(draftKey, { mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
     if (referenceDrafts.size > 100) referenceDrafts.delete(referenceDrafts.keys().next().value!)
-  }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs, pullRefs])
+  }, [draftKey, hasText, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
+  // Keyboard dismissal (Escape, Enter, Tab pick) unmounts at once; a click pick plays the exit.
+  const [instantClose, setInstantClose] = useState(false)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[]; folders: string[] }>({ query: '', files: [], folders: [] })
   // This panel's mention searches supersede each other on the daemon: a new
@@ -241,7 +252,8 @@ export function useCompletion({
   const scope = useMemo(() => (mention ? parseMentionQuery(mention.query) : null), [mention])
   const term = scope ? scope.term : null
   const mentionKey = mention ? `@${mention.start}` : null
-  const filter: MentionFilter = scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
+  const attachmentsOnly = attachmentQuery(mention?.query ?? null)
+  const filter: MentionFilter = attachmentsOnly ? 'all' : scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
   // The directory picker behind the Folders chip: the folder being browsed, rooted at the project (or the thread's
   // worktree). A new `@` starts back at the root; drilling never attaches, only the picker's Use row does.
   const [browse, setBrowse] = useState<{ key: string; dir: string }>({ key: '', dir: '' })
@@ -497,12 +509,13 @@ export function useCompletion({
         plugin: rankSkills(skills, term, 12, 'plugin').map((s) => ({ id: `plugin:${s.path}`, type: 'plugin' as const, skill: s })),
       }
       if (filter !== 'all') return byKind[filter]
-      const attached: Item[] = attachments
+      const attached = attachments
         .filter((a) => a.part.type === 'attachment')
         .map((a) => ({ label: a.token.slice(1), name: a.part.type === 'attachment' ? a.part.name : '', mediaType: a.part.type === 'attachment' ? a.part.media_type : '' }))
         .map((a) => ({ ...a, title: attachmentViews?.get(a.label)?.title ?? a.name, preview: attachmentViews?.get(a.label)?.preview ?? null }))
-        .filter((a) => fuzzyScore(a.label, term) != null || fuzzyScore(a.name, term) != null)
+        .filter((a) => attachmentsOnly || fuzzyScore(a.title, term) != null || fuzzyScore(a.label, term) != null || fuzzyScore(a.name, term) != null)
         .map((a) => ({ id: `attachment:${a.label}`, type: 'attachment' as const, ...a }))
+      if (attachmentsOnly) return inPromptOrder(text, attached)
       // A few of each kind; when only one kind matches, all of it.
       const filled = MENTION_KINDS.filter((kind) => byKind[kind].length > 0).length + (attached.length ? 1 : 0)
       const cap = filled > 1 ? MENTION_ALL_PER_KIND : Infinity
@@ -522,12 +535,12 @@ export function useCompletion({
     ].sort((a, b) => a.score - b.score || a.kind - b.kind).slice(0, 16)
     const first = ranked[0]?.kind ?? 0
     return [...ranked.filter((row) => row.kind === first), ...ranked.filter((row) => row.kind !== first)].map(({ item }) => item).concat(elsewhere)
-  }, [mention, term, filter, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
+  }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
   const wants = (kind: MentionKind) => filter === 'all' || filter === kind
   const pullsLoading = !!hash && pullList.key !== pullKey
-  const loading = hash
+  const loading = attachmentsOnly ? false : hash
     ? pullsLoading
     : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
@@ -541,7 +554,7 @@ export function useCompletion({
     : mention && term !== null
       ? loading
         ? 'Searching…'
-        : mentionEmptyText(filter, term, !!projectId)
+        : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
         ? 'Loading agent skills…'
         : skill
@@ -573,18 +586,19 @@ export function useCompletion({
     ...listed.flatMap((item) => { const token = tokenOf(item); return token ? [token] : [] }),
   ])]
   const attachedIds = useMemo(() => {
-    if (listed.length === 0) return EMPTY_IDS
+    if (!listed.length || attachmentsOnly) return EMPTY_IDS
     const standing = standingTokens(text, knownTokens(), trigger)
     return new Set(listed.filter((item) => { if (item.type === 'folder' && item.browse && item.browse !== 'use') return false; const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
   },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listed, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
+    [listed, attachmentsOnly, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
 
   // The @ list leads with what the draft already carries, as one group (#246). The highlight still starts where it did: on the
   // first row of the unsorted list, wherever that row moved to.
   const items = useMemo<Item[]>(() => (mention ? [...listed.filter((item) => attachedIds.has(item.id)), ...listed.filter((item) => !attachedIds.has(item.id))] : listed), [listed, attachedIds, mention !== null])
   const attachedCount = mention ? attachedIds.size : 0
   const open = !composing && !!menuKey && dismissed !== menuKey
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const itemIds = useMemo(() => items.map(item => item.id).join('|'), [items])
   const signature = `${menuKey}:${mention ? filter : ''}:${itemIds}`
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
@@ -602,6 +616,9 @@ export function useCompletion({
     // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
     const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
     if (end > caret) token = token.slice(0, -1) + text[caret]
+    // Closing punctuation right after the caret takes no space before it, so a
+    // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
+    else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
     if (edit) return edit(start, end, token, added ? [added] : undefined)
     setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
     return true
@@ -620,9 +637,10 @@ export function useCompletion({
     return true
   }
 
-  const pick = (i: number) => {
+  const pick = (i: number, instant = false) => {
     const item = items[i]
     if (!item) return
+    setInstantClose(instant)
     // Drilling into a folder (or back up) never attaches it; only Use this folder, or a folder row under All, does.
     if (item.type === 'folder' && (item.browse === 'open' || item.browse === 'parent')) {
       if (mentionKey) setBrowse({ key: mentionKey, dir: item.path })
@@ -662,7 +680,7 @@ export function useCompletion({
       if (replace(mention.start, `@${item.skill.display_name ?? item.skill.name} `, skillReference(item.skill))) setPicked((map) => new Map(map).set(item.skill.path, item.skill))
     } else if (item.type === 'command' && slash) {
       if (item.command.insert) replace(slash.start, `/${item.command.invocation ?? item.command.name} `)
-      else if (replace(slash.start, '')) item.command.run()
+      else if (!item.command.canRun || item.command.canRun()) { if (replace(slash.start, '')) item.command.run() }
     } else if (item.type === 'skill') {
       const trigger = skill ?? slash
       if (!trigger) return
@@ -709,11 +727,11 @@ export function useCompletion({
     }
   }
 
-  /** Keys the textarea forwards while the list is up; true when handled. `other` is ⌥ or ⌘. */
-  const onKey = (raw: string, shift: boolean, ctrl = false, other = false): boolean => {
+  /** Keys the textarea forwards while the list is up; true when handled. */
+  const onKey = (raw: string, shift: boolean, ctrl = false, alt = false, cmd = false): boolean => {
     if (!open) return false
     // ←/→ switch the picker's chips until a term is typed; after that, and with a modifier, they move the caret.
-    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !other) {
+    if (mention && chips.length > 1 && mentionArrowsSwitchChips(mention.query) && (raw === 'left' || raw === 'right') && !shift && !ctrl && !alt && !cmd) {
       const at = Math.max(0, chips.indexOf(filter))
       selectFilter(chips[(at + (raw === 'right' ? 1 : -1) + chips.length) % chips.length]!)
       return true
@@ -723,6 +741,7 @@ export function useCompletion({
     const key = emacs && raw === 'n' ? 'down' : emacs && raw === 'p' ? 'up' : raw
     if (key === 'escape') {
       setDismissed(menuKey)
+      setInstantClose(true)
       return true
     }
     if (!items.length) return false
@@ -732,12 +751,15 @@ export function useCompletion({
       return true
     }
     if (key === 'enter' && !shift) {
-      pick(index)
+      pick(index, true)
       return true
     }
-    if (key === 'tab') {
+    // Only plain Tab picks: a modified Tab belongs to the system or the app
+    // (switching windows or tabs, moving focus backwards), so it stands down
+    // unhandled, as modified arrows do, and leaves the draft alone.
+    if (key === 'tab' && !shift && !ctrl && !alt && !cmd) {
       // Native interception cancels the tab before it reaches the edit buffer.
-      pick(index)
+      pick(index, true)
       return true
     }
     return false
@@ -827,15 +849,14 @@ export function useCompletion({
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
   const menu = (width: number | null) =>
-    open ? (
-    <CompletionList
+    <PopupPresence instant={instantClose}>{open && <CompletionList
       width={width}
       items={items}
       index={index}
       grouped={!mention || filter === 'all'}
       attached={attachedIds}
       attachedCount={attachedCount}
-      chips={mention ? chips : []}
+      chips={mention && !attachmentsOnly ? chips : []}
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
@@ -843,8 +864,7 @@ export function useCompletion({
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
       onPick={pick}
-    />
-    ) : null
+    />}</PopupPresence>
 
   const references = useMemo(() => {
     if (mentionRefs.length === 0 && threadRefs.length === 0 && pullRefs.length === 0 && mentioned.size === 0 && picked.size === 0) return NO_TOKENS
@@ -960,6 +980,8 @@ function itemTitle(item: Item): string {
 }
 
 function CompletionList({
+  leaving,
+  onLeft,
   width,
   items,
   index,
@@ -974,7 +996,7 @@ function CompletionList({
   threads,
   onHover,
   onPick,
-}: {
+}: PopupExit & {
   width: number | null
   items: Item[]
   index: number
@@ -1000,9 +1022,14 @@ function CompletionList({
     threads: Object.fromEntries(threads.map((th) => [th.id, th])),
   }), [projects, threads])
   const projectName = (id: string | null | undefined) => (id && !isFreeChatProject(id) ? lookups.projects[id]?.name : undefined)
+  // Ten 36px rows, one section label and the 6px list padding: the compact row must not push Agents below the fold.
+  const listMax = 402
+  const capped = windowHeight * 0.5 < listMax && items.length > 9
   return (
     // The shared popup layer, so the list frosts like every menu on glass (ADE-71). It takes no focus: the composer keeps typing.
     <PopupLayer
+      leaving={leaving}
+      onLeft={onLeft}
       kind="menu"
       side="top"
       align="start"
@@ -1012,7 +1039,7 @@ function CompletionList({
       style={{ ...popoverStyle(t), borderRadius: PICKER_RADIUS, display: 'flex', flexDirection: 'column', ...(width === null ? {} : { width: Math.min(width, windowWidth - 16) }), maxWidth: windowWidth - 16, overflow: 'hidden' }}
     >
       {chips.length > 1 && <MentionChips chips={chips.map((id) => ({ id, label: MENTION_FILTER_LABEL[id] }))} active={filter} onSelect={onFilter} />}
-      <div style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(352, windowHeight * 0.45) }}>
+      <div edgeFade={capped && EDGE_FADE ? { bottom: 28 } : undefined} style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(listMax, windowHeight * 0.5) }}>
       {items.length === 0 ? (
         <div style={{ display: 'flex', paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}>
           <Label color={muted(t, 0.6)} size={13} lineHeight={20}>
@@ -1117,6 +1144,7 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
   const t = useTheme()
   const tail = (text: string, mono = false) => <Label color={muted(t, mono ? 0.4 : 0.45)} size={13} truncate style={{ flexShrink: 0, maxWidth: '38%' }} {...(mono ? { font: FONT_MONO } : {})}>{text}</Label>
   switch (item.type) {
+    case 'attachment': return tail('@' + item.label, true)
     case 'thread': {
       const age = threadAgeLabel(item.thread.updated_at)
       return tail(age ? `${threadAgentLabel(item.thread)} · ${age}` : threadAgentLabel(item.thread))

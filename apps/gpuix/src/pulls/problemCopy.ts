@@ -8,7 +8,7 @@ import type { Problem } from '../../../../packages/koko-client/src/types.ts'
 // GitHub-specific recovery when the project's remote confirms that provider.
 export function reviewProblem(error: unknown, remote?: string | null): Problem {
   const problem = ghProblem(error)
-  if ((problem.subject === 'gh' || problem.subject === 'github_remote') && !githubRepo(remote)) {
+  if ((problem.subject === 'gh' || problem.subject === 'gh_rate_limit' || problem.subject === 'github_remote') && !githubRepo(remote)) {
     return { kind: 'internal', retryable: true, detail: problem.detail }
   }
   return problem
@@ -43,6 +43,7 @@ export function reviewGuidance(detail: string, host?: string): string | undefine
     if (detail.startsWith('GitLab could not find this project')) return 'Check the project URL and make sure your account can open it on ' + target + '.'
     if (detail.startsWith('GitLab rate-limited')) return target + ' has temporarily limited requests. Wait a few minutes and try again.'
   }
+  if (detail.startsWith('Bitbucket pipelines need credentials')) return 'Configure BITBUCKET_EMAIL and BITBUCKET_API_TOKEN or BITBUCKET_ACCESS_TOKEN on the project machine.'
   if (detail.startsWith('Bitbucket rate limit reached')) return 'Bitbucket has temporarily limited requests. Wait a few minutes and try again.'
   if (detail.startsWith('Bitbucket API tokens require')) return 'Set BITBUCKET_EMAIL for the Bitbucket API token on the project machine.'
   if (detail.startsWith('Bitbucket could not access this resource')) return 'Check that the Bitbucket token on the project machine has access to this repository.'

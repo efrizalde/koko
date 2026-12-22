@@ -19,6 +19,7 @@ import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
 import { space } from "../../ui/theme";
 import { Section } from "./common";
+import { filterIntegrations } from "./integrationsModel";
 
 const ACTIONS: Record<IntegrationAction, string> = {
   install: "Install",
@@ -122,15 +123,13 @@ export function IntegrationsSettings({
       disabled: busy || !online,
       onPress: () => void change(item, action),
     })),
-    ...(item.connect_url ? [{ title: item.installed ? "Manage connection" : "Connect", icon: "link" as const, onPress: () => open(item.connect_url!) }] : []),
+    ...(item.connect_url ? [{ title: item.installed ? "Manage connection" : "Connect", icon: "wifi" as const, onPress: () => open(item.connect_url!) }] : []),
     ...(item.can_login
-      ? [{ title: "Sign in", icon: "key" as const, disabled: !canLogin || busy, subtitle: canLogin ? undefined : "Open a Claude Code conversation in this project first", onPress: () => void login(item) }]
+      ? [{ title: "Sign in", icon: "person.badge.key" as const, disabled: !canLogin || busy, subtitle: canLogin ? undefined : "Open a Claude Code conversation in this project first", onPress: () => void login(item) }]
       : []),
   ];
-  const needle = query.trim().toLowerCase();
-  const items = catalog.items.filter(
-    (i) => i.kind === category && `${i.name} ${i.description ?? ""} ${i.id}`.toLowerCase().includes(needle),
-  );
+  const needle = query.trim();
+  const items = filterIntegrations(catalog.items, category, query);
   const project = lists.projects.find((p) => p.id === projectId);
   const native = provider === "claude-code" || provider === "codex";
   return (

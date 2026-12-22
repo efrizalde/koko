@@ -175,6 +175,23 @@ test("finished background processes fold with work while delegated agents stay v
   ]);
 });
 
+test("turn expansion follows key changes even when the caller reuses a set", () => {
+  const project = createTurnRows("thread");
+  const keys = new Set(["other"]);
+  const work = () => project(blocks, keys).find((row) => row.kind === "work");
+  const folded = work();
+  assert.equal(folded.expanded, false);
+  assert.equal(work(), folded);
+  keys.delete("other");
+  keys.add("turn-1");
+  const open = work();
+  assert.equal(open.expanded, true);
+  keys.add("unrelated");
+  assert.equal(work(), open);
+  keys.clear();
+  assert.equal(work().expanded, false);
+});
+
 test("settled row identities and expanded work survive updates in another turn", () => {
   const project = createTurnRows();
   const open = new Set(["turn-1"]);
@@ -278,6 +295,21 @@ test("an outside-change warning stays visible after a collapsed group worktree t
   );
 });
 
+
+test("a detected outside-edits row stays visible after a collapsed turn", () => {
+  const outside = {
+    ...base,
+    kind: "outside_edits_detected",
+    id: "outside-edits:6",
+    seq: 6,
+    edits: { files: 2, folders: ["/work/other/src"] },
+  };
+  const rendered = content(createTurnRows()([...blocks, outside], new Set()));
+  assert.deepEqual(
+    rendered.map((block) => block.kind),
+    ["user", "assistant", "turn_end", "outside_edits_detected"],
+  );
+});
 
 test("a running turn folds finished processes into its steps and collapses running ones into one row", () => {
   const command = (id, seq, status, kind = "process") => ({

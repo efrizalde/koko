@@ -33,7 +33,7 @@ const thread = { id: 'fixture-thread', project_id: project.id, title: 'Fix the c
 let settings: Record<string, unknown> = {
   default_provider: 'claude-code', default_permission_mode: 'supervised', worktrees_default: false, generate_titles: true, notifications: false,
   auto_update_harnesses: false, check_harness_versions: false, auto_update_daemon: false, providers: {},
-  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false, keep_awake_while_working: false },
+  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false, keep_awake_while_working: false, prewarm_first_turn: true },
   access: { tailscale: true }, computer_use: { enabled: false, foreground: 'ask', show_cursor: false },
   orchestration: { max_active_children: 4, lead_max_children: 6, max_depth: 2, lead_autonomy: 'propose_large', lead_workspace: 'shared', lead_push_without_asking: false, rotation_budget_tokens: 200000 },
 }
@@ -45,7 +45,7 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) {
   message(ws, raw) {
     const request = JSON.parse(String(raw)) as { id: number; method: string; params: Record<string, any> }
     const handlers: Record<string, () => unknown> = {
-      'daemon.info': () => ({ protocol_version: PROTOCOL_VERSION, environment_id: 'studio', machine_id: 'studio', hostname: 'Studio', version: '0.1.9', os: 'windows', arch: 'x86_64', data_dir: '/fixture', scopes: [], started_at: at, features: [] }),
+      'daemon.info': () => ({ protocol_version: PROTOCOL_VERSION, environment_id: 'studio', machine_id: 'studio', hostname: 'Studio', version: '0.1.9', os: 'windows', arch: 'x86_64', data_dir: '/fixture', scopes: ['access_read', 'access_write'], started_at: at, features: [] }),
       'projects.list': () => ({ projects: [project] }),
       'threads.list': () => ({ threads: request.params.parent_thread_id ? [] : [thread] }),
       'threads.get': () => ({ thread, transcript: [], pending_approvals: [], next_before_seq: null }),
@@ -63,6 +63,8 @@ const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req, s) {
       'access.exposure.set': () => { exposure = { ...exposure, tailscale: request.params.tailscale, ...(request.params.mode ? { tailscale_mode: request.params.mode } : {}) }; return exposure },
       'access.tokens.list': () => ({ tokens }),
       'access.tokens.revoke': () => { const token = tokens.find((t) => t.id === request.params.token_id); if (token) token.revoked = true; return {} },
+      'access.tokens.restore': () => { const token = tokens.find((t) => t.id === request.params.token_id); if (token) token.revoked = false; return {} },
+      'access.tokens.delete': () => { const at = tokens.findIndex((t) => t.id === request.params.token_id); if (at >= 0) tokens.splice(at, 1); return {} },
       'access.pairing.create': () => ({ code: '482913', expires_at: new Date(Date.now() + 10 * 60_000).toISOString(), endpoints: [`wss://${DNS}:8444/ws`, 'ws://127.0.0.1:4219/ws'] }),
     }
     const handler = handlers[request.method]

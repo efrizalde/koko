@@ -8,7 +8,10 @@
 //!
 //! Subjects: a harness's short tool name (`claude`, `codex`, `cursor`, ...) for a signed-out, missing or
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
-//! `request_too_large` for a request the provider refused for its size.
+//! `request_too_large` for a request the provider refused for its size, `network_edge` for a temporary
+//! network-edge challenge that refused a healthy request, `image_rejected` for a request refused because
+//! an image in it could not be read, and `tool_call_rejected` for a request refused because one tool
+//! call in its history is malformed or unpaired.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -57,11 +60,22 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
         return Some(signal_problem(kind, signal, text));
     }
     let lower = text.to_ascii_lowercase();
+    // A temporary network-edge challenge (403 plus a challenge-page marker)
+    // is not a sign-in failure, whatever auth label the harness put on it.
+    if is_network_edge_block(text) {
+        return Some(network_edge_problem(kind, text));
+    }
     if signed_out(kind, text, &lower) {
         return Some(signed_out_problem(kind, text));
     }
     if is_request_too_large(text) {
         return Some(request_too_large_problem(text));
+    }
+    if is_image_rejected(text) {
+        return Some(image_rejected_problem(text));
+    }
+    if !rejected_tool_call_ids(text).is_empty() {
+        return Some(tool_call_rejected_problem(text));
     }
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
@@ -82,11 +96,27 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
 /// failure is neither.
 pub fn terminal_reason(kind: ProviderKind, text: &str) -> Option<DelegationTerminalReason> {
     let lower = text.to_ascii_lowercase();
-    if model_unavailable(&lower) {
+    // The catalog shapes count too: Koko already names them model-not-found
+    // on the child thread, so its receipt must not call them generic.
+    if model_unavailable(&lower) || is_model_catalog_failure(text) {
         return Some(DelegationTerminalReason::ModelUnavailable);
     }
     if rate_limited(&lower) && !signed_out(kind, text, &lower) {
         return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    None
+}
+
+/// The named terminal reason a classified [`Problem`] is, when it is one.
+/// Some harnesses name the cause only in structured fields (a Codex
+/// `usageLimitExceeded` code over a generic "Request failed"), so the
+/// problem the turn recorded knows more than its failure text.
+pub fn terminal_reason_for_problem(problem: &Problem) -> Option<DelegationTerminalReason> {
+    if problem.subject.as_deref() == Some("rate_limit") {
+        return Some(DelegationTerminalReason::QuotaExhausted);
+    }
+    if problem.action.as_ref().is_some_and(|action| action.id == "choose_model") {
+        return Some(DelegationTerminalReason::ModelUnavailable);
     }
     None
 }
@@ -150,6 +180,11 @@ fn codex_info_problem(info: &serde_json::Value, text: &str) -> Option<Option<Pro
 
 /// The problem a failed Codex turn is: its `codexErrorInfo` first, then its text.
 pub fn classify_codex(info: Option<&serde_json::Value>, text: &str) -> Option<Problem> {
+    // The edge shape in the text wins over an `unauthorized` info code: the
+    // login is fine and the block is temporary.
+    if is_network_edge_block(text) {
+        return Some(network_edge_problem(ProviderKind::Codex, text));
+    }
     match info.and_then(|info| codex_info_problem(info, text)) {
         Some(named) => named,
         None => classify(ProviderKind::Codex, text),
@@ -270,11 +305,182 @@ pub fn is_request_too_large(text: &str) -> bool {
     NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
+/// Whether `text` is a provider refusing a request because an image in it can't be read (#868): a corrupt,
+/// empty or mislabelled image, which stays in the session's history and fails every later request the same
+/// way. Only the providers' own wordings count, so an ordinary error that merely mentions an image does not.
+pub fn is_image_rejected(text: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "could not process image",
+        "unable to process image",
+        "image cannot be empty",
+        "image does not match the provided media type",
+        "image exceeds 5 mb maximum",
+        "image_parse_error",
+        "invalid_image",
+        "does not represent a valid image",
+        "the image data you provided",
+        "invalid image data",
+        "unsupported image",
+        "image format is not supported",
+    ];
+    let lower = text.to_ascii_lowercase();
+    NEEDLES.iter().any(|needle| lower.contains(needle))
+}
+
+fn image_rejected_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("image_rejected").with_copy(
+        "The agent couldn't read an image in this thread",
+        "Send a follow-up and Koko will continue this thread without resending the images it couldn't read.",
+    )
+}
+
+/// The tool call ids a provider rejection in `text` names, in order, without
+/// repeats. Only the providers' own wordings that identify a specific call
+/// count, so recovery can remove exactly that call and nothing else: a
+/// rejection that names no call (a bad input shape, a role order complaint)
+/// returns empty and never triggers history surgery. The call stays in the
+/// session's history, so resending that history is refused the same way
+/// until the call is left out.
+pub fn rejected_tool_call_ids(text: &str) -> Vec<String> {
+    // Each needle ends where the named id starts; the first also names a
+    // comma-separated list of ids.
+    const NEEDLES: &[(&str, bool)] = &[
+        // Anthropic: a `tool_use` block with no `tool_result` after it, or a
+        // `tool_result` block whose `tool_use` is not in the previous message.
+        ("`tool_use` ids were found without `tool_result` blocks immediately after:", true),
+        ("unexpected `tool_use_id` found in `tool_result` blocks:", false),
+        // OpenAI Responses: a function call output for a call the history lacks.
+        ("no tool call found for function call output with call_id", false),
+        ("no tool call found for tool call output with call_id", false),
+        // A call id the history repeats or the provider cannot pair.
+        ("duplicate function call id", false),
+        ("duplicate tool call id", false),
+        ("unknown tool call id", false),
+        ("invalid tool call id", false),
+    ];
+    // An id, not the next word of a sentence: call ids carry a digit, an
+    // underscore or a hyphen (`toolu_...`, `call_...`).
+    let is_id = |token: &str| {
+        token.len() >= 3
+            && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && token.bytes().any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    };
+    let lower = text.to_ascii_lowercase();
+    let mut ids: Vec<String> = Vec::new();
+    for (needle, list) in NEEDLES {
+        let mut offset = 0;
+        while let Some(pos) = lower[offset..].find(needle) {
+            let start = offset + pos + needle.len();
+            offset = start;
+            // The ids run to the end of the sentence, separated by commas,
+            // spaces or the word "and". Prose after a single id is not an id.
+            let tail = &text[start..];
+            let tail = tail.split(['.', '\n', '"']).next().unwrap_or_default();
+            for token in tail.split(|c: char| c == ',' || c.is_whitespace()) {
+                let token = token.trim_matches(|c: char| matches!(c, '`' | '\'' | ':' | ';' | '(' | ')' | '[' | ']'));
+                if token.eq_ignore_ascii_case("and") || token.is_empty() {
+                    continue;
+                }
+                if !is_id(token) {
+                    break;
+                }
+                if !ids.iter().any(|id| id == token) {
+                    ids.push(token.to_string());
+                }
+                if !list {
+                    break;
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn tool_call_rejected_problem(detail: &str) -> Problem {
+    Problem::new(ProblemKind::InvalidInput, detail).with_subject("tool_call_rejected").with_copy(
+        "The provider rejected a tool call in this thread",
+        "Koko continues this thread on a new session without that tool call. Send a follow-up if it does not continue.",
+    )
+}
+
 fn request_too_large_problem(detail: &str) -> Problem {
     Problem::new(ProblemKind::InvalidInput, detail).with_subject("request_too_large").with_copy(
         "The request was too large",
         "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
     )
+}
+
+/// `Problem.subject` of a temporary network-edge block; clients word it with
+/// `describeTurnFailure` / `describeProblem`.
+pub const NETWORK_EDGE_SUBJECT: &str = "network_edge";
+
+/// Challenge-page markers a provider's network edge serves instead of the
+/// API answer. Kept to page titles and challenge machinery, never generic
+/// refusal words, so a genuine refusal is not retried as a challenge.
+const CHALLENGE_MARKERS: &[&str] = &[
+    "attention required",
+    "just a moment",
+    "checking your browser",
+    "verify you are human",
+    "are you a robot",
+    "cf-chl",
+    "cf_chl",
+    "challenge-platform",
+    "/cdn-cgi/challenge",
+];
+
+/// Words that name a real credential failure. Their presence keeps a text
+/// out of the edge shape even beside a 403 and a marker, so a refused key
+/// or a revoked token never takes the retry path.
+const CREDENTIAL_FAILURES: &[&str] = &[
+    "invalid api key",
+    "oauth token revoked",
+    "oauth token has expired",
+    "invalid bearer",
+    "please run /login",
+    "not logged in",
+    "not signed in",
+];
+
+fn has_status_403(lower: &str) -> bool {
+    // A standalone 403: not part of a longer number (4030, 1403) or word.
+    lower.match_indices("403").any(|(index, matched)| {
+        let before_ok = index == 0 || !lower.as_bytes()[index - 1].is_ascii_alphanumeric();
+        let after = index + matched.len();
+        let after_ok = after >= lower.len() || !lower.as_bytes()[after].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
+}
+
+/// Whether `text` is a temporary network-edge block: an HTTP 403 carrying a
+/// challenge-page marker, and no real credential failure. A bare 403, a
+/// marker without the status, and a refused credential are all excluded.
+pub fn is_network_edge_block(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    has_status_403(&lower)
+        && CHALLENGE_MARKERS.iter().any(|marker| lower.contains(marker))
+        && !CREDENTIAL_FAILURES.iter().any(|needle| lower.contains(needle))
+}
+
+/// Whether `text` is the Claude shape that retries in place: the edge block
+/// above, reported under an authentication-failed label. The label is
+/// required here (and only here), so an unlabelled 403 challenge is named
+/// a temporary block but does not hold a turn open retrying.
+pub fn is_network_edge_auth_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    (lower.contains("authentication_failed") || lower.contains("authentication failed")) && is_network_edge_block(text)
+}
+
+/// A temporary network-edge block: the login is fine, sending a message
+/// continues once the block clears. No sign-in action is offered.
+pub fn network_edge_problem(kind: ProviderKind, detail: &str) -> Problem {
+    Problem::new(ProblemKind::Offline, detail)
+        .with_subject(NETWORK_EDGE_SUBJECT)
+        .with_copy(
+            format!("{} was temporarily blocked by the network", label(kind)),
+            "This is a temporary network block, not a login problem: your login is fine. Send a message to continue.",
+        )
+        .with_action(ProblemAction::retry("Try again"))
 }
 
 fn signed_out(kind: ProviderKind, text: &str, lower: &str) -> bool {
@@ -578,6 +784,15 @@ pub fn stalled_start_problem(kind: ProviderKind, detail: &str) -> Problem {
         .with_action(ProblemAction::retry("Try again"))
 }
 
+/// Whether an exit is an external `SIGTERM` (#1083): the signal itself, as
+/// a driver's exit text names it, or exit code 143 (128 + 15) where the
+/// platform reports no signal. A stop Koko requested never reaches here as
+/// either: its driver reports no error and no code. `SIGKILL` and crash
+/// signals are not this; they keep their problem.
+pub fn is_external_sigterm_exit(kind: ProviderKind, code: Option<i32>, error: Option<&str>) -> bool {
+    code == Some(143) || error.is_some_and(|error| stopped_by_signal(kind, error) == Some("SIGTERM"))
+}
+
 /// The signal named by a driver's exit text ("Claude Code was stopped by SIGKILL", see `claude::exit_error`).
 fn stopped_by_signal(kind: ProviderKind, text: &str) -> Option<&str> {
     let rest = text.trim_start().strip_prefix(label(kind))?.strip_prefix(" was stopped by ")?;
@@ -627,6 +842,27 @@ mod tests {
         // Only the driver's own exit text, not a sentence that mentions a signal.
         assert_eq!(classify(ProviderKind::ClaudeCode, "the test was stopped by SIGKILL"), None);
         assert_eq!(classify(ProviderKind::Codex, "Claude Code was stopped by SIGKILL"), None);
+    }
+
+    /// An external SIGTERM, by signal or by its 143 exit code, is the one
+    /// signal exit that is not a failure (#1083); every other signal is.
+    #[test]
+    fn an_external_sigterm_exit_is_named_by_signal_or_code_143_only() {
+        let claude = ProviderKind::ClaudeCode;
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM")));
+        assert!(is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGTERM\nsuspending")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("exit code 143")));
+        assert!(is_external_sigterm_exit(claude, Some(143), Some("some stderr tail")));
+        assert!(is_external_sigterm_exit(claude, Some(143), None));
+        // SIGKILL keeps its low-memory problem and crash signals theirs.
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGKILL")));
+        assert!(!is_external_sigterm_exit(claude, None, Some("Claude Code was stopped by SIGSEGV")));
+        assert!(!is_external_sigterm_exit(claude, Some(137), Some("exit code 137")));
+        assert!(!is_external_sigterm_exit(claude, Some(1), Some("exit code 1")));
+        // A stop Koko requested reports neither code nor error, and another
+        // harness's words do not name this one's exit.
+        assert!(!is_external_sigterm_exit(claude, None, None));
+        assert!(!is_external_sigterm_exit(ProviderKind::Codex, None, Some("Claude Code was stopped by SIGTERM")));
     }
 
     fn kind_of(provider: ProviderKind, text: &str) -> Option<(ProblemKind, Option<String>)> {
@@ -701,6 +937,68 @@ mod tests {
     }
 
     #[test]
+    fn a_request_refused_for_an_unreadable_image_is_named_and_nothing_else_is() {
+        let rejected = Some((ProblemKind::InvalidInput, Some("image_rejected".to_string())));
+        for text in [
+            "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\"}}",
+            "messages.3.content.1.image.source.base64: image cannot be empty",
+            "messages.0.content.0.image.source.base64.data: Image does not match the provided media type image/png",
+            "messages.0.content.0.image.source.base64: image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes",
+            "unexpected status 400 Bad Request: {\"error\":{\"code\":\"invalid_image\",\"message\":\"Invalid image.\"}}",
+            "{\"error\":{\"message\":\"The image data you provided does not represent a valid image.\",\"code\":\"image_parse_error\"}}",
+        ] {
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+            assert!(is_image_rejected(text), "{text}");
+        }
+        for text in
+            ["Read the image at ./shot.png", "connection reset by peer", "image generation is not available", "413 Payload Too Large"]
+        {
+            assert!(!is_image_rejected(text), "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "Could not process image").unwrap();
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("without resending the images")), "{problem:?}");
+    }
+
+    #[test]
+    fn a_rejection_naming_a_tool_call_gives_its_id_and_nothing_else_does() {
+        let rejected = Some((ProblemKind::InvalidInput, Some("tool_call_rejected".to_string())));
+        for (text, ids) in [
+            (
+                "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.2.content.0: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01ABC. Each `tool_use` block must have a corresponding `tool_result` block in the next message.\"}}",
+                vec!["toolu_01ABC"],
+            ),
+            (
+                "messages.1.content.0: unexpected `tool_use_id` found in `tool_result` blocks: toolu_02XYZ. Each `tool_result` block must have a corresponding `tool_use` block in the previous message.",
+                vec!["toolu_02XYZ"],
+            ),
+            (
+                "`tool_use` ids were found without `tool_result` blocks immediately after: toolu_a1, toolu_b2 and toolu_a1.",
+                vec!["toolu_a1", "toolu_b2"],
+            ),
+            ("No tool call found for function call output with call_id call_9f8e.", vec!["call_9f8e"]),
+            ("duplicate tool call id: call_9f8e in the history", vec!["call_9f8e"]),
+        ] {
+            assert_eq!(rejected_tool_call_ids(text), ids, "{text}");
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+        }
+        // A rejection that names no call, and prose after the words, give no id:
+        // recovery must never guess which call to remove.
+        for text in [
+            "messages.1.content.1.tool_use.input: Input should be a valid dictionary",
+            "messages with role 'tool' must be a response to a preceding message with 'tool_calls'",
+            "invalid tool call id was provided",
+            "the tool call failed: connection reset by peer",
+            "tool call schema was invalid",
+        ] {
+            assert_eq!(rejected_tool_call_ids(text), Vec::<String>::new(), "{text}");
+            assert_ne!(kind_of(ProviderKind::ClaudeCode, text), rejected, "{text}");
+        }
+        let problem = classify(ProviderKind::Codex, "No tool call found for function call output with call_id call_9f8e.").unwrap();
+        assert!(!problem.retryable, "resending the same history cannot work");
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("without that tool call")), "{problem:?}");
+    }
+
+    #[test]
     fn a_request_refused_for_its_size_is_named_and_nothing_else_is() {
         let too_large = Some((ProblemKind::InvalidInput, Some("request_too_large".to_string())));
         for text in [
@@ -740,6 +1038,11 @@ mod tests {
             "The model is unavailable for your account.",
             "invalid model identifier",
             "You do not have access to model opus-9.",
+            // Catalog shapes Koko already names on the child thread.
+            "The model `gpt-9` does not exist or you do not have access to it",
+            "{\"type\":\"not_found_error\",\"message\":\"model: gpt-9\"}",
+            "not a valid model: gpt-9",
+            "model catalog is stale",
         ] {
             assert_eq!(terminal_reason(ProviderKind::Codex, text), Some(ModelUnavailable), "{text}");
         }
@@ -760,6 +1063,53 @@ mod tests {
         ] {
             assert_eq!(terminal_reason(ProviderKind::ClaudeCode, text), None, "{text}");
         }
+        // A classified problem knows more than generic failure text: a Codex
+        // limit code and a model catalog card name the receipt reason.
+        let quota = classify_codex(Some(&json!("usageLimitExceeded")), "Request failed").unwrap();
+        assert_eq!(terminal_reason_for_problem(&quota), Some(QuotaExhausted));
+        let model = model_catalog_problem(ProviderKind::Codex, "Request failed");
+        assert_eq!(terminal_reason_for_problem(&model), Some(ModelUnavailable));
+        let signed_out = classify(ProviderKind::ClaudeCode, "Invalid API key. Please run /login").unwrap();
+        assert_eq!(terminal_reason_for_problem(&signed_out), None);
+    }
+
+    #[test]
+    fn a_network_edge_challenge_is_a_temporary_block_not_a_sign_out() {
+        let edge = Some((ProblemKind::Offline, Some("network_edge".to_string())));
+        for text in [
+            "authentication_failed: API Error: 403 Attention Required! | Cloudflare",
+            "Failed to authenticate: 403 Just a moment...",
+            "API Error: 403 {\"error\":\"checking your browser before accessing\"}",
+            "unexpected status 403 Forbidden: verify you are human",
+        ] {
+            assert!(is_network_edge_block(text), "{text}");
+            assert_eq!(kind_of(ProviderKind::ClaudeCode, text), edge, "{text}");
+            assert_eq!(kind_of(ProviderKind::Codex, text), edge, "{text}");
+        }
+        // Only the auth-labelled shape retries a Claude turn in place.
+        assert!(is_network_edge_auth_failure("authentication_failed: 403 Attention Required"));
+        assert!(is_network_edge_auth_failure("Authentication failed (403): Just a moment"));
+        assert!(!is_network_edge_auth_failure("API Error: 403 Attention Required"));
+        // A bare 403, a marker without the status, a longer number, and a
+        // real credential failure never take the edge path.
+        for text in [
+            "API Error: 403 Forbidden",
+            "authentication_failed: Attention Required",
+            "authentication_failed: 4030 Attention Required",
+            "authentication_failed: 1403 Just a moment",
+            "Invalid API key · Please run /login (403 Attention Required)",
+            "Failed to authenticate: OAuth token revoked (403 Just a moment)",
+            "OAuth token has expired. Please run /login",
+        ] {
+            assert!(!is_network_edge_block(text), "{text}");
+            assert!(!is_network_edge_auth_failure(text), "{text}");
+        }
+        assert_eq!(kind_of(ProviderKind::ClaudeCode, "Invalid API key · Please run /login (403 Attention Required)"), signed_out("claude"));
+        // Codex's info code does not turn the edge shape into a sign-out.
+        let problem = classify_codex(Some(&json!("unauthorized")), "403 Attention Required").unwrap();
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Offline, Some("network_edge")));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("login is fine")), "{problem:?}");
+        assert_eq!(problem.action.map(|action| action.id).as_deref(), Some("retry"), "no sign-in action");
     }
 
     #[test]

@@ -642,6 +642,38 @@ expression: schema_for!(TranscriptEntry)
       ]
     },
     {
+      "description": "This turn's tool records show edits outside the thread's folder; the\nturn diff cannot show them, so clients note it under the turn.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "edits": {
+          "$ref": "#/$defs/OutsideEdits"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "outside_edits_detected"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "edits",
+        "at"
+      ]
+    },
+    {
       "description": "A pull request this turn created or pushed to; clients draw a live card under the turn.",
       "type": "object",
       "properties": {
@@ -854,6 +886,98 @@ expression: schema_for!(TranscriptEntry)
         "role": {
           "type": "string",
           "const": "settings_changed"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "provider",
+        "at"
+      ]
+    },
+    {
+      "description": "The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it\nfollowed. Each pair is present only when that part changed.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "previous_permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "context_changed"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "at"
+      ]
+    },
+    {
+      "description": "A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):\nshown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "agent_updated"
         }
       },
       "required": [
@@ -2289,6 +2413,33 @@ expression: schema_for!(TranscriptEntry)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -2720,6 +2871,32 @@ expression: schema_for!(TranscriptEntry)
         "source_path"
       ]
     },
+    "OutsideEdits": {
+      "description": "Files a turn's tool records show it edited outside the thread's folder\n(see `EventPayload::OutsideEditsDetected`). The turn diff cannot show\nthem, so clients say so quietly instead of looking like nothing changed.\nOnly paths the turn's own tool records named are counted; shell writes\nare not tracked, so this is a detected count, never a complete one.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Distinct edited paths outside the thread's folder.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "folders": {
+          "description": "The folders those paths sit in, first seen first, capped; the file\ncount above is never capped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "more_folders": {
+          "description": "More folders than `folders` lists.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
+      ]
+    },
     "PullRequestLink": {
       "description": "A GitHub pull request a turn created or pushed to (see `EventPayload::PullRequestLinked`).",
       "type": "object",
@@ -2916,6 +3093,31 @@ expression: schema_for!(TranscriptEntry)
       "required": [
         "kind",
         "instance"
+      ]
+    },
+    "PermissionMode": {
+      "description": "The four permission modes.",
+      "oneOf": [
+        {
+          "description": "Every tool call that mutates or executes asks for approval.",
+          "type": "string",
+          "const": "supervised"
+        },
+        {
+          "description": "File edits proceed; shell and network still ask.",
+          "type": "string",
+          "const": "accept-edits"
+        },
+        {
+          "description": "The provider decides with its own safety heuristics; asks only when unsure.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Nothing asks. Sandboxing is the provider's problem.",
+          "type": "string",
+          "const": "full-access"
+        }
       ]
     },
     "HistoryItem": {

@@ -112,6 +112,16 @@ expression: schema_for!(ThreadsCreateParams)
         "type": "string"
       }
     },
+    "roots": {
+      "description": "Additional folders (#997) this chat may use, each with access no wider than the project's.\nAbsent: every available folder at the project's access. An empty list: Main only. Needs\n[`crate::network::features::PROJECT_ROOTS_V1`].",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/ThreadRootChoice"
+      }
+    },
     "quoted_from": {
       "description": "The selection this chat was started from (#290): recorded on the thread\nas its source linkage. The quoted text itself travels in `message`.",
       "anyOf": [
@@ -891,6 +901,38 @@ expression: schema_for!(ThreadsCreateParams)
           "type": "string",
           "const": "schedule"
         }
+      ]
+    },
+    "ThreadRootChoice": {
+      "description": "One additional folder picked for a new chat.",
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "access": {
+          "description": "Narrower access for this chat; absent keeps the project's.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "root_id"
+      ]
+    },
+    "RootAccess": {
+      "description": "What an agent may do in an additional folder. New folders default to read-only.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
       ]
     },
     "QuotedFrom": {

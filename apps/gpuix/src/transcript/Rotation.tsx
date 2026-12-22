@@ -1,5 +1,5 @@
-// A Coordinator context refresh in the transcript (spec §10.1): a hairline row like "Setup started" with the label between
-// the lines. While the old session writes its handoff it says "Refreshing context…" with a shimmer; it then settles in place
+// A Coordinator context refresh in the transcript (spec §10.1): a wavy-rule event row (`WavyLine.tsx`) with the label between
+// the waves. While the old session writes its handoff it says "Refreshing context…" with a shimmer; it then settles in place
 // ("Context refreshed · 14:02") with a chevron that opens the handoff card: the six sections, what Koko carried, and, on the
 // latest refresh, "Edit handoff". Motion is §10.4: arrival, the state swap, `Collapse` + `Chevron`, a read ↔ edit cross-fade
 // and the "Edited by you" label. Words and handoff parsing are shared (`packages/koko-client/src/rotation.ts`).
@@ -9,9 +9,9 @@ import { handoffEditable, handoffMissing, missingHandoffText, parseHandoff, ROTA
 import { editHandoff, useLatestRotationId, type RotationBlock } from '../coordinator/rotation.ts'
 import { getState } from '../state.ts'
 import { Button } from '../kit/Button.tsx'
-import { useControls } from '../kit/controls.ts'
 import { TextArea } from '../kit/TextArea.tsx'
-import { Collapse, enterTransform, fadeTransform, lineEnterTransform } from '../motion/kit.tsx'
+import { Collapse, enterTransform, fadeTransform } from '../motion/kit.tsx'
+import { TicketTop, useTicketBody, useWaveArrival, WAVE_LABEL_HEIGHT, WAVE_ROW_GAP, WavyLine } from './WavyLine.tsx'
 import { N } from '../nav/glyphs.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { FONT_MONO, type Theme } from '../theme.ts'
@@ -21,6 +21,7 @@ import { cachedMarkdownTheme, Chevron, muted, Para } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { useRowState } from './store.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const LABEL = { size: 12, lineHeight: 16 }
 /** The card's section type (the mockup's `.sec-b`): 13px on a 19.5px line. */
@@ -59,14 +60,15 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
   const latest = latestGiven ?? latestId === block.id
   const [editedAtMount] = useState(block.edited)
   // One descriptor per mount: a new object on every render could restart the native entrance.
-  const arrival = useMemo(() => fresh ? { left: lineEnterTransform([1, 0.5]), label: enterTransform('label'), right: lineEnterTransform([0, 0.5]) } : null, [fresh])
+  const arrival = useWaveArrival(fresh)
   const editedEnter = useMemo(() => editedAtMount ? undefined : enterTransform('meta'), [editedAtMount])
   const label = rotationLabel(block, clockTime(block.at))
   const toggle = () => { if (!block.pending) setOpen(!open) }
   return (
-    <div testId={`rotation-${block.rotationId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: 8, paddingBottom: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <div paintTransform={arrival?.left} style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+    <div testId={`rotation-${block.rotationId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+        <TicketTop open={open && !block.pending} />
+        <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
           <div
             testId={`rotation-toggle-${block.rotationId}`}
@@ -79,7 +81,7 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
             style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: block.pending ? 'default' : 'pointer', ...(block.pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
             {block.reason === 'harness_switch' && block.to && <ProviderMark kind={block.to.kind} size={11} />}
-            <SwapOnChange kind="state" active={block.pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start' }} innerStyle={{ minWidth: 0 }}>
+            <SwapOnChange kind="state" active={block.pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {block.pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />
                 : <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
@@ -92,7 +94,7 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
             </div>
           )}
         </div>
-        <div paintTransform={arrival?.right} style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
+        <WavyLine side="right" transform={arrival?.right} />
       </div>
       <Collapse open={open && !block.pending} testId={`rotation-panel-${block.rotationId}`}>
         <HandoffCard block={block} threadId={threadId} latest={latest} onSave={onSaveHandoff} />
@@ -104,7 +106,7 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
 /** The opened row: the handoff in its sections (or why there is none), what was carried, and the edit flow. */
 function HandoffCard({ block, threadId, latest, onSave }: { block: RotationBlock; threadId: string; latest: boolean; onSave?: (text: string) => Promise<string | null> }) {
   const t = useTheme()
-  const c = useControls()
+  const ticket = useTicketBody()
   const missing = handoffMissing(block)
   const sections = parseHandoff(block.handoff)
   const editable = latest && !missing && block.handoff != null
@@ -134,13 +136,13 @@ function HandoffCard({ block, threadId, latest, onSave }: { block: RotationBlock
     })
   })
   return (
-    <div testId={`rotation-card-${block.rotationId}`} style={{ display: 'flex', flexDirection: 'column', marginTop: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: c.ink(t.variant === 'dark' ? 0.03 : 0.04) }}>
+    <div testId={`rotation-card-${block.rotationId}`} style={ticket}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
         <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
           <Label color={t.text} size={12} lineHeight={16} weight={500}>{missing ? ROTATION_COPY.noHandoff : ROTATION_COPY.handoff}</Label>
           <Para color={muted(t)} size={11.5} lineHeight={16} style={{ marginTop: 2 }}>{rotationMeta(block)}</Para>
         </div>
-        {editable && <Button variant="ghost" size="sm" icon={N.pencil} testId="rotation-edit" disabled={editing} onClick={startEdit}>{ROTATION_COPY.edit}</Button>}
+        {editable && <Button variant="ghost" size="sm" icon={A.rotationEdit} motion="rotationEdit" testId="rotation-edit" disabled={editing} onClick={startEdit}>{ROTATION_COPY.edit}</Button>}
       </div>
       <div key={editing ? 'edit' : 'read'} paintTransform={switched ? fadeTransform() : undefined} style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
         {editing ? (

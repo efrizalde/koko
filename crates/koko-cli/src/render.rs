@@ -418,6 +418,16 @@ pub fn transcript(r: &ThreadsGetResult) {
             TranscriptEntry::SettingsChanged { model, effort, .. } => {
                 println!("  · {} · {}", model.as_deref().unwrap_or("default model"), effort.as_deref().unwrap_or("default effort"))
             }
+            TranscriptEntry::ContextChanged { permission_mode, branch, .. } => {
+                if let Some(mode) = permission_mode {
+                    println!("  ── permissions: {} ──", mode.label());
+                }
+                if let Some(branch) = branch {
+                    println!("  ── now on {branch} ──");
+                }
+            }
+            TranscriptEntry::AgentUpdated { provider, .. } => println!("  ── {} updated ──", provider.display_name()),
+
             TranscriptEntry::Rotation { rotation_id, pending: true, .. } => println!("  ⟳ refreshing context…  ({rotation_id})"),
             TranscriptEntry::Rotation { rotation_id, handoff_status, edited, .. } => {
                 let how = match handoff_status {
@@ -439,25 +449,55 @@ pub fn transcript(r: &ThreadsGetResult) {
                     println!("  ! {} changed outside this chat's worktree", repo.name);
                 }
             }
-            TranscriptEntry::TurnSummary { usage, cost_usd, duration_ms, error, stop_reason, .. } => {
-                let cost = cost_usd.map(|c| format!("  ${c:.4}")).unwrap_or_default();
-                match error {
-                    Some(err) => println!("\n  ✗ {err}"),
-                    None => println!(
-                        "\n  ✓ {:?}  {}in/{}out tokens  {:.1}s{}",
-                        stop_reason,
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        *duration_ms as f64 / 1000.0,
-                        cost
-                    ),
-                }
+            TranscriptEntry::OutsideEditsDetected { edits, .. } => {
+                let folders = if edits.folders.is_empty() { String::new() } else { format!(" in {}", edits.folders.join(", ")) };
+                println!(
+                    "  ! detected {} edited {} outside this folder{}, not shown here",
+                    edits.files,
+                    if edits.files == 1 { "file" } else { "files" },
+                    folders
+                );
             }
+            TranscriptEntry::TurnSummary { usage, cost_usd, duration_ms, error, stop_reason, .. } => match error {
+                Some(err) => println!("{}", failed_turn_line(err, usage, *cost_usd, *duration_ms)),
+                None => println!("{}", turn_line(*stop_reason, usage, *cost_usd, *duration_ms)),
+            },
         }
     }
     for a in &r.pending_approvals {
         println!("\n  ? awaiting approval {}  {}", a.id, a.summary);
     }
+}
+
+/// Token figures for one turn: fresh input with its cached part, then output.
+/// A turn that ended early or failed spent what it spent, so its figures
+/// read partial instead of looking like a complete turn.
+fn token_figures(usage: &Usage, partial: bool) -> String {
+    let cached = usage.cache_read_tokens.saturating_add(usage.cache_write_tokens);
+    let mark = if partial { " (partial)" } else { "" };
+    format!("{}in ({} cached)/{}out tokens{}", usage.input_tokens, cached, usage.output_tokens, mark)
+}
+
+/// No known price is not a zero price, matching the usage table.
+fn turn_cost(cost_usd: Option<f64>) -> String {
+    match cost_usd {
+        Some(cost) => format!("${cost:.4}"),
+        None => "not priced".to_string(),
+    }
+}
+
+fn turn_line(stop_reason: StopReason, usage: &Usage, cost_usd: Option<f64>, duration_ms: u64) -> String {
+    format!(
+        "\n  ✓ {:?}  {}  {:.1}s  {}",
+        stop_reason,
+        token_figures(usage, stop_reason != StopReason::Completed),
+        duration_ms as f64 / 1000.0,
+        turn_cost(cost_usd)
+    )
+}
+
+fn failed_turn_line(error: &str, usage: &Usage, cost_usd: Option<f64>, duration_ms: u64) -> String {
+    format!("\n  ✗ {error}  {}  {:.1}s  {}", token_figures(usage, true), duration_ms as f64 / 1000.0, turn_cost(cost_usd))
 }
 
 fn koko_summary(name: &str, input: &serde_json::Value) -> String {
@@ -531,15 +571,7 @@ pub async fn follow_turn(client: &Client, subscription_id: SubscriptionId, threa
                     if line_open {
                         println!();
                     }
-                    let cost = cost_usd.map(|c| format!("  ${c:.4}")).unwrap_or_default();
-                    eprintln!(
-                        "\n  ✓ {:?}  {}in/{}out tokens  {:.1}s{}",
-                        stop_reason,
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        *duration_ms as f64 / 1000.0,
-                        cost
-                    );
+                    eprintln!("{}", turn_line(*stop_reason, usage, *cost_usd, *duration_ms));
                 }
                 return Ok(());
             }
@@ -548,7 +580,7 @@ pub async fn follow_turn(client: &Client, subscription_id: SubscriptionId, threa
                     if line_open {
                         println!();
                     }
-                    eprintln!("\n  ✗ {error}");
+                    eprintln!("\n  ✗ {error} (partial)");
                 }
                 return Ok(());
             }
@@ -628,25 +660,39 @@ pub async fn watch(client: &Client, subscription_id: SubscriptionId, json: bool)
 }
 
 pub fn usage(r: &UsageSummaryResult) {
+    print!("{}", usage_table(r));
+}
+
+fn usage_table(r: &UsageSummaryResult) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     if r.machines.len() > 1 {
         for machine in &r.machines {
-            println!("{}: {}", machine.name, if machine.stale { "last reading (stale)" } else { "live" });
+            let _ = writeln!(out, "{}: {}", machine.name, if machine.stale { "last reading (stale)" } else { "live" });
         }
     }
     let split = r.rows.first().is_some_and(|row| row.provider.is_some());
     if split {
-        print!("{:<12} ", "provider");
+        let _ = write!(out, "{:<12} ", "provider");
     }
-    println!("{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
+    let _ = writeln!(out, "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
     for row in r.rows.iter().chain(std::iter::once(&r.total)) {
         if split {
-            print!("{:<12} ", row.provider.map_or("", ProviderKind::as_str));
+            let _ = write!(out, "{:<12} ", row.provider.map_or("", ProviderKind::as_str));
         }
         // Turns without telemetry are not a measured zero: say how many the figures leave out.
         let unmeasured = match row.unmeasured_turns {
             0 => String::new(),
             n if n == row.turns => " (usage unknown)".to_string(),
+            1 => " (1 turn without usage)".to_string(),
             n => format!(" ({n} turns without usage)"),
+        };
+        // Partial turns spent what they spent: name the count after the
+        // existing columns and marks so script parsers keep their positions.
+        let partial = match row.partial_turns {
+            0 => String::new(),
+            1 => " (1 partial turn)".to_string(),
+            n => format!(" ({n} partial turns)"),
         };
         let marker = if row.unpriced {
             " (unpriced)"
@@ -658,18 +704,31 @@ pub fn usage(r: &UsageSummaryResult) {
         // No price known is not priced at zero: show no estimate.
         let cost =
             if row.unpriced && row.cost_usd == 0.0 && !row.cost_estimated { "—".to_string() } else { format!("${:.2}", row.cost_usd) };
-        println!(
-            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}{}",
+        let _ = writeln!(
+            out,
+            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}{}{}",
             row.key.chars().take(28).collect::<String>(),
             row.turns,
             row.usage.input_tokens,
             row.usage.output_tokens,
-            row.usage.cache_read_tokens + row.usage.cache_write_tokens,
+            row.usage.cache_read_tokens.saturating_add(row.usage.cache_write_tokens),
             cost,
             marker,
-            unmeasured
+            unmeasured,
+            partial
         );
     }
+    // Unreadable turns are in no figure above: say so once, quietly.
+    match r.unreadable_turns {
+        0 => {}
+        1 => {
+            let _ = writeln!(out, "1 turn could not be read. Totals may be low. Update Koko to include it.");
+        }
+        n => {
+            let _ = writeln!(out, "{n} turns could not be read. Totals may be low. Update Koko to include them.");
+        }
+    }
+    out
 }
 
 pub async fn terminal(client: &Client, cmd: crate::TerminalCommand, json: bool) -> Result<()> {
@@ -696,6 +755,7 @@ pub async fn terminal(client: &Client, cmd: crate::TerminalCommand, json: bool) 
                     cols: 120,
                     rows: 32,
                     command: None,
+                    root_id: None,
                 })
                 .await?;
             println!("{}", info.id);
@@ -722,6 +782,7 @@ pub async fn terminal(client: &Client, cmd: crate::TerminalCommand, json: bool) 
                     cols: 120,
                     rows: 32,
                     command: None,
+                    root_id: None,
                 })
                 .await?;
             client.call::<TerminalsSubscribe>(TerminalsSubscribeParams { terminal_id: info.id, replay: true }).await?;
@@ -775,4 +836,74 @@ async fn stream_terminal(client: &Client, id: TerminalId, limit: Option<std::tim
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage_with(input: u64, cached_read: u64, cached_write: u64, output: u64) -> Usage {
+        Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cached_read,
+            cache_write_tokens: cached_write,
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn completed_turn_line_shows_cached_part_and_price() {
+        let line = turn_line(StopReason::Completed, &usage_with(6_000, 32_000, 2_000, 3_240), Some(0.123_45), 1_500);
+        assert_eq!(line, "\n  ✓ Completed  6000in (34000 cached)/3240out tokens  1.5s  $0.1235");
+    }
+
+    #[test]
+    fn interrupted_turn_line_marks_figures_partial_and_unpriced() {
+        let line = turn_line(StopReason::Interrupted, &usage_with(100, 40, 0, 10), None, 500);
+        assert_eq!(line, "\n  ✓ Interrupted  100in (40 cached)/10out tokens (partial)  0.5s  not priced");
+    }
+
+    #[test]
+    fn failed_turn_line_keeps_partial_figures() {
+        let line = failed_turn_line("provider stopped", &usage_with(100, 0, 0, 10), None, 250);
+        assert_eq!(line, "\n  ✗ provider stopped  100in (0 cached)/10out tokens (partial)  0.2s  not priced");
+    }
+
+    #[test]
+    fn usage_table_marks_partial_turns_per_row_and_total() {
+        let row = UsageRow {
+            key: "model-a".to_string(),
+            turns: 4,
+            unmeasured_turns: 1,
+            partial_turns: 2,
+            usage: usage_with(1_000, 300, 100, 200),
+            cost_usd: 0.0,
+            unpriced: true,
+            ..UsageRow::default()
+        };
+        let total = UsageRow {
+            key: "total".to_string(),
+            turns: 5,
+            partial_turns: 1,
+            usage: usage_with(2_000, 300, 100, 400),
+            cost_usd: 1.5,
+            ..UsageRow::default()
+        };
+        let table = usage_table(&UsageSummaryResult { rows: vec![row], total, unreadable_turns: 0, machines: Vec::new() });
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(lines[0].contains("turns") && lines[0].contains("cache") && lines[0].contains("cost"), "{table}");
+        assert!(lines[1].contains("— (unpriced) (1 turn without usage) (2 partial turns)"), "{table}");
+        assert!(lines[2].contains("$1.50 (1 partial turn)"), "{table}");
+        assert!(!table.contains("could not be read"), "{table}");
+    }
+
+    #[test]
+    fn usage_table_names_unreadable_turns_once_with_the_right_number() {
+        let total = UsageRow { key: "total".to_string(), turns: 1, ..UsageRow::default() };
+        let one = usage_table(&UsageSummaryResult { rows: Vec::new(), total: total.clone(), unreadable_turns: 1, machines: Vec::new() });
+        assert!(one.contains("1 turn could not be read. Totals may be low. Update Koko to include it."), "{one}");
+        let many = usage_table(&UsageSummaryResult { rows: Vec::new(), total, unreadable_turns: 3, machines: Vec::new() });
+        assert!(many.contains("3 turns could not be read. Totals may be low. Update Koko to include them."), "{many}");
+    }
 }

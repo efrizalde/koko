@@ -16,6 +16,26 @@ use machine::{dispatch_part_17, dispatch_part_utilities};
 
 mod machine;
 
+/// Dispatch with exactly-once semantics when the request carries a
+/// command id: a resend replays the original outcome instead of running
+/// the handler again. Authorization already ran in the connection layer,
+/// so a replay never answers a caller who lost the scope.
+pub async fn dispatch_with_command(
+    state: &AppState,
+    ctx: &ConnectionCtx,
+    command_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    if command_id.is_none() || !koko_protocol::is_mutating_method(method) {
+        return dispatch(state, ctx, method, params).await;
+    }
+    crate::command_ledger::run(&state.store, &state.commands_in_flight, &ctx.principal, command_id, method, &params, || {
+        dispatch(state, ctx, method, params.clone())
+    })
+    .await
+}
+
 /// Every RPC method's handler. The match below is one large future (each arm's await state is
 /// laid out inline), so it lives on the heap: callers and tests keep a small stack frame.
 pub async fn dispatch(state: &AppState, ctx: &ConnectionCtx, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -89,12 +109,24 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ANTIGRAVITY_ACCOUNTS_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
+                    features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
                     features.push(koko_protocol::features::ACP_AGENTS_V1.to_string());
                     features.push(koko_protocol::features::FILES_THREAD_ROOT_V1.to_string());
+                    features.push(koko_protocol::features::FILES_SEARCH_CONTENT_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
+                    features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
+                    features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
+                    features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
                 },
             };
@@ -115,6 +147,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     samples: entry.samples,
                 })
                 .collect(),
+            pumps: state.orchestrator.pump_health_diagnostics().await,
         }),
         DiagnosticsClear::NAME => {
             koko_drivers::diagnostics::clear_unrecognized();
@@ -276,7 +309,8 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     (!names.is_empty()).then_some((kind, names))
                 })
                 .collect();
-            let mut providers = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let answer = crate::network::machine_info::provider_statuses(state, p.project_id, cwd, p.force_refresh).await;
+            let mut providers = answer.providers;
             // ACP agents once one is added: a client that offers them is new enough to read the `acp` kind.
             let acp = crate::acp_agents::harness_status(state);
             if !acp.instances.is_empty() {
@@ -290,7 +324,7 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     provider.unavailable_reason = Some("Disabled in Settings › Agent providers.".into());
                 }
             }
-            ok(ProvidersListResult { providers, coordinator_mcp_servers })
+            ok(ProvidersListResult { providers, coordinator_mcp_servers, checked_at: answer.checked_at, refreshing: answer.refreshing })
         }
         AccountsCreate::NAME => ok(crate::provider_accounts::create(state, parse(params)?).map_err(bad)?),
         AccountsSignIn::NAME => ok(crate::provider_accounts::sign_in(state, parse(params)?).map_err(provider_err)?),
@@ -376,6 +410,11 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadTargetParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_thread_target(p).await.map_err(bad)?)
+        }
+        ThreadsTargetLapseArmed::NAME => {
+            let p: ThreadTargetLapseParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.lapse_armed_switch(p).await.map_err(bad)?)
         }
         ThreadsPermissionsApply::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -518,7 +557,13 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ProjectsMembersRetry::NAME => {
             let p: ProjectsMembersRetryParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            crate::network::group_sync::retry(state, p.project_id, p.copy_large).await?;
+            crate::network::group_sync::retry(state, p.project_id, p.copy_large, p.shallow).await?;
+            ok(Empty {})
+        }
+        ProjectsMembersCancel::NAME => {
+            let p: ProjectsMembersCancelParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::cancel(state, p.project_id, &p.path);
             ok(Empty {})
         }
         ProjectsMap::NAME => {
@@ -530,6 +575,24 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ProjectsInstructionsCreateParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             ok(state.orchestrator.create_group_instructions(p.project_id)?)
+        }
+        ProjectsRootsPreview::NAME => {
+            let p: ProjectsRootsPreviewParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Previewing reads arbitrary folders on this machine, like `projects.browse`.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.preview_project_roots(p).await?)
+        }
+        ProjectsRootsApply::NAME => {
+            let p: ProjectsRootsApplyParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            // Adding a folder widens what the project's agents may reach: never from a project-scoped device.
+            if ctx.principal.allowed_projects.is_some() {
+                return Err(RpcError::forbidden("project access restricted"));
+            }
+            ok(state.orchestrator.apply_project_roots(p).await?)
         }
         _ => {
             *slot = Some(params);
@@ -696,6 +759,23 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
         }
+        ThreadsPrewarm::NAME => {
+            let p: ThreadsPrewarmParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some() {
+                let target = p.project_id.unwrap_or_else(free_chat_project_id);
+                require_project(&ctx.principal, target)?;
+            }
+            ok(state.orchestrator.prewarm_thread(p).await)
+        }
+        ThreadsPrewarmCancel::NAME => {
+            let p: ThreadsPrewarmCancelParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some()
+                && let Some(project_id) = state.orchestrator.prewarm_project(p.thread_id).await
+            {
+                require_project(&ctx.principal, project_id)?;
+            }
+            ok(ThreadsPrewarmCancelResult { released: state.orchestrator.cancel_prewarm(p.thread_id).await })
+        }
         ThreadsWorkspaceSkip::NAME => {
             let p: ThreadsWorkspaceSkipParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -766,7 +846,7 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsArchive::NAME => {
             let p: ThreadsArchiveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let archived_child_thread_ids = state.orchestrator.archive_thread(p.thread_id).await.map_err(bad)?;
+            let archived_child_thread_ids = state.orchestrator.archive_thread_seen(p.thread_id, p.seen_last_seq).await.map_err(bad)?;
             // Clean up after it now rather than at the next maintenance pass.
             let state = state.clone();
             tokio::spawn(async move { crate::settle::sweep(&state).await });
@@ -826,6 +906,22 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
         }
+        ThreadsGoalGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.store.thread_goal(p.thread_id).map_err(internal)?)
+        }
+        ThreadsGoalSet::NAME => {
+            let p: ThreadsGoalSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.set_thread_goal(p).map_err(bad)?)
+        }
+        ThreadsGoalClear::NAME => {
+            let p: ThreadsGoalClearParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.clear_thread_goal(p).map_err(bad)?;
+            ok(Empty {})
+        }
         ThreadRecapGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -835,6 +931,14 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadAside::NAME => {
+            let p: ThreadAsideParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if p.question.trim().is_empty() {
+                return Err(RpcError::invalid_params("Type a question after /btw."));
+            }
+            ok(state.orchestrator.thread_aside(p.thread_id, &p.question).await.map_err(internal)?)
         }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;
@@ -1160,7 +1264,15 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            ok(state.orchestrator.schedule_run_now(p.id).await.map_err(schedule_err)?)
+            // The local desktop (bootstrap token) waits for the launch as before; a caller on
+            // another machine or a paired device is answered on accept (#497), so a slow launch
+            // cannot outlast its link and read as a failure.
+            let run = if crate::auth::is_bootstrap(state, &ctx.principal) {
+                state.orchestrator.schedule_run_now(p.id).await
+            } else {
+                state.orchestrator.schedule_run_now_accepted(p.id).await
+            };
+            ok(run.map_err(schedule_err)?)
         }
         SchedulesPreview::NAME => ok(state.orchestrator.schedule_preview(parse(params)?)),
         SchedulesApprove::NAME => {
@@ -1206,7 +1318,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 require_thread_project(state, &ctx.principal, tid)?;
                 let messages = state.store.queue_list(Some(tid)).map_err(internal)?;
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             } else {
                 let mut messages = state.store.queue_list(None).map_err(internal)?;
                 if ctx.principal.allowed_projects.is_some() {
@@ -1221,7 +1334,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     messages = filtered;
                 }
                 let blocked = state.orchestrator.queue_blocked(&messages).await;
-                ok(QueueListResult { messages, blocked })
+                let holds = state.orchestrator.queue_holds(&messages).map_err(internal)?;
+                ok(QueueListResult { messages, blocked, holds })
             }
         }
         QueueRemove::NAME => {
@@ -1240,6 +1354,18 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueMergeParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.merge_queued(p.thread_id, p.id, p.into_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueResume::NAME => {
+            let p: QueueResumeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.resume_queue(p.thread_id, p.turn_id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueSetPaused::NAME => {
+            let p: QueueSetPausedParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.set_queued_paused(p.thread_id, p.id, p.paused).map_err(bad)?;
             ok(Empty {})
         }
         QueueEditLock::NAME => {
@@ -1487,6 +1613,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,
+                    promote_side_chat: false,
                 })
                 .map_err(bad)?;
             ok(thread)
@@ -1522,21 +1649,29 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         }
         TerminalsCreate::NAME => {
             let p: TerminalsCreateParams = parse(params)?;
-            let cwd = match (p.cwd, p.thread_id) {
-                (Some(c), Some(t)) => {
-                    // An explicit folder is checked too: naming a thread must not widen where a
-                    // restricted caller may start a shell beyond that thread's own folder and the
-                    // projects it may use.
+            let cwd = match (p.root_id, p.cwd, p.thread_id) {
+                // One of the thread's own folders: never one it was not given.
+                (Some(root_id), _, Some(t)) => {
                     let thread = require_thread_project(state, &ctx.principal, t)?;
-                    require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
-                    c
+                    root_folder(state, &ctx.principal, thread.project_id, Some(t), root_id)?.0.to_string_lossy().into_owned()
                 }
-                (Some(c), None) => {
-                    require_terminal_cwd(state, &ctx.principal, None, &c)?;
-                    c
-                }
-                (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
-                (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
+                (Some(_), _, None) => return Err(RpcError::invalid_params("root_id needs thread_id")),
+                (None, cwd, thread_id) => match (cwd, thread_id) {
+                    (Some(c), Some(t)) => {
+                        // An explicit folder is checked too: naming a thread must not widen where a
+                        // restricted caller may start a shell beyond that thread's own folder and the
+                        // projects it may use.
+                        let thread = require_thread_project(state, &ctx.principal, t)?;
+                        require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
+                        c
+                    }
+                    (Some(c), None) => {
+                        require_terminal_cwd(state, &ctx.principal, None, &c)?;
+                        c
+                    }
+                    (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
+                    (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
+                },
             };
             require_terminal_folder(&cwd)?;
             // A new terminal is new work: refused retryably during a drain (#305).
@@ -1749,7 +1884,8 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: SettingsUpdateParams = parse(params)?;
             // Antigravity's MCP list is machine-wide: change it only when the switch flips, and refuse
             // the switch when someone else's `koko` entry holds the name. A missing `agy` is not an error.
-            let was_on = state.settings.get().antigravity.koko_tools;
+            let before = state.settings.get();
+            let was_on = before.antigravity.koko_tools;
             let wants = p.settings.antigravity.koko_tools;
             if wants && !was_on {
                 match crate::antigravity_mcp::turn_on(&p.settings).await {
@@ -1775,6 +1911,22 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 tracing::warn!(%error, "could not remove Koko's Antigravity MCP entry");
             }
             state.orchestrator.usage().settings_changed();
+            // A provider disabled or an account removed by this edit is
+            // withdrawn (#720): running turns stop like a user stop, and
+            // work queued before the edit stays refused after a re-enable.
+            for kind in updated.disabled_providers.difference(&before.disabled_providers) {
+                state.orchestrator.revoke_provider(*kind, "the provider was disabled").await;
+            }
+            for (kind, provider) in &before.providers {
+                for instance in provider.accounts.keys() {
+                    if !updated.providers.get(kind).is_some_and(|next| next.accounts.contains_key(instance)) {
+                        state
+                            .orchestrator
+                            .revoke_account(&ProviderInstance { kind: *kind, instance: instance.clone() }, "the account was removed")
+                            .await;
+                    }
+                }
+            }
             ok(updated)
         }
         SettingsNetworkViewMethod::NAME => ok(crate::settings_share::network_view(state).await),
@@ -1909,6 +2061,42 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             ok(TokensRevokeAllResult { revoked: revoked.len() })
         }
+        TokensRestore::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            let Some(token) = state.store.tokens_list().map_err(internal)?.into_iter().find(|t| t.id == p.token_id) else {
+                return Err(RpcError::not_found("paired device"));
+            };
+            if !token.revoked {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            if token.expires_at.is_some_and(|exp| exp <= chrono::Utc::now()) {
+                return Err(RpcError::invalid_params("this device's access already expired; pair it again"));
+            }
+            // A device revoked on the network stays revoked there: restoring only this
+            // machine's copy would hand back a key the next sync revokes again.
+            if let Some(device) = state.store.token_device(p.token_id).map_err(internal)?
+                && state.network.membership().is_some_and(|m| m.projection().is_device_revoked(&device))
+            {
+                return Err(RpcError::invalid_params("this device was revoked on your network; pair it again"));
+            }
+            if !state.store.token_restore(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("this device is not revoked"));
+            }
+            ok(Empty {})
+        }
+        TokensDelete::NAME => {
+            let p: TokensRevokeParams = parse(params)?;
+            if p.token_id == state.bootstrap_token_id {
+                return Err(RpcError::invalid_params("the bootstrap token cannot be restored or deleted"));
+            }
+            if !state.store.token_delete(p.token_id).map_err(internal)? {
+                return Err(RpcError::invalid_params("only a revoked device can be deleted; revoke it first"));
+            }
+            ok(Empty {})
+        }
         AccessStepUpRequest::NAME => {
             let _p: StepUpRequestParams = parse_or_default(params)?;
             ok(state.step_up.request(ctx.principal.token_id).map_err(bad)?)
@@ -1922,7 +2110,10 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         FilesSearch::NAME => {
             let p: FilesSearchParams = parse(params)?;
-            let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
             // A panel's new query cancels its previous in-flight search; the
             // superseded search answers empty and its client has moved on.
             let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
@@ -1940,27 +2131,96 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             };
             ok(FilesSearchResult { files, folders, total })
         }
+        FilesSearchContent::NAME => {
+            let p: FilesSearchContentParams = parse(params)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
+            let panel = p.panel.as_deref().filter(|panel| !panel.is_empty() && panel.len() <= 128);
+            let search = panel.map(|panel| state.panel_searches.begin(ctx.id, panel));
+            let work = async {
+                crate::files::search_content(
+                    &state.file_indexes,
+                    &root,
+                    &p.query,
+                    p.case_sensitive,
+                    p.whole_word,
+                    p.limit as usize,
+                    p.cursor.as_deref(),
+                )
+                .await
+                .map_err(bad)
+            };
+            let result = match &search {
+                Some(search) => {
+                    tokio::select! {
+                        biased;
+                        _ = search.token().cancelled() => FilesSearchContentResult {
+                            matches: Vec::new(),
+                            next_cursor: None,
+                            total_files: 0,
+                            skipped_binary: 0,
+                            skipped_large: 0,
+                        },
+                        result = work => result?,
+                    }
+                }
+                None => work.await?,
+            };
+            ok(result)
+        }
         FilesList::NAME => {
             let p: FilesListParams = parse(params)?;
-            let root = files_root(state, &ctx.principal, p.project_id, p.thread_id)?;
+            let root = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, p.thread_id, root_id)?.0,
+                None => files_root(state, &ctx.principal, p.project_id, p.thread_id)?,
+            };
             let entries = state.dir_listings.list(&root, &p.path).await.map_err(bad)?;
             ok(FilesListResult { entries })
         }
         FilesRead::NAME => {
             let p: FilesReadParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::read_file(std::path::Path::new(&project.path), &p.path, p.max_bytes, p.if_version.as_deref())
+            let base = match p.root_id {
+                Some(root_id) => root_folder(state, &ctx.principal, p.project_id, None, root_id)?.0,
+                None => {
+                    let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+                    std::path::PathBuf::from(project.path)
+                }
+            };
+            ok(crate::files::read_file_as(&base, &p.path, p.max_bytes, p.if_version.as_deref(), p.encoding.as_deref())
                 .await
                 .map_err(bad)?)
         }
         FilesWrite::NAME => {
             let p: FilesWriteParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
-            let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            ok(crate::files::write_file(std::path::Path::new(&project.path), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            let base = match p.root_id {
+                Some(root_id) => {
+                    let (base, writable) = root_folder(state, &ctx.principal, p.project_id, None, root_id)?;
+                    if !writable {
+                        return Err(RpcError::forbidden(
+                            "This folder is read-only in this project. Change its access in Folders to edit it.",
+                        ));
+                    }
+                    base
+                }
+                None => {
+                    let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+                    std::path::PathBuf::from(project.path)
+                }
+            };
+            ok(crate::files::write_file_as(
+                &base,
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         _ => {
             *slot = Some(params);
@@ -1970,6 +2230,64 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
 }
 
 /// Where `files.list` / `files.search` look: the project root, or the workspace of one of its threads.
+/// The additional folder `root_id` names (#997), and whether it may be written. Without a thread it is the project's
+/// folder at the project's access; with one it must be a folder that thread was given, at the thread's narrower access.
+/// A token limited to some projects never reaches folders outside them.
+fn root_folder(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    project_id: ProjectId,
+    thread_id: Option<ThreadId>,
+    root_id: ProjectRootId,
+) -> Result<(std::path::PathBuf, bool), RpcError> {
+    require_project(principal, project_id)?;
+    if principal.allowed_projects.is_some() {
+        return Err(RpcError::forbidden("project access restricted"));
+    }
+    let project = state.store.project_get(project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+    let (path, access) = match thread_id {
+        Some(id) => {
+            let thread = require_thread_project(state, principal, id)?;
+            if thread.project_id != project.id {
+                return Err(RpcError::invalid_params("the thread is not in this project"));
+            }
+            let root = crate::orchestrator::thread_roots::effective(&thread, &project)
+                .into_iter()
+                .find(|root| root.root_id == root_id)
+                .ok_or_else(|| RpcError::not_found("folder"))?;
+            (root.effective_path, root.access)
+        }
+        None => {
+            let root = project.roots.iter().find(|root| root.id == root_id).ok_or_else(|| RpcError::not_found("folder"))?;
+            (root.path.clone(), root.access)
+        }
+    };
+    if !std::path::Path::new(&path).is_dir() {
+        return Err(RpcError::not_found("folder"));
+    }
+    Ok((std::path::PathBuf::from(path), access == RootAccess::ReadWrite))
+}
+
+/// `thread` narrowed to one of its additional folders for a Git action (#997): its working
+/// directory becomes the folder's (its own worktree in a worktree chat), as a single checkout.
+/// A folder that is not part of the chat, not a Git checkout or, for `write`, read-only is refused:
+/// the action never falls back to the main checkout.
+fn git_scope(state: &AppState, thread: Thread, root_id: Option<ProjectRootId>, write: bool) -> Result<Thread, RpcError> {
+    let Some(root_id) = root_id else { return Ok(thread) };
+    let project = state.store.project_get(thread.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
+    let root = crate::orchestrator::thread_roots::effective(&thread, &project)
+        .into_iter()
+        .find(|root| root.root_id == root_id)
+        .ok_or_else(|| RpcError::not_found("folder"))?;
+    if !root.is_git {
+        return Err(RpcError::invalid_params(format!("{} is not a Git repository.", root.alias)));
+    }
+    if write && root.access != RootAccess::ReadWrite {
+        return Err(RpcError::forbidden("This folder is read-only in this project. Change its access in Folders to edit it."));
+    }
+    Ok(Thread { cwd: root.effective_path, worktree: root.worktree, members: Vec::new(), ..thread })
+}
+
 fn files_root(
     state: &AppState,
     principal: &crate::auth::Principal,
@@ -1991,14 +2309,22 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileRead::NAME => {
             let p: ThreadFileReadParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
-            ok(crate::files::read_thread_file(
+            let mut outside = crate::files_outside::access(state, thread.id, crate::auth::is_bootstrap(state, &ctx.principal));
+            // A link into one of the thread's own folders opens like the agent's working files, read-only (#997).
+            if ctx.principal.allowed_projects.is_none()
+                && let Some(project) = state.store.project_get(thread.project_id).map_err(internal)?
+            {
+                let roots = crate::orchestrator::thread_roots::effective(&thread, &project);
+                outside = outside.with_folders(roots.iter().filter_map(|root| std::fs::canonicalize(&root.effective_path).ok()));
+            }
+            ok(crate::files::read_thread_file_as(
                 &state.file_indexes,
                 std::path::Path::new(&thread.cwd),
                 &p.path,
                 p.max_bytes,
                 p.if_version.as_deref(),
                 &outside,
+                p.encoding.as_deref(),
             )
             .await
             .map_err(bad)?)
@@ -2017,9 +2343,16 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ThreadFileWrite::NAME => {
             let p: ThreadFileWriteParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(crate::files::write_thread_file(std::path::Path::new(&thread.cwd), &p.path, p.content, p.expected_version.as_deref())
-                .await
-                .map_err(write_error)?)
+            ok(crate::files::write_thread_file_as(
+                std::path::Path::new(&thread.cwd),
+                &p.path,
+                p.content,
+                p.expected_version.as_deref(),
+                p.encoding.as_deref(),
+                p.convert_to_utf8,
+            )
+            .await
+            .map_err(write_error)?)
         }
         ThreadFilesResolve::NAME => {
             let p: ThreadFilesResolveParams = parse(params)?;
@@ -2210,7 +2543,7 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStatusMethod::NAME => {
             let p: GitStatusParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             state.orchestrator.refresh_project_git(t.project_id).await.map_err(internal)?;
             if !t.members.is_empty() {
                 return ok(state.orchestrator.group_git_status(&t).await.map_err(internal)?);
@@ -2220,7 +2553,7 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.git_log(p.thread_id, p.limit).await.map_err(bad)?)
+            ok(state.orchestrator.git_log(p).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);
@@ -2319,9 +2652,23 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 },
             )?)
         }
+        GitSwitchBranch::NAME => {
+            let p: GitSwitchBranchParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Switching branches works per repository and is not available here yet.",
+                ));
+            }
+            // Every thread on this machine, so a switch is refused while any
+            // of them is running in the same checkout, not just this one.
+            let threads = state.store.threads_list(None, false).map_err(internal)?;
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::switch_branch(&cwd, &p.branch, p.create, &threads).await.map_err(bad)?)
+        }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Committing pauses until it finishes."));
             }
@@ -2353,7 +2700,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitCommitDraft::NAME => {
             let p: GitCommitDraftParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             // A group generates one message per member at commit time; there is
             // no single draft to prefill without forcing one message on all.
             if !t.members.is_empty() {
@@ -2364,24 +2711,37 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitPush::NAME => {
             let p: GitPushParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
             }
+            // Registered before the push starts so `git.push_cancel` for
+            // this thread and folder can stop it; the guard unregisters
+            // when this call answers, however it answers.
+            let push = state.pushes.begin(p.thread_id, p.root_id);
             if !t.members.is_empty() {
                 return ok(state
                     .orchestrator
-                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref())
+                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), push.token())
                     .await
                     .map_err(bad)?);
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
+            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref(), Some(push.token()))
+                .await
+                .map_err(bad)?)
+        }
+        GitPushCancel::NAME => {
+            let p: GitPushCancelParams = parse(params)?;
+            // Same access check as the push itself; cancelling names only
+            // the thread and folder the push was started for.
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(GitPushCancelResult { cancelled: state.pushes.cancel(p.thread_id, p.root_id) })
         }
 
         GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
             let p: GitPathsParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Staging pauses until it finishes."));
             }
@@ -2391,10 +2751,15 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let result = match method {
-                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
-                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
-                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            let result = match (&p.patch, method) {
+                (Some(_), GitDiscard::NAME) => Err(anyhow::anyhow!("Discard works per file, not per hunk.")),
+                (Some(patch), GitStage::NAME | GitUnstage::NAME) if p.paths.len() == 1 => {
+                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME).await
+                }
+                (Some(_), _) => Err(anyhow::anyhow!("A hunk patch names exactly one file.")),
+                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths).await,
+                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths).await,
+                (None, _) => crate::github::discard_paths(&cwd, &p.paths).await,
             };
             ok(result.map_err(bad)?)
         }
@@ -2588,7 +2953,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             {
                 require_thread_project(state, &ctx.principal, approval.thread_id)?;
             }
-            state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
+            // Settled by this surface or already settled by another: both
+            // are success, and the card's state reaches every surface as
+            // the one `ApprovalResolved` event. Only a decision that could
+            // not be delivered at all is an error.
+            let _ = state.orchestrator.respond_approval(p.approval_id, p.decision).await.map_err(bad)?;
             ok(Empty {})
         }
         RequestsProgress::NAME => {
@@ -2621,6 +2990,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 require_thread_project(state, &ctx.principal, tid)?;
             }
             let mut approvals = state.store.approvals_pending(p.thread_id).map_err(internal)?;
+            // A request on an archived or deleted thread is no longer
+            // answerable: it must not resurface as needing attention.
+            approvals.retain(|a| {
+                state.store.thread_get(a.thread_id).ok().flatten().is_some_and(|thread| thread.status != ThreadStatus::Archived)
+            });
             if ctx.principal.allowed_projects.is_some() {
                 approvals.retain(|a| require_thread_project(state, &ctx.principal, a.thread_id).is_ok());
             }
@@ -2957,6 +3331,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsRuns::NAME => {
             let p: ActionsRunsParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_runs(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_runs(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -2965,6 +3342,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsRun::NAME => {
             let p: ActionsRunParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_run(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_run(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -2977,6 +3357,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsLog::NAME => {
             let p: ActionsLogParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_log(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_log(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -2986,6 +3369,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsWorkflows::NAME => {
             let p: ActionsWorkflowsParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_workflows().await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_workflows(&dir).await.map_err(gh_bad)?);
             }
@@ -2994,6 +3380,9 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsWorkflow::NAME => {
             let p: ActionsWorkflowParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_workflow(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 return ok(crate::gitlab::actions_workflow(&dir, &p).await.map_err(gh_bad)?);
             }
@@ -3002,17 +3391,22 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
         ActionsAction::NAME => {
             let p: ActionsActionParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                return ok(repo.actions_action(&p).await.map_err(gh_bad)?);
+            }
             if crate::gitlab::is_remote(&dir).await {
                 crate::gitlab::actions_action(&dir, &p).await.map_err(gh_bad)?;
             } else {
                 actions::action(gh, &dir, &p).await.map_err(gh_bad)?;
             }
-            ok(Empty {})
+            ok(ActionsActionResult { run_id: Some(p.run_id) })
         }
         ActionsDispatch::NAME => {
             let p: ActionsDispatchParams = parse(params)?;
             let dir = dir(state, p.project_id, p.repo.as_deref())?;
-            if crate::gitlab::is_remote(&dir).await {
+            if let Some(repo) = crate::bitbucket::repo(&dir).await {
+                repo.actions_dispatch(&p).await.map_err(gh_bad)?;
+            } else if crate::gitlab::is_remote(&dir).await {
                 crate::gitlab::actions_dispatch(&dir, &p).await.map_err(gh_bad)?;
             } else {
                 actions::dispatch(gh, &dir, &p).await.map_err(gh_bad)?;
@@ -3260,8 +3654,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
     let mut activity: Vec<ThreadActivitySummary> = threads
         .iter()
         .map(|thread| {
-            let tasks = state.store.runtime_tasks_for_thread(thread.id).map_err(internal)?;
-            let mut summary = koko_store::project_thread_activity(thread.id, &tasks);
+            let mut summary = state.store.thread_activity(thread.id).map_err(internal)?;
             summary.active_children = running_children.get(&thread.id).copied().unwrap_or(0);
             summary.pending_request = own_pending.get(&thread.id).copied();
             summary.pending_child_request = child_pending.get(&thread.id).copied();
@@ -3416,6 +3809,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         return Ok(ThreadsGetResult {
             notes: Default::default(),
             pins: Vec::new(),
+            goal: None,
             thread,
             transcript,
             next_before_seq,
@@ -3429,10 +3823,12 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         });
     }
     let side = state.thread_projections.side_state(&projection, state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let pending_approvals = state.store.approvals_pending(Some(id)).map_err(internal)?;
+    let pending_approvals =
+        if thread.status == ThreadStatus::Archived { Vec::new() } else { state.store.approvals_pending(Some(id)).map_err(internal)? };
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,
+        goal: state.store.thread_goal(thread.id).map_err(internal)?,
         thread,
         transcript,
         next_before_seq,
@@ -3491,15 +3887,26 @@ fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKi
     let mut own = PendingKinds::new();
     let mut below = PendingKinds::new();
     for approval in store.approvals_pending(None)? {
+        // Activity is keyed to live threads: a request left on an archived
+        // or deleted thread changes nothing and must not bring the thread
+        // back into activity lists as needing attention.
+        let Some(owner) = store.thread_get(approval.thread_id)? else { continue };
+        if owner.status == ThreadStatus::Archived {
+            continue;
+        }
         let kind = approval.pending_kind();
         own.entry(approval.thread_id).or_insert(kind);
-        let mut cursor = store.thread_get(approval.thread_id)?;
+        let mut cursor = Some(owner);
         for _ in 0..16 {
             let Some(thread) = cursor.filter(|thread| thread.delegation.is_some()) else { break };
             let Some(parent) = thread.parent_thread_id else { break };
+            cursor = store.thread_get(parent)?;
+            // An archived ancestor does not collect its children's attention.
+            if cursor.as_ref().is_none_or(|thread| thread.status == ThreadStatus::Archived) {
+                continue;
+            }
             let entry = below.entry(parent).or_insert(kind);
             *entry = (*entry).max(kind);
-            cursor = store.thread_get(parent)?;
         }
     }
     Ok((own, below))

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { describeProblem } from "./problems.ts";
+import { describeProblem, describeTurnFailure, isArchiveNewActivity } from "./problems.ts";
 
 const fail = (problem: object) => ({ message: "x", data: { problem } });
 
@@ -55,6 +55,30 @@ describe("queue move refusals", () => {
   });
 });
 
+describe("stale archive refusal", () => {
+  const refused = fail({
+    kind: "conflict",
+    subject: "archive_new_activity",
+    title: "This thread has new activity",
+    hint: "It was not archived. The list is current now; open the thread to see what arrived.",
+    retryable: false,
+  });
+
+  test("is recognised apart from a transport failure", () => {
+    expect(isArchiveNewActivity(refused)).toBe(true);
+    expect(isArchiveNewActivity(fail({ kind: "conflict", subject: "queue_anchor_stale", retryable: true }))).toBe(false);
+    expect(isArchiveNewActivity(new Error("offline"))).toBe(false);
+  });
+
+  test("says the thread was not archived and never offers the same retry", () => {
+    const view = describeProblem(refused, { action: "archive the thread" });
+    expect(view.title).toBe("This thread has new activity");
+    expect(view.body).toContain("not archived");
+    expect(view.retryable).toBe(false);
+    expect(view.action).toBeUndefined();
+  });
+});
+
 describe("agent update refusals", () => {
   test("a failed update names the agent, keeps the send retryable, and offers retry", () => {
     const view = describeProblem(
@@ -72,5 +96,35 @@ describe("agent update refusals", () => {
     expect(view.body).toContain("not sent");
     expect(view.action?.id).toBe("retry");
     expect(view.retryable).toBe(true);
+  });
+});
+
+describe("turn failure update copy", () => {
+  test("a named missing command keeps its update and restart words", () => {
+    const view = describeTurnFailure(
+      {
+        error: "Unknown command: /compact",
+        problem: {
+          kind: "update_needed",
+          subject: "grok",
+          title: "Update Grok Build",
+          hint: "This Grok Build does not support the compact command. Update Grok Build, then restart this session and compact again.",
+          detail: "Unknown command: /compact",
+        },
+      },
+      { provider: "grok-build" },
+    );
+    expect(view?.title).toBe("Update Grok Build");
+    expect(view?.body).toContain("does not support the compact command");
+    expect(view?.body).toContain("restart this session");
+    expect(view?.action?.id).toBe("update_agent");
+  });
+
+  test("without daemon copy the generic update line stays", () => {
+    const view = describeTurnFailure(
+      { error: "too old", problem: { kind: "update_needed", subject: "grok", detail: "too old" } },
+      { provider: "grok-build" },
+    );
+    expect(view?.body).toContain("older than Koko needs");
   });
 });

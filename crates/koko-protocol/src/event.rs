@@ -88,6 +88,15 @@ pub enum EventPayload {
     ThreadNotesUpdated {
         notes: crate::methods::ThreadNotes,
     },
+    /// The thread's persistent goal was set, edited, paused, resumed or
+    /// cleared (#114); `goal` is the whole current record, `None` after a
+    /// clear. Emitted with no turn id: the goal is the person's objective
+    /// for the thread, never a transcript message, so clients fold it into
+    /// thread state and render no row for it.
+    ThreadGoalUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<crate::methods::ThreadGoal>,
+    },
     /// A message another thread sent this one is waiting for the user to
     /// deliver or dismiss. Emitted on the recipient thread.
     ThreadMessageHeld {
@@ -340,6 +349,19 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_effort: Option<String>,
     },
+    /// The thread's permission mode or branch changed since its previous turn. Emitted just before the turn that
+    /// runs under the new context; each pair is present only when that part changed. Clients show one thin line per
+    /// change ("Supervised → Full access", "Now on feat/login").
+    TurnContextChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_permission_mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_branch: Option<String>,
+    },
     /// The person moved the thread to another account of the same harness: its limit
     /// ran out (`limit`, `threads.switch_continue`) or its account is not usable on this
     /// machine (`unavailable`, `threads.target.set`). Koko never switches by itself
@@ -488,6 +510,12 @@ pub enum EventPayload {
     OutsideRepoChanged {
         repos: Vec<OutsideRepoChange>,
     },
+    /// After a turn settles: its tool records show file edits outside the
+    /// thread's folder, which the turn diff cannot show. Written once per
+    /// turn; only paths the turn's own tool records named are counted.
+    OutsideEditsDetected {
+        edits: OutsideEdits,
+    },
     /// After a turn: it created or pushed to this pull request. Written once per
     /// pull request per turn, when the turn ends.
     PullRequestLinked {
@@ -562,6 +590,7 @@ impl EventPayload {
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
+            Self::ThreadGoalUpdated { .. } => "thread_goal_updated",
             Self::ThreadMessageHeld { .. } => "thread_message_held",
             Self::ThreadMessageResolved { .. } => "thread_message_resolved",
             Self::ThreadMessageUpdated { .. } => "thread_message_updated",
@@ -599,6 +628,7 @@ impl EventPayload {
             Self::SessionTransitioned { .. } => "session_transitioned",
             Self::SessionCleared { .. } => "session_cleared",
             Self::TurnSettingsChanged { .. } => "turn_settings_changed",
+            Self::TurnContextChanged { .. } => "turn_context_changed",
             Self::AccountSwitched { .. } => "account_switched",
             Self::AccountWait { .. } => "account_wait",
             Self::AccountWaitEnded { .. } => "account_wait_ended",
@@ -613,6 +643,7 @@ impl EventPayload {
             Self::WorkspaceReverted { .. } => "workspace_reverted",
             Self::ThreadForked { .. } => "thread_forked",
             Self::OutsideRepoChanged { .. } => "outside_repo_changed",
+            Self::OutsideEditsDetected { .. } => "outside_edits_detected",
             Self::PullRequestLinked { .. } => "pull_request_linked",
             Self::ContextRotationStarted { .. } => "context_rotation_started",
             Self::ContextRotated { .. } => "context_rotated",
@@ -676,6 +707,10 @@ pub enum NoticeLevel {
 pub struct EventNotification {
     pub subscription_id: SubscriptionId,
     pub event: ThreadEvent,
+    /// Other subscriptions on this socket that receive this same event. Sent only for
+    /// grouped live `tool_call_output_delta` notifications to opted-in subscriptions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_subscription_ids: Vec<SubscriptionId>,
 }
 
 /// Sent after all subscription replay events through `head_seq` have been queued.
@@ -742,6 +777,9 @@ mod kind_tests {
                     head_moved: false,
                 }],
             },
+            EventPayload::OutsideEditsDetected {
+                edits: OutsideEdits { files: 2, folders: vec!["/work/other".into()], more_folders: false },
+            },
             EventPayload::PullRequestLinked {
                 link: PullRequestLink {
                     owner: "acme".into(),
@@ -793,6 +831,12 @@ mod kind_tests {
                 effort: Some("high".into()),
                 previous_model: None,
                 previous_effort: Some("low".into()),
+            },
+            EventPayload::TurnContextChanged {
+                permission_mode: Some(PermissionMode::FullAccess),
+                previous_permission_mode: Some(PermissionMode::Supervised),
+                branch: Some("feat/login".into()),
+                previous_branch: Some("main".into()),
             },
             EventPayload::HistoryImported {
                 from_machine: "m-1".into(),

@@ -1,3 +1,4 @@
+import { ActivityToggle, useActivitySlot } from '../composer/ActivitySlot.tsx'
 // The composer tray: one surface above the composer for everything running beside the turn — the turn's subagents,
 // background tasks, helper threads and queued follow-ups — with one summary line that opens and closes it. It replaces the
 // separate subagent strip, runtime activity strip, helper panel and queued card, so they no longer stack card on card.
@@ -15,18 +16,19 @@
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useGpuix, type PublicInstance } from '@gpuix/react'
-import type { QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
+import type { QueueHold, QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { AttentionDot, Icon } from '../icons.tsx'
+import { AttentionDot, glyph, Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, steerQueued, useComposer } from '../composer/store.ts'
+import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, resumeQueued, setQueuedPaused, steerQueued, supportsQueuePause, useComposer } from '../composer/store.ts'
+import { queueHoldLabel, queuedPausedCount } from '../../../../packages/koko-client/src/queueHold.ts'
 import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
-import { Dialog, DialogHeader } from '../nav/overlay.tsx'
+import { Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -44,7 +46,8 @@ import { controlSubagent, showDock, stopRuntimeTask, stoppableTasks } from './Ac
 import { isActiveTask } from '../dock/Activity.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
+import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** Row height. The body scrolls once its rows and the labels after the first pass `MAX_ROWS` rows of height; a half row peeks
  *  under the edge. */
@@ -68,14 +71,18 @@ export interface TrayData {
   tasks: readonly RuntimeTask[]
   helpers: readonly Thread[]
   queued: readonly QueuedMessage[]
+  /** The queue's pause, when the daemon holds it after a stopped, failed, or limited turn. */
+  queuedHold?: QueueHold | null
 }
 
-export function trayCounts({ subagents, tasks, helpers, queued }: Omit<TrayData, 'threadId'>): TrayCounts {
+export function trayCounts({ subagents, tasks, helpers, queued, queuedHold }: Omit<TrayData, 'threadId'>): TrayCounts {
   return {
     subagents: subagentCounts(subagents.map(subagentThreadPhase)),
     tasks: tasks.length,
     helpers: { total: helpers.length, working: helpers.filter(c => c.status === 'running').length, approval: helpers.filter(c => c.status === 'awaiting-approval').length },
     queued: queued.length,
+    queuedPaused: !!queuedHold && queued.length > 0,
+    queuedPausedCount: queuedPausedCount(queued),
   }
 }
 
@@ -96,26 +103,33 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
     if (!open && !viaKeyboard) markTreeOpen()
     chosen.set(threadId, !open); setKeyboard(viaKeyboard); setOpen(!open)
   }
-  const body = <TrayBody data={data} open={open} />
+  const trigger = useMemo(() => <ActivityToggle counts={counts} open={open} toggle={toggle} />, [threadId, subagents, tasks, helpers, queued, open])
+  const compact = useActivitySlot(trigger)
+  // Every row the tray can stop: working subagents and running background tasks.
+  const stoppable = stoppableSubagents(subagents)
+  const stoppableTaskRows = stoppableTasks(tasks)
+  const stopAll = stoppable.length + stoppableTaskRows.length >= 2
+    ? () => {
+      for (const child of stoppable) void controlSubagent(child, 'stop')
+      for (const task of stoppableTaskRows) void stopRuntimeTask(task)
+    }
+    : undefined
+  const stopSection: SectionKey | null = compact && stopAll
+    ? (stoppable.length > 0 ? 'subagents' : 'tasks')
+    : null
+  const body = <TrayBody data={data} open={open} compact={compact} stopAll={stopAll} stopSection={stopSection} />
   return (
     <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
-      <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} />
+      {!compact && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} onStopAll={stopAll} />}
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>
   )
 }, (a, b) => a.divided === b.divided && a.data.threadId === b.data.threadId && a.data.subagents === b.data.subagents
-  && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued)
+  && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued && a.data.queuedHold === b.data.queuedHold)
 
-function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
+function TrayHeader({ counts, subagents, tasks, open, onToggle, onStopAll }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void; onStopAll?: () => void }) {
   const t = useTheme()
   const segments = traySummary(counts)
-  // Every row the tray can stop: working subagents and running background tasks.
-  const stoppable = stoppableSubagents(subagents)
-  const stoppableTaskRows = stoppableTasks(tasks)
-  const stopAll = () => {
-    for (const child of stoppable) void controlSubagent(child, 'stop')
-    for (const task of stoppableTaskRows) void stopRuntimeTask(task)
-  }
   const working = counts.subagents.working > 0 || tasks.length > 0 || counts.helpers.working > 0
   const state = working ? 'working' : counts.subagents.failed > 0 ? 'failed' : counts.subagents.done + counts.subagents.stopped > 0 ? 'done' : 'queued'
   const label = segments.map(s => s.text).join(', ')
@@ -150,7 +164,7 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: Tray
           </div>
         </SwapOnChange>
       </div>
-      {open && stoppable.length + stoppableTaskRows.length >= 2 && <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button>}
+      {open && onStopAll && <Button size="sm" testId="subagents-stop-all" onClick={onStopAll}>Stop all</Button>}
       <div testId="composer-tray-chevron" onClick={toggle} style={{ display: 'flex', alignItems: 'center', height: 36, paddingLeft: 8, paddingRight: 8, flexShrink: 0, cursor: 'pointer' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20 }}>
           <Chevron open={open} source={T.chevronDown} turn={180} size={12} color={ink(t, 0.45)} />
@@ -180,7 +194,7 @@ const SECTION_NAME: Record<SectionKey, string> = { subagents: 'Subagents', tasks
 interface TrayItem { key: string; node: ReactNode }
 interface Section { key: SectionKey; rows: TrayItem[]; /** Every row is leaving: the label leaves with the last one. */ leaving: boolean }
 
-function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
+function TrayBody({ data, open, compact, stopAll, stopSection }: { data: TrayData; open: boolean; compact: boolean; stopAll?: () => void; stopSection: SectionKey | null }) {
   const { threadId, subagents, tasks, helpers, queued } = data
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
@@ -220,9 +234,11 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     }) },
   ]
   const sections = all.filter(section => section.rows.length > 0)
+  const queuedOnly = sections.length === 1 && sections[0]!.key === 'queued' && !data.queuedHold
   const freshSections = useFreshIds(sections.map(section => ({ id: section.key })))
+  const stopAllAction = stopAll ? <Button size="sm" testId="subagents-stop-all" onClick={stopAll}>Stop all</Button> : undefined
   const label = (section: Section, first: boolean) => {
-    const node = <TrayLabel section={section.key} first={first} />
+    const node = <TrayLabel section={section.key} first={first} threadId={threadId} hold={section.key === 'queued' ? data.queuedHold : null} action={section.key === stopSection ? stopAllAction : undefined} />
     // A section that appears rises in with its first row; one whose last row leaves closes up with it.
     return section.leaving ? <Leave key={`label-${section.key}`} height={labelHeight(first)} onDone={() => {}}>{node}</Leave>
       : <Rise key={`label-${section.key}`} kind="row" play={freshSections(section.key)}>{node}</Rise>
@@ -238,7 +254,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
       ...section.rows.map(row => ({ ...row, indent: section.key === 'subagents' ? INDENT : 0, height: ROW })),
     ])
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 6 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', ...(compact ? { paddingTop: 4 } : {}), paddingBottom: 6 }}>
         <TreeGroup {...SUBAGENT_TREE} open={open}>
           <virtual-list testId="composer-tray-list" style={{ width: '100%', height: peekHeight(items, budget + ROW / 2) }}>
             {items.map(item => <div key={item.key} style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD + item.indent, paddingRight: BODY_PAD }}>{item.node}</div>)}
@@ -248,10 +264,10 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     )
   }
   return (
-    <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, paddingBottom: 6 }}>
+    <div testId="composer-tray-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: BODY_PAD, paddingRight: BODY_PAD, ...(compact && !queuedOnly ? { paddingTop: 4 } : {}), paddingBottom: 6 }}>
       {sections.map((section, i) => (
         <div key={section.key} testId={`composer-tray-section-${section.key}`} style={{ display: 'flex', flexDirection: 'column' }}>
-          {label(section, i === 0)}
+          {queuedOnly ? <div style={{ height: 6 }} /> : label(section, i === 0)}
           {section.key === 'subagents'
             ? <div style={{ display: 'flex', flexDirection: 'column', marginLeft: INDENT }}><TreeGroup {...SUBAGENT_TREE} open={open}>{section.rows.map(row => row.node)}</TreeGroup></div>
             : section.rows.map(row => row.node)}
@@ -272,16 +288,32 @@ export function peekHeight(items: readonly { key: string; height: number }[], ta
   return best
 }
 
-/** A section's label; the subagents' stem starts under it, in the icon column, and runs on into the first row. */
-function TrayLabel({ section, first }: { section: SectionKey; first: boolean }) {
+/** A section's label; the subagents' stem starts under it, in the icon column, and runs on into the first row.
+ * A paused queue's label carries the pause and its one Resume control, in
+ * place of the plain "Queued" name the summary already said. */
+function TrayLabel({ section, first, threadId, hold, action }: { section: SectionKey; first: boolean; threadId: string; hold?: QueueHold | null; action?: ReactNode }) {
+  const t = useTheme()
   const shape = useMemo<TreeShape | null>(() => {
     if (section !== 'subagents') return null
     const top = first ? SECTION_LABEL.firstTop : SECTION_LABEL.top
     return { anchor: top + SECTION_LABEL.line / 2, below: { x: STEM - BODY_PAD, from: top + SECTION_LABEL.line } }
   }, [section, first])
+  if (section === 'queued' && hold) {
+    const resume = () => void resumeQueued(threadId, hold).catch(e => reportError('Unable to resume the queued messages', e))
+    return (
+      <div testId="composer-tray-label-queued" style={{ display: 'flex', alignItems: 'center', gap: 8, height: labelHeight(first), paddingLeft: ROW_PAD, paddingRight: 2, minWidth: 0 }}>
+        <Label color={t.warning} size={13} weight={500} truncate>{queueHoldLabel(hold.reason)}</Label>
+        <div style={{ flexGrow: 1 }} />
+        <Button testId="queued-resume" variant="ghost" size="sm" onClick={resume}>Resume</Button>
+      </div>
+    )
+  }
+  // Align the action with the label text when a non-first section carries extra top padding (top > bottom).
+  const offset = (first ? SECTION_LABEL.firstTop : SECTION_LABEL.top) - SECTION_LABEL.bottom
   return (
-    <div testId={`composer-tray-label-${section}`} style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
+    <div testId={`composer-tray-label-${section}`} style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
       <SectionLabel first={first} inset={ROW_PAD}>{SECTION_NAME[section]}</SectionLabel>
+      {action && <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, ...(offset ? { paddingTop: offset } : {}) }}>{action}</div>}
       {shape && <TreeLines shape={shape} />}
     </div>
   )
@@ -384,13 +416,13 @@ function Clock({ startedAt, endedAt }: { startedAt: number; endedAt: number | nu
   const t = useTheme()
   return <Elapsed startedAt={startedAt} endedAt={endedAt} size={12} tabular color={ink(t, 0.42)} />
 }
-function IconAction({ label, glyph, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
+function IconAction({ label, glyph, color, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; color?: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
   const t = useTheme()
   const focus = useRowFocus()
   // Busy: the same button, disabled, with a spinner in place of its glyph.
   return busy
     ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} color={ink(t, 0.45)} /></IconButton>
-    : <IconButton testId={testId} label={label} icon={glyph} glyph={size} size="sm" onClick={onClick} {...focus} />
+    : <IconButton testId={testId} label={label} icon={glyph} glyph={size} color={color} size="sm" onClick={onClick} {...focus} />
 }
 
 const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
@@ -403,7 +435,7 @@ const SubagentRow = memo(function SubagentRow({ thread }: { thread: Thread }) {
   const canStop = phase === 'working' && info.capabilities?.stop !== false
   const actions = canBackground || canStop ? <>
     {canBackground && <IconAction testId={`subagent-background-${thread.id}`} label={`Run ${thread.title || 'subagent'} in background`} glyph={G.background} size={13} onClick={() => void controlSubagent(thread, 'background')} />}
-    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stop} size={9} onClick={() => void controlSubagent(thread, 'stop')} />}
+    {canStop && <IconAction testId={`subagent-stop-${thread.id}`} label={`Stop ${thread.title || 'subagent'}`} glyph={G.stopOutline} color={t.red} size={14} onClick={() => void controlSubagent(thread, 'stop')} />}
   </> : undefined
   const tree = useTreeSlot()
   return (
@@ -436,7 +468,7 @@ const TaskRow = memo(function TaskRow({ task, threadId }: { task: RuntimeTask; t
   const name = summary.text || 'background task'
   const stop = () => { setAsked(true); void stopRuntimeTask(task).then(ok => { if (!ok) setAsked(false) }) }
   const actions = stopping || (task.capabilities.stop && isActiveTask(task))
-    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stop} size={9} busy={stopping} onClick={stop} />
+    ? <IconAction testId={`runtime-task-stop-${task.id}`} label={`${stopping ? 'Stopping' : 'Stop'} ${name}`} glyph={G.stopOutline} color={t.red} size={14} busy={stopping} onClick={stop} />
     : undefined
   return (
     <Row testId={`runtime-task-${task.id}`} onOpen={() => showDock(threadId, 'activity')} glyph={<Icon source={process ? G.terminal : task.kind === 'agent' ? T.robot : G.workflow} size={14} color={ink(t, 0.5)} />}
@@ -469,6 +501,9 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
   const thumb = preview.images[0]
   const outline = ink(t, 0.1)
   const remove = () => void removeQueued(threadId, item.id).catch(e => reportError('Unable to remove follow-up', e))
+  // Pausing holds only this row: later follow-ups still send around it,
+  // and the row stays here, labelled, until it is resumed.
+  const togglePaused = () => void setQueuedPaused(threadId, item.id, !item.paused).catch(e => reportError(item.paused ? 'Unable to resume follow-up' : 'Unable to pause follow-up', e))
   const steer = () => void steerQueued(threadId, item).catch(e => reportError('Couldn’t steer with this follow-up. If the turn just ended it was already sent; otherwise try again', e))
   // Editing loads the follow-up into the composer; saving keeps its place in the queue (`composer/promptDraft.ts`).
   const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }
@@ -512,9 +547,9 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
     if (e.key === 'up' && canMoveUp) moveByKeyboard('up')
     else if (e.key === 'down' && canMoveDown) moveByKeyboard('down')
   }
-  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
+  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable && !item.paused} canPause={supportsQueuePause(threadId)} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} togglePaused={togglePaused} upButton={upButton} downButton={downButton} />
   return (<>
-    <Row testId={`queued-${item.id}`} hoverable={false} onKeyDown={onKeyDown}
+    <Row testId={`queued-${item.id}`} pinned={!canMoveDown && !canMoveUp && !preview.imageCount} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
         ? <img src={thumb} objectFit="cover" style={{ width: 16, height: 16, borderRadius: 4, borderWidth: 1, borderColor: outline }} />
         : <Icon source={preview.kind === 'update' ? G.workflow : G.clock} size={14} color={ink(t, 0.5)} />}
@@ -522,9 +557,11 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       actions={actions}
     >
       <Title testId="queued-preview">{preview.text}</Title>
-      {item.blocked_reason
-        ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
-        : preview.detail && <Meta shrink>{preview.detail}</Meta>}
+      {item.paused
+        ? <Meta shrink color={t.warning}>Paused</Meta>
+        : item.blocked_reason
+          ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
+          : preview.detail && <Meta shrink>{preview.detail}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>
@@ -549,16 +586,47 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
 /** The queued row's actions. A child component so `useRowFocus` runs inside the row's
  *  provider: calling it in QueuedRow's own body reads no provider and keyboard focus
  *  would never reveal the actions. */
-function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move, markKeyboardMove, edit, merge, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
+function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, canPause, move, markKeyboardMove, edit, merge, steer, remove, togglePaused, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; canPause: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; togglePaused: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
   return <>
-    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
-    <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
-    {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
-    {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
-    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
+    {(canMoveUp || canMoveDown) && <>
+      <QueueButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={A.moveFollowUpUp} glyph={12} disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+      <QueueButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={A.moveFollowUpDown} glyph={12} disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+    </>}
+    <QueueButton testId={`queued-edit-${item.id}`} label="Edit queued message" icon={A.editQueued} shortcut={!canMoveDown ? ['⌘', '⇧', 'E'] : undefined} onClick={edit} {...focus} />
+    {canMerge && <QueueButton testId={`queued-merge-${item.id}`} label="Merge with previous follow-up" icon={glyph('git-merge')} onClick={merge} {...focus} />}
+    {canPause && <QueueButton testId={`queued-pause-${item.id}`} label={item.paused ? 'Resume follow-up' : 'Pause follow-up'} icon={item.paused ? glyph('play') : glyph('pause')} onClick={togglePaused} {...focus} />}
+    {steerable && <SteerButton id={item.id} steer={steer} />}
+    <QueueButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={A.removeQueuedFollowUp} glyph={12} onClick={remove} {...focus} />
   </>
+}
+
+function QueueButton({ shortcut, tip, ...props }: IconButtonProps & { shortcut?: string[]; tip?: string }) {
+  return <Tip label={tip ?? props.label} shortcut={shortcut}><IconButton size="sm" {...props} /></Tip>
+}
+
+function SteerButton({ id, steer }: { id: string; steer: () => void }) {
+  const t = useTheme()
+  const focus = useRowFocus()
+  const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const expanded = hover || focused
+  return (
+    <QueueButton testId={`queued-steer-${id}`} icon={A.steerQueued} label="Steer now" tip="Send to the running turn" onClick={steer}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      onFocus={() => { setFocused(true); focus.onFocus?.() }} onBlur={() => { setFocused(false); focus.onBlur?.() }}
+      motion={false} style={{ width: undefined }}>
+      {/* Grow toward the message so the pointer and the adjacent remove target stay put. */}
+      <motion.div initial={false} animate={{ width: expanded ? 38 : 0, opacity: expanded ? 1 : 0 }}
+        transition={{ duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, overflow: 'hidden' }}>
+        <Label size={12} weight={500} color={t.text} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>Steer</Label>
+      </motion.div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24 }}>
+        <Icon source={A.steerQueued} size={14} color={expanded ? t.text : t.iconSecondary} />
+      </div>
+    </QueueButton>
+  )
 }
 
 function ImageCount({ count, thumb }: { count: number; thumb?: string }) {

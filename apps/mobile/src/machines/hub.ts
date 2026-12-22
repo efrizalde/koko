@@ -183,7 +183,7 @@ export class MachineHub {
   private readonly options: MachineHubOptions;
   private primary: Primary | null = null;
   private readonly watched = new Set<MachineId>();
-  private readonly refreshes = new Map<MachineId, boolean>();
+  private readonly refreshes = new Map<MachineId, { again: boolean; manual: boolean }>();
   private readonly listeners = new Set<() => void>();
   private flushTimer: unknown;
   private dirty = false;
@@ -361,10 +361,10 @@ export class MachineHub {
     if (!paused) this.watchOthers();
   }
 
-  /** Try a machine again now (a tap on "Offline"). */
+  /** Try a machine again now (a tap on "Offline"): a manual reconnect of that machine. */
   async retry(machineId: MachineId): Promise<void> {
     if (this.set.connection(machineId)?.record.blockedRoutes?.length) await this.set.clearBlockedRoutes(machineId);
-    await this.set.networkChanged();
+    else await this.set.retry(machineId);
   }
 
   // ---- reading ----
@@ -419,6 +419,23 @@ export class MachineHub {
 
   machineOfThread(threadId: string, hint?: MachineId): MachineId | undefined {
     return this.set.machineOfThread(threadId, hint) ?? this.set.localMachineId;
+  }
+
+  /**
+   * A local archive the host confirmed (#909): drop the thread (and children
+   * archived with it) from the startup cache now, before the refresh after
+   * the write, so a force-close in between cannot resurrect it. Call only on
+   * the receipt; a failed or cancelled archive confirms nothing.
+   */
+  confirmArchive(threadId: string, archivedChildIds: readonly string[] = []): void {
+    const owner = this.set.machineOfThread(threadId) ?? this.primary?.machineId ?? this.set.localMachineId;
+    if (owner) this.set.confirmArchive(owner, [threadId, ...archivedChildIds]);
+  }
+
+  /** A local restore the host confirmed (#909): the startup cache holds the thread again now. */
+  confirmRestore(thread: Thread): void {
+    const owner = this.set.machineOfThread(thread.id) ?? this.primary?.machineId ?? this.set.localMachineId;
+    if (owner) this.set.confirmRestore(owner, thread);
   }
 
   /**
@@ -520,18 +537,24 @@ export class MachineHub {
     return this.refreshOne(id);
   }
 
-  /** Read every machine the set owns again. The primary is not among them. */
-  async refreshOthers(): Promise<void> {
-    const ids = this.set.connections().filter((c) => c.record.machineId !== this.primary?.machineId && LIVE.has(c.status)).map((c) => c.record.machineId);
-    await Promise.all(ids.map((id) => this.refreshOne(id).catch(() => {})));
+  /**
+   * Read every machine the set owns again. The primary is not among them.
+   * A manual refresh (pull to refresh) also attempts a machine that is down
+   * or paused after a permanent refusal; a background one reads only live
+   * machines and honors that pause.
+   */
+  async refreshOthers(manual = false): Promise<void> {
+    const ids = this.set.connections().filter((c) => c.record.machineId !== this.primary?.machineId && (manual || LIVE.has(c.status))).map((c) => c.record.machineId);
+    await Promise.all(ids.map((id) => this.refreshOne(id, manual).catch(() => {})));
   }
 
   /**
-   * The app came back to the foreground: restart the grace for machines that are not live, then
-   * reconnect what dropped and look for better routes.
+   * The app came back to the foreground. A short absence (`probe`) only checks the live
+   * sockets; a long one (`full`) also restarts the grace for machines that are not live,
+   * reconnects what dropped and looks for better routes.
    */
-  async foreground(): Promise<void> {
-    if (!this.disposed) await this.set.foreground();
+  async foreground(kind: "probe" | "full" = "full"): Promise<void> {
+    if (!this.disposed) await this.set.foreground(kind);
   }
 
   dispose() {
@@ -589,15 +612,19 @@ export class MachineHub {
     }
   }
 
-  /** One read per machine at a time; a change that arrives during a read folds into one rerun. */
-  private async refreshOne(id: MachineId): Promise<void> {
-    if (this.refreshes.has(id)) { this.refreshes.set(id, true); return; }
-    this.refreshes.set(id, false);
+  /** One read per machine at a time; a change that arrives during a read folds into one rerun, keeping a manual ask manual. */
+  private async refreshOne(id: MachineId, manual = false): Promise<void> {
+    const pending = this.refreshes.get(id);
+    if (pending) { pending.again = true; pending.manual ||= manual; return; }
+    const refresh = { again: false, manual };
+    this.refreshes.set(id, refresh);
     try {
       do {
-        this.refreshes.set(id, false);
-        await this.set.refresh(id);
-      } while (this.refreshes.get(id) && !this.disposed);
+        refresh.again = false;
+        const attempt = refresh.manual;
+        refresh.manual = false;
+        await this.set.refresh(id, attempt ? { manual: true } : undefined);
+      } while (refresh.again && !this.disposed);
     } finally {
       this.refreshes.delete(id);
     }

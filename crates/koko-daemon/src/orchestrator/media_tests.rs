@@ -36,8 +36,8 @@ async fn a_large_pasted_image_reaches_the_agent_inline_is_stored_as_a_reference_
     };
     let first = send(message_id).await.unwrap();
     eventually(|| async { (!messages.lock().await.is_empty()).then_some(()) }).await;
-    // The agent got the picture itself.
-    assert_eq!(messages.lock().await[0].parts[1], message.parts[1]);
+    // The agent got the picture itself, after the model and effort line.
+    assert!(messages.lock().await[0].parts.contains(&message.parts[1]));
     // The event holds a reference, and the file is in the data folder's assets.
     let stored = fixture
         .store

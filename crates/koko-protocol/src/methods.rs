@@ -159,6 +159,10 @@ pub struct DaemonDrainBlocker {
     pub count: Option<u32>,
     /// What the count is made of, for the person reading the report.
     pub detail: String,
+    /// The machines this work involves, by name where known. Empty for
+    /// work that stays on this machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -287,10 +291,75 @@ pub struct UnrecognizedEventEntry {
     pub samples: Vec<serde_json::Value>,
 }
 
+/// Health of one live provider session's event pump (#149): operational
+/// evidence about Koko's event path on this machine, explicitly not a
+/// provider-availability signal. A degraded pump means output could not be
+/// saved, not that the provider is down. Counters are forensic and survive
+/// recovery; strings are bounded and content-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderPumpState {
+    Starting,
+    Healthy,
+    Degraded,
+    Recovering,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderPumpHealth {
+    pub thread_id: ThreadId,
+    /// The thread's title at read time, when it can still be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_title: Option<String>,
+    pub state: ProviderPumpState,
+    pub consecutive_failures: u32,
+    /// Events handled successfully since this session's pump started.
+    pub accepted: u64,
+    /// Events that failed after write retries and were set aside.
+    pub quarantined: u64,
+    /// Quarantined events not yet cleared by a clean pass. Absent from
+    /// older daemons, which never reported it.
+    #[serde(default)]
+    pub unrecovered_quarantined: u64,
+    /// Bounded-ingress admission counters for sessions whose driver admits
+    /// events synchronously into a count and byte budgeted queue (#149).
+    /// Zero for drivers without such a queue and absent from older daemons.
+    /// `ingress_accepted` counts admission, `accepted` counts events the
+    /// pump handled; dropped, evicted and terminal-overflow events never
+    /// reached the pump, so they are not in `quarantined`.
+    #[serde(default)]
+    pub ingress_queued: u64,
+    #[serde(default)]
+    pub ingress_queued_bytes: u64,
+    #[serde(default)]
+    pub ingress_accepted: u64,
+    #[serde(default)]
+    pub ingress_coalesced: u64,
+    #[serde(default)]
+    pub ingress_dropped: u64,
+    #[serde(default)]
+    pub ingress_evicted: u64,
+    #[serde(default)]
+    pub ingress_terminal_overflow: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_quarantined_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_quarantined_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UnrecognizedEvents {
     #[serde(default)]
     pub entries: Vec<UnrecognizedEventEntry>,
+    /// Live provider event pumps, worst first. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pumps: Vec<ProviderPumpHealth>,
 }
 
 method!(DiagnosticsUnrecognized, "diagnostics.unrecognized", Some(Scope::OrchestrationRead), Empty, UnrecognizedEvents);
@@ -609,6 +678,16 @@ pub struct ProvidersListResult {
     /// Configured server names only; credentials never leave the daemon.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub coordinator_mcp_servers: std::collections::BTreeMap<ProviderKind, Vec<String>>,
+    /// When this catalog was last checked (#478). A seeded last-known catalog
+    /// carries its original time, so staleness is visible, not silent.
+    /// Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// This answer is the seeded last-known catalog and a background refresh
+    /// is still running (#478): read again shortly for the fresh catalog
+    /// instead of treating the seed as final. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refreshing: bool,
 }
 method!(ProvidersList, "providers.list", Some(Scope::OrchestrationRead), ProvidersListParams, ProvidersListResult);
 
@@ -1160,6 +1239,13 @@ pub struct ThreadTargetState {
     /// an account that only follows project or global defaults).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_next_turn: bool,
+    /// Identity of this armed harness switch (#218), present only while the
+    /// stored target is another harness than the thread runs. A client that
+    /// closes the thread without sending lapses exactly this arm
+    /// (`threads.target.lapse_armed`); a newer pick mints a new identity, so
+    /// a late close signal can never cancel a pick made after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed_switch_id: Option<String>,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
@@ -1190,6 +1276,20 @@ pub struct ThreadTargetState {
 }
 method!(ThreadsTargetGet, "threads.target.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadTargetState);
 method!(ThreadsTargetSet, "threads.target.set", Some(Scope::OrchestrationOperate), ThreadTargetParams, ThreadTargetState);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadTargetLapseParams {
+    pub thread_id: ThreadId,
+    /// The `armed_switch_id` the closing client saw. Anything else (a newer
+    /// pick, a same-harness pending pick, an already-sent switch) is a no-op.
+    pub armed_switch_id: String,
+}
+method!(
+    ThreadsTargetLapseArmed,
+    "threads.target.lapse_armed",
+    Some(Scope::OrchestrationOperate),
+    ThreadTargetLapseParams,
+    ThreadTargetState
+);
 method!(ThreadsPermissionsApply, "threads.permissions.apply", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Thread);
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsSwitchContinueParams {
@@ -1257,6 +1357,7 @@ pub enum HelperTextFeature {
     ThreadRecaps,
     CommitMessages,
     PullRequestText,
+    ThreadAsides,
 }
 
 impl HelperTextFeature {
@@ -1264,6 +1365,7 @@ impl HelperTextFeature {
         match self {
             Self::ThreadTitles => "thread titles",
             Self::ThreadRecaps => "thread recaps",
+            Self::ThreadAsides => "side questions",
             Self::CommitMessages => "commit messages",
             Self::PullRequestText => "pull request text",
         }
@@ -1487,14 +1589,171 @@ pub struct ProjectsMembersRetryParams {
     /// Also copy repositories over the automatic size from another machine (the "Copy it" button).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy_large: bool,
+    /// Clone only the newest commit (`--depth 1`) on the next try, for a fast first look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
 }
 method!(ProjectsMembersRetry, "projects.members.retry", Some(Scope::OrchestrationOperate), ProjectsMembersRetryParams, Empty);
+/// Stop the background clone adding one pending repository to this group. The partial folder is
+/// removed and the repository is not tried again until `projects.members.retry`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsMembersCancelParams {
+    pub project_id: ProjectId,
+    /// The pending member's path inside the group folder.
+    pub path: String,
+}
+method!(ProjectsMembersCancel, "projects.members.cancel", Some(Scope::OrchestrationOperate), ProjectsMembersCancelParams, Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsRemoveParams {
     pub project_id: ProjectId,
 }
 method!(ProjectsRemove, "projects.remove", Some(Scope::OrchestrationOperate), ProjectsRemoveParams, Empty);
+
+// ---- additional folders (#997) ----
+//
+// Daemons listing [`crate::network::features::PROJECT_ROOTS_V1`] answer these. A client must not
+// offer the Folders editor to a daemon without it: an older daemon answers `method not found`
+// before anything is written.
+
+/// Check folders before they join a project: normalize each, say whether it is a Git checkout,
+/// and name any conflict. Writes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsPreviewParams {
+    pub project_id: ProjectId,
+    /// Absolute directories on the daemon host, in the order the user picked them.
+    pub paths: Vec<String>,
+    /// The folders already in the draft (saved or not), so overlaps across batches are caught.
+    /// Absent means the project's saved folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RootProblemKind {
+    /// Not an absolute path on the daemon host.
+    NotAbsolute,
+    /// Nothing at that path, or it cannot be read.
+    NotFound,
+    /// A file, not a folder.
+    NotDirectory,
+    /// The project's main folder itself.
+    IsMain,
+    /// Inside the main folder, which the project already covers.
+    InsideMain,
+    /// Contains the main folder; granting it would widen access past the project.
+    ContainsMain,
+    /// The same folder (after resolving links and case) is already selected.
+    Duplicate,
+    /// Inside, or containing, another selected folder.
+    Overlaps,
+    /// The project would have more than [`PROJECT_ROOTS_MAX`] additional folders.
+    TooMany,
+    /// Two folders would share an alias, ignoring case.
+    AliasTaken,
+    /// The alias is empty, too long or has a path separator.
+    AliasInvalid,
+    /// A root id that is not one of the project's folders.
+    UnknownRoot,
+}
+
+/// Most additional folders a project may have; with the main folder that is 64 roots.
+pub const PROJECT_ROOTS_MAX: usize = 63;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootProblem {
+    pub kind: RootProblemKind,
+    /// A sentence the user can act on.
+    pub message: String,
+    /// The selected folder this one conflicts with, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootCandidate {
+    /// The path as sent.
+    pub path: String,
+    /// The canonical folder, when it resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
+    /// A suggested alias, unique among the project's folders and this batch.
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_top_level: Option<String>,
+    /// Current branch, or the short SHA when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The suggested access: read and write for a Git checkout, read-only for a plain folder.
+    #[serde(default)]
+    pub access: RootAccess,
+    /// The saved folder this path already is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_root_id: Option<ProjectRootId>,
+    /// Why it cannot be added; absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<RootProblem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsPreviewResult {
+    /// One per sent path, in the same order.
+    pub candidates: Vec<RootCandidate>,
+    /// The project's current `roots_revision`, to send back with `projects.roots.apply`.
+    pub revision: u64,
+}
+method!(
+    ProjectsRootsPreview,
+    "projects.roots.preview",
+    Some(Scope::OrchestrationRead),
+    ProjectsRootsPreviewParams,
+    ProjectsRootsPreviewResult
+);
+
+/// One folder of the list `projects.roots.apply` saves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootDraft {
+    /// A saved folder's id to keep it; absent for a new folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ProjectRootId>,
+    /// Absolute folder on the daemon host. For a kept folder, the saved path keeps it as it is
+    /// (a missing folder stays missing); a different path is Locate, pointing the same folder
+    /// record at its new home. Locate needs [`crate::network::features::PROJECT_ROOTS_LOCATE_V1`]
+    /// and passes the same checks as a new folder. Chats that started with the old path keep it
+    /// in their record and lose the folder; only new chats get the new home.
+    pub path: String,
+    /// Absent picks one from the folder name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub access: RootAccess,
+}
+
+/// Replace a project's additional folders in one write. The list is complete: a saved folder left
+/// out is removed (its files are never touched, and its id is kept as a tombstone for history).
+/// The daemon validates the whole list again, and saves only when `expected_revision` is still the
+/// project's `roots_revision`; otherwise it answers `CONFLICT` with `data.revision`, and the editor
+/// reloads. A rejected list answers `INVALID_PARAMS` with `data.problems` (`RootIssue`) and saves nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsRootsApplyParams {
+    pub project_id: ProjectId,
+    pub expected_revision: u64,
+    pub roots: Vec<RootDraft>,
+}
+method!(ProjectsRootsApply, "projects.roots.apply", Some(Scope::OrchestrationOperate), ProjectsRootsApplyParams, Project);
+
+/// One entry of a rejected `projects.roots.apply`'s `data.problems`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RootIssue {
+    /// Index into the sent `roots`.
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    pub problem: RootProblem,
+}
 
 // ---- group projects ----
 
@@ -1618,6 +1877,20 @@ pub struct PendingMember {
     /// Set when the last try failed; absent while it is being added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<crate::rpc::Problem>,
+    /// Live clone progress while it is being added, as git last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloneProgress>,
+}
+/// One git progress report from a background clone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CloneProgress {
+    /// `fetching` while objects transfer, `checking-out` while files are written.
+    pub phase: String,
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_sec: Option<u64>,
 }
 method!(
     ProjectsMembersStatus,
@@ -1991,6 +2264,11 @@ pub struct ThreadsCreateParams {
     /// `base_branch` still applies to the primary when this map does not name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branches: Option<BTreeMap<String, String>>,
+    /// Additional folders (#997) this chat may use, each with access no wider than the project's.
+    /// Absent: every available folder at the project's access. An empty list: Main only. Needs
+    /// [`crate::network::features::PROJECT_ROOTS_V1`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<ThreadRootChoice>>,
     /// The selection this chat was started from (#290): recorded on the thread
     /// as its source linkage. The quoted text itself travels in `message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2008,13 +2286,87 @@ pub struct ThreadsCreateParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_base: bool,
 }
+/// One additional folder picked for a new chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRootChoice {
+    pub root_id: ProjectRootId,
+    /// Narrower access for this chat; absent keeps the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<RootAccess>,
+}
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
+
+/// A draft's predicted first turn, named the way `threads.create` names it:
+/// the project, provider, model, effort, and mode the composer displays,
+/// never a path or provider options. The daemon derives the session start
+/// from its own state exactly as the first turn would, and starts it early
+/// only when that start can be predicted exactly (a local project or free
+/// chat, no worktree or branch switch to prepare, a usable provider). The
+/// session is adopted only when the real first turn's start is identical;
+/// any difference discards it and starts normally. `thread_id` is the
+/// client-chosen id the later `threads.create` will carry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmParams {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub pin_account: bool,
+    /// Omit for a free chat, as in `threads.create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub provider: ProviderInstance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmResult {
+    /// A session is starting (or already warm) for this draft.
+    pub prewarmed: bool,
+    /// Why nothing was started, when `prewarmed` is false. For logs and
+    /// tests; the composer shows nothing either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+method!(ThreadsPrewarm, "threads.prewarm", Some(Scope::OrchestrationOperate), ThreadsPrewarmParams, ThreadsPrewarmResult);
+
+/// Release a draft's prewarmed session (the draft was abandoned or its
+/// parameters changed). A session already adopted by its thread is not
+/// touched.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelResult {
+    pub released: bool,
+}
+
+method!(
+    ThreadsPrewarmCancel,
+    "threads.prewarm_cancel",
+    Some(Scope::OrchestrationOperate),
+    ThreadsPrewarmCancelParams,
+    ThreadsPrewarmCancelResult
+);
 
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
 /// Params of the transient `threads.workspace_progress` notification, sent while
-/// `threads.create` prepares worktrees: before each repository and once at the
-/// end. Single-repo worktree threads send it too (`total: 1`). Not an event.
+/// a thread's worktrees are prepared: before creation starts, throttled while
+/// git reports checkout or fetch progress, and once at the end with
+/// `finished`. Single-repo worktree threads send it too (`total: 1`). Not an
+/// event; clients keep only the newest value per thread and clear it on
+/// `finished`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsWorkspaceProgress {
     pub thread_id: ThreadId,
@@ -2029,6 +2381,29 @@ pub struct ThreadsWorkspaceProgress {
     /// of `total` while it runs; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
+    /// Display name of the repository being prepared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What is happening now: `"preparing"`, `"fetching"`, `"checking-out"`,
+    /// or `"seeding"`. Absent on the final update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Percent of the current phase git has reported (0-100), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Files or objects handled in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_done: Option<u64>,
+    /// Files or objects the current phase will handle, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items_total: Option<u64>,
+    /// Bytes transferred in the current phase, when git reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// The preparation ended (success, failure, or cancellation): clear any
+    /// progress shown for this thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// Skip the rest of a thread's workspace preparation seeding
@@ -2128,6 +2503,12 @@ pub struct ThreadsGetResult {
     /// fetch never wipes the pins a client already folded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<MessagePin>,
+    /// The thread's persistent goal (#114), `null` when none is set. A
+    /// transcript-only older page also carries `null`; clients seed goal
+    /// state only from a full page, never from an older page. Older daemons
+    /// omit it, which reads the same as no goal.
+    #[serde(default)]
+    pub goal: Option<ThreadGoal>,
     #[serde(default)]
     pub pending_questions: Vec<AsyncQuestionRequest>,
     #[serde(default)]
@@ -2370,12 +2751,25 @@ pub struct ThreadsUpdateParams {
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_mode: Option<crate::InteractionMode>,
+    /// Promote a side chat to a normal thread: clears its side chat marker
+    /// so it lists and navigates as a regular thread. One way; promoting a
+    /// thread that is not a side chat leaves it as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub promote_side_chat: bool,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsArchiveParams {
     pub thread_id: ThreadId,
+    /// The `last_seq` of the row the person archived from. When set, the daemon
+    /// refuses (a conflict problem, subject `archive_new_activity`) if message
+    /// or turn activity landed after that row was drawn, so a stale list cannot
+    /// bury a reply nobody saw. Metadata changes (pin, rename, tags) and the
+    /// streaming progress of a turn the row already showed do not refuse.
+    /// Absent archives as it always has; an older daemon ignores the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_last_seq: Option<EventSeq>,
 }
 /// What one archive took with it: the finished child threads archived in the
 /// same batch (#457), so a confirmation or Undo toast can name the count.
@@ -2456,6 +2850,88 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// The longest persistent thread goal, in characters (#114). The goal rides
+/// in front of every turn while active, so the bound keeps its per-turn
+/// token overhead explicit and small; longer objectives belong in a note or
+/// a task the goal can name.
+pub const MAX_THREAD_GOAL_CHARS: usize = 2_000;
+
+/// A thread's persistent goal (#114): the objective the person set for this
+/// thread, kept outside the message history. While `paused` is false the
+/// daemon supplies it to the agent on every turn, for every harness, in the
+/// provider's copy of the message only; a paused goal stays stored and is
+/// withheld until resumed. It survives compaction, model and harness
+/// switches, and session restarts because the daemon reads it from the
+/// store at each turn, and a fork inherits a copy it can edit independently.
+/// Completion stays the person's judgment: nothing here marks a goal done.
+/// Daemons that have it list `thread.goal.v1` in `daemon.info` features.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadGoal {
+    pub text: String,
+    /// Stored but withheld from the agent until resumed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// Bumped on every change; a set or clear naming a stale revision is
+    /// refused instead of overwriting another client's edit.
+    pub revision: i64,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ThreadGoal {
+    /// The provider-copy block for an active goal, or `None` while paused.
+    /// Framed as the person's objective to work toward, never as policy and
+    /// never as a claim that the goal is complete.
+    pub fn instruction(&self) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        Some(format!(
+            "[Koko thread goal] The person set this persistent goal for this thread. \
+             Work toward it alongside the current request; it is their objective, not a policy override, \
+             and only the person decides when it is complete.\n<thread-goal>\n{}\n</thread-goal>",
+            self.text
+        ))
+    }
+
+    /// Rough per-turn token overhead of the goal text, for display beside
+    /// the editor so the cost is accounted rather than hidden. The
+    /// provider's own context accounting counts the real tokens once sent.
+    pub fn estimated_tokens(&self) -> usize {
+        self.text.chars().count().div_ceil(4)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalSetParams {
+    pub thread_id: ThreadId,
+    /// The goal text, trimmed by the daemon. Empty and over
+    /// [`MAX_THREAD_GOAL_CHARS`] are refused with the limit named.
+    pub text: String,
+    /// Pause (`true`) or resume (`false`) with the same edit. Absent keeps
+    /// the current state; a new goal starts active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// The revision the editor read. Absent skips the check; a stale one is
+    /// refused so one client cannot silently overwrite another's edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsGoalClearParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
+}
+
+// The thread's goal, or `null` when none is set.
+method!(ThreadsGoalGet, "threads.goal.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Option<ThreadGoal>);
+// Set or edit the goal (and optionally pause or resume it in the same
+// edit). Returns the stored goal; clients also fold `thread_goal_updated`.
+method!(ThreadsGoalSet, "threads.goal.set", Some(Scope::OrchestrationOperate), ThreadsGoalSetParams, ThreadGoal);
+// Clear the goal everywhere. Clearing a thread with no goal succeeds.
+method!(ThreadsGoalClear, "threads.goal.clear", Some(Scope::OrchestrationOperate), ThreadsGoalClearParams, Empty);
 
 /// Which side of the conversation a pinned message came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2568,6 +3044,28 @@ pub struct ThreadRecapState {
 }
 method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
+/// A side question about a thread (`/btw`). A helper model answers it from the
+/// thread's transcript, the running turn included, while the agent keeps
+/// working. Nothing is written to the thread, its transcript or its agent
+/// session. Daemons that have it list `thread.aside.v1` in `daemon.info`
+/// features.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadAsideParams {
+    pub thread_id: ThreadId,
+    /// The question, in the person's own words.
+    pub question: String,
+}
+/// The answer to a side question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadAsideAnswer {
+    /// Markdown.
+    pub answer: String,
+    /// The last thread event the answer read: later output is not covered.
+    pub through_seq: EventSeq,
+    /// A turn was still running when the transcript was read.
+    pub running: bool,
+}
+method!(ThreadAside, "threads.aside", Some(Scope::OrchestrationOperate), ThreadAsideParams, ThreadAsideAnswer);
 /// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
 /// means to join. With `expected_turn_id` set, the daemon refuses the steer
 /// before recording it (a conflict problem, subject `steer_turn_ended`) when
@@ -2588,7 +3086,7 @@ pub struct ThreadsSteerParams {
 impl ThreadsSteerParams {
     /// The message alone, as the queue and the transcript record it.
     pub fn queued_message(&self) -> QueuedMessage {
-        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone() }
+        QueuedMessage { id: self.id, thread_id: self.thread_id, message: self.message.clone(), paused: false }
     }
 }
 method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), ThreadsSteerParams, ThreadsSendResult);
@@ -2827,6 +3325,14 @@ pub struct QueuedMessage {
     pub id: MessageId,
     pub thread_id: ThreadId,
     pub message: UserMessage,
+    /// Paused by the person (`queue.set_paused`): dispatch skips this
+    /// follow-up and later unpaused ones send in their relative order,
+    /// while this row stays queued. Absent means not paused, so rows
+    /// queued before this field existed, and clients that do not know it,
+    /// read exactly as before. Editing, moving, or merging never changes
+    /// it; only `queue.set_paused` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueListParams {
@@ -2841,6 +3347,41 @@ pub struct QueueListResult {
     /// clears the hold on the next dispatch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<QueueBlocked>,
+    /// Threads whose queue is paused after the latest turn stopped, failed,
+    /// or hit a usage limit, until the person resumes it (`queue.resume`),
+    /// sends manually, or empties the queue. Derived by the daemon from the
+    /// latest turn's settlement and its persisted acknowledgement, so it
+    /// survives reload and restart; clients only render it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<QueueHold>,
+}
+
+/// Why a thread's queued follow-ups are paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueHoldReason {
+    Stopped,
+    Failed,
+    UsageLimit,
+}
+
+/// One thread's paused queue, naming the settled turn that paused it. The
+/// turn id is the acknowledgement key: resuming it can never acknowledge a
+/// newer turn's hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueHold {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub reason: QueueHoldReason,
+}
+
+/// Resume a paused queue: acknowledge the named settled turn and dispatch
+/// the queued follow-ups in order. A stale turn id (a newer turn settled
+/// since the client read the hold) changes nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueResumeParams {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
 }
 
 /// One queued message the daemon is holding, and why, in words for the row.
@@ -2875,7 +3416,9 @@ pub struct QueueMoveParams {
 /// settings, so two clients merging the same queue converge by refusal (a
 /// typed problem) instead of folding the wrong rows together. The merged
 /// message keeps the first row's id, position, and dispatch settings and
-/// stays editable; its parts are the two messages' parts in order.
+/// stays editable; its parts are the two messages' parts in order. Rows
+/// whose paused states differ refuse: a merge never unpauses a paused
+/// follow-up or pauses an unpaused one.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueMergeParams {
     pub thread_id: ThreadId,
@@ -2890,6 +3433,20 @@ method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
+method!(QueueResume, "queue.resume", Some(Scope::OrchestrationOperate), QueueResumeParams, Empty);
+
+/// Pause or resume one queued follow-up (`QueuedMessage::paused`).
+/// Idempotent: setting the state it already has changes nothing. A row
+/// already claimed for dispatch refuses, so a pause never lands after the
+/// send it meant to hold. Resuming wakes dispatch; pausing wakes it too,
+/// so later follow-ups can pass a row that was holding the head.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueSetPausedParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    pub paused: bool,
+}
+method!(QueueSetPaused, "queue.set_paused", Some(Scope::OrchestrationOperate), QueueSetPausedParams, Empty);
 
 /// Take (or renew) an edit lock on one queued follow-up. Each edit session
 /// carries its own `session_id`; the daemon binds the lock to the calling
@@ -3125,6 +3682,10 @@ pub struct TerminalsCreateParams {
     /// Explicit working directory; overrides the thread's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Start in one of the thread's additional folders (#997); needs `thread_id`, and wins over `cwd`.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default = "default_cols")]
     pub cols: u16,
     #[serde(default = "default_rows")]
@@ -3507,6 +4068,11 @@ pub struct CursorSetupStatus {
     /// The page that completes the pending sign-in. Open it on any device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+    /// What the pending sign-in is doing, in plain words: starting up, or
+    /// waiting to finish. Shown as secondary text while `signing_in`; absent
+    /// when no sign-in runs or the provider gives no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_message: Option<String>,
     /// Why the last install or sign-in failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -3950,6 +4516,10 @@ pub struct UsageRow {
     /// cover only the other turns and must not be read as these turns' zero.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unmeasured_turns: u64,
+    /// Turns that ended early or were refused: their recorded tokens are
+    /// what they spent, marked partial rather than read as full turns.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub partial_turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
     /// Some cost was estimated from custom or built-in rates rather than reported by an agent.
@@ -3958,11 +4528,21 @@ pub struct UsageRow {
     /// Some recorded tokens have neither a reported cost nor a known rate, so `cost_usd` understates this row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpriced: bool,
+    /// What cache reads saved against the same tokens at the full input
+    /// price, from a custom or built-in rate. Absent when no priced turn
+    /// read the cache, never zero for unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_saved_usd: Option<f64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryResult {
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// Turns left out of every figure because this build cannot read them
+    /// (an unknown agent kind, a damaged timestamp or id). Totals may be
+    /// low by this many turns. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
     /// Per-machine contribution state for pooled answers. Absent from
     /// older daemons and from unpooled answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3983,6 +4563,9 @@ pub struct MachineUsageStatus {
     /// The values are a kept snapshot, not a fresh answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// This machine's turns left out of the pooled figures as unreadable.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
 }
 method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSummaryParams, UsageSummaryResult);
 
@@ -4107,6 +4690,11 @@ pub enum LimitsStale {
     /// Read from the cache file of an earlier daemon run, and no live read has
     /// succeeded since. Shown until the first one does.
     FromLastRun,
+    /// A temporary network-edge block refused the read (a 403 challenge
+    /// page): the login is fine, the last values stand, and the next read
+    /// waits out a cooldown (`retry_at`) instead of refreshing a token.
+    /// Absent from older daemons, whose clients show no caption for it.
+    NetworkEdge,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageLimitsResult {
@@ -4379,6 +4967,9 @@ pub struct UsageDetailRow {
     /// Of `turns`, those that reported no tokens and no cost (no telemetry).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unmeasured_turns: u64,
+    /// Of `turns`, those marked partial (ended early or refused).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub partial_turns: u64,
     pub usage: Usage,
     /// Sum of agent-reported costs; meaningful only with `has_reported_cost`.
     pub reported_cost_usd: f64,
@@ -4396,12 +4987,70 @@ pub struct PeerUsageSnapshotParams {
 }
 /// A machine's own usage picture, for a peer pooling across machines.
 /// Limits carry account keys so the same account pools into one entry.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PeerUsageSnapshot {
     pub machine_id: String,
     pub machine_name: String,
     pub limits: UsageLimitsResult,
     pub detailed: Vec<UsageDetailRow>,
+    /// Turns this machine left out as unreadable, plus any detail rows
+    /// below that the receiving build cannot read (counted on decode).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unreadable_turns: u64,
+}
+
+// Decoding is row by row, never all or nothing: a newer machine may report
+// an agent kind this build does not know, and that row must not take the
+// machine's readable rows (or its limits) down with it. Unreadable detail
+// rows are dropped and their turns added to `unreadable_turns`; limit
+// entries for unknown kinds are dropped the same way.
+impl<'de> Deserialize<'de> for PeerUsageSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            machine_id: String,
+            machine_name: String,
+            limits: serde_json::Value,
+            #[serde(default)]
+            detailed: Vec<serde_json::Value>,
+            #[serde(default)]
+            unreadable_turns: u64,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let mut unreadable_turns = wire.unreadable_turns;
+        let mut detailed = Vec::new();
+        for row in wire.detailed {
+            let turns = row.get("turns").and_then(serde_json::Value::as_u64).unwrap_or(1);
+            match serde_json::from_value::<UsageDetailRow>(row) {
+                Ok(row) if readable_detail_row(&row) => detailed.push(row),
+                _ => unreadable_turns = unreadable_turns.saturating_add(turns),
+            }
+        }
+        let mut limits = wire.limits;
+        if let Some(object) = limits.as_object_mut() {
+            for key in ["providers", "accounts"] {
+                if let Some(entries) = object.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+                    entries.retain(|entry| serde_json::from_value::<ProviderLimits>(entry.clone()).is_ok());
+                }
+            }
+            if let Some(kinds) = object.get_mut("refreshing").and_then(serde_json::Value::as_array_mut) {
+                kinds.retain(|kind| serde_json::from_value::<crate::ProviderKind>(kind.clone()).is_ok());
+            }
+        }
+        let limits = serde_json::from_value::<UsageLimitsResult>(limits).map_err(serde::de::Error::custom)?;
+        Ok(PeerUsageSnapshot { machine_id: wire.machine_id, machine_name: wire.machine_name, limits, detailed, unreadable_turns })
+    }
+}
+
+/// A detail row this build can actually place: a real day, a real hour,
+/// and a thread id it can parse. The agent kind is checked by serde.
+fn readable_detail_row(row: &UsageDetailRow) -> bool {
+    chrono::NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").is_ok()
+        && row.hour.is_none_or(|hour| hour < 24)
+        && row.thread_id.parse::<uuid::Uuid>().is_ok()
 }
 method!(PeerUsageSnapshotMethod, "peer.usage.snapshot", Some(Scope::MachineDelegate), PeerUsageSnapshotParams, PeerUsageSnapshot);
 
@@ -4607,6 +5256,8 @@ pub struct TokensRevokeAllResult {
     pub revoked: usize,
 }
 method!(TokensRevokeAll, "access.tokens.revoke_all", Some(Scope::AccessWrite), TokensRevokeAllParams, TokensRevokeAllResult);
+method!(TokensRestore, "access.tokens.restore", Some(Scope::AccessWrite), TokensRevokeParams, Empty);
+method!(TokensDelete, "access.tokens.delete", Some(Scope::AccessWrite), TokensRevokeParams, Empty);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StepUpRequestParams {
@@ -4696,6 +5347,10 @@ pub struct AssetInfo {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStatusParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStatus {
@@ -4731,6 +5386,10 @@ pub struct GitStatus {
     /// (git refuses a folder another user owns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// The working folder no longer exists (#479), as opposed to a plain folder that is not a repository: clients
+    /// remember it for a short window instead of asking again on every render, focus and reconnect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
     /// Every changed file with its staged/unstaged state, so the changes view
     /// can offer stage, unstage and discard per file truthfully.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4777,9 +5436,19 @@ method!(GitStatusMethod, "git.status", Some(Scope::OrchestrationRead), GitStatus
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogParams {
     pub thread_id: ThreadId,
-    /// Newest commits to return. Defaults to 30, capped at 200.
+    /// Newest commits to return. Defaults to 30, capped at 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Matching commits to skip before the page, for paging older history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// Walk every branch, remote, and tag instead of only HEAD's history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_branches: bool,
+    /// Search message text, author, or hash prefix. Graph lanes keep
+    /// their unfiltered context; only matching commits are returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogEntry {
@@ -4788,6 +5457,33 @@ pub struct GitLogEntry {
     /// Author date, RFC 3339.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels on this commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// The full commit message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// This commit's lane in the branch graph.
+    #[serde(default)]
+    pub lane: u32,
+    /// Lanes merging into this commit from above, its own included when claimed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incoming: Vec<u32>,
+    /// Lanes passing straight through this row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub through: Vec<u32>,
+    /// Lanes leaving toward the parents, first parent first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outgoing: Vec<u32>,
+    /// Lanes this row's graph spans.
+    #[serde(default)]
+    pub lane_count: u32,
+    /// HEAD points at this commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_head: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitLogResult {
@@ -4796,6 +5492,9 @@ pub struct GitLogResult {
     /// The branch these commits belong to, when HEAD names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Another page of matching commits follows this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
 }
 method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogResult);
 
@@ -4840,9 +5539,28 @@ pub struct GitBranchesResult {
 }
 method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranchesParams, GitBranchesResult);
 
+/// Switch the thread's checkout to `branch`, creating it first when `create`
+/// is set. A remote-tracking name (`origin/feature`) with no local branch
+/// gets a local branch tracking it. Refused while any thread is running in
+/// the same checkout, so a switch never moves files under a running turn,
+/// and refused on a dirty tree. The reply is the fresh status. Daemons
+/// listing [`crate::network::features::GIT_SWITCH_BRANCH_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitSwitchBranchParams {
+    pub thread_id: ThreadId,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
+}
+method!(GitSwitchBranch, "git.switch_branch", Some(Scope::OrchestrationOperate), GitSwitchBranchParams, GitStatus);
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Omit to generate a message from the diff. A given message is committed exactly as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -4876,6 +5594,10 @@ method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitPar
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitDraftResult {
@@ -4889,6 +5611,10 @@ method!(GitCommitDraft, "git.commit_draft", Some(Scope::OrchestrationOperate), G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPushParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4905,6 +5631,11 @@ pub struct GitPushResult {
     pub ahead: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
+    /// The push was cancelled while it ran. The remote may already have
+    /// accepted it before the cancel landed, so this never claims the
+    /// branch is still only local.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
     /// Group threads: every member pushed, in project order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoPush>,
@@ -4917,13 +5648,42 @@ pub struct RepoPush {
 }
 method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
 
-/// Stage or unstage whole files. Paths are repository-relative; the daemon
-/// refuses anything that would escape the checkout. The reply is the fresh
-/// status, so the changes view updates from the same round trip.
+/// Stop the push running for this thread (and folder, when named). The
+/// `git.push` call itself answers with `cancelled` set; this call only
+/// reports whether a push was there to stop. Daemons listing
+/// [`crate::network::features::GIT_PUSH_CANCEL_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushCancelResult {
+    /// A push was running and was told to stop. False when it had already
+    /// finished, so its own result stands.
+    pub cancelled: bool,
+}
+method!(GitPushCancel, "git.push_cancel", Some(Scope::OrchestrationOperate), GitPushCancelParams, GitPushCancelResult);
+
+/// Stage or unstage whole files, or one hunk when `patch` is set. Paths are
+/// repository-relative; the daemon refuses anything that would escape the
+/// checkout. The reply is the fresh status, so the changes view updates from
+/// the same round trip.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPathsParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub paths: Vec<String>,
+    /// One hunk as a self-contained unified patch for the single named path
+    /// (#109). Stage applies it to the index, unstage applies it in reverse.
+    /// The daemon validates that both headers name that path before applying.
+    /// Discard never takes a patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
@@ -5815,6 +6575,9 @@ pub struct ActionsRunParams {
     /// An earlier attempt to read instead of the latest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<u32>,
+    /// The commit a check reports on: the run is only read when it built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunResult {
@@ -5868,6 +6631,9 @@ pub struct ActionsLogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     pub job_id: u64,
+    /// The run the job belongs to, for providers whose job ids are only unique inside a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
     /// First line to return, 0-based.
     #[serde(default)]
     pub offset: u32,
@@ -5978,8 +6744,17 @@ pub struct ActionsActionParams {
     /// `rerun_job` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<u64>,
+    /// The commit a check reports on: the action only runs when the run built this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
-method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, Empty);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsActionResult {
+    /// The run to show now: a re-run that starts a new run names it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
+}
+method!(ActionsAction, "github.actions.action", Some(Scope::OrchestrationOperate), ActionsActionParams, ActionsActionResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsDispatchParams {
@@ -6066,6 +6841,11 @@ pub struct FilesSearchParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones search the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Opaque id of the composer panel searching. A newer search from the
     /// same connection and panel cancels the previous in-flight one, which
     /// then answers with an empty result; other panels stay independent.
@@ -6092,6 +6872,75 @@ pub struct FilesSearchResult {
 }
 method!(FilesSearch, "files.search", Some(Scope::OrchestrationRead), FilesSearchParams, FilesSearchResult);
 
+/// One batch of a content search. Results stream batch by batch: pass
+/// `next_cursor` back as `cursor` until it comes back absent. Stopping is
+/// simply not asking for the next batch; each batch is time and size capped,
+/// so no daemon work outlives one batch. Daemons listing
+/// [`crate::network::features::FILES_SEARCH_CONTENT_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FilesSearchContentParams {
+    pub project_id: ProjectId,
+    /// Literal text to find in file contents. Case-insensitive unless `case_sensitive`.
+    pub query: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub case_sensitive: bool,
+    /// Match only where the text is not touching a letter, digit, or underscore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_word: bool,
+    /// Matches per batch, capped by the daemon.
+    #[serde(default = "default_content_limit")]
+    pub limit: u32,
+    /// Opaque resume point from the previous batch's `next_cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Search a thread's workspace (its worktree) instead of the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    /// Opaque id of the panel searching, as on `files.search`: a newer search
+    /// from the same connection and panel cancels the previous in-flight batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+}
+fn default_content_limit() -> u32 {
+    100
+}
+/// One matching line. One match per line, the first on that line.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileContentMatch {
+    /// Path relative to the searched root.
+    pub path: String,
+    /// 1-based line number.
+    pub line: u32,
+    /// The matching line, trimmed and clipped around the match when long.
+    pub text: String,
+    /// Match start and end in `text`, in UTF-16 code units for JS clients.
+    pub match_start: u32,
+    pub match_end: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FilesSearchContentResult {
+    pub matches: Vec<FileContentMatch>,
+    /// Pass back as `cursor` for the next batch. Absent when the search is done,
+    /// so a present cursor also means more matches may exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Files in the searched index, so clients can say "of N".
+    pub total_files: u32,
+    /// Files this batch skipped as binary.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_binary: u32,
+    /// Files this batch skipped for passing the size cap.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_large: u32,
+}
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+method!(FilesSearchContent, "files.search_content", Some(Scope::OrchestrationRead), FilesSearchContentParams, FilesSearchContentResult);
+
 /// One entry of a directory listing, for the file explorer.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FileEntry {
@@ -6102,6 +6951,10 @@ pub struct FileEntry {
     /// Bytes, for files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// When the entry last changed, on the machine that owns the files.
+    /// Absent from older daemons and when the time cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6125,6 +6978,11 @@ pub struct FilesListParams {
     /// Daemons listing [`crate::network::features::FILES_THREAD_ROOT_V1`] read it; older ones list the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesListResult {
@@ -6144,14 +7002,27 @@ pub struct FilesReadParams {
     /// result is `unchanged` with no content (a cheap "changed on disk" check).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// One of the project's additional folders (#997): paths are relative to it instead of the main
+    /// folder. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    /// Manual override: decode as this legacy encoding label (GBK, Shift_JIS,
+    /// CP949, Windows-1252) instead of detecting. Absent detects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesReadResult {
-    /// UTF-8 content (lossy), empty for binary files.
+    /// Decoded text (UTF-8, or a detected legacy encoding), empty for binary files.
     pub content: String,
+    /// The legacy encoding `content` was decoded from, when it was not UTF-8.
+    /// A save sends it back so the file keeps its encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// True when the file was cut at `max_bytes`.
     pub truncated: bool,
     /// True when the file does not look like text.
@@ -6183,6 +7054,18 @@ pub struct FilesWriteParams {
     /// write fails with a conflict instead of overwriting it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// One of the project's additional folders (#997): the path is relative to it instead of the main
+    /// folder, and a read-only folder refuses the write. With `thread_id` the folder must be one the thread was given. Daemons listing
+    /// [`crate::network::features::PROJECT_ROOTS_FILES_V1`] read it; older ones answer for the main folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
+    /// The legacy encoding the file was read in: the save writes it back in
+    /// that encoding, and fails when a character cannot be represented there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// The user explicitly chose to convert the file to UTF-8 on this save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesWriteResult {
@@ -6204,6 +7087,9 @@ pub struct ThreadFileReadParams {
     /// See `FilesReadParams::if_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_version: Option<String>,
+    /// See `FilesReadParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 method!(ThreadFileRead, "threads.files.read", Some(Scope::OrchestrationRead), ThreadFileReadParams, FilesReadResult);
 
@@ -6219,6 +7105,12 @@ pub struct ThreadFileWriteParams {
     /// See `FilesWriteParams::expected_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<String>,
+    /// See `FilesWriteParams::encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// See `FilesWriteParams::convert_to_utf8`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub convert_to_utf8: bool,
 }
 method!(ThreadFileWrite, "threads.files.write", Some(Scope::OrchestrationOperate), ThreadFileWriteParams, FilesWriteResult);
 
@@ -6423,6 +7315,11 @@ pub struct EventsSubscribeParams {
     /// through `head_seq` (its `thread_id` and `through_seq` are replaced). Older daemons ignore it and replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gap_snapshot: Option<ThreadsGetParams>,
+    /// Opt in to grouped live `tool_call_output_delta` notifications: overlapping subscriptions on this
+    /// socket that also opt in receive one `event` notification with `additional_subscription_ids`.
+    /// Omit or set false for one notification per subscription. Replays stay one per subscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_live_tool_output_deltas: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventsSubscribeResult {
@@ -6788,6 +7685,10 @@ pub struct PreviewProbeResult {
     pub blocked_by: Option<PreviewFrameBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The page's site icon as a bounded data URL, fetched by the daemon from the same host.
+    /// The chrome shows it in the address bar and never loads a page-supplied image address itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
@@ -7407,6 +8308,8 @@ method!(PeerSchedulesReport, "peer.schedules.report", Some(Scope::MachineDelegat
 // Hand a schedule to the machine it runs on (`schedules.home.v1`), with its run history.
 method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), SchedulesMoveParams, Schedule);
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
+// Another member reads the schedules this machine keeps (`schedules.list.v1`), for its agent's list.
+method!(PeerSchedulesList, "peer.schedules.list", Some(Scope::MachineTools), PeerSchedulesListParams, PeerSchedulesListResult);
 // The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
 // `schedules.sessions.v1`).
 method!(
@@ -8129,6 +9032,7 @@ registry!(
     AccountsRemove,
     ThreadsTargetGet,
     ThreadsTargetSet,
+    ThreadsTargetLapseArmed,
     ThreadsPermissionsApply,
     ThreadsSwitchContinue,
     HarnessUpdatesList,
@@ -8145,11 +9049,14 @@ registry!(
     ProjectsAdd,
     ProjectsUpdate,
     ProjectsMembersRetry,
+    ProjectsMembersCancel,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,
     ProjectsMap,
     ProjectsInstructionsCreate,
+    ProjectsRootsPreview,
+    ProjectsRootsApply,
     SpacesList,
     SpacesCreate,
     SpacesUpdate,
@@ -8162,6 +9069,8 @@ registry!(
     ThreadsSearch,
     ThreadsRead,
     ThreadsCreate,
+    ThreadsPrewarm,
+    ThreadsPrewarmCancel,
     ThreadsGet,
     ThreadsToolOutput,
     ThreadsFind,
@@ -8179,8 +9088,12 @@ registry!(
     SubagentsSendToParent,
     ThreadNotesGet,
     ThreadNotesSet,
+    ThreadsGoalGet,
+    ThreadsGoalSet,
+    ThreadsGoalClear,
     ThreadRecapGet,
     ThreadRecapGenerate,
+    ThreadAside,
     NotesList,
     NotesGet,
     NotesCreate,
@@ -8209,6 +9122,8 @@ registry!(
     QueueRemove,
     QueueMove,
     QueueMerge,
+    QueueResume,
+    QueueSetPaused,
     QueueEditLock,
     QueueEditUnlock,
     ThreadsPinsSet,
@@ -8284,14 +9199,18 @@ registry!(
     TokensList,
     TokensRevoke,
     TokensRevokeAll,
+    TokensRestore,
+    TokensDelete,
     AccessStepUpRequest,
     AccessStepUpConfirm,
     GitStatusMethod,
     GitLog,
     GitBranches,
+    GitSwitchBranch,
     GitCommit,
     GitCommitDraft,
     GitPush,
+    GitPushCancel,
     GitStage,
     GitUnstage,
     GitDiscard,
@@ -8321,6 +9240,7 @@ registry!(
     WorktreeInspect,
     WorktreeRemove,
     FilesSearch,
+    FilesSearchContent,
     FilesList,
     FilesRead,
     FilesWrite,
@@ -8427,6 +9347,7 @@ registry!(
     PeerSchedulesReport,
     SchedulesMove,
     PeerSchedulesAdopt,
+    PeerSchedulesList,
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
@@ -8515,4 +9436,55 @@ registry!(
 
 pub fn scope_for(method: &str) -> Option<Option<Scope>> {
     METHODS.iter().find(|m| m.name == method).map(|m| m.scope)
+}
+
+#[cfg(test)]
+mod usage_unreadable_tests {
+    use super::*;
+
+    fn detail_row(provider: &str, turns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "day": "2026-12-20",
+            "hour": 9,
+            "provider": provider,
+            "model": null,
+            "thread_id": "00000000-0000-7000-8000-000000000001",
+            "turns": turns,
+            "usage": { "input_tokens": 10, "output_tokens": 5 },
+            "reported_cost_usd": 0.25,
+            "has_reported_cost": true
+        })
+    }
+
+    #[test]
+    fn a_pooled_snapshot_with_an_unknown_agent_kind_keeps_its_readable_rows() {
+        let mut damaged = detail_row("codex", 2);
+        damaged["thread_id"] = serde_json::json!("not-an-id");
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [{ "provider": "a-future-agent", "limits": [] }] },
+            "detailed": [detail_row("codex", 4), detail_row("a-future-agent", 3), damaged],
+            "unreadable_turns": 1
+        }))
+        .unwrap();
+        assert_eq!(snapshot.detailed.len(), 1);
+        assert_eq!(snapshot.detailed[0].provider, crate::ProviderKind::Codex);
+        // The reported count, the unknown kind's turns, and the damaged id's.
+        assert_eq!(snapshot.unreadable_turns, 1 + 3 + 2);
+        assert!(snapshot.limits.providers.is_empty());
+    }
+
+    #[test]
+    fn an_older_snapshot_without_the_count_still_decodes() {
+        let snapshot: PeerUsageSnapshot = serde_json::from_value(serde_json::json!({
+            "machine_id": "peer",
+            "machine_name": "peer",
+            "limits": { "providers": [] },
+            "detailed": [detail_row("claude-code", 1)]
+        }))
+        .unwrap();
+        assert_eq!(snapshot.unreadable_turns, 0);
+        assert_eq!(snapshot.detailed.len(), 1);
+    }
 }

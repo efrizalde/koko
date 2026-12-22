@@ -12,8 +12,9 @@
 //! **Declining.** Deleting a proposal before approving it declines it, and that thread proposes nothing more unless
 //! the user asks (`user_requested`), so an agent offers a schedule once.
 //!
-//! **Failures.** A schedule counts its failed runs since a person last opened it (`unseen_failed_runs`);
-//! `schedules.mark_seen` clears the count.
+//! **Failures.** A schedule counts its unresolved failed runs since a person last opened it
+//! (`unseen_failed_runs`): a later run that started, succeeded, skipped, or is still starting supersedes
+//! older failures, so a recovered schedule stops counting them. `schedules.mark_seen` clears the count.
 
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
@@ -228,7 +229,9 @@ impl Orchestrator {
             updated_at: now,
             ..schedule
         };
-        if !self.inner.store.schedule_save(&approved)? {
+        // Approving is a person resuming it: the permission-block count starts over (#460), in
+        // the same transaction as the save.
+        if !self.inner.store.schedule_save_and_clear_meta(&approved, &Self::permission_blocks_key(approved.id))? {
             return Err(ScheduleError::NotFound.into());
         }
         self.publish_schedule(approved.id);

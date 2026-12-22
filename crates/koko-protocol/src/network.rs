@@ -26,6 +26,9 @@ pub const WELL_KNOWN_PROOF_DOMAIN: &str = "koko-wk-v1\0";
 /// Feature names a daemon lists in `DaemonInfo.features` and `peer.presence`.
 pub mod features {
     pub const PREFERENCES_SYNC_V1: &str = "preferences.sync.v1";
+    /// Mutating requests may carry a `command_id` the daemon runs at most
+    /// once per caller, replaying the original outcome on a resend.
+    pub const COMMAND_ID_V1: &str = "commands.idempotency.v1";
     /// `peer.groups.sync` and `peer.groups.bundle`: group projects keep the same member repositories on every machine,
     /// copied from another machine when this one can't clone them.
     pub const GROUPS_SYNC_V1: &str = "groups.sync.v1";
@@ -98,10 +101,25 @@ pub mod features {
     /// `threads.session.clear` (`/clear`) and the `session_cleared` / `turn_settings_changed` events.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const SESSION_CLEAR_V1: &str = "session.clear.v1";
+    /// `threads.aside` (`/btw`): a side question answered from the thread's transcript by a helper
+    /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
+    /// `threads.goal.*` and the `thread_goal_updated` event (#114): a
+    /// persistent per-thread goal the daemon supplies on every turn.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_EDIT_LOCK_V1: &str = "queue.edit_lock.v1";
+    /// `queue.resume` and `queue.list`'s `holds`: queued follow-ups pause
+    /// after a stopped, failed, or usage-limited turn until resumed.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const QUEUE_HOLD_V1: &str = "queue.hold.v1";
+    /// `queue.set_paused` and `QueuedMessage::paused`: one queued
+    /// follow-up pauses on its own while later ones still send.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const QUEUE_PAUSE_V1: &str = "queue.pause.v1";
     /// `terminals.visibility`: per-connection visibility votes; the daemon
     /// pauses terminal polling only while every open connection is hidden.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
@@ -120,10 +138,35 @@ pub mod features {
     /// `files.list` and `files.search` take `thread_id` and work in that thread's workspace (a worktree) rather than the
     /// project root. A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const FILES_THREAD_ROOT_V1: &str = "files.thread_root.v1";
+    /// `files.search_content`: literal content search over a project, streamed in capped batches.
+    /// A daemon feature in `daemon.info`, not a network one, so it is not part of [`ALL`].
+    pub const FILES_SEARCH_CONTENT_V1: &str = "files.search_content.v1";
+    /// `projects.roots.preview` and `projects.roots.apply`: a project can hold additional folders
+    /// anywhere on this machine (`Project.roots`, #997). Clients hide the Folders editor without it.
+    pub const PROJECT_ROOTS_V1: &str = "projects.roots.v1";
+    /// `files.list`, `files.search`, `files.read`, `files.write` and `terminals.create` take `root_id`,
+    /// and `threads.files.read` opens files in a thread's additional folders (#997).
+    pub const PROJECT_ROOTS_FILES_V1: &str = "projects.roots.files.v1";
+    /// `git.status`, `git.commit`, `git.commit_draft`, `git.push`, `git.push_cancel`, `git.stage`, `git.unstage` and
+    /// `git.discard` take `root_id`, and a worktree chat gets its own worktree of each read-write
+    /// Git folder (#997).
+    pub const PROJECT_ROOTS_GIT_V1: &str = "projects.roots.git.v1";
+    /// `projects.roots.apply` honors a kept folder id with a new path as Locate: the same folder
+    /// record points at the folder's new home (#997). Clients hide Locate without it, because an
+    /// older daemon ignores the new path and keeps the missing one.
+    pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
     pub const TERMINALS_ACTIVITY_V1: &str = "terminals.activity.v1";
+    /// `git.push_cancel` stops a running `git.push`, which then answers with
+    /// `cancelled` set. Clients only offer Cancel to daemons listing it.
+    pub const GIT_PUSH_CANCEL_V1: &str = "git.push_cancel.v1";
+    /// `git.switch_branch` switches or creates a branch in a thread's checkout,
+    /// refused while a thread is running in that checkout. Clients only offer
+    /// switching to daemons listing it, so an older daemon never gets an
+    /// unguarded switch.
+    pub const GIT_SWITCH_BRANCH_V1: &str = "git.switch_branch.v1";
     /// The peer side of accounts across machines: `peer.accounts.sync`.
     pub const ACCOUNTS_SYNC_V1: &str = "accounts.sync.v1";
     /// Understands the `accounts:write` scope: a device token minted for this machine may carry it.
@@ -187,6 +230,9 @@ pub mod features {
     /// request nobody answers is refused and stopped there, and the block is reported home in the run's
     /// failure. A machine without it never receives the flag and keeps waiting as before.
     pub const SCHEDULES_PERMISSION_BLOCK_V1: &str = "schedules.permission_block.v1";
+    /// `peer.schedules.list`: another member can read the schedules this machine keeps, for its agent's
+    /// read-only list. A machine without it is named as unavailable in that list, never left out silently.
+    pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [
@@ -505,6 +551,11 @@ pub struct MachineCard {
     pub relay_via: Option<MachineId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<HarnessSummary>,
+    /// This machine's local IANA time zone, from its presence (#732): a schedule editor can
+    /// default and label wall-clock times in the keeper's zone before its list has loaded.
+    /// Absent on a daemon from before presence carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// Capabilities this machine lets the machine this card is served from use (`allow.*` registers).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub allow: std::collections::BTreeMap<String, bool>,
@@ -1107,6 +1158,10 @@ pub struct PeerPresence {
     pub features: Vec<String>,
     #[serde(default)]
     pub harnesses: Vec<HarnessSummary>,
+    /// This machine's local IANA time zone (#732), so a schedule editor on another device can
+    /// name whose zone a wall-clock time is read in. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// 1-minute load average divided by logical cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<f32>,

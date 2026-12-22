@@ -136,6 +136,48 @@ export function fallbackGraphemeRanges(text: string): SearchMatchRange[] {
   return ranges;
 }
 
+/**
+ * Widen each range to whole grapheme clusters, so a highlight never splits
+ * an Indic syllable from its vowel sign, an emoji from its skin-tone
+ * modifier, a flag, or a zero-width-joiner sequence. Which matches exist is
+ * the caller's decision and does not change here: ranges keep their count
+ * and order, only their edges move outward. Boundaries are segmented once
+ * for the whole call, so widening many ranges stays linear in the text.
+ */
+export function expandRangesToGraphemes(
+  text: string,
+  ranges: readonly SearchMatchRange[],
+): SearchMatchRange[] {
+  if (!ranges.length || !/[^\x00-\x7f]/.test(text)) {
+    return ranges.map((range) => ({ start: range.start, end: range.end }));
+  }
+  const boundaries = graphemeRanges(text).flatMap((range) => [range.start, range.end]);
+  const floor = (at: number): number => {
+    let lo = 0;
+    let hi = boundaries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (boundaries[mid]! <= at) lo = mid + 1;
+      else hi = mid;
+    }
+    return boundaries[Math.max(0, lo - 1)] ?? 0;
+  };
+  const ceil = (at: number): number => {
+    let lo = 0;
+    let hi = boundaries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (boundaries[mid]! < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return boundaries[lo] ?? text.length;
+  };
+  return ranges.map((range) => ({
+    start: floor(Math.max(0, Math.min(range.start, text.length))),
+    end: ceil(Math.max(0, Math.min(range.end, text.length))),
+  }));
+}
+
 /** Fold `text` for matching, keeping the map back to original graphemes. Fold once per candidate per query. */
 export function prepareSearchText(text: string): PreparedSearchText {
   let folded = "";
@@ -216,14 +258,24 @@ export function rankSearchMatches<T>(
   return [...exact, ...foldedOnly];
 }
 
-/** Split `text` into plain and matched segments for highlighting. */
+/**
+ * Split `text` into plain and matched segments for highlighting. Ranges are
+ * widened to whole grapheme clusters first (and merged where widening makes
+ * them touch), so no caller can render half a cluster as its own run.
+ */
 export function searchSegments(
   text: string,
   ranges: readonly SearchMatchRange[],
 ): { text: string; matched: boolean }[] {
+  const widened: SearchMatchRange[] = [];
+  for (const range of expandRangesToGraphemes(text, ranges)) {
+    const last = widened[widened.length - 1];
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else widened.push(range);
+  }
   const segments: { text: string; matched: boolean }[] = [];
   let at = 0;
-  for (const range of ranges) {
+  for (const range of widened) {
     if (range.start > at) segments.push({ text: text.slice(at, range.start), matched: false });
     segments.push({ text: text.slice(range.start, range.end), matched: true });
     at = range.end;

@@ -2,8 +2,10 @@ import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from ".
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
 import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
+import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
+import { createFirstMessageEdit, draftCarry } from "../../src/state/failedChatDraftModel";
 import { randomUUID } from "expo-crypto";
 import {
   LegendList,
@@ -67,12 +69,16 @@ import {
 } from "../../src/state/turnRows";
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { FindInThread } from "../../src/features/FindInThread";
+import { findExpandTurnIds, findHitKey, findRowIndex } from "../../src/state/findModel";
+import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
 import type { ContentPart, Thread, UserMessage } from "../../src/state/protocol";
 import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../../src/ui/ChromeBar";
+import { usePageSettled } from "../../src/ui/usePageSettled";
 import {
   Empty,
   ErrorBanner,
@@ -157,7 +163,7 @@ function mainConversation(thread: Thread, threads: readonly Thread[]): { id: str
  * Title + subtitle (or, for a thread another thread started, a breadcrumb back to the
  * main conversation), with a chevron that says the title opens the thread's details.
  */
-function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: string }) {
+function ThreadHeader({ thread, threadId, onFind }: { thread?: Thread | null; threadId: string; onFind: () => void }) {
   // Every machine's projects and threads: the computer the phone is at may be away (#245).
   const lists = useLists(null);
   const { colors } = useTheme();
@@ -227,7 +233,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
       </View>
       {isCoordinatorThread(thread) && thread && (
         <IconButton
-          name="folder"
+          name="book.pages"
           label="Project brief, setup and memory"
           onPress={() =>
             router.push({ pathname: "/project-space", params: { projectId: thread.coordinator_project_id! } })
@@ -242,6 +248,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
           onPress={() => toggleInspector(inspectorTab)}
         />
       )}
+      <IconButton name="magnifyingglass" label="Find in thread" onPress={onFind} />
       <WorkspaceMenu thread={thread} />
     </View>
   );
@@ -274,7 +281,7 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
           boxShadow: "0 2px 10px #00000026",
         }}
       >
-        <Icon name="arrow.down" size={16} />
+        <Icon name="arrow.down.to.line" size={16} />
       </Tap>
     </Animated.View>
   );
@@ -289,7 +296,12 @@ export default function ThreadScreen() {
 }
 
 function ThreadScreenBody() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
+  // Android push: the first frame draws chrome plus the first screenful
+  // from the phone's copies. Rows past that and older transcript pages
+  // wait until the slide lands. A just-created thread arrives instantly
+  // (the send flight is its transition), so it starts settled.
+  const pageSettled = usePageSettled(created === "1" ? "instant" : "push");
   const app = useApp();
   const snapshot = useThread(id);
   // Pending questions hoist into one sheet above the composer (#599); other
@@ -356,6 +368,10 @@ function ThreadScreenBody() {
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findHit, setFindHit] = useState<ThreadFindHit | null>(null);
+  const findSaved = useRef<{ topKey: string; following: boolean; moved: boolean } | null>(null);
+  const findJumpGeneration = useRef(0);
   // The computer is away: it reconnects by itself, and Try again asks it to now.
   const disconnected = useMemo(
     () => problemFor(Object.assign(new Error(app.error ?? "Disconnected"), { name: "ConnectionClosedError" }), "reach your computer", { machineId: app.activeId ?? undefined }),
@@ -399,6 +415,10 @@ function ThreadScreenBody() {
     setSettledSendKey("");
     expansions.clear();
     setExpandedTurns(new Set());
+    setFindOpen(false);
+    setFindHit(null);
+    findSaved.current = null;
+    findJumpGeneration.current++;
   }, [id, expansions]);
   const toggleWork = useCallback((turnId: string) => {
     userScrolled.current = true;
@@ -450,6 +470,68 @@ function ThreadScreenBody() {
   const thread = app.threads.find((t) => t.id === id) ?? snapshot.thread ?? lists.ownerOf(id)?.thread;
   // The thread's own machine: its connection drives loading, paging, the banner and the composer (#245).
   const connection = useThreadConnection(id);
+  // Find in thread: the panel searches the whole history on the thread's own
+  // machine; picking a result pages it in like a pin jump, unfolds its work
+  // or agent group, and highlights its row. Closing returns to the reading
+  // place the reader left, unless they scrolled meanwhile. The composer
+  // draft is separate state and stays untouched.
+  const openFind = useCallback(() => {
+    findSaved.current = { topKey: reading.current.topKey, following, moved: false };
+    setFindOpen(true);
+  }, [following]);
+  const closeFind = useCallback(() => {
+    findJumpGeneration.current++;
+    setFindOpen(false);
+    setFindHit(null);
+    Keyboard.dismiss();
+    const saved = findSaved.current;
+    findSaved.current = null;
+    if (!saved || saved.moved) return;
+    if (saved.following) {
+      setFollowing(true);
+      setAway(false);
+      nearEnd.current = true;
+      requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+      return;
+    }
+    const index = readingLive.current.rows.findIndex((row) => row.key === saved.topKey);
+    if (index >= 0) {
+      setFollowing(false);
+      requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
+    }
+  }, []);
+  const jumpToFindHit = useCallback((hit: ThreadFindHit) => {
+    setFindHit(hit);
+    const generation = ++findJumpGeneration.current;
+    void (async () => {
+      for (let pages = 0; pages < 400 && findJumpGeneration.current === generation; pages++) {
+        const rowsNow = pinJumpLive.current.rows;
+        if (findRowIndex(rowsNow, hit) >= 0) break;
+        const expand = findExpandTurnIds(rowsNow, hit);
+        if (expand.length) {
+          setExpandedTurns((previous) => new Set([...previous, ...expand]));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
+        const before = pinJumpLive.current.snapshot.blocks.length;
+        await loadEarlier(id).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (pinJumpLive.current.snapshot.blocks.length === before) break;
+      }
+      if (findJumpGeneration.current !== generation) return;
+      const rowsNow = pinJumpLive.current.rows;
+      const index = findRowIndex(rowsNow, hit);
+      if (index < 0) return;
+      const row = rowsNow[index]!;
+      // Reasoning and tool output open with their row when it mounts.
+      if (row.kind === "block" && (row.block.kind === "assistant" || row.block.kind === "tool"))
+        expansions.set(`${row.block.kind}:${row.block.id}`, true);
+      userScrolled.current = true;
+      setFollowing(false);
+      requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
+    })();
+  }, [id, expansions]);
   // Only a thread with no copy on the phone waits on screen, and only a load slower than 400 ms shows it (#248).
   const syncing = useSyncIndicator(!snapshot.loaded && connection.open);
   // Reading position (#397): remember where the reader left this thread on
@@ -690,15 +772,25 @@ function ThreadScreenBody() {
   const [editPrompt, setEditPrompt] = useState("");
   // The composer holds an edited first message (Edit on the failed banner): its next send replaces
   // the first prompt. Any other send is a follow-up and must keep the first prompt ahead of it.
-  const editingFirst = useRef(false);
+  const firstEdit = useMemo(() => createFirstMessageEdit(), [id]);
+  // What the composer holds now: carried into the chat this one becomes if the daemon makes it under another id.
+  const composerText = useRef("");
   const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
   useEffect(() => {
-    if (chat?.adoptedId) router.replace({ pathname: "/thread/[id]", params: { id: chat.adoptedId } });
+    if (!chat?.adoptedId) return;
+    // Text typed while the failure showed goes with the chat, never dropped with the old id (#558).
+    draftCarry.carry(chat.adoptedId, composerText.current);
+    router.replace({ pathname: "/thread/[id]", params: { id: chat.adoptedId } });
   }, [chat?.adoptedId]);
+  useEffect(() => {
+    const carried = draftCarry.take(id);
+    if (carried) setRestoreLines([carried]);
+  }, [id]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
+  const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
   const agents = useAgents(thread, snapshot.tasks, { active: focused });
   // Held messages read as incoming bubbles at the transcript's end; the Agents capsule
   // badges the count (and reads "Waiting" when it has nothing else to say).
@@ -719,28 +811,66 @@ function ThreadScreenBody() {
       };
     }, [id, connection.open]),
   );
+  // The shared stopping state (#735): button, menu and /stop all enter it
+  // through `stop`, repeats send no second interrupt, and it clears on run
+  // end, failure, disconnect, thread change or the timeout.
+  const [stopPending, setStopPending] = useState<StopPending | null>(null);
+  const stopPendingRef = useRef<StopPending | null>(null);
+  const threadRunning = thread?.status === "running" || thread?.status === "awaiting-approval";
+  const stopping = stopPendingActive(stopPending, id, threadRunning, Date.now());
+  const clearStopping = useCallback(() => {
+    stopPendingRef.current = null;
+    setStopPending(null);
+  }, []);
+  useEffect(() => {
+    if (!stopPending) return;
+    if (!connection.open || !threadRunning || stopPending.threadId !== id) { clearStopping(); return; }
+    const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [stopPending, connection.open, threadRunning, id, clearStopping]);
   const stop = useCallback(() => {
-    void rpc("threads.interrupt", { thread_id: id }).catch((e) =>
-      setError(problemFor(e, "stop the agent", { params: { thread_id: id } })),
-    );
-  }, [id]);
+    const next = requestStopPending(stopPendingRef.current, id, threadRunning, Date.now());
+    if (!next.send) return;
+    stopPendingRef.current = next.pending;
+    setStopPending(next.pending);
+    void rpc("threads.interrupt", { thread_id: id }).catch((e) => {
+      if (stopPendingRef.current?.threadId === id) clearStopping();
+      setError(problemFor(e, "stop the agent", { params: { thread_id: id } }));
+    });
+  }, [id, threadRunning, clearStopping]);
   const loadGap = useCallback(() => {
     setFollowing(false);
     setHistoryError("");
     void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })));
   }, [id]);
+  const findRowKey = findHit ? rows[findRowIndex(rows, findHit)]?.key : undefined;
   const renderItem = useCallback(
     ({ item }: { item: TurnRow }) => (
-      <TranscriptRow
-        row={item}
-        threadId={id}
-        focused={focused}
-        expansions={expansions}
-        onToggleWork={toggleWork}
-        onLoadGap={loadGap}
-      />
+      <View
+        style={
+          item.key === findRowKey
+            ? {
+                backgroundColor: colors.accentSoft,
+                borderRadius: radius.md,
+                marginHorizontal: -space.sm,
+                paddingHorizontal: space.sm,
+                paddingVertical: space.xs,
+                marginVertical: -space.xs,
+              }
+            : undefined
+        }
+      >
+        <TranscriptRow
+          row={item}
+          threadId={id}
+          focused={focused}
+          expansions={expansions}
+          onToggleWork={toggleWork}
+          onLoadGap={loadGap}
+        />
+      </View>
     ),
-    [id, focused, expansions, toggleWork, loadGap],
+    [id, focused, expansions, toggleWork, loadGap, findRowKey, colors.accentSoft],
   );
   const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
@@ -924,8 +1054,7 @@ function ThreadScreenBody() {
       // A new chat the daemon has not made yet: an edited first message goes through its create
       // again (same thread id), and a follow-up waits for the create to finish first.
       if (newChats.uncreated(id)) {
-        if (newChats.get(id)!.state === "failed" && editingFirst.current) {
-          editingFirst.current = false;
+        if (newChats.get(id)!.state === "failed" && firstEdit.take()) {
           const messageId = newThreadId();
           const done = await newChats.retry(id, { message, messageId });
           if (done?.state === "failed") throw new Error(done.error);
@@ -978,7 +1107,7 @@ function ThreadScreenBody() {
   const prefetchEarlier = () => {
     const geometry = scrollGeometry.current;
     if (historyGate.claim(snapshot.nextBeforeSeq, geometry.distance, geometry.height,
-      focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
+      pageSettled && focused && userScrolled.current && !snapshot.loadingEarlier && !historyError && connection.open)) earlier();
   };
   const side = gutter(width);
   // Stable identities so a re-render from a sidebar/inspector toggle does not
@@ -1040,7 +1169,7 @@ function ThreadScreenBody() {
             keyExtractor={rowKey}
             getItemType={rowType}
             renderItem={renderItem}
-            extraData={focused}
+            extraData={[focused, findHit ? findHitKey(findHit) : ""]}
             viewabilityConfig={viewabilityConfig}
             onViewableItemsChanged={({ viewableItems }) => {
               const top = viewableItems
@@ -1054,7 +1183,7 @@ function ThreadScreenBody() {
             initialScrollAtEnd
             style={{ opacity: aligning ? 0 : 1 }}
             estimatedItemSize={170}
-            drawDistance={400}
+            drawDistance={pageSettled ? 400 : 0}
             recycleItems={false}
             maintainScrollAtEnd={maintainAtEnd(following, sendHold) ? followOptions : false}
             onItemSizeChanged={({ itemKey }) => releaseSendHold({ type: "sized", key: itemKey })}
@@ -1071,6 +1200,7 @@ function ThreadScreenBody() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={listContentStyle}
             onScrollBeginDrag={() => {
+              if (findSaved.current) findSaved.current.moved = true;
               // Reading the transcript yields the screen to it: the question
               // sheet collapses to its bar and the keyboard drops (#599).
               if (questionIds.length) setQuestionCollapseSignal((n) => n + 1);
@@ -1142,7 +1272,7 @@ function ThreadScreenBody() {
               <View style={{ gap: 16 }}>
                 {subagent && thread && <SubagentEndRow thread={thread} />}
                 {chat?.state === "failed" && (
-                  <NewChatFailed chat={chat} onEdit={() => { editingFirst.current = true; setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
+                  <NewChatFailed chat={chat} onEdit={() => { firstEdit.begin(); setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
                 )}
                 <ErrorBanner
                   error={error}
@@ -1195,7 +1325,7 @@ function ThreadScreenBody() {
           />
         )}
         <ChromeBar edge="top" scrollY={scrollY}>
-          <ThreadHeader thread={thread} threadId={id} />
+          <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
@@ -1212,6 +1342,20 @@ function ThreadScreenBody() {
             </View>
           )}
         </ChromeBar>
+        {findOpen && (
+          <View
+            pointerEvents="box-none"
+            style={{ position: "absolute", top: chrome.top + space.sm, start: 0, end: 0, zIndex: 20 }}
+          >
+            <FindInThread
+              threadId={id}
+              machineName={connection.name}
+              machineOpen={connection.open}
+              onJump={jumpToFindHit}
+              onClose={closeFind}
+            />
+          </View>
+        )}
         {away && <JumpToLatest bottom={chrome.bottom} onPress={jump} />}
         <ChromeBar edge="bottom">
           <View
@@ -1248,7 +1392,7 @@ function ThreadScreenBody() {
                     />
                   )}
                   <View style={{ flex: 1 }} />
-                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} />}
+                  {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} pausedCount={queued.filter((q) => q.paused).length} />}
                 </View>
               )}
             </View>
@@ -1281,12 +1425,15 @@ function ThreadScreenBody() {
                     : undefined
                 }
                 onStop={subagent ? undefined : stop}
+                stopping={stopping}
                 onSend={send}
                 prompt={editPrompt}
                 promptAttachments={editAttachments}
                 onPromptConsumed={() => { setEditPrompt(""); setEditAttachments(undefined); }}
                 restoreLines={restoreLines}
                 onRestoreConsumed={() => setRestoreLines(undefined)}
+                onTextChange={(text) => { composerText.current = text; }}
+                onTyped={(text) => firstEdit.typed(text)}
               />
             )}
           </View>

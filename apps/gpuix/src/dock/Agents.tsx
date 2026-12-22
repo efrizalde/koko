@@ -14,7 +14,7 @@ import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { WorktreeProblem } from '../dialogs/WorktreeCleanup.tsx'
 import { N } from '../nav/glyphs.ts'
-import { openThread } from '../nav/history.ts'
+import { openThreadInMain } from '../nav/history.ts'
 import { Dialog, DialogHeader, muted } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -35,6 +35,7 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { flatTree, TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { osLabels } from '../platform/os.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const views = [{ label: 'Tree', value: 'tree' }, { label: 'Workflow', value: 'workflow' }]
 const choices = new Map<string, { tree: Record<string, boolean>; detail: Record<string, boolean>; workflow?: boolean }>()
@@ -181,7 +182,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
 function OpenActions({ owner, thread }: { owner: Owner; thread: Thread }) {
   const title = thread.title || 'Untitled'
   return <>
-    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThread(thread.id, owner.machineId)}>Open in main</Button>
+    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThreadInMain(thread.id, owner.machineId)}>Open in main</Button>
     <Button size="sm" testId={`dock-lineage-side-${thread.id}`} label={`Open on side: ${title}`} onClick={() => openSideThread(owner.id, thread.id)}>Open on side</Button>
   </>
 }
@@ -297,7 +298,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
 /** The tree's expand toggle: a 22 px ghost button whose chevron turns with the children it reveals (`DisclosureChevron`, 220 ms). */
 function TreeToggle({ open, onClick, testId }: { open: boolean; onClick: () => void; testId: string }) {
   const t = useTheme()
-  return <IconButton testId={testId} icon={N.chevronDown} label={open ? 'Collapse agents' : 'Expand agents'} size="sm" onClick={onClick}>
+  return <IconButton testId={testId} icon={A.agentsToggle} motion="agentsToggle" label={open ? 'Collapse agents' : 'Expand agents'} size="sm" onClick={onClick}>
     <Chevron open={open} size={14} color={t.iconSecondary} />
   </IconButton>
 }

@@ -5,7 +5,9 @@ import path from 'node:path'
 import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
-const { PopupLayer } = await import('./Menu.tsx')
+const { PATCHED_NATIVE } = await import('../native/local-build.ts')
+const { PopupLayer, PopupPresence, popupGlassFill } = await import('./Menu.tsx')
+const { materialFor, themeFor } = await import('../theme.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -38,9 +40,39 @@ function harness() {
   return {
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId)!,
+    props: (id: number) => custom.get(id)!,
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
 }
+
+(PATCHED_NATIVE ? test : test.skip)('a popup exits without rebuilding its rows and ignores completion from a previous dismissal', () => {
+  const h = harness()
+  let renders = 0
+  function Rows() {
+    renders++
+    return <div testId="rows" />
+  }
+  const view = (open: boolean) => <ThemeProvider><div>
+    <PopupPresence>{open && <PopupLayer testId="panel"><Rows /></PopupLayer>}</PopupPresence>
+  </div></ThemeProvider>
+  h.render(view(true))
+  const panel = h.find('panel')
+  const before = renders
+  h.render(view(false))
+  const exit = h.props(panel).paintTransform
+  expect(exit.animate.opacity).toBe(0)
+  expect(h.props(panel).tabIndex).toBe(-1)
+  expect(renders).toBe(before)
+  h.render(view(true))
+  expect(h.find('panel')).toBe(panel)
+  expect(h.props(panel).paintTransform.initial).toBe(false)
+  expect(h.props(panel).paintTransform.animate.opacity).toBe(1)
+  h.render(view(false))
+  h.fire(panel, { eventType: 'motionComplete', motionGeneration: exit.generation })
+  expect(h.find('rows')).toBeDefined()
+  h.fire(panel, { eventType: 'motionComplete', motionGeneration: h.props(panel).paintTransform.generation })
+  expect(h.find('panel')).toBeUndefined()
+})
 
 test('a leaving popup answers no keys or outside presses', () => {
   const h = harness(), keys: string[] = [], outside: number[] = []
@@ -56,4 +88,24 @@ test('a leaving popup answers no keys or outside presses', () => {
   h.fire(h.find('popup'), { eventType: 'mouseDownOutside' })
   expect(keys).toEqual(['enter'])
   expect(outside).toEqual([1])
+})
+
+test('a dense popup (a submenu over its parent picker) is near-opaque on translucent windows, both themes', () => {
+  const alpha = (css: string) => Number(css.match(/[\d.]+/g)![3] ?? 1)
+  for (const variant of ['dark', 'light'] as const) {
+    // Whole-window glass: the dense float, never the frost-menu tint the parent would read through.
+    const g = materialFor(variant, 'window', 90, 90, null).glass
+    const t = themeFor(variant, 'window', false, false)
+    expect(popupGlassFill('menu', true, g, t)).toBe(g.denseFloat)
+    expect(alpha(popupGlassFill('menu', true, g, t))).toBeGreaterThanOrEqual(0.92)
+    expect(popupGlassFill('menu', true, g, t)).not.toBe(g.frostMenu)
+    // Sidebar only: the dense popover fill, likewise near-opaque.
+    const sidebarG = materialFor(variant, 'sidebar', 90).glass
+    const sidebarT = themeFor(variant, 'sidebar', false, false)
+    expect(popupGlassFill('menu', true, sidebarG, sidebarT)).toBe(sidebarT.glass.dense)
+    expect(alpha(popupGlassFill('menu', true, sidebarG, sidebarT))).toBeGreaterThanOrEqual(0.92)
+    // A tooltip keeps the same dense treatment; a plain menu keeps the frost path.
+    expect(popupGlassFill('tooltip', false, g, t)).toBe(g.denseFloat)
+    expect([g.frostMenu, g.denseFloat]).toContain(popupGlassFill('menu', false, g, t))
+  }
 })

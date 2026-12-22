@@ -42,6 +42,8 @@ export interface ComposerEscapeState {
   hasStop: boolean
   /** A read-only or frozen composer never stops a turn. */
   readOnly: boolean
+  /** A stop is already pending: the press is consumed, no second interrupt. */
+  stopping: boolean
 }
 
 export type ComposerEscapeAction =
@@ -52,6 +54,7 @@ export type ComposerEscapeAction =
   | 'clear-selection'
   | 'close-find'
   | 'stop'
+  | 'stopping'
   | 'none'
 
 /** What one plain Escape in the composer does, in claim order. */
@@ -64,5 +67,6 @@ export function composerEscapeAction(state: ComposerEscapeState): ComposerEscape
   if (state.selectionActive) return 'clear-selection'
   if (state.findOpen) return 'close-find'
   if (state.blocked || state.readOnly || state.starting || !state.running || !state.hasStop) return 'none'
+  if (state.stopping) return 'stopping'
   return 'stop'
 }

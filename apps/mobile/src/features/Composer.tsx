@@ -55,13 +55,18 @@ import {
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { Alert } from "../ui/Alert";
+import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
+import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
 import { BranchNotice } from "./BranchNotice";
 import { ComposerControls } from "./ComposerControls";
 import {
   loadThread,
   problemFor,
   rpc,
+  selectThreads,
   supportsSessionClear,
+  useAppValue,
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
@@ -92,6 +97,7 @@ import {
 } from "../state/attachmentUploads";
 import { UploadFailedError } from "../state/attachmentUploadsModel";
 import { Busy } from "../ui/Busy";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import { useMachineTarget } from "../state/machineTarget";
 import {
   Button,
@@ -148,7 +154,7 @@ import {
   budgetLabel,
   formatBudgetBytes,
 } from "../../../../packages/koko-client/src/attachmentBudget";
-import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
+import { admitFiles, admitSeededParts, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
@@ -158,6 +164,8 @@ import {
   type MenuOrigin,
 } from "../components/liquid/MorphingMenu";
 import {
+  clearQuoteChips,
+  quoteChipJumpAvailable,
   quoteChipLabel,
   quoteChipPreview,
   quoteChipsFor,
@@ -169,6 +177,23 @@ import {
   takeQuoteChips,
   type QuoteChip,
 } from "../state/quoteChipsModel";
+import { ensureQuoteChipsPersistence } from "../state/quoteChips";
+import { draftCarryTarget } from "../../../../packages/koko-client/src/continueOn";
+import { ensureMovedDraftCarry } from "../state/movedDraft";
+import {
+  carryMovedDraft,
+  hasMovedDraft,
+  mergeMovedDraft,
+  subscribeMovedDrafts,
+  takeMovedDraft,
+} from "../state/movedDraftModel";
+import {
+  clearSentText,
+  failedSendTextRestore,
+  hasNewerDraft,
+  mergedAfterFailedSend,
+  withoutSentItems,
+} from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
 
 const COMPOSER_REFLOW = LinearTransition.springify()
@@ -177,6 +202,7 @@ const COMPOSER_REFLOW = LinearTransition.springify()
 const ATTACH_ENTER = FadeIn.duration(140);
 const ATTACH_EXIT = FadeOut.duration(120);
 const selectCommands = (state: ThreadState) => state.providerCommands;
+const selectBlocks = (state: ThreadState) => state.blocks;
 
 /** "Reply to Claude…": the agent's short name. */
 const agentName = (kind: Thread["provider"]["kind"]) => providerDisplayName(kind).replace(/ Code$/, "");
@@ -315,7 +341,7 @@ function UploadChip({
           ) : (
             <View style={styles.line}>
               <Icon
-                name={entry.state === "failed" ? "arrow.clockwise" : isText ? "doc.text" : "paperclip"}
+                name={entry.state === "failed" ? "exclamationmark.arrow.triangle.2.circlepath" : isText ? "doc.plaintext" : "paperclip"}
                 size={14}
                 color={entry.state === "failed" ? colors.negative : undefined}
               />
@@ -352,7 +378,7 @@ function UploadChip({
                 gap: 2,
               }}
             >
-              <Icon name="arrow.clockwise" size={16} color={colors.negative} />
+              <Icon name="exclamationmark.arrow.triangle.2.circlepath" size={16} color={colors.negative} />
             </View>
           )}
           {isImage && (
@@ -406,18 +432,23 @@ function UploadChip({
  * whose message it came from. Tapping the face jumps back to the source
  * passage; the pencil opens the comment editor (the comment lives in the
  * draft store as it is typed, so closing the editor never discards it);
- * the x removes the chip.
+ * the x removes the chip. Chips and comments persist on the device across
+ * restarts; a chip whose source thread is gone keeps its face, comment,
+ * and send, with no jump control and the source line saying so.
  */
 function QuoteChipRow({
   chip,
   draftKey,
   currentThreadId,
+  sourceAvailable,
   editing,
   onEdit,
 }: {
   chip: QuoteChip;
   draftKey: string;
   currentThreadId?: string;
+  /** False when the source thread is gone: the chip still sends, only the jump back goes away. */
+  sourceAvailable: boolean;
   editing: boolean;
   onEdit: () => void;
 }) {
@@ -447,18 +478,31 @@ function QuoteChipRow({
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Icon name="text.bubble" size={14} color={colors.muted} />
-        <Tap
-          label="Jump to the quoted message"
-          onPress={jump}
-          style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
-        >
-          <T variant="footnote" numberOfLines={1}>
-            {quoteChipPreview(chip.text)}
-          </T>
-          <T variant="caption" tone="muted" numberOfLines={1}>
-            {quoteChipLabel(chip)}
-          </T>
-        </Tap>
+        {sourceAvailable ? (
+          <Tap
+            label="Jump to the quoted message"
+            onPress={jump}
+            style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+          >
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip)}
+            </T>
+          </Tap>
+        ) : (
+          // No jump to offer, so no control pretending at one: the face
+          // stays plain readable text (a disabled Tap would dim the quote).
+          <View style={{ flex: 1, minHeight: 36, justifyContent: "center" }}>
+            <T variant="footnote" numberOfLines={1}>
+              {quoteChipPreview(chip.text)}
+            </T>
+            <T variant="caption" tone="muted" numberOfLines={1}>
+              {quoteChipLabel(chip, false)}
+            </T>
+          </View>
+        )}
         <Tap
           label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
           onPress={onEdit}
@@ -513,12 +557,15 @@ export const Composer = memo(function Composer({
   onSend,
   onSteer,
   onStop,
+  stopping,
   disabled,
   prompt,
   promptAttachments,
   onPromptConsumed,
   restoreLines,
   onRestoreConsumed,
+  onTextChange,
+  onTyped,
   focusOnOpen,
   onReveal,
   placeholder: placeholderOverride,
@@ -527,6 +574,8 @@ export const Composer = memo(function Composer({
   onSend: (message: UserMessage) => Promise<SendReceipt | void>;
   onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
   onStop?: () => void;
+  /** A stop is already pending: the stop control reads disabled "Stopping…". */
+  stopping?: boolean;
   disabled?: boolean;
   prompt?: string;
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
@@ -535,6 +584,10 @@ export const Composer = memo(function Composer({
   /** Answers restored from expired questions: merged after the current text, never replacing it. */
   restoreLines?: string[];
   onRestoreConsumed?: () => void;
+  /** The composer's text, after every change (programmatic ones included). */
+  onTextChange?: (text: string) => void;
+  /** The user changed the text by hand (typing, pasting, deleting); not called for sends, restores or prompts. */
+  onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
   focusOnOpen?: boolean;
@@ -704,6 +757,7 @@ export const Composer = memo(function Composer({
   }, []);
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
+  const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
   const trigger = composerTrigger(text, selection);
   const triggerKey = trigger
     ? `${trigger.start}:${trigger.marker}:${trigger.query}`
@@ -720,6 +774,10 @@ export const Composer = memo(function Composer({
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
+  // The live draft, readable from a send that waited: when it completes it
+  // clears only its own snapshot, never a newer draft typed meanwhile.
+  const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
+  draftRef.current = { text, attachments, foldedPastes, selectedParts };
   // The prompt stash (#40): entries from the composer menu, restored into
   // this composer. A restored attachment whose upload expired (or could not
   // move machines) is flagged by asset id until it is re-attached or removed.
@@ -853,13 +911,26 @@ export const Composer = memo(function Composer({
     </Text>
   );
   const replaceTrigger = useRef(false);
+  const [error, setError] = useState<ErrorValue>("");
   const contextParts = useContextParts(thread?.id ?? "new");
   useEffect(() => {
     if (!contextParts.length) return;
+    // Seeded attachments count against the same budget as picked files:
+    // what fits joins the draft, the rest is refused by name.
+    const admission = admitSeededParts(
+      budget,
+      contextParts.filter((part) => !isInlinePart(part)),
+    );
+    if (admission.refused.length)
+      setError(
+        admission.refused
+          .map((refused) => `${refused.name}: ${refused.reason}`)
+          .join("\n"),
+      );
     setAttachments((prev) =>
       appendDraftAttachments(
         prev,
-        contextParts.filter((part) => !isInlinePart(part)),
+        admission.accepted,
         uploads.map((entry) => entry.meta.label),
       ),
     );
@@ -887,7 +958,6 @@ export const Composer = memo(function Composer({
   }, [contextParts, thread?.id, text, selection, moveCaret]);
   const [busy, setBusy] = useState(false);
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
-  const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
   useEffect(() => {
     if (focusOnOpen && !disabled) input.current?.focus();
@@ -905,8 +975,12 @@ export const Composer = memo(function Composer({
     input.current?.focus();
   }, [seed, thread?.id]);
   // Citation chips from long-pressed messages (#39): held in the draft
-  // store, so they survive this composer remounting; a fresh chip takes
-  // the keyboard like the seeded text used to.
+  // store, so they survive this composer remounting, and persisted on the
+  // device, so they survive the app restarting; the restore is synchronous
+  // at import, before this composer seeds anything, and restored chips are
+  // already counted below, so they never steal the keyboard on launch. A
+  // fresh chip takes the keyboard like the seeded text used to.
+  ensureQuoteChipsPersistence();
   const quoteKey = thread?.id ?? "new";
   const quoteChips = useSyncExternalStore(
     subscribeQuoteChips,
@@ -914,6 +988,16 @@ export const Composer = memo(function Composer({
     () => quoteChipsFor(quoteKey),
   );
   const [editingQuote, setEditingQuote] = useState<string | null>(null);
+  // Whether each chip's source thread still exists, for its jump back. The
+  // thread list may lag or page settled threads out; the model keeps the
+  // jump in both unknowns and only drops it for a source proven gone.
+  const listedThreads = useAppValue(selectThreads);
+  const listsReady = useAppValue((state) => state.ready);
+  const omittedByProject = useAppValue((state) => state.omitted);
+  const listedThreadIds = useMemo(
+    () => new Set(listedThreads.map((listed) => listed.id)),
+    [listedThreads],
+  );
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
     if (quoteChips.length > heldQuotes.current) {
@@ -922,6 +1006,123 @@ export const Composer = memo(function Composer({
     }
     heldQuotes.current = quoteChips.length;
   }, [quoteChips.length]);
+  // A thread that finished moving to another machine continues under a new
+  // id there; the unsent draft follows. Quote chips and staged uploads
+  // carry from their stores (`state/movedDraft.ts`), watched from here like
+  // the quote chip restore. This composer's own snapshot carries below, and
+  // the continued thread's composer merges what arrives beside its draft.
+  ensureMovedDraftCarry();
+  const moveTarget = draftCarryTarget(thread);
+  useEffect(() => {
+    if (!thread || !moveTarget) return;
+    const snapshot = draftRef.current;
+    if (
+      !snapshot.text.trim() &&
+      !snapshot.attachments.length &&
+      !snapshot.foldedPastes.length &&
+      !snapshot.selectedParts.length
+    )
+      return;
+    carryMovedDraft(moveTarget.threadId, moveTarget.operationId, {
+      fromThreadId: thread.id,
+      text: snapshot.text,
+      attachments: snapshot.attachments,
+      foldedPastes: snapshot.foldedPastes,
+      selectedParts: snapshot.selectedParts,
+      staleAttachments: [],
+    });
+  }, [thread?.id, moveTarget?.threadId, moveTarget?.operationId]);
+  const movedDraftWaiting = useSyncExternalStore(
+    subscribeMovedDrafts,
+    () => (thread ? hasMovedDraft(thread.id) : false),
+    () => false,
+  );
+  useEffect(() => {
+    if (!thread || !movedDraftWaiting) return;
+    const carried = takeMovedDraft(thread.id);
+    if (!carried) return;
+    const merged = mergeMovedDraft(draftRef.current, carried);
+    setText(merged.text);
+    setAttachments(merged.attachments);
+    setFoldedPastes(merged.foldedPastes);
+    setSelectedParts(merged.selectedParts);
+    const stale = new Set<string>();
+    for (const entry of carried.staleAttachments)
+      if (entry.part.type === "attachment") stale.add(entry.part.asset_id);
+    if (stale.size) {
+      setAttachments((current) => [
+        ...current,
+        ...carried.staleAttachments.filter((entry) => {
+          const part = entry.part;
+          return (
+            part.type !== "attachment" ||
+            !current.some(
+              (held) => held.part.type === "attachment" && held.part.asset_id === part.asset_id,
+            )
+          );
+        }),
+      ]);
+      setStaleAssets((current) => new Set([...current, ...stale]));
+    }
+    // Held attachments uploaded on the machine the thread left: move their
+    // bytes to this thread's machine, or flag each by name for re-attach.
+    void (async () => {
+      const from = { threadId: carried.fromThreadId };
+      const action = stashAttachmentAction(
+        resolvedOwnerMachine(from),
+        resolvedOwnerMachine(uploadOwner),
+      );
+      const movedParts = new Map<string, ContentPart>();
+      const failed: string[] = [];
+      for (const entry of carried.attachments) {
+        if (entry.part.type !== "attachment") continue;
+        if (action === "transfer") {
+          const result = await transferAsset(entry.part, from, uploadOwner);
+          if (result)
+            movedParts.set(entry.part.asset_id, {
+              type: "attachment",
+              asset_id: result.id,
+              name: result.name,
+              media_type: result.media_type,
+              size: result.size,
+            });
+          else failed.push(entry.part.name);
+        } else if (!(await assetExists(entry.part.asset_id, uploadOwner))) {
+          failed.push(entry.part.name);
+        }
+      }
+      if (movedParts.size)
+        setAttachments((current) =>
+          current.map((entry) =>
+            entry.part.type === "attachment" && movedParts.has(entry.part.asset_id)
+              ? { ...entry, part: movedParts.get(entry.part.asset_id)! }
+              : entry,
+          ),
+        );
+      const staleNames = [
+        ...carried.staleAttachments.flatMap((entry) =>
+          entry.part.type === "attachment" ? [entry.part.name] : [],
+        ),
+        ...failed,
+      ];
+      if (failed.length) {
+        const failedIds = new Set(
+          carried.attachments.flatMap((entry) =>
+            entry.part.type === "attachment" && failed.includes(entry.part.name)
+              ? [entry.part.asset_id]
+              : [],
+          ),
+        );
+        setStaleAssets((current) => new Set([...current, ...failedIds]));
+      }
+      if (staleNames.length)
+        setError(
+          staleNames.length === 1
+            ? `${staleNames[0]} could not move to the other machine. Tap it to re-attach it, or long-press to remove it before sending.`
+            : `${staleNames.join(", ")} could not move to the other machine. Tap each one to re-attach it, or long-press to remove it before sending.`,
+        );
+    })();
+  }, [thread?.id, movedDraftWaiting]);
 
   const lastPrompt = useRef("");
   useEffect(() => {
@@ -940,6 +1141,9 @@ export const Composer = memo(function Composer({
       input.current?.focus();
     }
   }, [prompt]);
+  useEffect(() => {
+    onTextChange?.(text);
+  }, [text]);
   const lastRestore = useRef<string[] | undefined>(undefined);
   useEffect(() => {
     if (!restoreLines?.length || restoreLines === lastRestore.current) return;
@@ -968,9 +1172,55 @@ export const Composer = memo(function Composer({
   }, [promptAttachments]);
   const running =
     thread?.status === "running" || thread?.status === "awaiting-approval";
+  // `/fork`: fork from the last reply, with the same environment choice as
+  // the desktop. A last reply that cannot be forked shows why and keeps the
+  // draft exactly as typed; it never falls back to an older reply.
+  function forkFromLastReply(consume: () => void) {
+    if (!thread) return;
+    const check = lastReplyFork(blocks, { subagent: !!thread.subagent });
+    if ("reason" in check) {
+      setError(`Can't fork from the last reply. ${check.reason}`);
+      return;
+    }
+    consume();
+    const project = projects.find((p) => p.id === thread.project_id);
+    const group = project?.kind === "group" || (thread.members?.length ?? 0) > 0;
+    const worktreeBlocked = !project?.is_git && !group;
+    const fork = (environment: "worktree" | "local") =>
+      void rpc("threads.fork", {
+        thread_id: thread.id,
+        turn_id: check.turnId,
+        environment,
+        side_chat: false,
+        operation_id: randomUUID(),
+      })
+        .then((result) =>
+          router.push({ pathname: "/thread/[id]", params: { id: result.thread.id } }),
+        )
+        .catch((e) =>
+          setError(problemFor(e, "fork this thread", { params: { thread_id: thread.id } })),
+        );
+    Alert.alert(
+      "Fork from here",
+      worktreeBlocked
+        ? "Starts a new thread with this conversation through the last reply. This project isn't a git repository, so the fork runs in the same folder; both threads write the same files, so edits can collide."
+        : "Starts a new thread with this conversation through the last reply. A new worktree starts from that reply's files on its own branch; the same folder shares this thread's files, so edits can collide.",
+      [
+        { text: "Cancel", style: "cancel" },
+        ...(worktreeBlocked
+          ? []
+          : [{ text: "New worktree", onPress: () => fork("worktree") }]),
+        { text: "Same folder", onPress: () => fork("local") },
+      ],
+    );
+  }
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
     if (stashBusy) return;
+    if (thread && text.trim() === "/fork" && !attachments.length && !quoteChips.length) {
+      forkFromLastReply(() => setText(""));
+      return;
+    }
     if (
       attachments.some(
         (entry) => entry.part.type === "attachment" && staleAssets.has(entry.part.asset_id),
@@ -1006,6 +1256,37 @@ export const Composer = memo(function Composer({
     const sentPastes = foldedPastes;
     const sentNoticeId = pasteNoticeId;
     const baseAttachments = attachments;
+    const sentSelectedParts = selectedParts;
+    const sentSnapshot = {
+      text: sentText,
+      attachments: baseAttachments,
+      foldedPastes: sentPastes,
+      selectedParts: sentSelectedParts,
+    };
+    const pasteId = (paste: FoldedPaste) => paste.id;
+    // Clear exactly what was sent. Anything drafted while the send waited
+    // on its upload (or on the send itself) is a newer draft and stays.
+    const clearSentDraft = () => {
+      setText((current) => clearSentText(current, sentText));
+      setAttachments((current) => withoutSentItems(current, baseAttachments));
+      setFoldedPastes((current) => withoutSentItems(current, sentPastes, pasteId));
+      setPasteNoticeId((current) => (current === sentNoticeId ? null : current));
+      setSelectedParts((current) => withoutSentItems(current, sentSelectedParts));
+    };
+    // Success only: a failed send restores its attachments, previews included.
+    const forgetSentAssets = () => {
+      const sentAssetIds = new Set(
+        baseAttachments.flatMap((entry) =>
+          entry.part.type === "attachment" ? [entry.part.asset_id] : [],
+        ),
+      );
+      if (!sentAssetIds.size) return;
+      setStaleAssets((current) => {
+        const next = new Set([...current].filter((id) => !sentAssetIds.has(id)));
+        return next.size === current.size ? current : next;
+      });
+      for (const id of sentAssetIds) attachmentUris.current.delete(id);
+    };
     const sentUploadIds = uploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
     // failed file keeps the message here and retries alone from its chip.
@@ -1115,16 +1396,19 @@ export const Composer = memo(function Composer({
           visualMessage,
           sources,
         );
-        // Snapshot first, then clear. The overlay owns the outgoing content
-        // while the destination mounts and the keyboard begins closing.
-        setDeparted(true);
-        setText("");
-        setAttachments([]);
-        setFoldedPastes([]);
-        setPasteNoticeId(null);
+        // Snapshot first, then clear exactly that snapshot. The overlay
+        // owns the outgoing content while the destination mounts and the
+        // keyboard begins closing. A newer draft typed while the upload
+        // waited stays in the composer instead of departing with the send:
+        // its chips stay visible and it stays editable.
+        const newerDraft =
+          hasNewerDraft(draftRef.current, sentSnapshot, pasteId) ||
+          quoteChipsFor(quoteKey).length > 0;
+        if (!newerDraft) setDeparted(true);
+        clearSentDraft();
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
-        if (!reduced)
+        if (!reduced && !newerDraft)
           recoil.set(
             withSequence(
               withSpring(0.985, { duration: 100, dampingRatio: 1 }),
@@ -1148,26 +1432,31 @@ export const Composer = memo(function Composer({
         else sendTransition.cancel(outgoingId);
       } else {
         if (receipt) sendTransition.start(receipt, message, sources);
-        setText("");
-        setAttachments([]);
-        setFoldedPastes([]);
-        setPasteNoticeId(null);
+        clearSentDraft();
       }
-      setSelectedParts([]);
-      setStaleAssets(new Set());
+      forgetSentAssets();
       attachmentQueue(queueKey).forgetDone(sentUploadIds);
-      attachmentUris.current.clear();
       lastPrompt.current = "";
       onPromptConsumed?.();
     } catch (e) {
       restoreQuoteChips(quoteKey, sentQuotes);
       if (outgoingId !== undefined) {
         sendTransition.cancel(outgoingId);
-        setText(sentText);
-        setAttachments(baseAttachments);
-        setFoldedPastes(sentPastes);
-        setPasteNoticeId(sentNoticeId);
-        moveCaret(sentText.length);
+        // The sent draft comes back beside anything drafted meanwhile,
+        // never over it.
+        const restore = failedSendTextRestore(draftRef.current.text, sentText);
+        setText(restore.text);
+        setAttachments((current) => mergedAfterFailedSend(current, baseAttachments));
+        setFoldedPastes((current) =>
+          mergedAfterFailedSend(
+            current,
+            sentPastes.map((paste) => ({ ...paste, at: paste.at + restore.sentPasteShift })),
+            pasteId,
+          ),
+        );
+        setSelectedParts((current) => mergedAfterFailedSend(current, sentSelectedParts));
+        setPasteNoticeId((current) => current ?? sentNoticeId);
+        moveCaret(restore.text.length);
       }
       setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
     } finally {
@@ -1240,10 +1529,17 @@ export const Composer = memo(function Composer({
     }
   }
   const draftEmpty =
-    !text.trim() && !attachments.length && !uploads.length && !selectedParts.length;
+    !text.trim() &&
+    !attachments.length &&
+    !uploads.length &&
+    !selectedParts.length &&
+    !quoteChips.length &&
+    !foldedPastes.length;
   /**
    * Stash the current draft and clear the composer (#40). Attachments ride
-   * as their uploaded parts with their labels, mention chips as the parts
+   * as their uploaded parts with their labels, folded large pastes (#41)
+   * ride anchored in the text, quote chips ride with their comments,
+   * mention chips as the parts
    * the text's tokens stand for, and the entry names the machine the
    * uploads live on. A file still uploading refuses the stash rather than
    * being left behind; a full stash refuses instead of dropping the oldest.
@@ -1268,6 +1564,8 @@ export const Composer = memo(function Composer({
         ...uploads.map((upload) => ({ part: upload.result!, label: upload.meta.label })),
       ],
       selectedParts,
+      ...(foldedPastes.length ? { foldedPastes } : {}),
+      ...(quoteChips.length ? { quoteChips } : {}),
       owner: uploadOwner,
       ...(machineId ? { machineId } : {}),
       ...(thread ? { threadId: thread.id } : {}),
@@ -1281,9 +1579,15 @@ export const Composer = memo(function Composer({
       return false;
     }
     attachmentQueue(queueKey).forgetDone(uploads.map((upload) => upload.id));
+    // The chips ride the stash entry; clearing them here deletes the
+    // draft's persisted copy, so they cannot resurrect on the next launch.
+    clearQuoteChips(quoteKey);
+    setEditingQuote(null);
     setText("");
     setAttachments([]);
     setSelectedParts([]);
+    setFoldedPastes([]);
+    setPasteNoticeId(null);
     setStaleAssets(new Set());
     setError("");
     moveCaret(0);
@@ -1308,8 +1612,11 @@ export const Composer = memo(function Composer({
     setStashOpen(false);
     setStashBusy(true);
     setError("");
+    if (entry.quoteChips?.length) restoreQuoteChips(quoteKey, entry.quoteChips);
     setText(entry.text);
     setSelectedParts(entry.selectedParts);
+    setFoldedPastes(entry.foldedPastes ?? []);
+    setPasteNoticeId(null);
     setAttachments(entry.attachments);
     setStaleAssets(new Set());
     moveCaret(entry.text.length);
@@ -1372,6 +1679,19 @@ export const Composer = memo(function Composer({
         setError("Choose a file smaller than 25 MB.");
         return;
       }
+      // The replacement takes the stale file's place in the budget, so a
+      // larger pick is refused before it uploads when the draft is full.
+      const admission = admitFiles(
+        {
+          count: budget.count - 1,
+          bytes: budget.bytes - (held.part.size ?? 0),
+        },
+        [{ name: asset.name, size: asset.size }],
+      );
+      if (admission.refused.length) {
+        setError(`${asset.name}: ${admission.refused[0]!.reason}`);
+        return;
+      }
       setStashBusy(true);
       const uploaded = await uploadAsset(
         new File(asset.uri),
@@ -1417,8 +1737,7 @@ export const Composer = memo(function Composer({
   // `/clear` needs a daemon with `session.clear.v1` on the thread's machine.
   const canClear = !!thread && !thread.subagent && supportsSessionClear(thread.id);
   const canCompact =
-    !!thread?.provider_session_id &&
-    (["codex", "pi", "omp", "opencode", "cursor", "claude-code"].includes(thread.provider.kind));
+    !!thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, commands ?? []);
   const actions = [
     { name: "resume", description: "Continue a saved session" },
     { name: "sessions", description: "Browse saved sessions" },
@@ -1427,6 +1746,7 @@ export const Composer = memo(function Composer({
     ...(thread
       ? [
           { name: "new", description: "Start a new thread in this project" },
+          { name: "fork", description: "Fork from the last reply" },
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1455,6 +1775,28 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "fork") {
+      // Menu fork checks the draft like the typed command: attachments
+      // (including uploads still landing) or quotes would be stranded in
+      // this draft, so refuse and leave the draft untouched.
+      const refusal = forkDraftRefusal({
+        attachments: attachments.length + uploads.length,
+        quotes: quoteChips.length,
+      });
+      if (refusal) {
+        setError(refusal);
+        return;
+      }
+      forkFromLastReply(() => {
+        if (trigger) {
+          const next = replaceComposerTrigger(text, trigger);
+          setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+          setText(next.text);
+          moveCaret(next.caret);
+        }
+      });
+      return;
+    }
     if (trigger) {
       const next = replaceComposerTrigger(text, trigger);
       setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
@@ -1533,7 +1875,7 @@ export const Composer = memo(function Composer({
       title: "Workspace",
       inline: true,
       children: [
-        { title: "Project files", icon: "folder", onPress: projectFiles },
+        { title: "Project files", icon: "folder.badge.gearshape", onPress: projectFiles },
         ...(thread
           ? [
               {
@@ -1558,7 +1900,7 @@ export const Composer = memo(function Composer({
               params: thread ? { threadId: thread.id, projectId: thread.project_id } : { projectId: draft.projectId },
             }),
         },
-        { title: "Skills and plugins", icon: "puzzlepiece.extension", onPress: () => openCapabilities("Skills") },
+        { title: "Skills and plugins", icon: "sparkles", onPress: () => openCapabilities("Skills") },
       ],
     },
     {
@@ -1567,13 +1909,13 @@ export const Composer = memo(function Composer({
       children: [
         {
           title: "Stash prompt",
-          icon: "archivebox",
+          icon: "tray.and.arrow.down",
           disabled: draftEmpty || busy || stashBusy,
           onPress: () => stashCurrent(),
         },
         {
           title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
-          icon: "tray.and.arrow.up",
+          icon: "tray.2",
           disabled: !stashEntries.length || busy || stashBusy,
           onPress: () => setStashOpen(true),
         },
@@ -1586,7 +1928,7 @@ export const Composer = memo(function Composer({
           {
             title: "Steer now",
             subtitle: "Guide the current turn",
-            icon: "arrow.up.right" as const,
+            icon: "location.north" as const,
             checked: promptMode === "steer",
             onPress: () => setPromptMode("steer"),
           },
@@ -1599,7 +1941,7 @@ export const Composer = memo(function Composer({
       checked: promptMode === "queue",
       onPress: () => setPromptMode("queue"),
     },
-    ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
+    ...(onStop ? [{ title: stopping ? "Stopping…" : "Stop agent", icon: "stop.fill" as const, destructive: !stopping, disabled: !!stopping, onPress: onStop }] : []),
   ];
   const empty =
     !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
@@ -1661,7 +2003,7 @@ export const Composer = memo(function Composer({
             />
           </View>
           {stashEntries.length ? (
-            <ScrollView
+            <EdgeFadeScroll
               keyboardShouldPersistTaps="always"
               style={{ maxHeight: 240, flexGrow: 0 }}
             >
@@ -1717,7 +2059,7 @@ export const Composer = memo(function Composer({
                   </View>
                 );
               })}
-            </ScrollView>
+            </EdgeFadeScroll>
           ) : (
             <T variant="footnote" tone="secondary">
               No stashed prompts. Stash a draft from the + menu to set it aside.
@@ -1860,6 +2202,12 @@ export const Composer = memo(function Composer({
                 chip={chip}
                 draftKey={quoteKey}
                 currentThreadId={thread?.id}
+                sourceAvailable={quoteChipJumpAvailable(chip, {
+                  currentThreadId: thread?.id,
+                  listedThreadIds,
+                  listsReady,
+                  omittedByProject,
+                })}
                 editing={editingQuote === chip.id}
                 onEdit={() => setEditingQuote(editingQuote === chip.id ? null : chip.id)}
               />
@@ -1868,8 +2216,8 @@ export const Composer = memo(function Composer({
         )}
         {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
-            <ScrollView
-              ref={attachmentScroll}
+            <EdgeFadeScroll
+              scrollRef={attachmentScroll}
               onContentSizeChange={() => {
                 if (pendingLanding.current) {
                   attachmentScroll.current?.scrollToEnd({ animated: false });
@@ -2004,7 +2352,7 @@ export const Composer = memo(function Composer({
                                       : part.type === "skill"
                                         ? "sparkles"
                                         : part.type === "file_mention"
-                                          ? "doc.text"
+                                          ? "doc.plaintext"
                                           : "paperclip"
                               }
                               size={14}
@@ -2065,9 +2413,9 @@ export const Composer = memo(function Composer({
                         <Icon
                           name={
                             stale
-                              ? "arrow.clockwise"
+                              ? "exclamationmark.arrow.triangle.2.circlepath"
                               : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                                ? "doc.text"
+                                ? "doc.plaintext"
                                 : "xmark"
                           }
                           color={stale ? colors.negative : undefined}
@@ -2118,7 +2466,7 @@ export const Composer = memo(function Composer({
                       style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
                     >
                       <View style={styles.line}>
-                        <Icon name="doc.text" size={14} />
+                        <Icon name="doc.plaintext" size={14} />
                         <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
                           {paste.name}
                         </T>
@@ -2139,7 +2487,7 @@ export const Composer = memo(function Composer({
                   </View>
                 </Animated.View>
               ))}
-            </ScrollView>
+            </EdgeFadeScroll>
             <T
               variant="caption"
               tone="muted"
@@ -2196,7 +2544,7 @@ export const Composer = memo(function Composer({
             }}
           >
             <View style={styles.line}>
-              <Icon name="doc.text" size={14} />
+              <Icon name="doc.plaintext" size={14} />
               <T variant="footnote" style={{ flexShrink: 1 }}>
                 {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
               </T>
@@ -2265,7 +2613,11 @@ export const Composer = memo(function Composer({
               inputScrollY.set(event.nativeEvent.contentOffset.y)
             }
             onChangeText={(value) => {
-              if (sendLock.current) return;
+              // Typing while a send waits on its upload is the next draft,
+              // not an edit of the sent one: the completing send clears
+              // only its snapshot, so these keystrokes are kept, not eaten.
+              if (departed) return;
+              onTyped?.(value);
               setRequestedSelection(undefined);
               // A very large paste folds into a chip instead of landing
               // inline (#41); the notice names its size and offers the
@@ -2443,10 +2795,12 @@ export const Composer = memo(function Composer({
                 </View>
               )}
               <SendButton
-                state={running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
+                state={stopping && empty ? "stopping" : running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
                 icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
                 label={
-                  running && onStop && empty
+                  stopping && empty
+                    ? "Stopping…"
+                    : running && onStop && empty
                     ? "Stop agent"
                     : steering
                       ? "Steer now"
@@ -2458,7 +2812,7 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || stashBusy || (empty && !(running && onStop))}
+                disabled={disabled || busy || stashBusy || (stopping && empty) || (empty && !(running && onStop))}
               />
             </View>
           }

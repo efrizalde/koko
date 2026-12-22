@@ -36,7 +36,7 @@ import {
   type ThreadsUnreadChangedNotification,
   type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
-import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
+import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteConfirmedArchive, noteConfirmedThread, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
@@ -52,11 +52,13 @@ import { followCursorUpdate } from './cursorUpdate.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { isWindowFocused } from '../shell/window.ts'
 import { reloadComposerCatalogs } from '../composer/store.ts'
+import { createProviderFollowUp, followProviderRefresh } from '../../../../packages/koko-client/src/providerFollowUp.ts'
 import { RemoteLive, activityMaps, withRemote } from './remoteLive.ts'
 import { liveProgress } from '../liveProgress.ts'
 import { byPinnedThenNewest } from '../machines/merged.ts'
 import { remoteChildStore } from './remoteChildren.ts'
 import { RemoteDelegations, remoteDelegationStore } from './remoteDelegations.ts'
+import { followSnoozeWakes } from './wake.ts'
 
 const LIMITS_POLL_MS = 60_000
 const ACTIVITY_DEBOUNCE_MS = 600
@@ -76,7 +78,7 @@ const childKey = (t: Thread) =>
 
 /** Fields the panel, title bar and palette show for a top-level thread. */
 const threadKey = (t: Thread) =>
-  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
+  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.last_turn_attention ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
 
 /** Threads archived here or by an event, with the event's sequence (Infinity until it arrives): a late `thread_updated`
  *  must not bring their rows back. Only an update after the archive (`threads.unarchive`) does. */
@@ -94,7 +96,10 @@ export function markUnarchived(id: ThreadId) {
 export function noteSnoozeWake(thread: Thread) {
   if (!thread.snooze_woke_at || getNav().snoozeWokeSeen[thread.id] === thread.snooze_woke_at) return
   const nav = getNav()
-  const selected = getState().selectedId === thread.id && !getState().selectedMachineId
+  const state = getState()
+  // Threads from another machine carry their machine id: only the exact selected thread counts as open.
+  const machine = (thread as Thread & { machineId?: string }).machineId
+  const selected = state.selectedId === thread.id && (state.selectedMachineId ?? undefined) === machine
   setNav({
     snoozeWokeSeen: { ...nav.snoozeWokeSeen, [thread.id]: thread.snooze_woke_at },
     ...(selected ? {} : { unread: { ...nav.unread, [thread.id]: true as const } }),
@@ -102,7 +107,7 @@ export function noteSnoozeWake(thread: Thread) {
   if (!selected) toast(`Snooze ended: ${thread.title || 'Untitled'}`, {
     id: `snooze-woke:${thread.id}:${thread.snooze_woke_at}`,
     duration: 8000,
-    action: { label: 'Open', onClick: () => void selectThread(thread.id) },
+    action: { label: 'Open', onClick: () => void selectThread(thread.id, machine) },
   })
 }
 
@@ -160,6 +165,9 @@ export function upsertThread(thread: Thread) {
     setNav({ settled: next })
   }
   noteSnoozeWake(thread)
+  // A list read in flight may predate this row: replay its position over the
+  // snapshot and read once more after it, instead of being put back.
+  noteConfirmedThread(thread)
   // An update that changes nothing the lists show keeps the same array: no commit, no layout.
   if (index >= 0 && threadKey(threads[index]!) === threadKey(thread)) return
   if (thread.status === 'archived') {
@@ -180,15 +188,17 @@ export function onLiveEvent(listener: (event: ThreadEvent) => void): () => void 
 /** Koko's compactions of idle threads leave no unread mark: their notice row says it. */
 const idleCompactions = new IdleCompactionTurns()
 
-function onEvent(event: ThreadEvent) {
-  notePendingAgentUpdateWait(event)
+/** Exported for tests: folds one local daemon event into the nav lists and side surfaces. */
+export function handleLiveEvent(event: ThreadEvent) {
+  const kind = event.kind
+  if (kind === 'send_waiting_for_agent_update' || kind === 'send_agent_update_wait_ended') notePendingAgentUpdateWait(event)
   for (const tap of eventTaps) tap(event)
-  if (idleCompactions.silent(event)) return
+  if ((kind === 'idle_compaction_started' || kind === 'turn_completed' || kind === 'turn_failed') && idleCompactions.silent(event)) return
   // Live progress ordering (#658, #745): a run's first activity raises the
   // thread once and steady ticks keep its place; stopping clears the anchor
-  // back to its persisted position.
+  // back to its persisted position. Even anchored chunks advance the replay watermark.
   if (liveProgress.note(null, event)) resortThreads()
-  switch (event.kind) {
+  switch (kind) {
     case 'thread_created':
     case 'thread_updated': {
       // Archived threads only change again once unarchived (the daemon keeps a late write archived).
@@ -201,6 +211,19 @@ function onEvent(event: ThreadEvent) {
     }
     case 'thread_archived': {
       archived.set(event.thread_id, event.seq)
+      noteConfirmedArchive(event.thread_id)
+      // Its busy and needs-attention state clears at once, not on the
+      // debounced activity re-read; an unread dot it already had stays
+      // until the thread is read.
+      if (localActivity[event.thread_id] || localPending[event.thread_id]) {
+        const activity = { ...localActivity }
+        delete activity[event.thread_id]
+        localActivity = activity
+        const pending = { ...localPending }
+        delete pending[event.thread_id]
+        localPending = pending
+        publishActivity()
+      }
       // The project's Archived row follows the daemon's count.
       scheduleActivity()
       forgetThreadTranscript(event.thread_id)
@@ -217,13 +240,19 @@ function onEvent(event: ThreadEvent) {
     case 'assistant_message_completed':
     case 'turn_started': {
       // A personal mention in a group thread reminds on its own (#443), apart from unread.
-      const thread = getState().threads.find((t) => t.id === event.thread_id && !t.machineId)
-      noteMentionEvent(event, thread, getState().selectedMachineId ? null : getState().selectedId)
+      const state = getState()
+      const selectedId = state.selectedMachineId ? null : state.selectedId
+      if (selectedId !== event.thread_id) {
+        const thread = state.threads.find((t) => t.id === event.thread_id && !t.machineId)
+        noteMentionEvent(event, thread, selectedId)
+      }
       return
     }
     case 'turn_completed': {
       // A finished turn the reader did not watch (desktop `announce` → "done").
       if (event.stop_reason !== 'completed' || event.quiet) return
+      // A late turn end after archiving changes nothing.
+      if (archived.has(event.thread_id)) return
       const thread = getState().threads.find((t) => t.id === event.thread_id && !t.machineId)
       if (!thread || thread.parent_thread_id || (getState().selectedId === event.thread_id && !getState().selectedMachineId)) return
       if (!getNav().automaticUnread[event.thread_id]) setNav({ automaticUnread: { ...getNav().automaticUnread, [event.thread_id]: true } })
@@ -317,21 +346,27 @@ async function refreshActivity() {
   }
 }
 
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp()
+
 export async function loadProviders(forceRefresh = false) {
   const client = getClient()
   if (!client) return []
   const result = await client.call('providers.list', forceRefresh ? { force_refresh: true } : {})
-  if (getClient() === client) setNav({ providers: result.providers, providersLoaded: true })
+  if (getClient() === client) {
+    setNav({ providers: result.providers, providersLoaded: true })
+    followProviderRefresh(providerFollowUp, result.refreshing, () => void loadProviders().catch(() => {}))
+  }
   return result.providers
 }
 
 /** Ask the daemon for plan limits; `refresh` re-reads every provider now (the card does on open). */
-export function askLimits(refresh = false) {
+export function askLimits(refresh = false, { allAccounts = false } = {}) {
   // Windows provider probes can open consoles from their own subprocesses.
   if (!refresh && process.platform === 'win32' && !isWindowFocused()) return
   const client = getClient()
   if (!client) return
-  void client.call('usage.limits', { cached: true, ...(refresh ? { refresh: true } : {}) }).then((result) => { if (getClient() === client) applyLimits(result) }, () => {})
+  void client.call('usage.limits', { cached: true, all_accounts: allAccounts, refresh }).then((result) => { if (getClient() === client) applyLimits(result) }, () => {})
 }
 
 // ---- the reader's sidebar preferences, kept across launches per daemon ----
@@ -448,13 +483,22 @@ export function startLive() {
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
-  stops.push(subscribe(persistPrefs), subscribeNav(persistPrefs))
-  // A snooze that woke while the app was closed surfaces on the first list read.
-  const scanWakes = () => { for (const thread of getState().threads) if (thread.snooze_woke_at) noteSnoozeWake(thread) }
-  scanWakes()
-  stops.push(subscribe(scanWakes))
+  // State publications stream through the open transcript without changing these; only write prefs when they do.
+  let lastCollapsed = getState().collapsed
+  let lastSidebarOpen = getState().sidebarOpen
+  const persistStatePrefs = () => {
+    const state = getState()
+    if (state.collapsed === lastCollapsed && state.sidebarOpen === lastSidebarOpen) return
+    lastCollapsed = state.collapsed
+    lastSidebarOpen = state.sidebarOpen
+    persistPrefs()
+  }
+  stops.push(subscribe(persistStatePrefs), subscribeNav(persistPrefs))
+  // A snooze that woke while the app was closed surfaces on the first list read,
+  // and later only when the listed threads change, not on stream publications.
+  stops.push(followSnoozeWakes({ threads: () => getState().threads, subscribe, noteWake: noteSnoozeWake }))
 
-  const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) onEvent(event) })
+  const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) handleLiveEvent(event) })
   stops.push(() => events.unsubscribe())
   remote = new RemoteLive({
     hub: machineHub(),

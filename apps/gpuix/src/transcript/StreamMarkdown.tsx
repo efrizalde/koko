@@ -3,13 +3,18 @@ import { createElement, memo, useEffect, useRef, useState } from 'react'
 import { MARKDOWN_STREAM } from '../native/local-build.ts'
 import type { MarkdownStream } from '../native/markdown.ts'
 import { streamDocumentOwner, type StreamDocumentRenderer, type StreamDocumentRevision } from './streamDocument.ts'
+import { maskSensitiveText } from '../privacy/mask.ts'
+import { useMaskSensitive } from '../privacy/setting.ts'
 
 /** The source host is also the compatibility/error fallback. A document update
  * retains this host, the canonical AST prefix, selection identity and the native
  * paint-only caret/fade theme. Only the changing tail is parsed by the worker. */
 export const StreamMarkdown = memo(function StreamMarkdown(props: MarkdownProps & { stream?: MarkdownStream }) {
   const renderer = useGpuixRequired() as unknown as StreamDocumentRenderer
-  const source = props.source ?? ''
+  // Masking paints over detected secrets in the reply as it streams; the stored reply and the
+  // message copy actions keep the original text.
+  const masking = useMaskSensitive()
+  const source = masking ? maskSensitiveText(props.source ?? '') : props.source ?? ''
   const latest = useRef(source)
   latest.current = source
   const capable = process.env.KOKO_STREAM_DOCUMENT !== '0'
@@ -31,7 +36,7 @@ export const StreamMarkdown = memo(function StreamMarkdown(props: MarkdownProps 
     return () => actor.dispose()
   }, [renderer, capable])
   useEffect(() => { owner?.enqueue(source) }, [owner, source])
-  const hostProps = MARKDOWN_STREAM ? props : (() => { const { stream: _stream, ...rest } = props; return rest })()
+  const hostProps = MARKDOWN_STREAM ? { ...props, source } : (() => { const { stream: _stream, ...rest } = props; return { ...rest, source } })()
   return createElement('markdown', {
     ...hostProps,
     ...(capable && ready && !failed ? { source: '', document: ready.id, revision: ready.revision } : {}),

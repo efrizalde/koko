@@ -31,11 +31,14 @@ fn fixture(store: &Store) -> Thread {
         kind: Default::default(),
         members: Vec::new(),
         worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
         worktree_seed: true,
         instructions_offer_dismissed: false,
     };
     store.project_insert(&project).unwrap();
     let thread = Thread {
+        roots: Vec::new(),
         id: Uuid::now_v7(),
         project_id: project.id,
         title: "hello".into(),
@@ -61,6 +64,7 @@ fn fixture(store: &Store) -> Thread {
         snoozed_until: None,
         snoozed_indefinitely: false,
         snooze_woke_at: None,
+        last_turn_attention: None,
         archived_with: None,
         diff_layout: None,
         interaction_mode: Default::default(),
@@ -191,7 +195,7 @@ fn prompt_images_are_stored_as_references_and_the_queue_keeps_them() {
     let data = png(50_000, 2);
     let message = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: data.clone() }] };
     let id = Uuid::now_v7();
-    let queued = methods::QueuedMessage { id, thread_id: thread.id, message: message.clone() };
+    let queued = methods::QueuedMessage { id, thread_id: thread.id, message: message.clone(), paused: false };
     store.event_append(thread.id, None, EventPayload::MessageQueued { message: queued }).unwrap();
     let queued = store.queue_list(Some(thread.id)).unwrap();
     let mut stored = queued[0].message.clone();
@@ -209,9 +213,9 @@ fn queue_move_swaps_positions_and_keeps_payloads() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);
     let with_image = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: png(1_000, 3) }] };
-    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
-    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: with_image };
-    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: with_image, paused: false };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third"), paused: false };
     for item in [&first, &second, &third] {
         store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
     }
@@ -238,13 +242,14 @@ fn queue_move_swaps_positions_and_keeps_payloads() {
 fn queue_merge_keeps_the_first_position_and_absorbs_the_second() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);
-    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
-    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("second") };
-    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first"), paused: false };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("second"), paused: false };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third"), paused: false };
     for item in [&first, &second, &third] {
         store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
     }
-    let merged = methods::QueuedMessage { id: first.id, thread_id: thread.id, message: UserMessage::text("first\n\nsecond") };
+    let merged =
+        methods::QueuedMessage { id: first.id, thread_id: thread.id, message: UserMessage::text("first\n\nsecond"), paused: false };
     store.event_append(thread.id, None, EventPayload::MessageQueueMerged { message: merged, merged_id: second.id }).unwrap();
     let queue = store.queue_list(Some(thread.id)).unwrap();
     assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, third.id]);
@@ -778,7 +783,7 @@ fn uploads_referenced_by_messages_queues_and_logos_survive() {
     store.event_append(thread.id, None, EventPayload::ThreadArchived).unwrap();
 
     let queued = upload(&dir, &store, b"queued", DAY * 3);
-    let queued_message = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: attachment(queued) };
+    let queued_message = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: attachment(queued), paused: false };
     store
         .with(|c| {
             c.execute(
@@ -875,10 +880,11 @@ fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() 
                 cost_usd,
                 duration_ms: 1,
                 at: at(hour),
+                partial: false,
             })
             .unwrap();
     };
-    let some = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 };
+    let some = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0, ..Usage::default() };
     turn(9, some.clone(), Some(0.1));
     turn(9, Usage::default(), None);
     turn(21, Usage::default(), None);
@@ -898,4 +904,90 @@ fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() 
     assert_eq!((projects[0].key.as_str(), projects[0].turns, projects[0].unmeasured_turns), ("demo", 4, 2));
     let hours = store.usage_summary(None, methods::UsageGroup::Hour).unwrap();
     assert_eq!(hours.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["09", "21"]);
+}
+
+#[test]
+fn unreadable_turns_are_counted_apart_and_never_credited_to_another_agent() {
+    let store = Store::open_in_memory().unwrap();
+    let thread = fixture(&store);
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap().and_hms_opt(9, 30, 0).unwrap().and_utc();
+    store
+        .usage_insert(&crate::TurnUsageRow {
+            turn_id: Uuid::now_v7(),
+            thread_id: thread.id,
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            usage: Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() },
+            cost_usd: Some(0.1),
+            duration_ms: 1,
+            at,
+            partial: false,
+        })
+        .unwrap();
+    // Rows this build cannot read: a newer version's agent kind, a damaged
+    // timestamp, and a malformed thread id. Each carries tokens that must
+    // not land under Claude Code or anywhere else.
+    let raw = |turn_id: String, thread_id: String, kind: &str, at: &str| {
+        store
+            .with(|c| {
+                Ok(c.execute(
+                    "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, input_tokens, output_tokens, \
+                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at) \
+                     VALUES (?1, ?2, ?3, 1000, 1000, 0, 0, 9.0, 1, ?4)",
+                    rusqlite::params![turn_id, thread_id, kind, at],
+                )?)
+            })
+            .unwrap();
+    };
+    raw(Uuid::now_v7().to_string(), thread.id.to_string(), "a-future-agent", &at.to_rfc3339());
+    raw(Uuid::now_v7().to_string(), thread.id.to_string(), "codex", "not-a-timestamp");
+    raw(Uuid::now_v7().to_string(), "not-an-id".into(), "codex", &at.to_rfc3339());
+
+    let (detail, unreadable) = store.usage_detail_counted(None).unwrap();
+    assert_eq!(unreadable, 3);
+    assert_eq!(detail.len(), 1);
+    assert_eq!(detail[0].provider, ProviderKind::ClaudeCode);
+    assert_eq!((detail[0].turns, detail[0].usage.input_tokens), (1, 10));
+
+    let rows = store.usage_summary(None, methods::UsageGroup::Provider).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].key.as_str(), rows[0].turns, rows[0].usage.input_tokens), ("claude-code", 1, 10));
+}
+
+#[test]
+fn late_usage_adds_onto_the_settled_turn_row_and_keeps_the_partial_marker() {
+    let store = Store::open_in_memory().unwrap();
+    let thread = fixture(&store);
+    let turn_id = Uuid::now_v7();
+    let row = |usage: Usage, partial: bool| crate::TurnUsageRow {
+        turn_id,
+        thread_id: thread.id,
+        provider: ProviderKind::ClaudeCode,
+        model: None,
+        usage,
+        cost_usd: Some(0.1),
+        duration_ms: 5,
+        at: chrono::Utc::now(),
+        partial,
+    };
+    // The settled turn, then a late subagent report for that same turn.
+    store.usage_add(&row(Usage { input_tokens: 100, output_tokens: 50, ..Usage::default() }, false)).unwrap();
+    store
+        .usage_add(&row(
+            Usage {
+                input_tokens: 900,
+                output_tokens: 400,
+                other_input_tokens: 900,
+                other_output_tokens: 400,
+                reasoning_tokens: 30,
+                ..Usage::default()
+            },
+            true,
+        ))
+        .unwrap();
+    let rows = store.usage_summary(None, methods::UsageGroup::Provider).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].turns, rows[0].partial_turns), (1, 1));
+    assert_eq!((rows[0].usage.input_tokens, rows[0].usage.other_input_tokens), (1000, 900));
+    assert_eq!((rows[0].usage.output_tokens, rows[0].usage.reasoning_tokens), (450, 30));
 }

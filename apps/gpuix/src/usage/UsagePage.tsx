@@ -6,7 +6,7 @@ import { resolveAction } from '../problems/actions.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { tokens, usd } from '@/lib/format'
-import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
+import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetLabel, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
 import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
 import { takeUsageAnchor } from './accounts.ts'
 import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
@@ -16,7 +16,9 @@ import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
 import { ActivityChart, dollars, providerColor, providerName } from './ActivityChart.tsx'
 import { amount, cached, combine, missing, PERIODS, rangeStart, type Metric, type Period } from './activity.ts'
+import { cleanPrices, combinedMultiple, effectivePrice, knownPlanPrice, migrateLegacy, periodCost, valueMultiple, type PlanPrices } from './planValue.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
+import { unreadableTurnsLine } from '../../../../packages/koko-client/src/usageUnreadable.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
 import { getNav, setNav, useNav } from '../nav/store.ts'
@@ -29,6 +31,7 @@ import { column, row } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 const dayLabel = (key: string, year = false) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(year ? { year: 'numeric' } : {}) })
 const TRACKABLE = Object.keys(PROVIDER_DISPLAY_NAME) as ProviderKind[]
@@ -37,7 +40,7 @@ const TABS = [['usage', 'Usage'], ['limits', 'Limits']] as const
 type Tab = typeof TABS[number][0]
 const storedTab = load('usage.tab', null)
 const defaultTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
-type Loaded = { tracking: string; period: Period; group: UsageGroup; revision: number; summary: UsageSummaryResult; timeline: UsageRow[]; now: number }
+type Loaded = { period: Period; group: UsageGroup; revision: number; summary: UsageSummaryResult; timeline: UsageRow[]; now: number }
 const GROUPS = [{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'project', label: 'Project' }, { value: 'day', label: 'Day' }]
 const COLUMNS = ['Turns', 'Input', 'Output', 'Cached', 'Tokens', 'Cost']
 
@@ -66,9 +69,8 @@ export function UsagePage() {
   const [forecastOpen, setForecastOpen] = useState(false)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
-  const { settings, saving, error: settingsError } = useSettings()
+  const { settings, error: settingsError } = useSettings()
   const excluded = settings?.usage?.untracked_providers ?? ALL_TRACKED
-  const tracking = excluded.join(',')
   const toggle = (kind: ProviderKind) => {
     const next = excluded.includes(kind) ? excluded.filter(p => p !== kind) : [...excluded, kind]
     void updateSettings({ usage: { ...settings?.usage, untracked_providers: next } })
@@ -86,7 +88,6 @@ export function UsagePage() {
     headlines: rawForecast.headlines?.filter(p => !excluded.includes(p.provider)),
     use_before_reset: rawForecast.use_before_reset?.filter(p => !excluded.includes(p.provider)),
   }
-  const [accountRevision, refreshAccounts] = useState(0)
   const [pooledRevision, refetchPooled] = useState(0)
   const [readingLimits, setReadingLimits] = useState(false)
   const [dialog, setDialog] = useState<{ kind: 'pooled'; entry: ProviderLimits } | { kind: 'redeem'; entry: ProviderLimits } | { kind: 'pricing'; model?: string } | { kind: 'quota' } | null>(null)
@@ -98,7 +99,7 @@ export function UsagePage() {
     setReadingLimits(true)
     const unsubscribe = client.onNotification('usage.limits.changed', () => { if (!canceled) refetchPooled(n => n + 1) })
     void client.call('providers.accounts.list', {}).then(r => { if (!canceled) setAccounts(r.accounts) }, () => {})
-    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, untracked_providers: excluded, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => {
+    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, untracked_providers: excluded }).then(r => {
       if (canceled) return
       setAccountLimits(r.accounts ?? [])
       setMachines(r.machines ?? [])
@@ -106,7 +107,7 @@ export function UsagePage() {
       setForecast(r.forecast)
     }, () => {}).finally(() => { if (!canceled) setReadingLimits(false) })
     return () => { canceled = true; unsubscribe() }
-  }, [connection, accountRevision, pooledRevision, tab, excluded])
+  }, [connection, pooledRevision, tab, excluded])
   const accountFor = (entry: ProviderLimits) => accounts.find(a => a.key && entry.account_key && a.key === entry.account_key) ?? accounts.find(a => a.provider.kind === entry.provider && a.provider.instance === entry.instance)
   const groups = [...new Set([...limits.map(l => l.provider), ...accountLimits.map(l => l.provider)])].filter(kind => !excluded.includes(kind)).flatMap(kind => {
     const pooled = accountLimits.filter(entry => entry.provider === kind && entry.limits.length)
@@ -123,8 +124,7 @@ export function UsagePage() {
   const [selected, setSelected] = useState('')
   const [requestedGroup, setGroup] = useState<UsageGroup>('provider')
   const [revision, refresh] = useState(0)
-  const [previous, setLoaded] = useState<Loaded | null>(null)
-  const loaded = previous?.tracking === tracking ? previous : null
+  const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [failure, setFailure] = useState<{ scope: string; error: Error } | null>(null)
   const [entryMotion] = useState(() => !getNav().keyboardNav)
   const previousRunning = useRef(running)
@@ -132,7 +132,7 @@ export function UsagePage() {
   const scope = `${connection}:${requestedPeriod}:${requestedGroup}`
   useEffect(() => {
     if (connection !== 'open') { setLoaded(null); return }
-    if (tab !== 'usage' || saving) return
+    if (tab !== 'usage') return
     const period = requestedPeriod, group = requestedGroup
     let canceled = false
     const now = Date.now()
@@ -142,10 +142,10 @@ export function UsagePage() {
     const timeline = period === '24h' ? client.call('usage.summary', { ...params, group_by: 'day_hour' })
       : group === 'day' ? summary : client.call('usage.summary', { ...params, group_by: 'day' })
     void Promise.all([summary, timeline]).then(([summary, timeline]) => {
-      if (!canceled) { setLoaded({ tracking, period, group, revision, summary, timeline: timeline.rows, now }); setFailure(null) }
+      if (!canceled) { setLoaded({ period, group, revision, summary, timeline: timeline.rows, now }); setFailure(null) }
     }, e => { if (!canceled) setFailure({ scope, error: asError(e) }) })
     return () => { canceled = true }
-  }, [scope, requestedPeriod, requestedGroup, revision, connection, tab, saving, tracking])
+  }, [scope, requestedPeriod, requestedGroup, revision, connection, tab])
   // Keep the last complete frame until its replacement arrives. Never relabel old points or rows.
   const current = loaded?.period === requestedPeriod && loaded.group === requestedGroup
   const error = failure?.scope === scope ? failure.error : null
@@ -165,7 +165,7 @@ export function UsagePage() {
   const max = rows.reduce((n, r) => Math.max(n, amount(r, metric)), 0)
   const refreshAll = () => {
     if (tab === 'usage') refresh(n => n + 1)
-    else { refreshAccounts(n => n + 1); askLimits(true) }
+    else { askLimits(true, { allAccounts: true }); refetchPooled(n => n + 1) }
   }
   const sections: { key: string; content: ReactNode }[] = [
     { key: 'toolbar', content: <div style={{ ...row, justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -180,7 +180,7 @@ export function UsagePage() {
       </div> : <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>}
       <div style={{ ...row, gap: 8 }}>
         {tab === 'usage' && <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>}
-        <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
+        <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={A.refreshUsage} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
         {tab === 'limits' && <Menu testId="tracking-menu" trigger={() => <Button chevron>Tracked providers</Button>}>
           {TRACKABLE.map(kind => <MenuItem key={kind} id={kind} testId={`tracking-${kind}`} iconNode={<ProviderMark kind={kind} size={16} />} label={PROVIDER_DISPLAY_NAME[kind]} checked={!excluded.includes(kind)} disabled={!settings} keepOpen onSelect={() => toggle(kind)} />)}
         </Menu>}
@@ -210,25 +210,17 @@ export function UsagePage() {
   if (tab === 'usage' && loading && !data) sections.push({ key: 'loading', content: <UsageLoading /> })
   if (tab === 'usage' && error) sections.push({ key: 'error', content: <div role="alert" style={{ ...column, gap: 10 }}><ProblemLine error={error} action={data ? 'refresh usage' : 'load usage'} retry={refreshAll} testId="usage-problem" />{data && <Label color={t.textSecondary}>Showing the last loaded totals.</Label>}</div> })
   if (tab === 'usage' && data && total) {
-    const tracked = TRACKABLE.filter(kind => !excluded.includes(kind))
     const empty = !rows.length && !total.turns
     const emptyTitle = period === 'all' ? 'No usage recorded yet' : period === '24h' ? 'No activity in the last 24 hours' : `No activity in the last ${period} days`
     const emptyMessage = empty ? <>
-      <Label color={t.text} size={16} weight={600}>{tracked.length ? emptyTitle : 'Provider tracking is off'}</Label>
-      <Label color={t.textSecondary} size={13} style={{ textAlign: 'center' }}>{!tracked.length ? 'Select a provider in Limits to track its usage.' : 'Usage appears here when a tracked provider finishes a turn.'}</Label>
-      {tracked.length && period !== 'all' ? <Button size="sm" testId="usage-empty-all-time" onClick={() => setPeriod('all')}>View all time</Button> : null}
+      <Label color={t.text} size={16} weight={600}>{emptyTitle}</Label>
+      <Label color={t.textSecondary} size={13} style={{ textAlign: 'center' }}>Usage appears here when a provider finishes a turn.</Label>
+      {period !== 'all' ? <Button size="sm" testId="usage-empty-all-time" onClick={() => setPeriod('all')}>View all time</Button> : null}
     </> : undefined
     sections.push({ key: 'chart', content: <ActivityChart emptyMessage={emptyMessage} timeline={data.timeline} providers={providers} period={period} now={data.now}
       total={total} metric={metric} onMetric={setMetric} provider={provider} onProvider={setSelected} /> })
-    if (empty) sections.push({ key: 'tracking', content: <div style={{ ...column, gap: 14 }}>
-      <div style={{ ...row, justifyContent: 'space-between' }}>
-        <Heading title="Tracked providers" detail={`${tracked.length} of ${TRACKABLE.length} selected`} />
-        <Button size="sm" variant="ghost" testId="usage-empty-limits" onClick={() => changeTab('limits')}>Manage in Limits</Button>
-      </div>
-      {!!tracked.length && <div style={{ ...row, flexWrap: 'wrap', gap: 16 }}>{tracked.map(kind => <div key={kind} style={{ ...row, gap: 5 }}>
-        <ProviderMark kind={kind} size={14} /><Label color={t.textSecondary} size={12}>{PROVIDER_DISPLAY_NAME[kind]}</Label>
-      </div>)}</div>}
-    </div> })
+    const unreadable = unreadableTurnsLine(data.summary.unreadable_turns)
+    if (unreadable) sections.push({ key: 'unreadable', content: <div testId="usage-unreadable"><Label color={t.textSecondary} size={12} lineHeight={19}>{unreadable}</Label></div> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'breakdown', content: <div style={{ ...column, gap: 18, paddingBottom: 10 }}>
@@ -261,11 +253,11 @@ export function UsagePage() {
           <Label color={r.unpriced ? t.warning : t.text} weight={500} size={13} style={{ width: '13%', textAlign: 'right' }}>{cost}</Label>
         </div> })
     }
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Tokens = input + output. Cached = reads + writes. ≈ includes estimates at standard API rates; + marks partial costs. Your prices override reported costs. Missing Pi prices use list rates. Antigravity default and Neon Orchestrator use Gemini 4 Neon as a reference, not an exact model split.{total.cache_saved_usd ? ` Cache reads saved ≈${dollars(total.cache_saved_usd)} against the full input price.` : ''}</Label> })
   }
   if (tab === 'usage' && data && total && rows.length) {
     sections.push({ key: 'hours', content: <ActiveHours provider={provider} now={data.now} revision={data.revision} /> })
-    if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue cost={total.cost_usd} period={period} /> })
+    if (rows.length && !provider && !missing(total, 'cost')) sections.push({ key: 'plan', content: <PlanValue period={period} plans={Object.fromEntries(limits.filter(l => l.plan).map(l => [l.provider, l.plan!]))} agents={providers.some(p => p.turns > 0) ? providers.filter(p => p.turns > 0).map(p => ({ key: p.key, cost: p.cost_usd })) : [{ key: 'all', cost: total.cost_usd }]} /> })
   }
   const lastSection = sections[sections.length - 1]!.key
   const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''
@@ -283,8 +275,8 @@ function LimitCard({ entry, account, showDefault, showMachine, play, onPooled, o
   const fillMode = useLimitFillMode()
   const pooled = (entry.pooled_from?.length ?? 0) > 1
   const title = account?.name ?? entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account'
-  return <div style={{ ...column, flexBasis: 248, flexGrow: 1, gap: 16, padding: 16, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={row}><ProviderMark kind={entry.provider} size={20} /><Label color={t.text} size={13} weight={500} style={{ flexGrow: 1 }} truncate>{title}</Label>{showDefault && account?.is_default && <Label color={t.textSecondary} size={11}>Default</Label>}<Label color={t.textSecondary} size={12}>{entry.plan ?? account?.identity?.plan ?? ''}</Label></div>{entry.limits.map((limit, i) => {
-    const used = limitUsed(limit, now); const pace = limitPace(limit, now); const reset = resetIn(limit.resets_at, now)
+  return <div style={{ ...column, flexBasis: 248, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 16, padding: 16, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={row}><ProviderMark kind={entry.provider} size={20} /><Label color={t.text} size={13} weight={500} style={{ flexGrow: 1, minWidth: 0 }} truncate>{title}</Label>{showDefault && account?.is_default && <Label color={t.textSecondary} size={11}>Default</Label>}<Label color={t.textSecondary} size={12}>{entry.plan ?? account?.identity?.plan ?? ''}</Label></div>{entry.limits.map((limit, i) => {
+    const used = limitUsed(limit, now); const pace = limitPace(limit, now); const reset = resetLabel(limit, now)
     const fill = limitFillPercent(used, fillMode)
     return <div key={i} style={{ ...column, gap: 7 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={12}>{limitLabel(limit)}</Label><Label color={t.textSecondary} size={12}>{limitUsageLabel(limit, now)}</Label></div>{used !== null && fill !== null && <div role="meter" aria-label={limitLabel(limit)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', height: 4, backgroundColor: ink(t, .1), borderRadius: 2 }}><LimitFill fill={fill} play={play} color={limitTone(used) === 'critical' ? t.red : limitTone(used) === 'warning' ? t.warning : ink(t, .65)} />{pace && <div style={{ position: 'absolute', left: 0, top: -3, height: 10, width: `${limitPaceTickPercent(pace.evenLeft, fillMode)}%`, borderRightWidth: 1, borderColor: ink(t, .45) }} />}</div>}{reset !== null && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={11}>{reset}</Label>{pace && <Label color={pace.short ? t.warning : t.textSecondary} size={11}>{pace.label}</Label>}</div>}</div>
   })}{entry.reset_credits && entry.reset_credits.available > 0 && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={12}>{`${entry.reset_credits.available} reset ${entry.reset_credits.available === 1 ? 'credit' : 'credits'}`}</Label>{entry.reset_credits.redeemable && <Button testId={`usage-redeem-${entry.instance ?? 'default'}`} variant="ghost" label="Use reset" onClick={onRedeem}>Use reset</Button>}</div>}
@@ -293,13 +285,70 @@ function LimitCard({ entry, account, showDefault, showMachine, play, onPooled, o
   {signIn && <div testId={signIn.testId} onClick={signIn.onClick} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{signIn.label}</Label></div>}</div>
 }
 
-const storedPlan = Number(load('usage.plan-cost', null))
-let planCost: number | null = Number.isFinite(storedPlan) && storedPlan > 0 ? storedPlan : null
-function PlanValue({ cost, period }: { cost: number; period: Period }) {
-  const t = useTheme(); const [error, setError] = useState<string | null>(null); const [monthly, setMonthly] = useState(planCost); const [edit, setEdit] = useState(false); const [draft, setDraft] = useState('')
-  const periodCost = monthly && period !== 'all' ? monthly * (period === '24h' ? 1 : Number(period)) / 30 : null
-  const multiple = periodCost ? cost / periodCost : null
+type PlanAgent = { key: string; cost: number }
+const multipleLabel = (multiple: number) => `${multiple >= 10 ? Math.round(multiple).toLocaleString() : multiple.toFixed(1)}×`
+function PlanValue({ agents, plans, period }: { agents: PlanAgent[]; plans: Record<string, string>; period: Period }) {
+  const t = useTheme()
+  const [error, setError] = useState<string | null>(null)
+  const [manual, setManual] = useState<PlanPrices>(() => cleanPrices(load('usage.plan-costs', null)))
+  const [legacy, setLegacy] = useState<number | null>(() => { const n = Number(load('usage.plan-cost', null)); return Number.isFinite(n) && n > 0 ? n : null })
+  const [movedTo, setMovedTo] = useState<string | null>(null)
+  const [editKey, setEditKey] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const persist = (prices: PlanPrices, nextLegacy: number | null) => {
+    try { savePreference('usage.plan-costs', prices); savePreference('usage.plan-cost', nextLegacy); setManual(prices); setLegacy(nextLegacy); setError(null); return true }
+    catch { setError('Unable to save plan cost. Check your local preferences folder and try again.'); return false }
+  }
+  // Migrate the old single cost once the agents with turns are known. It is
+  // cleared from its old key either way, so it can never be counted twice.
+  const migrated = useRef(false)
+  useEffect(() => {
+    if (migrated.current || legacy === null || !agents.length) return
+    migrated.current = true
+    if (Object.keys(manual).length) { persist(manual, null); return }
+    const { prices, unassigned } = migrateLegacy(legacy, agents.map(a => a.key).filter(key => key !== 'all'))
+    if (!unassigned && persist(prices, null)) setMovedTo(Object.keys(prices)[0] ?? null)
+  }, [agents, legacy, manual])
+  const rows = agents.map(agent => {
+    const plan = plans[agent.key]
+    const price = effectivePrice(manual[agent.key], knownPlanPrice(agent.key, plan))
+    return { ...agent, plan, price, multiple: price ? valueMultiple(agent.cost, price.price, period) : null }
+  })
+  const combined = combinedMultiple(rows.map(r => ({ cost: r.cost, monthly: r.price?.price ?? null })), period)
+  const priced = rows.filter(r => r.price)
+  const periodSpent = priced.reduce((sum, r) => sum + (periodCost(r.price!.price, period) ?? 0), 0)
   const periodLabel = period === '24h' ? 'in the last 24 hours' : period === '7' ? 'in the last 7 days' : period === '30' ? 'in the last 30 days' : 'so far'
-  const save = () => { const n = Number(draft); const next = Number.isFinite(n) && n > 0 ? n : null; try { savePreference('usage.plan-cost', next); planCost = next; setMonthly(next); setEdit(false); setError(null) } catch { setError('Unable to save plan cost. Check your local preferences folder and try again.') } }
-  return <div style={{ ...column, gap: 8, padding: 18, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={13} weight={600}>Subscription value</Label>{edit ? <div style={row}><TextField label="Monthly plan cost" testId="usage-plan-input" autoFocus value={draft} onChange={v => setDraft(v.replace(/[^0-9.]/g, ''))} onSubmit={save} onKeyDown={e => { if (e.key === 'escape') setEdit(false) }} placeholder="200" width={96} /><Button variant="primary" onClick={save}>Save</Button></div> : <Button testId="usage-plan-edit" variant={monthly ? 'secondary' : 'primary'} onClick={() => { setDraft(monthly ? String(monthly) : ''); setEdit(true) }}>{monthly ? `$${monthly}/mo` : 'Set plan cost'}</Button>}</div>{error && <Label color={t.red} size={12}>{error}</Label>}{multiple !== null && <Label color={t.text} size={42} weight={600}>{`${multiple >= 10 ? Math.round(multiple).toLocaleString() : multiple.toFixed(1)}×`}</Label>}<Label color={t.textSecondary} size={12} lineHeight={19} style={{maxWidth:480}}>{multiple !== null ? `You ran ${usd(cost)} of pay-as-you-go compute on ${usd(periodCost!)} of subscription ${periodLabel}.` : monthly ? `${usd(cost)} of pay-as-you-go compute on your subscription ${periodLabel}. Pick a 7- or 30-day period to see your value multiple.` : 'Add your total plan cost per month to see how much pay-as-you-go compute your flat fee actually covers.'}</Label></div>
+  const save = (key: string) => {
+    const n = Number(draft)
+    const next = { ...manual }
+    if (Number.isFinite(n) && n > 0) next[key] = n; else delete next[key]
+    if (persist(next, legacy)) setEditKey(null)
+  }
+  const assignLegacy = (key: string) => { if (legacy !== null && persist({ ...manual, [key]: legacy }, null)) setMovedTo(key) }
+  return <div style={{ ...column, gap: 10, padding: 18, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}>
+    <Label color={t.text} size={13} weight={600}>Subscription value</Label>
+    {error && <Label color={t.red} size={12}>{error}</Label>}
+    {movedTo && <Label color={t.textSecondary} size={12}>{`Your old plan cost moved to ${providerName(movedTo)}. Change it below if that is wrong.`}</Label>}
+    {legacy !== null && <div style={{ ...column, gap: 8 }}>
+      <Label color={t.textSecondary} size={12} lineHeight={19}>{`Your old plan cost of $${legacy}/mo is not assigned to an agent yet. Pick the agent it belonged to.`}</Label>
+      <div style={{ ...row, flexWrap: 'wrap' }}>{agents.map(agent => <Button key={agent.key} testId={`usage-plan-assign-${agent.key}`} variant="secondary" onClick={() => assignLegacy(agent.key)}>{providerName(agent.key)}</Button>)}</div>
+    </div>}
+    {combined !== null && <Label color={t.text} size={42} weight={600}>{multipleLabel(combined)}</Label>}
+    <Label color={t.textSecondary} size={12} lineHeight={19} style={{ maxWidth: 480 }}>{combined !== null
+      ? `You ran ${usd(priced.reduce((sum, r) => sum + r.cost, 0))} of pay-as-you-go compute on ${usd(periodSpent)} of subscription ${periodLabel}${priced.length < rows.length ? ', counting only agents with a plan price' : ''}.`
+      : priced.length ? 'Pick a 7- or 30-day period to see your value multiple.'
+      : 'Add a plan cost per agent to see how much pay-as-you-go compute each flat fee actually covers.'}</Label>
+    {rows.map(agent => <div key={agent.key} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
+      <div style={row}>
+        {agent.key !== 'all' && <ProviderMark kind={agent.key} size={14} />}
+        <Label color={t.text} size={13}>{agent.key === 'all' ? 'All agents' : providerName(agent.key)}</Label>
+        {agent.plan && <Label color={t.textSecondary} size={12}>{agent.plan}</Label>}
+        {agent.multiple !== null && <Label color={t.text} size={13} weight={600}>{multipleLabel(agent.multiple)}</Label>}
+        <Label color={t.textSecondary} size={12}>{usd(agent.cost)}</Label>
+      </div>
+      {editKey === agent.key
+        ? <div style={row}><TextField label={`Monthly plan cost for ${providerName(agent.key)}`} testId={`usage-plan-input-${agent.key}`} autoFocus value={draft} onChange={v => setDraft(v.replace(/[^0-9.]/g, ''))} onSubmit={() => save(agent.key)} onKeyDown={e => { if (e.key === 'escape') setEditKey(null) }} placeholder="200" width={96} /><Button variant="primary" onClick={() => save(agent.key)}>Save</Button></div>
+        : <Button testId={`usage-plan-edit-${agent.key}`} variant={agent.price ? 'secondary' : 'primary'} onClick={() => { setDraft(manual[agent.key] ? String(manual[agent.key]) : ''); setEditKey(agent.key) }}>{agent.price ? `$${agent.price.price}/mo${agent.price.source === 'read' ? ' · read from account' : ''}` : 'Set plan cost'}</Button>}
+    </div>)}
+  </div>
 }

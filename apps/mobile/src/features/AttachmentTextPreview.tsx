@@ -20,25 +20,23 @@ import { space, useTheme, useType } from "../ui/theme";
 
 type Loaded = { preview: TextPreview; shownBytes: number; totalSize: number };
 
-export function AttachmentTextPreview({
+/**
+ * The text itself, without a modal or header: the single preview below and
+ * the attachment pager each frame it. Only the shown page mounts, so paging
+ * fetches each file's head as it arrives, never the whole set up front.
+ * `onNote` reports the truncation note for the framing header, or null.
+ */
+export function AttachmentTextBody({
   assetId,
-  name,
-  size,
   owner,
-  onRemove,
-  onClose,
+  onNote,
 }: {
   assetId: string;
-  name: string;
-  size: number;
   owner?: RequestOwner;
-  /** In the composer: remove the attachment and close. */
-  onRemove?: () => void;
-  onClose: () => void;
+  onNote?: (note: string | null) => void;
 }) {
   const { colors } = useTheme();
   const typography = useType();
-  const insets = useSafeAreaInsets();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -63,6 +61,61 @@ export function AttachmentTextPreview({
     };
   }, [assetId, owner?.threadId, owner?.machineId, attempt]);
   const preview = loaded?.preview;
+  const note =
+    preview?.kind === "text" && preview.truncated && loaded
+      ? truncatedNote(loaded.shownBytes, loaded.totalSize)
+      : null;
+  useEffect(() => {
+    onNote?.(note);
+  }, [note, onNote]);
+  if (preview?.kind === "text")
+    return (
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}
+      >
+        <T selectable style={{ ...typography.mono, color: colors.ink }}>
+          {preview.text}
+        </T>
+      </ScrollView>
+    );
+  return (
+    <View style={{ flex: 1, paddingHorizontal: space.lg, gap: space.md, alignItems: "flex-start" }}>
+      {failed ? (
+        <>
+          <T>Couldn't load this preview.</T>
+          <Button role="plain" onPress={() => setAttempt((a) => a + 1)}>
+            Try again
+          </Button>
+        </>
+      ) : preview?.kind === "binary" ? (
+        <T>This file doesn't look like text, so it can't preview.</T>
+      ) : (
+        <T tone="secondary">Loading preview…</T>
+      )}
+    </View>
+  );
+}
+
+export function AttachmentTextPreview({
+  assetId,
+  name,
+  size,
+  owner,
+  onRemove,
+  onClose,
+}: {
+  assetId: string;
+  name: string;
+  size: number;
+  owner?: RequestOwner;
+  /** In the composer: remove the attachment and close. */
+  onRemove?: () => void;
+  onClose: () => void;
+}) {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [note, setNote] = useState<string | null>(null);
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View
@@ -88,38 +141,12 @@ export function AttachmentTextPreview({
               {name}
             </T>
             <T variant="footnote" tone="secondary">
-              {preview?.kind === "text" && preview.truncated && loaded
-                ? truncatedNote(loaded.shownBytes, loaded.totalSize)
-                : formatBytes(size)}
+              {note ?? formatBytes(size)}
             </T>
           </View>
           <IconButton name="xmark" label="Close preview" onPress={onClose} />
         </View>
-        {preview?.kind === "text" ? (
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.lg }}
-          >
-            <T selectable style={{ ...typography.mono, color: colors.ink }}>
-              {preview.text}
-            </T>
-          </ScrollView>
-        ) : (
-          <View style={{ flex: 1, paddingHorizontal: space.lg, gap: space.md, alignItems: "flex-start" }}>
-            {failed ? (
-              <>
-                <T>Couldn't load this preview.</T>
-                <Button role="plain" onPress={() => setAttempt((a) => a + 1)}>
-                  Try again
-                </Button>
-              </>
-            ) : preview?.kind === "binary" ? (
-              <T>This file doesn't look like text, so it can't preview.</T>
-            ) : (
-              <T tone="secondary">Loading preview…</T>
-            )}
-          </View>
-        )}
+        <AttachmentTextBody assetId={assetId} owner={owner} onNote={setNote} />
         {onRemove && (
           <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm }}>
             <Button

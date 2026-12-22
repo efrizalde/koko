@@ -1,3 +1,4 @@
+import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { quickAdd, openTask, useTasks } from '../tasks/store.ts'
@@ -9,10 +10,16 @@ import { STATUS_LABEL } from '@/state/tasksModel'
 // input over grouped results: suggested commands, the 40 most recent threads,
 // projects. Status tabs (Active / Archived / All, `paletteTabs.ts`) scope the
 // thread results, opening on Active every time; Ctrl+Tab steps between them.
-// Archived threads browse without a query and are fetched once per open from
-// this machine and every online machine; opening one views it, never
-// un-archives it. Typing filters by label and keywords; ↑/↓ move the
-// highlight, Enter runs it, Escape closes. Opened from the search button it
+// Beside them a machine filter (`paletteMachines.ts`, once several machines
+// are paired) scopes the same thread results to all machines or one named
+// machine; Ctrl+M opens its menu and steps the choice, ←/→ step it while the
+// menu is open, and the search field keeps focus throughout, so typing, ↑/↓
+// and the status tabs keep working with the menu open. Thread rows name
+// their machine while the scope spans machines. Archived threads browse
+// without a query and are fetched once per open and scope from the machines
+// in scope; opening one views it, never un-archives it. Typing filters by
+// label and keywords; ↑/↓ move the highlight, Enter runs it, Escape closes
+// the machine menu first, then the palette. Opened from the search button it
 // fades in like the desktop's command dialog; opened with ⌘K it appears at
 // once. It closes at once.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
@@ -22,6 +29,20 @@ import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts
 import { matchSearchText, prepareSearchQuery, prepareSearchText, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
+import { PickerChip } from '../kit/PickerChip.tsx'
+import { useEscapeLayer } from '../kit/AlertDialog.tsx'
+import { MachineBadge } from '../sidebar/MachineBadge.tsx'
+import { glyphOfMachine } from '../machines/index.ts'
+import {
+  matchesPaletteMachine,
+  nextPaletteMachineFilter,
+  paletteMachineOptions,
+  paletteMachineScope,
+  paletteMachineStep,
+  paletteThreadMachineId,
+  showPaletteMachineNames,
+  type PaletteMachineFilter,
+} from './paletteMachines.ts'
 import { rowHighlightStyle } from '../kit/highlightRing.ts'
 import {
   DEFAULT_PALETTE_TAB,
@@ -41,7 +62,8 @@ import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { clientFor, getClient, getFocusedPaneId, useApp, useMachines } from '../state.ts'
+import { clientFor, getClient, getFocusedPaneId, projectClientOrNull, useApp, useMachines } from '../state.ts'
+import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -60,7 +82,8 @@ import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
-import { setThreadSettled } from './actions.ts'
+import { setThreadSettled, wakeThread } from './actions.ts'
+import { isSnoozed } from '../../../../packages/koko-client/src/snooze.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { chordCaps, commandChord } from './keybindings.ts'
 import { SWITCHER_COMMAND, switchToPreviousThread, switcherList } from './threadSwitcher.ts'
@@ -71,6 +94,7 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
 import { getNav, setNav, useNav } from './store.ts'
 import { openCurrentSessions } from './sessionSource.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Item {
   id: string
@@ -139,30 +163,55 @@ function PaletteDialog() {
   const machines = useMachines()
   const onlineRemote = machines.filter((machine) => !machine.isLocal && !machine.offline).map((machine) => machine.machineId)
   const onlineKey = onlineRemote.join(',')
+  // The machine scope, reset with the tab on every open. The chosen name is
+  // kept beside the id so the filter can still say which machine it is
+  // scoped to after that machine leaves the list.
+  const [machineFilter, setMachineFilterState] = useState<PaletteMachineFilter>(null)
+  const [machineFilterName, setMachineFilterName] = useState('')
+  const [machineMenuOpen, setMachineMenuOpen] = useState(false)
+  // Escape closes the machine menu before the palette, wherever focus is.
+  useEscapeLayer(machineMenuOpen)
+  const machineOptions = useMemo(() => paletteMachineOptions(machines), [machines])
+  const localMachineId = machines.find((machine) => machine.isLocal)?.machineId
+  // Against every machine, not just the offered ones: scoped to the one
+  // machine left after another is unpaired is not a gone machine.
+  const machineScope = paletteMachineScope(machineFilter, machines)
+  const selectedMachineName = machineScope.selected?.name ?? machineFilterName
+  const setMachineFilter = (next: PaletteMachineFilter) => {
+    setMachineFilterState(next)
+    setMachineFilterName(next ? (machines.find((machine) => machine.machineId === next)?.name ?? machineFilterName) : '')
+    setHighlight(0)
+  }
+  const searchRef = useRef<PublicInstance | null>(null)
+  const focusSearch = () => { if (searchRef.current) renderer?.focusElement?.(searchRef.current.id) }
   // Archived threads come from the daemons (titles and messages with a query,
-  // most recent first without one): this machine plus every online machine,
-  // fetched once per query per open and merged deduplicated. A query on the
-  // Active tab fetches too, for the tabs' match counts; the rows themselves
-  // only list on Archived and All.
-  const [archived, setArchived] = useState<{ query: string; entries: ArchivedPaletteThread[] } | null>(null)
+  // most recent first without one): the machines in scope (all of them, or
+  // the one chosen), fetched once per query and scope per open and merged
+  // deduplicated, so browsing one machine gets that machine's full list. A
+  // query on the Active tab fetches too, for the tabs' match counts; the
+  // rows themselves only list on Archived and All. A chosen machine that is
+  // offline or gone fetches from nobody and lists empty, marked as such.
+  const archivedKey = `${machineFilter ?? ''}\u0000${query.trim()}`
+  const [archived, setArchived] = useState<{ key: string; entries: ArchivedPaletteThread[] } | null>(null)
   const archivedCache = useRef(new Map<string, ArchivedPaletteThread[]>())
   const archivedInFlight = useRef(new Map<string, Promise<ArchivedPaletteThread[]>>())
   useEffect(() => {
     const q = query.trim()
     if (tab === 'active' && !q) return
-    const cached = archivedCache.current.get(q)
+    const cached = archivedCache.current.get(archivedKey)
     if (cached) {
-      setArchived((current) => (current?.query === q && current.entries === cached ? current : { query: q, entries: cached }))
+      setArchived((current) => (current?.key === archivedKey && current.entries === cached ? current : { key: archivedKey, entries: cached }))
       return
     }
     let live = true
     const timer = setTimeout(() => {
-      let pending = archivedInFlight.current.get(q)
+      let pending = archivedInFlight.current.get(archivedKey)
       if (!pending) {
         const targets: { machineId?: string; call: () => Promise<{ threads: ArchivedPaletteThread[] }> }[] = []
         const local = getClient()
-        if (local) targets.push({ call: () => local.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
+        if (local && matchesPaletteMachine(machineFilter, undefined, localMachineId)) targets.push({ call: () => local.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
         for (const machineId of onlineKey ? onlineKey.split(',') : []) {
+          if (!matchesPaletteMachine(machineFilter, machineId, localMachineId)) continue
           try {
             const remote = clientFor(machineId)
             targets.push({ machineId, call: () => remote.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
@@ -178,16 +227,16 @@ function PaletteDialog() {
           })
           const merged = mergeArchivedPaletteThreads(entries)
           // Nobody answered: leave it uncached so the next switch or keystroke retries.
-          if (answered > 0) archivedCache.current.set(q, merged)
+          if (answered > 0) archivedCache.current.set(archivedKey, merged)
           return merged
         })
-        archivedInFlight.current.set(q, pending)
-        void pending.finally(() => archivedInFlight.current.delete(q))
+        archivedInFlight.current.set(archivedKey, pending)
+        void pending.finally(() => archivedInFlight.current.delete(archivedKey))
       }
-      void pending.then((entries) => { if (live) setArchived({ query: q, entries }) })
+      void pending.then((entries) => { if (live) setArchived({ key: archivedKey, entries }) })
     }, q ? 180 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [query, tab, onlineKey])
+  }, [query, tab, onlineKey, archivedKey, machineFilter, localMachineId])
   const rowRefs = useRef(new Map<number, PublicInstance>())
   // The pointer's last position over the list: results streaming in (or the
   // list scrolling) under a stationary pointer must not steal the keyboard
@@ -202,6 +251,20 @@ function PaletteDialog() {
   const { groups, counts, archivedLoaded } = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
     const projectName = (id: string) => (isFreeChatProject(id) ? 'Free chat' : (projects.find((p) => p.id === id)?.name ?? ''))
+    // While the scope spans machines every thread row names its machine, the
+    // local one included, as secondary text beside the project name.
+    const showMachineNames = showPaletteMachineNames(machineFilter, machineOptions)
+    const machineMeta = (ownerMachineId: string | undefined) => {
+      if (!showMachineNames) return null
+      const owner = paletteThreadMachineId(ownerMachineId, localMachineId)
+      const name = machines.find((machine) => machine.machineId === owner)?.name ?? 'Another machine'
+      return (
+        <div testId={`palette-thread-machine-${owner ?? 'unknown'}`} aria-label={`On ${name}`} style={{ display: 'flex', alignItems: 'center', gap: 5, maxWidth: 128, flexShrink: 1, minWidth: 0 }}>
+          {owner && <MachineBadge glyph={glyphOfMachine(owner)} size={14} />}
+          <Label color={muted(t, 0.79)} size={12} truncate>{name}</Label>
+        </div>
+      )
+    }
     // Every other space, then "New space…" (§7.11): ⌃1–⌃8 and ⌃9 for the last (Alt off macOS), as on the rail.
     const spaceCommands = (): Item[] => [
       ...spaces.flatMap((space, index): Item[] => space.id === spaceId ? [] : [{
@@ -213,7 +276,7 @@ function PaletteDialog() {
         meta: spaces.length >= 2 && (index < 8 || (index === spaces.length - 1 && spaces.length > 8)) ? kbd([SHORTCUT.space, index === spaces.length - 1 && spaces.length > 8 ? '9' : String(index + 1)]) : undefined,
         run: () => { switchSpace(space.id, 'pointer') },
       }]),
-      ...(current ? [{ id: 'space-rename', label: SPACE_COPY.paletteRename, keywords: 'rename edit space name color icon', group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: current.id, mode: 'edit', still: true }) }] : []),
+      ...(current ? [{ id: 'space-rename', label: SPACE_COPY.paletteRename, keywords: 'rename edit space name color icon', group: 'Suggested' as const, icon: <Icon source={A.renameSpace} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: current.id, mode: 'edit', still: true }) }] : []),
       { id: 'space-new', label: SPACE_COPY.paletteNew, keywords: 'new space create group projects', group: 'Suggested', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: 'plus', mode: 'create', still: true }) },
     ]
     const actions: Item[] = [
@@ -222,7 +285,7 @@ function PaletteDialog() {
         label: 'Resume session',
         keywords: 'resume sessions import saved external conversation',
         group: 'Suggested',
-        icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />,
+        icon: <Icon source={N.resume} size={15} color={muted(t, 1)} />,
         run: openCurrentSessions,
       },
       {
@@ -243,13 +306,13 @@ function PaletteDialog() {
         : []),
       // Runs after the palette closes, so the pane closes while the tabs are on screen.
       ...(inSplit && page === 'home' && !settingsOpen
-        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={N.x} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
+        ? [{ id: 'close-pane', label: 'Close pane', keywords: 'close pane split group column', group: 'Suggested' as const, icon: <Icon source={A.closePane} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'W']), run: () => void closeFocusedPane() }]
         : []),
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
         ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
         : []),
       ...(page === 'home' && switcherList().entries.length > 1
-        ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
+        ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={A.recentThread} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
         : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
         ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
@@ -264,18 +327,34 @@ function PaletteDialog() {
             run: () => void setThreadSettled(selectedThread, !selectedSettled).catch((e) => toastProblem(e, { action: selectedSettled ? 'reopen the thread' : 'settle the thread', projectId: selectedThread.project_id })),
           }]
         : []),
+      // Snooze the open thread from the palette too (#47): the same dialog the
+      // shortcut opens, so presets, custom times and advance-to-next match
+      // every other entry point. A snoozed thread wakes in one step instead.
+      ...(selectedThread && page === 'home' && selectedThread.status !== 'archived'
+        ? [{
+            id: 'snooze-thread',
+            label: isSnoozed(selectedThread) ? 'Wake thread' : 'Snooze thread',
+            keywords: 'snooze wake later remind tomorrow sleep defer thread',
+            group: 'Suggested' as const,
+            icon: <Icon source={isSnoozed(selectedThread) ? N.wake : N.moon} size={15} color={muted(t, 1)} />,
+            meta: isSnoozed(selectedThread) ? undefined : kbd(shortcutCaps(SHORTCUT.snooze)),
+            run: () => isSnoozed(selectedThread)
+              ? void wakeThread(selectedThread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: selectedThread.project_id }))
+              : showDialog({ kind: 'snooze', threadId: selectedThread.id }),
+          }]
+        : []),
       ...(selectedId && canMark && page === 'home'
-        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
+        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.markUnread} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
         : []),
       ...(page === 'home'
-        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={A.nextAttention} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
         : []),
       ...(page === 'home' || page === 'pulls'
-        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={ICONS.copy} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
+        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={A.copySurface} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
         : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
-        ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
+        ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={A.rename} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
         : []),
       ...(selectedId || secretProjectId
         ? [{ id: 'secret-add', label: 'Add a secret to this workspace', keywords: 'add secret api key token password credential env store private', group: 'Suggested' as const, icon: <Icon source={G.key} size={15} color={muted(t, 1)} />, run: () => showDialog(selectedId ? { kind: 'secret', threadId: selectedId } : { kind: 'secret', projectId: secretProjectId! }) }]
@@ -284,6 +363,9 @@ function PaletteDialog() {
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
       ...(groupsOn
         ? [{ id: 'project-add-group', label: GROUP_COPY.paletteAddGroup, keywords: 'add group repositories multi repo monorepo folder', group: 'Suggested' as const, icon: <Icon source={N.folders} size={15} color={muted(t, 1)} />, run: () => void addGroup(renderer) }]
+        : []),
+      ...(renamable && supportsProjectRoots(projectClientOrNull(renamable.id)?.info?.features)
+        ? [{ id: 'project-folders', label: 'Add projects or folders to this project', keywords: `folders roots multi repo add directory ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.folderAdd} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'folders', projectId: renamable.id }) }]
         : []),
       ...(renamable && isGroupProject(renamable)
         ? [{ id: 'project-repositories', label: GROUP_COPY.paletteEditRepositories, keywords: `repositories members group ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.repo} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'repositories', projectId: renamable.id }) }]
@@ -301,11 +383,13 @@ function PaletteDialog() {
     // Active threads only, from every machine: an archived row that reached
     // the list (a remote child, a stale copy) never lists on the default tab.
     const threadItems: Item[] = activePaletteThreads(threads)
+      .filter((thread) => matchesPaletteMachine(machineFilter, (thread as { machineId?: string }).machineId, localMachineId))
       .filter((thread) => inSpace(thread.project_id, projects, spaceId))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 40)
       .map((thread) => ({
-        id: `thread:${thread.id}`,
+        // Thread ids are unique per machine only, as in the archived rows.
+        id: (thread as { machineId?: string }).machineId ? `thread:${(thread as { machineId?: string }).machineId}:${thread.id}` : `thread:${thread.id}`,
         label: thread.title || 'Untitled',
         keywords: `${thread.title} ${projectName(thread.project_id)}`,
         group: 'Threads',
@@ -314,6 +398,7 @@ function PaletteDialog() {
         icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
+            {machineMeta((thread as { machineId?: string }).machineId)}
             <div style={{ display: 'flex', width: 96, justifyContent: 'flex-end', flexShrink: 0 }}>
               <Label color={muted(t, 0.79)} size={12} truncate>
                 {projectName(thread.project_id)}
@@ -329,7 +414,7 @@ function PaletteDialog() {
         run: () => openThread(thread.id, (thread as { machineId?: string }).machineId),
       }))
     const taskItems: Item[] = [
-      { id: 'task-new', label: 'New task', keywords: 'new task create todo add', group: 'Tasks', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, run: () => { goPage('tasks'); quickAdd() } },
+      { id: 'task-new', label: 'New task', keywords: 'new task create todo add', group: 'Tasks', icon: <Icon source={A.newTask} size={15} color={muted(t, 1)} />, run: () => { goPage('tasks'); quickAdd() } },
       { id: 'task-open', label: 'Open Tasks', keywords: 'tasks open list board todo', group: 'Tasks', icon: <Icon source={N.tasks} size={15} color={muted(t, 1)} />, run: () => goPage('tasks') },
       ...Object.values(taskMap)
         .filter((task) => inSpace(task.project_id, projects, spaceId))
@@ -374,8 +459,8 @@ function PaletteDialog() {
         run: () => newThread(p.id),
       }))
     const noteItems: Item[] = [
-      { id: 'note-new', label: 'New note', keywords: 'new note create write notes', group: 'Notes', icon: <Icon source={N.plus} size={15} color={muted(t, 1)} />, meta: page === 'notes' ? kbd(['⌘', 'N']) : undefined, run: () => void newNote() },
-      { id: 'note-capture', label: 'Capture note…', keywords: 'quick note capture jot write notes', group: 'Notes', icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'N']), run: openQuickNote },
+      { id: 'note-new', label: 'New note', keywords: 'new note create write notes', group: 'Notes', icon: <Icon source={A.newNote} size={15} color={muted(t, 1)} />, meta: page === 'notes' ? kbd(['⌘', 'N']) : undefined, run: () => void newNote() },
+      { id: 'note-capture', label: 'Capture note…', keywords: 'quick note capture jot write notes', group: 'Notes', icon: <Icon source={A.captureNote} size={15} color={muted(t, 1)} />, meta: kbd(['⌘', '⇧', 'N']), run: openQuickNote },
       { id: 'note-open', label: 'Open Notes', keywords: 'notes open list pages', group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => goPage('notes') },
       ...notes.filter((n) => !n.deleted_at && inSpace(n.project_id, projects, spaceId)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((note): Item => ({ id: `note:${note.id}`, label: note.title || 'Untitled', keywords: `${note.title} ${note.preview}`, group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => openNote(note.id) })),
     ]
@@ -386,9 +471,9 @@ function PaletteDialog() {
     // label filter. A project the sidebar does not list (another machine's,
     // or one since removed) just leaves the project name blank: opening the
     // thread views it where it lives and reports nothing missing.
-    const archivedLoaded = archived?.query === query.trim()
+    const archivedLoaded = archived?.key === archivedKey
     const archivedItems: Item[] = archivedLoaded
-      ? archived.entries.filter(({ thread }) => inSpace(thread.project_id, projects, spaceId)).map((entry) => { const { thread, machineId } = entry; return ({
+      ? archived.entries.filter(({ thread, machineId }) => matchesPaletteMachine(machineFilter, machineId, localMachineId) && inSpace(thread.project_id, projects, spaceId)).map((entry) => { const { thread, machineId } = entry; return ({
         id: machineId ? `thread:${machineId}:${thread.id}` : `thread:${thread.id}`,
         label: thread.title || 'Untitled',
         keywords: '',
@@ -401,6 +486,7 @@ function PaletteDialog() {
             <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>
               <Label color={muted(t, 0.79)} size={10}>Archived</Label>
             </div>
+            {machineMeta(machineId)}
             <div style={{ display: 'flex', width: 96, justifyContent: 'flex-end', flexShrink: 0 }}>
               <Label color={muted(t, 0.79)} size={12} truncate>
                 {projectName(thread.project_id)}
@@ -415,7 +501,7 @@ function PaletteDialog() {
         ),
         // Viewing an archived thread never un-archives it; its page offers that.
         // A message hit opens at the matched message; a title hit opens plainly.
-        run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query)),
+        run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query), sideOwner(thread)),
       }) })
       : []
     // Accent-insensitive matching over label and keywords; exact-accent
@@ -458,7 +544,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
+  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))
@@ -484,9 +570,30 @@ function PaletteDialog() {
   return (
     // The desktop's CommandDialogPopup has no backdrop filter; here the card frosts like a menu on whole-window glass (the dialog path).
     <Dialog onClose={close} width={672} variant="palette" testId="palette" instant={getNav().keyboardNav}>
-      <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, paddingLeft: 0, paddingRight: 0 }}>
+      <div
+        style={{ display: 'flex', flexDirection: 'column', minHeight: 0, paddingLeft: 0, paddingRight: 0 }}
+        onKeyDown={(e) => {
+          // The machine chord and the menu's Escape live here, above every
+          // control in the palette, so they work wherever focus is and the
+          // search field never has to give it up. Escape closes the menu
+          // first; the dialog's own Escape stands down while it is open.
+          const machineStep = paletteMachineStep(e)
+          if (machineStep && machineOptions.length > 0) {
+            e.preventDefault()
+            if (!machineMenuOpen) setMachineMenuOpen(true)
+            else setMachineFilter(nextPaletteMachineFilter(machineOptions, machineFilter, machineStep))
+            focusSearch()
+          } else if (e.key === 'escape' && machineMenuOpen) {
+            e.preventDefault()
+            e.stopPropagation?.()
+            setMachineMenuOpen(false)
+            focusSearch()
+          }
+        }}
+      >
         <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>
           <SearchField
+            ref={searchRef}
             bare
             autoFocus
             label="Search the palette"
@@ -504,14 +611,21 @@ function PaletteDialog() {
             onKeyDown={(e) => {
               const key = e.key ?? ''
               const step = paletteTabStep(e)
-              if (key === 'escape') close()
+              // With the machine menu open, Escape is the menu's (handled
+              // above) and ←/→ step the machine choice; typing, ↑/↓ and
+              // Ctrl+Tab keep their usual work either way.
+              if (key === 'escape') { if (!machineMenuOpen) close() }
               else if (step) setTab(nextPaletteStatusTab(tab, step))
+              else if (machineMenuOpen && (key === 'left' || key === 'right') && !e.modifiers?.ctrl && !e.modifiers?.cmd && !e.modifiers?.alt && !e.modifiers?.shift) {
+                e.preventDefault()
+                setMachineFilter(nextPaletteMachineFilter(machineOptions, machineFilter, key === 'right' ? 1 : -1))
+              }
               else if (key === 'down' || (key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
               else if (key === 'up' || (key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
             }}
           />
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
           <Segmented
             testId="palette-status-tabs"
             aria-label="Thread status"
@@ -525,20 +639,98 @@ function PaletteDialog() {
             value={tab}
             onChange={(value) => setTab(value as PaletteStatusTab)}
           />
+          {machineOptions.length > 0 && (
+            <PickerChip
+              testId="palette-machine-filter"
+              size="sm"
+              square
+              neutral
+              truncate
+              maxWidth={220}
+              open={machineMenuOpen}
+              selected={machineFilter !== null}
+              label={machineFilter === null ? 'Filter threads by machine: all machines' : `Filter threads by machine: ${selectedMachineName}${machineScope.offline ? ', offline' : machineScope.gone ? ', no longer listed' : ''}`}
+              lead={machineFilter ? <MachineBadge glyph={glyphOfMachine(machineFilter)} size={14} /> : undefined}
+              secondary={machineScope.offline ? 'offline' : machineScope.gone ? 'gone' : undefined}
+              onClick={() => { setMachineMenuOpen((open) => !open); focusSearch() }}
+            >
+              {machineFilter === null ? 'All machines' : selectedMachineName}
+            </PickerChip>
+          )}
+          <div style={{ display: 'flex', flexGrow: 1 }} />
+          {machineOptions.length > 0 && <Kbd keys={['⌃', 'M']} />}
           <Kbd keys={['⌃', 'Tab']} />
         </div>
+        {machineMenuOpen && machineOptions.length > 0 && (
+          <div testId="palette-machine-menu" role="group" aria-label="Show threads from" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
+            <PickerChip
+              testId="palette-machine-option-all"
+              size="sm"
+              neutral
+              selected={machineFilter === null}
+              label="Show threads from all machines"
+              chevron={false}
+              onClick={() => { setMachineFilter(null); setMachineMenuOpen(false); focusSearch() }}
+            >
+              All machines
+            </PickerChip>
+            {machineOptions.map((option) => (
+              <PickerChip
+                key={option.machineId}
+                testId={`palette-machine-option-${option.machineId}`}
+                size="sm"
+                neutral
+                truncate
+                maxWidth={220}
+                selected={machineFilter === option.machineId}
+                label={`Show threads from ${option.name}${option.offline ? ', offline' : ''}`}
+                lead={<MachineBadge glyph={glyphOfMachine(option.machineId)} size={14} />}
+                secondary={option.offline ? 'offline' : option.isLocal ? 'this computer' : undefined}
+                chevron={false}
+                onClick={() => { setMachineFilter(option.machineId); setMachineMenuOpen(false); focusSearch() }}
+              >
+                {option.name}
+              </PickerChip>
+            ))}
+          </div>
+        )}
+        {(machineScope.offline || machineScope.gone) && (
+          <div testId="palette-machine-away" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
+            <Label color={muted(t, 0.79)} size={12} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+              {machineScope.gone
+                ? `${selectedMachineName} is no longer in your machines.`
+                : `${selectedMachineName} is offline. Its saved threads still list; archived search needs it online.`}
+            </Label>
+            <PickerChip
+              testId="palette-machine-show-all"
+              size="sm"
+              neutral
+              chevron={false}
+              label="Show threads from all machines"
+              onClick={() => { setMachineFilter(null); setMachineMenuOpen(false); focusSearch() }}
+            >
+              Show all
+            </PickerChip>
+          </div>
+        )}
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
             <Label color={muted(t, 0.79)}>
               {tab !== 'active' && !archivedLoaded
                 ? 'Loading archived threads…'
-                : tab === 'archived' && !query.trim()
-                  ? 'No archived threads.'
-                  : 'No matches. Try a thread title or a project name.'}
+                : machineScope.gone
+                  ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
+                  : machineScope.offline && tab !== 'active'
+                    ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
+                    : tab === 'archived' && !query.trim()
+                      ? machineFilter ? `No archived threads on ${selectedMachineName}.` : 'No archived threads.'
+                      : machineFilter
+                        ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
+                        : 'No matches. Try a thread title or a project name.'}
             </Label>
           </div>
         ) : (
-          <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>
+          <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, minHeight: 0, flexShrink: 1, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>
             {groups.map((group, groupIndex) => (
               <div key={group.group} style={{ display: 'flex', flexDirection: 'column' }}>
                 {groupIndex > 0 && <div style={{ height: 1, marginTop: 5, marginBottom: 5, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />}

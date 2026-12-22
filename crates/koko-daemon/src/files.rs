@@ -26,6 +26,11 @@ const MAX_PANEL_SEARCHES: usize = 256;
 pub(crate) const SKIP_DIRS: &[&str] =
     &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".cache"];
 
+/// An entry's change time as the wire carries it; unreadable times are absent, never epoch.
+fn modified_at(meta: &std::fs::Metadata) -> Option<chrono::DateTime<chrono::Utc>> {
+    meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from)
+}
+
 struct CachedIndex {
     loaded_at: Instant,
     files: Arc<Vec<String>>,
@@ -241,21 +246,22 @@ fn deliverable_entries(
         }
         let path = root.join(&entry.path);
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        let (is_dir, size) = if meta.file_type().is_symlink() {
+        let (is_dir, size, changed) = if meta.file_type().is_symlink() {
             let Ok(canon) = std::fs::canonicalize(&path) else { continue };
             if verify_path_refusal(Some(&canon_root), &canon, true).is_err() {
                 continue;
             }
             let Ok(target) = std::fs::metadata(&canon) else { continue };
-            (target.is_dir(), target.len())
+            (target.is_dir(), target.len(), modified_at(&target))
         } else {
-            (meta.is_dir(), meta.len())
+            (meta.is_dir(), meta.len(), modified_at(&meta))
         };
         if is_dir != (entry.kind == FileEntryKind::Directory) || (!is_dir && !meta.is_file() && !meta.file_type().is_symlink()) {
             continue;
         }
         let mut entry = entry.clone();
         entry.size = if is_dir { None } else { Some(size) };
+        entry.modified_at = changed;
         out.push(entry);
     }
     Ok(out)
@@ -343,8 +349,9 @@ async fn list_uncached(root: &Path) -> Result<Vec<String>> {
 
 /// `git ls-files` of a repository, or `None` when `dir` is not one.
 async fn git_files(dir: &Path) -> Option<Vec<String>> {
-    let out = tokio::process::Command::new("git")
-        .no_window()
+    let mut command = tokio::process::Command::new("git").no_window();
+    koko_git::scrub_git_env(&mut command);
+    let out = command
         .args(["-C"])
         .arg(dir)
         .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -537,6 +544,195 @@ pub async fn search(indexes: &FileIndexCache, root: &Path, query: &str, limit: u
         }
     }
     Ok((found_files, found_folders, total))
+}
+
+/// Content search caps: one batch never scans more than this many files,
+/// returns more than this many matches, reads a file over the size cap, or
+/// runs past the time budget. The cursor resumes where the batch stopped.
+const MAX_CONTENT_FILES_PER_BATCH: usize = 2_000;
+const MAX_CONTENT_MATCHES_PER_BATCH: usize = 500;
+const MAX_CONTENT_FILE_BYTES: u64 = 1024 * 1024;
+const CONTENT_BATCH_BUDGET: Duration = Duration::from_millis(250);
+const MAX_CONTENT_LINE_CHARS: usize = 240;
+
+/// Literal content search over the same index `search` ranks, so ignore rules
+/// apply the same way. Streams in capped batches through `cursor`
+/// ("file:line" into the index); stopping is not asking for the next batch.
+/// Refused paths (`.env`, credential folders, `.git`) are never read, even
+/// when the index lists them.
+pub async fn search_content(
+    indexes: &FileIndexCache,
+    root: &Path,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    limit: usize,
+    cursor: Option<&str>,
+) -> Result<koko_protocol::methods::FilesSearchContentResult> {
+    let query = query.trim();
+    anyhow::ensure!(!query.is_empty(), "Type something to search for.");
+    anyhow::ensure!(query.chars().count() <= 512, "That search is too long. Keep it under 512 characters.");
+    let (start_file, start_line) = match cursor {
+        Some(cursor) => {
+            let (file, line) =
+                cursor.split_once(':').ok_or_else(|| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?;
+            (
+                file.parse::<usize>().map_err(|_| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?,
+                line.parse::<usize>().map_err(|_| anyhow::anyhow!("That search cursor is not valid. Start the search again."))?,
+            )
+        }
+        None => (0, 0),
+    };
+    let files = indexes.list(root).await?;
+    let total_files = files.len() as u32;
+    let limit = limit.clamp(1, MAX_CONTENT_MATCHES_PER_BATCH);
+    let window: Vec<String> = files.iter().skip(start_file).take(MAX_CONTENT_FILES_PER_BATCH).cloned().collect();
+    let root = root.to_path_buf();
+    let query = query.to_string();
+    let (matches, scanned, resume_line, skipped_binary, skipped_large) =
+        tokio::task::spawn_blocking(move || scan_content(&root, &window, start_line, &query, case_sensitive, whole_word, limit)).await?;
+    let next_file = start_file + scanned;
+    let next_cursor = if let Some(resume_line) = resume_line {
+        Some(format!("{}:{resume_line}", next_file - 1))
+    } else if next_file < files.len() {
+        Some(format!("{next_file}:0"))
+    } else {
+        None
+    };
+    Ok(koko_protocol::methods::FilesSearchContentResult { matches, next_cursor, total_files, skipped_binary, skipped_large })
+}
+
+/// One batch of the scan. Returns the matches, how many files were entered,
+/// the line to resume at inside the last entered file (absent when it finished),
+/// and the skipped counts.
+fn scan_content(
+    root: &Path,
+    window: &[String],
+    start_line: usize,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    limit: usize,
+) -> (Vec<koko_protocol::methods::FileContentMatch>, usize, Option<usize>, u32, u32) {
+    use std::io::Read;
+    let started = Instant::now();
+    let mut matches = Vec::new();
+    let mut skipped_binary = 0;
+    let mut skipped_large = 0;
+    for (index, rel) in window.iter().enumerate() {
+        if index > 0 && (matches.len() >= limit || started.elapsed() >= CONTENT_BATCH_BUDGET) {
+            return (matches, index, None, skipped_binary, skipped_large);
+        }
+        let first_line = if index == 0 { start_line } else { 0 };
+        // Refused, missing, or escaping paths are skipped without a word:
+        // the index can list a tracked `.env`, and its contents stay closed.
+        let Ok(path) = resolve(root, rel) else { continue };
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > MAX_CONTENT_FILE_BYTES {
+            if first_line == 0 {
+                skipped_large += 1;
+            }
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        if file.take(MAX_CONTENT_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        if bytes.len() as u64 > MAX_CONTENT_FILE_BYTES {
+            if first_line == 0 {
+                skipped_large += 1;
+            }
+            continue;
+        }
+        if bytes[..bytes.len().min(8192)].contains(&0) {
+            if first_line == 0 {
+                skipped_binary += 1;
+            }
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (line_index, line) in text.lines().enumerate().skip(first_line) {
+            if matches.len() >= limit {
+                return (matches, index + 1, Some(line_index), skipped_binary, skipped_large);
+            }
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((start, end)) = find_match(line, query, case_sensitive, whole_word) {
+                matches.push(content_match(rel, line_index as u32 + 1, line, start, end));
+            }
+        }
+    }
+    (matches, window.len(), None, skipped_binary, skipped_large)
+}
+
+/// First match of `query` in `line` as byte offsets into `line`.
+fn find_match(line: &str, query: &str, case_sensitive: bool, whole_word: bool) -> Option<(usize, usize)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    if case_sensitive {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(query) {
+            let (start, end) = (from + found, from + found + query.len());
+            let before_ok = line[..start].chars().next_back().is_none_or(|c| !word(c));
+            let after_ok = line[end..].chars().next().is_none_or(|c| !word(c));
+            if !whole_word || (before_ok && after_ok) {
+                return Some((start, end));
+            }
+            from = start + line[start..].chars().next().map_or(1, char::len_utf8);
+        }
+        return None;
+    }
+    // Case-folded search; offsets map back by character count, which holds
+    // unless folding changes a character count (rare, and then the highlight
+    // may sit a character off rather than the match being missed).
+    let haystack = line.to_lowercase();
+    let needle = query.to_lowercase();
+    let mut from = 0;
+    while let Some(found) = haystack[from..].find(&needle) {
+        let (start, end) = (from + found, from + found + needle.len());
+        let before_ok = haystack[..start].chars().next_back().is_none_or(|c| !word(c));
+        let after_ok = haystack[end..].chars().next().is_none_or(|c| !word(c));
+        if !whole_word || (before_ok && after_ok) {
+            let byte_at = |folded: usize| {
+                let chars = haystack[..folded].chars().count();
+                line.char_indices().nth(chars).map_or(line.len(), |(byte, _)| byte)
+            };
+            return Some((byte_at(start), byte_at(end)));
+        }
+        from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// A match with its line clipped around it; offsets are UTF-16 code units.
+fn content_match(path: &str, line: u32, text: &str, start: usize, end: usize) -> koko_protocol::methods::FileContentMatch {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let (mut shown, mut shown_start, mut shown_end) = (text.to_string(), start, end);
+    if chars.len() > MAX_CONTENT_LINE_CHARS {
+        let match_char = chars.iter().take_while(|(byte, _)| *byte < start).count();
+        let from = match_char.saturating_sub(80).min(chars.len() - MAX_CONTENT_LINE_CHARS);
+        let from_byte = chars[from].0;
+        let to_byte = chars.get(from + MAX_CONTENT_LINE_CHARS).map_or(text.len(), |(byte, _)| *byte);
+        shown = format!("{}{}{}", if from > 0 { "…" } else { "" }, &text[from_byte..to_byte], if to_byte < text.len() { "…" } else { "" });
+        let shift = if from > 0 { "…".len() } else { 0 };
+        // A match longer than the clip window ends past it; clamp to the
+        // window so the offsets stay inside `shown`.
+        shown_start = (start - from_byte + shift).min(shown.len());
+        shown_end = (end - from_byte + shift).min(shown.len());
+    }
+    let utf16 = |byte: usize| shown[..byte].encode_utf16().count() as u32;
+    koko_protocol::methods::FileContentMatch {
+        path: path.to_string(),
+        line,
+        match_start: utf16(shown_start),
+        match_end: utf16(shown_end),
+        text: shown,
+    }
 }
 
 pub(crate) fn relative_wire_path(path: &Path) -> String {
@@ -894,7 +1090,7 @@ fn list_verified_dir_entries(
             continue;
         }
         let mode_kind = st.st_mode & libc::S_IFMT;
-        let (is_dir, size) = if mode_kind == libc::S_IFLNK {
+        let (is_dir, size, changed) = if mode_kind == libc::S_IFLNK {
             let Ok(canon_entry) = std::fs::canonicalize(canon_dir.join(os_name)) else { continue };
             if !canon_entry.starts_with(canon_root) || verify_path_refusal(Some(canon_root), &canon_entry, true).is_err() {
                 continue;
@@ -937,11 +1133,11 @@ fn list_verified_dir_entries(
             if !meta.is_dir() && !meta.is_file() {
                 continue;
             }
-            (meta.is_dir(), meta.len())
+            (meta.is_dir(), meta.len(), modified_at(&meta))
         } else if mode_kind == libc::S_IFDIR {
-            (true, st.st_size as u64)
+            (true, st.st_size as u64, chrono::DateTime::from_timestamp(st.st_mtime, st.st_mtime_nsec as u32))
         } else if mode_kind == libc::S_IFREG {
-            (false, st.st_size as u64)
+            (false, st.st_size as u64, chrono::DateTime::from_timestamp(st.st_mtime, st.st_mtime_nsec as u32))
         } else {
             continue;
         };
@@ -954,6 +1150,7 @@ fn list_verified_dir_entries(
             path,
             kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
             size: if is_dir { None } else { Some(size) },
+            modified_at: changed,
         });
     }
     Ok(out)
@@ -1004,6 +1201,7 @@ fn list_verified_dir_entries(
             path,
             kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
             size: if is_dir { None } else { Some(meta.len()) },
+            modified_at: modified_at(&meta),
         });
     }
     #[cfg(windows)]
@@ -1136,6 +1334,7 @@ pub(crate) async fn resolve_reference(
 /// Resolve chat links against the thread's workspace root (its worktree, when it has one). Canonical containment also
 /// rejects symlinks escaping the workspace; the existing file browser policy still applies. `source` may carry a
 /// `#L10` or `:10` location, which only the client uses.
+#[cfg(test)]
 pub async fn read_thread_file(
     indexes: &FileIndexCache,
     cwd: &Path,
@@ -1144,12 +1343,28 @@ pub async fn read_thread_file(
     if_version: Option<&str>,
     outside: &crate::files_outside::OutsideAccess,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
+    read_thread_file_as(indexes, cwd, source, max_bytes, if_version, outside, None).await
+}
+
+/// `read_thread_file`, with a manual legacy-encoding override (`None` detects).
+#[allow(clippy::too_many_arguments)]
+pub async fn read_thread_file_as(
+    indexes: &FileIndexCache,
+    cwd: &Path,
+    source: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    outside: &crate::files_outside::OutsideAccess,
+    encoding: Option<&str>,
+) -> Result<koko_protocol::methods::FilesReadResult> {
     let root = tokio::fs::canonicalize(cwd).await?;
     match resolve_reference(indexes, cwd, &root, &mut None, source).await? {
-        Reference::Found(relative) => read_file(&root, &relative, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version).await,
+        Reference::Found(relative) => {
+            read_file_as(&root, &relative, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, encoding).await
+        }
         // A file the user allowed opens read-only; nothing else outside the workspace does.
         Reference::Outside(file) if outside.allows(&file) => {
-            crate::files_outside::read_outside(&file, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, outside).await
+            crate::files_outside::read_outside(&file, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, outside, encoding).await
         }
         other => Err(reference_error(other)),
     }
@@ -1185,14 +1400,28 @@ async fn thread_relative(root: &Path, source: &str) -> Result<(std::path::PathBu
 }
 
 /// Save an existing file of a conversation workspace; see `write_file`.
+#[cfg(test)]
 pub async fn write_thread_file(
     root: &Path,
     source: &str,
     content: String,
     expected_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesWriteResult> {
+    write_thread_file_as(root, source, content, expected_version, None, false).await
+}
+
+/// `write_thread_file`, preserving `encoding` (or converting to UTF-8 when
+/// the user explicitly chose that after an unrepresentable character).
+pub async fn write_thread_file_as(
+    root: &Path,
+    source: &str,
+    content: String,
+    expected_version: Option<&str>,
+    encoding: Option<&str>,
+    convert_to_utf8: bool,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
     let (root, relative) = thread_relative(root, source).await?;
-    write_file(&root, &relative, content, expected_version).await
+    write_file_as(&root, &relative, content, expected_version, encoding, convert_to_utf8).await
 }
 
 /// Most paths one `threads.files.resolve` call may ask about.
@@ -1252,6 +1481,7 @@ pub(crate) fn read_verified_handle(
     max_bytes: u64,
     if_version: Option<&str>,
     read_only: bool,
+    forced_encoding: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
     use std::io::Read;
     let meta = file.metadata()?;
@@ -1261,6 +1491,7 @@ pub(crate) fn read_verified_handle(
     if if_version == Some(version.as_str()) {
         return Ok(koko_protocol::methods::FilesReadResult {
             content: String::new(),
+            encoding: None,
             truncated: false,
             binary: false,
             size,
@@ -1273,9 +1504,19 @@ pub(crate) fn read_verified_handle(
     file.by_ref().take(max_bytes).read_to_end(&mut buf)?;
     let probe = &buf[..buf.len().min(8192)];
     let binary = probe.contains(&0);
+    let truncated = size > max_bytes;
+    // Binary detection is unchanged and runs first; only non-UTF-8 text
+    // reaches the legacy detector, on a bounded sample (#167).
+    let (content, encoding) = if binary {
+        (String::new(), None)
+    } else {
+        let (text, label) = koko_git::decode_text(&buf, truncated, forced_encoding);
+        (text, label.map(str::to_string))
+    };
     Ok(koko_protocol::methods::FilesReadResult {
-        content: if binary { String::new() } else { String::from_utf8_lossy(&buf).into_owned() },
-        truncated: size > max_bytes,
+        content,
+        encoding,
+        truncated,
         binary,
         size,
         version: Some(version),
@@ -1292,16 +1533,28 @@ pub async fn read_file(
     max_bytes: u64,
     if_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
+    read_file_as(root, rel, max_bytes, if_version, None).await
+}
+
+/// `read_file`, with a manual legacy-encoding override (`None` detects).
+pub async fn read_file_as(
+    root: &Path,
+    rel: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    encoding: Option<&str>,
+) -> Result<koko_protocol::methods::FilesReadResult> {
     let root = root.to_path_buf();
     let rel = rel.to_string();
     let if_version = if_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let key = root.join(&rel).to_string_lossy().into_owned();
     let name = crate::read_gate::display_name(Path::new(&rel));
     crate::read_gate::blocking(&key, &name, move || -> Result<koko_protocol::methods::FilesReadResult> {
         let canon_root = std::fs::canonicalize(&root)?;
         let target = resolve(&canon_root, &rel)?;
         let file = open_verified_read(&canon_root, &target)?;
-        read_verified_handle(file, max_bytes, if_version.as_deref(), false)
+        read_verified_handle(file, max_bytes, if_version.as_deref(), false, encoding.as_deref())
     })
     .await
 }
@@ -1413,15 +1666,31 @@ fn write_and_replace_verified(
 /// `.env` or `.git`. With `expected_version`, a file that changed since is
 /// left alone and the write fails with a conflict; daemon saves are serialized
 /// so two clients racing on one version cannot both win.
+#[cfg(test)]
 pub async fn write_file(
     root: &Path,
     rel: &str,
     content: String,
     expected_version: Option<&str>,
 ) -> Result<koko_protocol::methods::FilesWriteResult> {
+    write_file_as(root, rel, content, expected_version, None, false).await
+}
+
+/// `write_file`, preserving the legacy `encoding` the file was read in. A
+/// character that encoding cannot represent fails the save so the client
+/// can ask before converting; `convert_to_utf8` is that explicit choice.
+pub async fn write_file_as(
+    root: &Path,
+    rel: &str,
+    content: String,
+    expected_version: Option<&str>,
+    encoding: Option<&str>,
+    convert_to_utf8: bool,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
     anyhow::ensure!(content.len() <= MAX_WRITE_BYTES, "This file is over 2 MiB. Edit it in your editor instead.");
     let root = root.to_path_buf();
     let expected = expected_version.map(str::to_owned);
+    let encoding = encoding.map(str::to_owned);
     let rel = rel.to_string();
     tokio::task::spawn_blocking(move || -> Result<koko_protocol::methods::FilesWriteResult> {
         use std::io::Read;
@@ -1446,17 +1715,30 @@ pub async fn write_file(
         existing_file.by_ref().take(4 * MAX_WRITE_BYTES as u64).read_to_end(&mut existing)?;
         drop(existing_file);
         anyhow::ensure!(!existing[..existing.len().min(8192)].contains(&0), "This is a binary file. Edit it in your editor instead.");
-        anyhow::ensure!(
-            std::str::from_utf8(&existing).map_or_else(|error| error.error_len().is_none(), |_| true),
-            "This file is not UTF-8 text. Edit it in your editor instead."
-        );
+        // Preserve the file's encoding (#167): the label the client read
+        // with wins, then detection on what is on disk, then UTF-8. Only an
+        // explicit conversion writes UTF-8 over a legacy file, and a
+        // character the encoding cannot represent fails instead of
+        // silently corrupting the file.
+        let bytes: Vec<u8> = if convert_to_utf8 {
+            content.into_bytes()
+        } else if let Some(label) = encoding.as_deref().or_else(|| koko_git::detected_encoding(&existing)) {
+            koko_git::encode_text(&content, label)
+                .ok_or_else(|| anyhow::anyhow!("Some characters cannot be saved in {label}. Convert the file to UTF-8 to save them."))?
+        } else {
+            anyhow::ensure!(
+                std::str::from_utf8(&existing).map_or_else(|error| error.error_len().is_none(), |_| true),
+                "This file is not UTF-8 text. Edit it in your editor instead."
+            );
+            content.into_bytes()
+        };
         let dir = target.parent().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
         let (_, canon_dir, dir_guard) = open_verified_dir(&canon_root, dir)?;
         let target_name = target.file_name().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
         let name = target_name.to_string_lossy();
         let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp_name = format!(".{name}.koko-{}-{unique}.tmp", std::process::id());
-        let new_meta = write_and_replace_verified(&dir_guard, &canon_dir, &target, &temp_name, content.as_bytes(), &meta)?;
+        let new_meta = write_and_replace_verified(&dir_guard, &canon_dir, &target, &temp_name, &bytes, &meta)?;
         Ok(koko_protocol::methods::FilesWriteResult { version: file_version(&new_meta), size: new_meta.len() })
     })
     .await?
@@ -1529,8 +1811,44 @@ mod tests {
 
     use super::{
         CachedIndex, DirListingCache, FileIndexCache, MAX_DIR_SLOTS, MAX_INDEX_SLOTS, PanelSearches, WriteConflict, list_dir, listing_root,
-        rank, rank_folders, read_file, read_thread_file, resolve_thread_files, search, split_location, write_file, write_thread_file,
+        rank, rank_folders, read_file, read_thread_file, resolve_thread_files, search, split_location, write_file, write_file_as,
+        write_thread_file,
     };
+
+    #[tokio::test]
+    async fn legacy_encoded_files_read_decoded_and_save_in_their_encoding() {
+        let base = std::env::temp_dir().join(format!("koko-legacy-test-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // 你好世界，这是一个中文文本文件 in GBK, repeated past 1 MB.
+        let line: &[u8] =
+            b"\xC4\xE3\xBA\xC3\xCA\xC0\xBD\xE7\xA3\xAC\xD5\xE2\xCA\xC7\xD2\xBB\xB8\xF6\xD6\xD0\xCE\xC4\xCE\xC4\xB1\xBE\xCE\xC4\xBC\xFE\n";
+        let big = line.repeat(1024 * 1024 / line.len() + 1);
+        std::fs::write(root.join("notes.txt"), &big).unwrap();
+        let read = read_file(&root, "notes.txt", 2 * 1024 * 1024, None).await.unwrap();
+        assert_eq!(read.encoding.as_deref(), Some("GBK"));
+        assert!(read.content.starts_with("你好世界，这是一个中文文本文件\n"));
+        assert!(!read.content.contains('\u{FFFD}'));
+        // Saving the decoded text writes GBK back, byte for byte.
+        let saved = write_file_as(&root, "notes.txt", read.content.clone(), read.version.as_deref(), read.encoding.as_deref(), false)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), big);
+        // A character GBK cannot represent fails the save, file untouched,
+        // until the user explicitly converts to UTF-8.
+        let refused =
+            write_file_as(&root, "notes.txt", "café 한국어\n".into(), Some(&saved.version), Some("GBK"), false).await.unwrap_err();
+        assert!(refused.to_string().contains("cannot be saved in GBK"), "{refused}");
+        assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), big);
+        write_file_as(&root, "notes.txt", "café 한국어\n".into(), Some(&saved.version), Some("GBK"), true).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("notes.txt")).unwrap(), "café 한국어\n");
+        // Valid UTF-8 with a BOM is never re-decoded or relabeled.
+        std::fs::write(root.join("utf8.txt"), "\u{FEFF}héllo\n").unwrap();
+        let utf8 = read_file(&root, "utf8.txt", 1024, None).await.unwrap();
+        assert_eq!(utf8.encoding, None);
+        assert_eq!(utf8.content, "\u{FEFF}héllo\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[tokio::test]
     async fn writes_replace_files_atomically_and_detect_changes_on_disk() {
@@ -1578,9 +1896,12 @@ mod tests {
         std::fs::write(base.join("outside.ts"), "x").unwrap();
         std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
-        for path in ["../outside.ts", ".env", "missing.ts", "src", "node_modules/pkg/index.js", "blob.bin", "latin1.txt"] {
+        for path in ["../outside.ts", ".env", "missing.ts", "src", "node_modules/pkg/index.js", "blob.bin"] {
             assert!(write_file(&root, path, "x".into(), None).await.is_err(), "{path} must not be writable");
         }
+        // A legacy-encoded file is writable now (#167), in its own encoding.
+        write_file(&root, "latin1.txt", "café\n".into(), None).await.unwrap();
+        assert_eq!(std::fs::read(root.join("latin1.txt")).unwrap(), b"caf\xe9\n");
         assert!(write_file(&root, "src/app.ts", "x".repeat(super::MAX_WRITE_BYTES + 1), None).await.is_err());
         #[cfg(unix)]
         {
@@ -1771,6 +2092,23 @@ mod tests {
         assert!(top.iter().any(|name| name == ".env.example"), "{top:?}");
         assert_eq!(names(list_dir(dir, ".koko-artifacts").await.unwrap()), ["ade-74"]);
         refused(&list_dir(dir, ".git").await.unwrap_err().to_string(), "inside .git");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn listings_carry_size_and_change_time() {
+        let base = std::env::temp_dir().join(format!("koko-list-meta-test-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("notes.txt"), "hello").unwrap();
+        let entries = list_dir(&root, "").await.unwrap();
+        let file = entries.iter().find(|entry| entry.name == "notes.txt").unwrap();
+        assert_eq!(file.size, Some(5));
+        let changed = file.modified_at.expect("a change time from this machine");
+        assert!((chrono::Utc::now() - changed).num_seconds().abs() < 60);
+        let folder = entries.iter().find(|entry| entry.name == "src").unwrap();
+        assert_eq!(folder.size, None);
+        assert!(folder.modified_at.is_some());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -2088,6 +2426,57 @@ mod tests {
         let third = searches.begin(one, "panel-a");
         assert!(second.token().is_cancelled());
         assert!(!third.token().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn content_search_streams_batches_and_skips_binary_large_and_refused_files() {
+        let root = std::env::temp_dir().join(format!("koko-content-search-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.join("ignored.txt"), "needle in an ignored file\n").unwrap();
+        std::fs::write(root.join("src/a.rs"), "let needle = 1;\nlet Needle = 2;\nneedles everywhere\n").unwrap();
+        std::fs::write(root.join("src/b.rs"), "a needle here\n").unwrap();
+        std::fs::write(root.join(".env"), "needle=secret\n").unwrap();
+        std::fs::write(root.join("bin.dat"), b"needle\0binary\n").unwrap();
+        std::fs::write(root.join("big.txt"), format!("needle\n{}", "x".repeat(1024 * 1024))).unwrap();
+        std::fs::write(root.join("long.txt"), format!("{} {}\n", "y".repeat(300), "z".repeat(300))).unwrap();
+        let indexes = FileIndexCache::default();
+
+        // Batches of one match resume by cursor until done, in index order.
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        let (mut binary, mut large) = (0, 0);
+        loop {
+            let batch = super::search_content(&indexes, &root, "needle", false, false, 1, cursor.as_deref()).await.unwrap();
+            binary += batch.skipped_binary;
+            large += batch.skipped_large;
+            seen.extend(batch.matches.iter().map(|m| (m.path.clone(), m.line)));
+            cursor = batch.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, [("src/a.rs".into(), 1), ("src/a.rs".into(), 2), ("src/a.rs".into(), 3), ("src/b.rs".into(), 1)]);
+        assert_eq!((binary, large), (1, 1));
+
+        // Case and whole word narrow the same search.
+        let exact = super::search_content(&indexes, &root, "Needle", true, true, 100, None).await.unwrap();
+        assert_eq!(exact.matches.len(), 1);
+        assert_eq!((exact.matches[0].path.as_str(), exact.matches[0].line), ("src/a.rs", 2));
+        assert_eq!(&exact.matches[0].text[exact.matches[0].match_start as usize..exact.matches[0].match_end as usize], "Needle");
+        let word = super::search_content(&indexes, &root, "needle", false, true, 100, None).await.unwrap();
+        assert_eq!(word.matches.len(), 3);
+
+        // A match longer than the clipped line window stays in bounds.
+        let long = super::search_content(&indexes, &root, &"z".repeat(300), false, false, 100, None).await.unwrap();
+        assert_eq!(long.matches.len(), 1);
+        assert!(long.matches[0].match_end as usize <= long.matches[0].text.encode_utf16().count());
+
+        assert!(super::search_content(&indexes, &root, "  ", false, false, 100, None).await.is_err());
+        assert!(super::search_content(&indexes, &root, "needle", false, false, 100, Some("nope")).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import type { ReactNode } from 'react'
 
-const { Menu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
+const { Menu, ContextMenu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -184,6 +184,37 @@ test('Tip centers on measured wrapper bounds when size is omitted', () => {
   } finally { h.close() }
 })
 
+test('a context menu and its submenu cap at the window width less the snap margin in a narrow window', async () => {
+  const h = harness({ windowSize: { width: 320, height: 600 } })
+  const longLabel = 'A very long localized context menu label that would push the border off screen'
+  try {
+    h.render(<ThemeProvider><ContextMenu at={{ x: 300, y: 40 }} width={320} testId="narrow-menu" onClose={() => {}}>
+      <MenuItem id="long" testId="long" label={longLabel} onSelect={() => {}} />
+      <MenuSub id="wide" testId="wide" label="More actions" width={400}>
+        <MenuItem id="nested" testId="nested" label={longLabel} onSelect={() => {}} />
+      </MenuSub>
+    </ContextMenu></ThemeProvider>)
+    // 320px window less the 8px snap margin on each side; the 320px minimum shrinks with the cap.
+    expect(h.styles.get(h.find('narrow-menu'))).toMatchObject({ maxWidth: 304, minWidth: 304 })
+    const labelNode = h.parent(h.walk().find(id => h.words.get(id) === longLabel)!)!
+    expect(h.styles.get(labelNode)).toMatchObject({ whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', minWidth: 0, flexShrink: 1 })
+    h.fire(h.find('wide'), { eventType: 'click', x: 100, y: 80 })
+    await pause()
+    expect(h.styles.get(h.find('wide-menu'))).toMatchObject({ width: 304, minWidth: 304, maxWidth: 304 })
+  } finally { h.close() }
+})
+
+test('a context menu that already fits keeps its width in a wide window', () => {
+  const h = harness({ windowSize: { width: 1200, height: 800 } })
+  try {
+    h.render(<ThemeProvider><ContextMenu at={{ x: 40, y: 40 }} testId="wide-menu" onClose={() => {}}>
+      <MenuItem id="copy" testId="copy" label="Copy" onSelect={() => {}} />
+    </ContextMenu></ThemeProvider>)
+    expect(h.styles.get(h.find('wide-menu'))).toMatchObject({ minWidth: 192, maxWidth: 1184 })
+    expect(h.styles.get(h.find('wide-menu'))?.width).toBeUndefined()
+  } finally { h.close() }
+})
+
 test('a described row exposes its capped description as its accessible description; a blank one renders undescribed', () => {
   const h = menuHarness()
   try {
@@ -196,6 +227,24 @@ test('a described row exposes its capped description as its accessible descripti
     expect(plain.role).toBeUndefined()
     expect(plain['aria-label']).toBeUndefined()
     expect(plain['aria-description']).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('a checked row exposes its checked state even without a description', async () => {
+  // The app registers these at startup when the native build reports extended aria (`native/local-build.ts`).
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked').add('aria-disabled')
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Menu testId="root" open trigger={() => <div />}>
+      <MenuItem id="dark" testId="dark" label="Dark" checked onSelect={() => {}} />
+      <MenuItem id="light" testId="light" label="Light" checked={false} disabled onSelect={() => {}} />
+      <MenuItem id="mute" testId="mute" label="Mute page" checked keepOpen onSelect={() => {}} />
+    </Menu></ThemeProvider>)
+    expect(h.props('dark')).toMatchObject({ role: 'menuitemradio', 'aria-label': 'Dark', 'aria-checked': true })
+    expect(h.props('dark')!['aria-description']).toBeUndefined()
+    expect(h.props('light')).toMatchObject({ role: 'menuitemradio', 'aria-label': 'Light', 'aria-checked': false, 'aria-disabled': true })
+    expect(h.props('mute')).toMatchObject({ role: 'menuitemcheckbox', 'aria-label': 'Mute page', 'aria-checked': true })
   } finally { h.close() }
 })
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { activeHeadingIndex, collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, inlineHeadingText, splitMarkdownSections, visibleHeadings } from './markdownOutline.ts'
+import { collapsibleHeadings, footnoteDefinitionLabels, headingHasChildren, inlineHeadingText, splitMarkdownSections, visibleHeadings } from './markdownOutline.ts'
 
 const outline = (body: string) => splitMarkdownSections(body).headings.map((h) => [h.level, h.text])
 
@@ -58,14 +58,6 @@ test('depth filter applies immediately and collapsed subtrees fold', () => {
   expect(headingHasChildren(headings, 0)).toBe(true)
   expect(headingHasChildren(headings, 2)).toBe(false)
   expect(collapsibleHeadings(headings)).toEqual([0, 1, 4])
-})
-
-test('the active heading is the last section top above the reading line', () => {
-  expect(activeHeadingIndex([100, 300, 600], 50)).toBe(-1)
-  expect(activeHeadingIndex([100, 300, 600], 100)).toBe(0)
-  expect(activeHeadingIndex([100, 300, 600], 599)).toBe(1)
-  expect(activeHeadingIndex([100, undefined, 600], 700)).toBe(2)
-  expect(activeHeadingIndex([], 700)).toBe(-1)
 })
 
 test('inline heading text decodes entities and escapes', () => {

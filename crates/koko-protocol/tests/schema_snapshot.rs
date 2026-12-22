@@ -28,6 +28,16 @@ fn secrets_add_is_registered_with_its_scope() {
 }
 
 #[test]
+fn threads_prewarm_is_registered_with_its_scope() {
+    // The composer fires these best-effort; pin the registration and wire
+    // shape so a rename cannot silently turn prewarm into a no-op.
+    assert_eq!(scope_for("threads.prewarm"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("threads.prewarm_cancel"), Some(Some(Scope::OrchestrationOperate)));
+    insta::assert_json_snapshot!("threads_prewarm_params", schema_for!(ThreadsPrewarmParams));
+    insta::assert_json_snapshot!("threads_prewarm_result", schema_for!(ThreadsPrewarmResult));
+}
+
+#[test]
 fn peer_assets_are_registered_with_their_scope() {
     // Defined but missing from METHODS, staging was refused as an unknown method even by a current
     // machine; pin the registration so a capable target can actually be staged on.
@@ -452,6 +462,16 @@ fn group_project_wire_shape_is_stable() {
     let progress: ThreadsWorkspaceProgress =
         serde_json::from_value(serde_json::json!({ "thread_id": uuid::Uuid::nil(), "done": 1, "total": 3, "current": "web" })).unwrap();
     assert_eq!(progress.current.as_deref(), Some("web"));
+    assert!(!progress.finished && progress.percent.is_none(), "older payloads still read");
+    let progress: ThreadsWorkspaceProgress = serde_json::from_value(serde_json::json!({
+        "thread_id": uuid::Uuid::nil(), "done": 0, "total": 1, "name": "koko",
+        "phase": "checking-out", "percent": 42, "items_done": 123, "items_total": 456,
+        "bytes_done": 789, "finished": true
+    }))
+    .unwrap();
+    assert_eq!(progress.name.as_deref(), Some("koko"));
+    assert_eq!(progress.percent, Some(42));
+    assert!(progress.finished);
     let pr: PrCreateGroupParams = serde_json::from_value(serde_json::json!({ "thread_id": uuid::Uuid::nil() })).unwrap();
     assert!(pr.commit_first && !pr.draft && pr.repos.is_none());
     assert_eq!(PrCreateGroup::NAME, "github.pr.create_group");
@@ -514,8 +534,14 @@ fn skill_homes_name_their_folders_and_readers() {
     }
     assert!(SkillHome::Agents.readers().len() > 1);
     assert_eq!(
-        serde_json::to_value(PushDest::Skill { name: "x".into(), homes: vec![SkillHome::Agents], hash: "h".into(), replaces: vec![] })
-            .unwrap()["kind"],
+        serde_json::to_value(PushDest::Skill {
+            name: "x".into(),
+            homes: vec![SkillHome::Agents],
+            hash: "h".into(),
+            replaces: vec![],
+            replaces_ordinary: vec![]
+        })
+        .unwrap()["kind"],
         "skill"
     );
 }
@@ -786,4 +812,35 @@ fn access_exposure_settings_and_params_stay_backward_compatible() {
     assert_eq!(encoded, serde_json::json!({ "tailscale": true, "mode": "magic_dns_https" }));
     let decoded: ExposureSetParams = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded.mode, Some(TailscaleAccessMode::MagicDnsHttps));
+}
+
+#[test]
+fn project_roots_contract_is_stable() {
+    // #997: additional folders. Both methods must be registered with these scopes, and the
+    // shapes are a contract with desktop and mobile clients of either age.
+    assert_eq!(scope_for("projects.roots.preview"), Some(Some(Scope::OrchestrationRead)));
+    assert_eq!(scope_for("projects.roots.apply"), Some(Some(Scope::OrchestrationOperate)));
+    insta::assert_json_snapshot!("project_root", schema_for!(ProjectRoot));
+    insta::assert_json_snapshot!("projects_roots_preview_params", schema_for!(ProjectsRootsPreviewParams));
+    insta::assert_json_snapshot!("projects_roots_preview_result", schema_for!(ProjectsRootsPreviewResult));
+    insta::assert_json_snapshot!("projects_roots_apply_params", schema_for!(ProjectsRootsApplyParams));
+    insta::assert_json_snapshot!("root_issue", schema_for!(RootIssue));
+}
+
+#[test]
+fn a_project_from_an_older_daemon_reads_with_no_additional_folders() {
+    // Missing new fields are legacy defaults, never a deletion.
+    let legacy = serde_json::json!({
+        "id": "0196c5d6-0000-7000-8000-000000000001",
+        "name": "web",
+        "path": "/work/web",
+        "is_git": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+    });
+    let project: Project = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(project.roots.is_empty());
+    assert_eq!(project.roots_revision, 0);
+    let back = serde_json::to_value(&project).unwrap();
+    assert!(back.get("roots").is_none() && back.get("roots_revision").is_none(), "{back}");
 }

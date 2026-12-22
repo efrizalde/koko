@@ -43,6 +43,28 @@ describe('problem copy', () => {
     expect(copy.body).not.toContain('`')
   })
 
+  test('a rate limit reads as a rate limit, not permission or signed out', () => {
+    const hint = 'Wait until 2026-12-20T23:00:00Z for the limit to reset, then check again.'
+    const limited = ghProblem(daemonError('GitHub rate limit reached.', {
+      kind: 'permission', subject: 'gh_rate_limit', title: 'GitHub rate limit reached', hint,
+      action: { id: 'retry', label: 'Check again', params: { retry_at_ms: 1797706800000 } },
+      detail: 'gh pr list: HTTP 403: API rate limit exceeded for user ID 7',
+    }))
+    expect(problemCopy(limited, 'pull requests')).toMatchObject({ title: 'GitHub rate limit reached', body: hint, action: null, retryLabel: 'Check again' })
+    // Older daemons send only text: both misread shapes still land here.
+    for (const text of [
+      'gh pr list: HTTP 403: API rate limit exceeded for user ID 7',
+      'gh api x: You have exceeded a secondary rate limit. Please wait a few minutes, or run gh auth login.',
+    ]) {
+      const copy = problemCopy(ghProblem(new Error(text)), 'pull requests')
+      expect(copy).toMatchObject({ title: 'GitHub rate limit reached', action: null, retryLabel: 'Check again' })
+      expect(copy.body).toContain('Wait')
+    }
+    // A real permission or sign-in failure keeps its own guidance.
+    expect(problemCopy(ghProblem(new Error('gh pr view 3: HTTP 403: Resource not accessible')), 'pull requests').title).toBe('GitHub refused access')
+    expect(problemCopy(ghProblem(new Error('gh pr list: please run: gh auth login')), 'pull requests').action).toBe('sign-in-gh')
+  })
+
   test('other cases say what to do next and keep the detail for the disclosure', () => {
     const forbidden = ghProblem(daemonError('GitHub refused this', { kind: 'permission', subject: 'gh', detail: 'HTTP 403: Resource not accessible' }))
     expect(problemCopy(forbidden, 'this pull request')).toMatchObject({ title: 'GitHub refused access', action: null, retryLabel: 'Try again' })
@@ -121,6 +143,7 @@ describe('review provider guidance', () => {
     expect(partialCopy(['docs'], true, advice).body).toContain('Bitbucket token')
     expect(reviewGuidance('Bitbucket API tokens require BITBUCKET_EMAIL.')).toContain('BITBUCKET_EMAIL')
     expect(reviewGuidance('Bitbucket rate limit reached. Try again later.')).toContain('Wait')
+    expect(reviewGuidance('Bitbucket pipelines need credentials on the daemon.')).toContain('BITBUCKET_ACCESS_TOKEN')
   })
 
   test('network and offline failures direct users to the project machine', () => {

@@ -23,6 +23,8 @@
 //! `session_meta` carries what `session/new` and `session/load` need (an appended system prompt).
 
 mod code_span;
+#[cfg(all(test, unix))]
+mod compact_tests;
 mod content;
 pub(crate) mod diff;
 #[cfg(all(test, unix))]
@@ -33,6 +35,9 @@ mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
+mod unrecognized;
+#[cfg(all(test, unix))]
+mod unrecognized_tests;
 #[cfg(all(test, unix))]
 mod watchdog_tests;
 pub(crate) mod wire;
@@ -90,6 +95,14 @@ pub(crate) fn idle_words(limit: Duration) -> String {
         "1 second".into()
     } else {
         format!("{secs} seconds")
+    }
+}
+
+/// A startup step that never answered, as its failure detail reads.
+fn stall_detail(step: &str, limit: Option<Duration>) -> String {
+    match limit {
+        Some(limit) => format!("{step}: no answer in {}", idle_words(limit)),
+        None => format!("{step}: no answer"),
     }
 }
 
@@ -218,6 +231,13 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// setting can replace it with a fixed bound or turn it off for new turns, and
     /// `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides the provider default it resolves against.
     const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
+    /// How long one startup step (`initialize`, `session/new`, the first mode/model) may
+    /// go unanswered before the start fails instead of holding the thread forever: the
+    /// spawn-stall shape of a silent agent. Every flavor gets the bound by default; a
+    /// flavor whose agent legitimately starts slower names its own. `authenticate` is
+    /// never bounded by it, because signing in waits on the person, and `session/load`
+    /// keeps its own `LOAD_TIMEOUT` rule.
+    const STARTUP_TIMEOUT: Option<Duration> = Some(turn::STARTUP_TIMEOUT);
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
@@ -283,8 +303,8 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     }
     /// The turn's end for a prompt whose agent went silent for `silent_for`
     /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
-    /// the agent was silent. The prompt is cancelled first, so the next message
-    /// goes to the same session.
+    /// the agent was silent. The prompt is cancelled first; the next message goes
+    /// to the same session when the agent settles, and restarts it when it does not.
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
         let silent = idle_words(silent_for);
         let problem =
@@ -371,9 +391,18 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn completion(&self, _method: &str, _params: &Value) -> Option<Self::Completion> {
         None
     }
-    /// A turn's tokens and cost from the prompt answer's `_meta`.
-    fn turn_usage(&self, _meta: Option<&Meta>) -> (Usage, Option<f64>) {
-        (Usage::default(), None)
+    /// An extension notification this flavor recognizes as its own, even when
+    /// it is not a completion notice (setup phases, MCP status, background
+    /// tasks): recognized-but-ignored, so it is not captured as unrecognized
+    /// diagnostics. Anything else unclaimed is captured.
+    fn recognizes_notice(&self, _method: &str, _params: &Value) -> bool {
+        false
+    }
+    /// A turn's tokens and cost from the prompt answer's `_meta`. Plain ACP: the standard
+    /// per-prompt counters the wire kept under [`wire::PROMPT_USAGE`], for every agent. A flavor
+    /// whose agent reports something else (a cost, cumulative counters) overrides this.
+    fn turn_usage(&self, meta: Option<&Meta>) -> (Usage, Option<f64>) {
+        (per_turn_usage(meta.and_then(|meta| meta.get(wire::PROMPT_USAGE))), None)
     }
     /// The turn's end for a failed `session/prompt`.
     fn prompt_failure(&self, error: &agent_client_protocol::Error) -> DriverEvent {
@@ -413,7 +442,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
         let identity =
             self.tool_identity(&fields.kind.unwrap_or(ToolKind::Other), &title, request.tool_call.meta.as_ref(), fields.raw_input.as_ref());
         let raw = identity.mcp_arguments.or_else(|| fields.raw_input.clone());
-        let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options) });
+        // The typed kind rides along: the tool name can be the agent's own
+        // title or meta name, so the daemon's Plan gate classifies a
+        // read-only request by this, never by the name's wording.
+        let kind = fields.kind.and_then(|kind| serde_json::to_value(kind).ok());
+        let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options), "koko_tool_kind": kind });
         PermissionCard { tool_name: identity.name, input, summary: card_summary(fields, cwd) }
     }
     /// The response to the user's decision on a card (`None`: unanswered), and a notice to show with it.
@@ -535,6 +568,11 @@ struct Shared {
     /// leaving Plan restores the permission mode. A native plan selected
     /// any other way is not Koko's to undo.
     native_plan_by_koko: std::sync::Mutex<bool>,
+    /// The current turn is a Koko Plan turn, native plan mode or not: the
+    /// daemon gate decides every permission request in it (a read asks
+    /// once, a mutation is refused), so `auto_permission` must not answer
+    /// first, whatever the permission mode.
+    plan_turn: std::sync::Mutex<bool>,
     cwd: PathBuf,
     config: std::sync::Mutex<Config>,
     activity: std::sync::Mutex<turn::Activity>,
@@ -544,6 +582,9 @@ struct Shared {
     idle_limit: std::sync::Mutex<AcpIdleLimit>,
     /// The agent's process while it runs (0: not started, or gone).
     pid: std::sync::atomic::AtomicU32,
+    /// The agent's latest advertised commands include `compact`, so the compact
+    /// action can send it even when the flavor names no fixed command.
+    compact_advertised: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -553,12 +594,14 @@ impl Shared {
             pending: Mutex::new(HashMap::new()),
             mode: std::sync::Mutex::new(mode),
             native_plan_by_koko: std::sync::Mutex::new(false),
+            plan_turn: std::sync::Mutex::new(false),
             cwd,
             config: std::sync::Mutex::new(Config::default()),
             activity: std::sync::Mutex::new(turn::Activity::new()),
             woke: tokio::sync::Notify::new(),
             idle_limit: std::sync::Mutex::new(AcpIdleLimit::default()),
             pid: std::sync::atomic::AtomicU32::new(0),
+            compact_advertised: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -759,15 +802,22 @@ impl MessageIds {
     }
 }
 
-/// A prompt's own token usage as the turn's (T3 Code's `acpPerTurnPromptUsage`). ACP's `inputTokens`
-/// counts the cache read and written, which Koko keeps apart; each count is clamped to what holds it.
+/// A prompt's own token usage as the turn's. ACP's `inputTokens` counts the cache read and
+/// written, which Koko keeps apart; each count is clamped to what holds it. Counters that do not
+/// parse read as no usage, so the turn stays unavailable rather than guessed.
 pub(crate) fn per_turn_usage(usage: Option<&Value>) -> Usage {
     let Some(usage) = usage else { return Usage::default() };
     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
     let input = number("inputTokens");
     let read = number("cachedReadTokens").min(input);
     let write = number("cachedWriteTokens").min(input - read);
-    Usage { input_tokens: input - read - write, output_tokens: number("outputTokens"), cache_read_tokens: read, cache_write_tokens: write }
+    Usage {
+        input_tokens: input - read - write,
+        output_tokens: number("outputTokens"),
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        ..Usage::default()
+    }
 }
 
 /// A chunk's agent message id, and whether it is the whole message ([`wire::WHOLE_MESSAGE`], V2 only).
@@ -815,6 +865,7 @@ fn send_prompt<'a, F: AcpFlavor>(
                     cost_usd,
                     duration_ms,
                     anchors: Default::default(),
+                    partial: false,
                 }
             }
             Err(e) => flavor.prompt_failure(&e),
@@ -860,6 +911,9 @@ fn pipes<F: AcpFlavor>(
             }
             let text = String::from_utf8_lossy(&line);
             let raw = text.trim_end_matches(['\n', '\r']);
+            // An update kind the schema does not know fails typed
+            // deserialization before any handler runs; keep its evidence here.
+            unrecognized::capture_raw_line(F::KIND.as_str(), wire_in.generation(), raw);
             let out = if wire_in.passes_through() && !F::REWRITES_INCOMING && !wire::may_carry_prompt_usage(raw) {
                 vec![raw.to_owned()]
             } else {
@@ -1055,6 +1109,12 @@ impl<F: AcpFlavor> Connection<F> {
                 if let SessionUpdate::ConfigOptionUpdate(update) = &n.update {
                     shared.lock_config().options = update.config_options.clone();
                 }
+                if let SessionUpdate::AvailableCommandsUpdate(update) = &n.update {
+                    shared.compact_advertised.store(
+                        update.available_commands.iter().any(|command| command.name == "compact"),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
                 if loading.load(std::sync::atomic::Ordering::Relaxed) {
                     if let Ok(mut last) = last_replay.lock() {
                         *last = Some(tokio::time::Instant::now());
@@ -1080,13 +1140,24 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.progressed();
                     }
                     match &n.update {
-                        SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                        SessionUpdate::ToolCall(call) if matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
+                            activity.tools.remove(&call.tool_call_id.to_string());
+                        }
+                        SessionUpdate::ToolCall(call) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
                         }
                         SessionUpdate::ToolCallUpdate(update)
                             if matches!(update.fields.status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed)) =>
                         {
                             activity.tools.remove(&update.tool_call_id.to_string());
+                        }
+                        // Some agents announce a running tool only through updates, with no
+                        // tool_call first. It is still work, however quiet, so the watchdog
+                        // pauses for it. An update with no status says nothing either way.
+                        SessionUpdate::ToolCallUpdate(update)
+                            if matches!(update.fields.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)) =>
+                        {
+                            activity.tools.entry(update.tool_call_id.to_string()).or_insert(false);
                         }
                         SessionUpdate::UsageUpdate(_) => activity.reply_open = false,
                         _ => {}
@@ -1181,8 +1252,12 @@ impl<F: AcpFlavor> Connection<F> {
             async move |n: UntypedMessage, _cx| {
                 if let Some(complete) = flavor.completion(&n.method, &n.params) {
                     let _ = completions_tx.try_send(complete);
+                } else if !flavor.recognizes_notice(&n.method, &n.params) {
+                    // Not used, and not this flavor's own housekeeping either:
+                    // keep it as bounded, redacted diagnostics instead of
+                    // dropping it silently.
+                    unrecognized::capture_extension(F::KIND.as_str(), &n.method, &n.params);
                 }
-                // Other extension notices (setup phases, MCP status, background tasks) are not used yet.
                 Ok(())
             }
         };
@@ -1206,7 +1281,8 @@ impl<F: AcpFlavor> Connection<F> {
                         Ok(())
                     });
                 }
-                if let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
+                let plan_turn = *shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !plan_turn && let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
                     return responder.respond(response);
                 }
                 let card = flavor.permission_card(&req, &shared.cwd);
@@ -1240,6 +1316,9 @@ impl<F: AcpFlavor> Connection<F> {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: UntypedMessage, responder: Responder<Value>, cx: ConnectionTo<Agent>| {
                 let Some(extension) = flavor.extension_request(&req.method, &req.params) else {
+                    // Still answered method-not-found below; the capture only
+                    // keeps the evidence of what was asked.
+                    unrecognized::capture_extension(F::KIND.as_str(), &req.method, &req.params);
                     return Ok(Handled::No { message: (req, responder), retry: false });
                 };
                 match extension {
@@ -1266,18 +1345,24 @@ impl<F: AcpFlavor> Connection<F> {
             .on_receive_request(on_permission, on_receive_request!())
             .on_receive_request(on_extension, on_receive_request!())
             .connect_with(agent, async |cx: ConnectionTo<Agent>| {
-                let init = cx
-                    .send_request(
+                let init = turn::within(
+                    timings.startup,
+                    cx.send_request(
                         InitializeRequest::new(ProtocolVersion::V1)
                             .client_capabilities(ClientCapabilities::new())
                             .client_info(flavor.client_info())
                             .meta(flavor.initialize_meta()),
                     )
-                    .block_task()
-                    .await;
+                    .block_task(),
+                )
+                .await;
                 let init = match init {
-                    Ok(init) => init,
-                    Err(e) => {
+                    Some(Ok(init)) => init,
+                    None => {
+                        let detail = stall_detail("initialize", timings.startup);
+                        return Err(fail_startup(&mut bound, flavor.startup_error(Startup::Initialize, &detail, "")));
+                    }
+                    Some(Err(e)) => {
                         // An agent that quit (an option it doesn't know, a crash) has said why on stderr.
                         startup::stderr_settled(&mut stderr_closed).await;
                         let stderr = stderr_text(&stderr_tail);
@@ -1344,17 +1429,23 @@ impl<F: AcpFlavor> Connection<F> {
                     }
                     None => {
                         let request = NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers.clone()).meta(session_meta.clone());
-                        let mut created = cx.send_request(request).block_task().await;
-                        if let Err(e) = &created
+                        let mut created = turn::within(timings.startup, cx.send_request(request).block_task()).await;
+                        if let Some(Err(e)) = &created
                             && i32::from(e.code) == AUTH_REQUIRED
                             && let Some(method) = flavor.auth_on_required(&init)
+                            // Signing in waits on the person, so authenticate keeps no bound;
+                            // the retried `session/new` is bounded again.
                             && cx.send_request(AuthenticateRequest::new(method)).block_task().await.is_ok()
                         {
                             let request = NewSessionRequest::new(cwd.clone()).mcp_servers(mcp_servers).meta(session_meta);
-                            created = cx.send_request(request).block_task().await;
+                            created = turn::within(timings.startup, cx.send_request(request).block_task()).await;
                         }
                         match created {
-                            Ok(created) => {
+                            None => {
+                                let detail = stall_detail("session/new", timings.startup);
+                                return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
+                            }
+                            Some(Ok(created)) => {
                                 let mut state = shared.lock_config();
                                 state.modes = created.modes;
                                 if let Some(options) = created.config_options {
@@ -1363,7 +1454,7 @@ impl<F: AcpFlavor> Connection<F> {
                                 drop(state);
                                 created.session_id
                             }
-                            Err(e) => {
+                            Some(Err(e)) => {
                                 let error = flavor.startup_error(Startup::NewSession, &format!("session/new: {e}"), "");
                                 return Err(fail_startup(&mut bound, error));
                             }
@@ -1372,15 +1463,28 @@ impl<F: AcpFlavor> Connection<F> {
                 };
 
                 let modes = shared.lock_config().modes.clone();
-                if let Some(mode) = flavor.session_mode_in(config.permission_mode, modes.as_ref()) {
-                    let _ = cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode)).block_task().await;
+                if let Some(mode) = flavor.session_mode_in(config.permission_mode, modes.as_ref())
+                    && turn::within(timings.startup, cx.send_request(SetSessionModeRequest::new(session_id.clone(), mode)).block_task())
+                        .await
+                        .is_none()
+                {
+                    let detail = stall_detail("session/set_mode", timings.startup);
+                    return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
                 }
                 // A model that cannot be set must not pass as the one in use, unless the flavor says otherwise.
-                let (model, model_notice) =
-                    match apply_config::<F>(&cx, &session_id, &*flavor, &shared, config.model.clone(), config.effort.as_deref()).await {
-                        Ok(model) => (model, None),
-                        Err((model, notice)) => (model, Some(notice)),
-                    };
+                let applied = turn::within(
+                    timings.startup,
+                    apply_config::<F>(&cx, &session_id, &*flavor, &shared, config.model.clone(), config.effort.as_deref()),
+                )
+                .await;
+                let (model, model_notice) = match applied {
+                    Some(Ok(model)) => (model, None),
+                    Some(Err((model, notice))) => (model, Some(notice)),
+                    None => {
+                        let detail = stall_detail("session/set_config_option", timings.startup);
+                        return Err(fail_startup(&mut bound, flavor.startup_error(Startup::NewSession, &detail, "")));
+                    }
+                };
 
                 {
                     let state = shared.lock_config();
@@ -1453,7 +1557,8 @@ impl<F: AcpFlavor> Connection<F> {
                                     cost_usd: None,
                                     duration_ms: 0,
                                     anchors: Default::default(),
-                                };
+                                    partial: false,
+};
                                 let control = Control { cx: &cx, session_id: &session_id, flavor: &*flavor, started };
                                 let settled = turn::settle_watched(
                                     std::future::pending(),
@@ -1650,6 +1755,19 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
         *self.shared.idle_limit.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = limit;
     }
 
+    fn event_ingress(&self) -> Option<crate::EventIngressSnapshot> {
+        let snapshot = self.shared.events.snapshot();
+        Some(crate::EventIngressSnapshot {
+            queued: snapshot.queued,
+            queued_bytes: snapshot.queued_bytes,
+            accepted: snapshot.accepted,
+            coalesced: snapshot.coalesced,
+            dropped: snapshot.dropped,
+            evicted: snapshot.evicted,
+            terminal_overflow: snapshot.terminal_overflow,
+        })
+    }
+
     async fn steer(&self, _message_id: &str, message: &UserMessage) -> Result<()> {
         if !self.steers {
             return Err(if F::STEER_FALLBACK { DriverError::SteerFallback } else { DriverError::Unsupported(crate::NO_STEERING.into()) });
@@ -1663,7 +1781,11 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
     }
 
     async fn compact(&self) -> Result<()> {
-        match F::COMPACT {
+        // A flavor's fixed command wins. A generic agent compacts through the
+        // `compact` command it advertised, under that name; one that advertised
+        // none (or withdrew it mid-session) stays unsupported.
+        let advertised = self.shared.compact_advertised.load(std::sync::atomic::Ordering::Relaxed);
+        match F::COMPACT.or(advertised.then_some("/compact")) {
             Some(command) => self.send_message(&uuid::Uuid::now_v7().to_string(), &UserMessage::text(command)).await,
             None => Err(DriverError::Unsupported(crate::NO_COMPACTION.into())),
         }
@@ -1684,17 +1806,26 @@ impl<F: AcpFlavor> AgentSession for Handle<F> {
 
     async fn set_interaction_mode(&self, mode: InteractionMode) -> Result<()> {
         let modes = self.shared.lock_config().modes.clone();
-        let Some(plan_id) = self.flavor.native_plan_mode(modes.as_ref()) else { return Ok(()) };
+        let plan_id = self.flavor.native_plan_mode(modes.as_ref());
         let permission = *self.shared.mode.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let by_koko = *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if mode == InteractionMode::Plan {
-            if by_koko {
-                return Ok(());
+            // Select the native plan mode when the session advertises one;
+            // the Plan turn is recorded either way, so the daemon gate, not
+            // `auto_permission`, decides this turn's permission requests.
+            if let Some(plan_id) = plan_id
+                && !by_koko
+            {
+                self.request(|reply| SessionCommand::SetMode { mode: permission, id: plan_id, reply }).await?;
+                *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
             }
-            self.request(|reply| SessionCommand::SetMode { mode: permission, id: plan_id, reply }).await?;
-            *self.shared.native_plan_by_koko.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+            *self.shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
             return Ok(());
         }
+        *self.shared.plan_turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        // Leaving Plan restores the permission mode only when Koko selected
+        // the native plan; one the person selected independently is theirs
+        // to keep, and this turn simply stops being a Plan turn.
         if !by_koko {
             return Ok(());
         }

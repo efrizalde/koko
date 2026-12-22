@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyDictionary,
+  DictationController,
+  dictationComposerState,
+  dictationNotice,
+  dictationOutcome,
   chooseTranscript,
   dictationGate,
   dictationTransition,
@@ -9,9 +13,13 @@ import {
   IDLE_DICTATION,
   insertTranscript,
   mergeDictionaries,
+  mergeDictatedTranscript,
   needsSpaceBetween,
+  NO_SPEECH_NOTE_MS,
   nextFailoverDestination,
   planClips,
+  rebasePartial,
+  redactVoiceCredential,
   removeFillers,
   resampleLinear,
   transcribeClips,
@@ -264,4 +272,278 @@ test("session lifecycle: send finishes first, cancel discards idempotently", () 
     pendingSend: false,
   });
   assert.equal(dictationTransition(recording, "fail").phase, "failed");
+});
+
+test("the meter sits above a typable editor until send locks it", () => {
+  assert.deepEqual(dictationComposerState({ phase: "idle", pendingSend: false }), {
+    meter: null,
+    editorEditable: true,
+  });
+  for (const phase of ["preparing", "recording", "transcribing"]) {
+    assert.deepEqual(dictationComposerState({ phase, pendingSend: false }), {
+      meter: "above-editor",
+      editorEditable: true,
+    });
+  }
+  assert.deepEqual(dictationComposerState({ phase: "transcribing", pendingSend: true }), {
+    meter: "above-editor",
+    editorEditable: false,
+  });
+  assert.deepEqual(dictationComposerState({ phase: "failed", pendingSend: false }), {
+    meter: null,
+    editorEditable: true,
+  });
+});
+
+test("a path typed while recording and the transcript both land, selection kept", () => {
+  // Fixture: dictation starts in an empty composer, a file path is
+  // typed mid-recording, then the transcript merges at the selection.
+  const typed = "src/main.ts";
+  const merged = mergeDictatedTranscript(typed, { start: typed.length, end: typed.length }, "fix the bug");
+  assert.equal(merged.text, "src/main.ts fix the bug");
+  assert.deepEqual(merged.selection, { start: merged.text.length, end: merged.text.length });
+  // Typing in the middle is preserved on both sides of the merge.
+  const middle = mergeDictatedTranscript("open then ship", { start: 5, end: 5 }, "the file");
+  assert.equal(middle.text, "open the file then ship");
+  assert.deepEqual(middle.selection, { start: 13, end: 13 });
+  // Only the selected range is replaced.
+  const replaced = mergeDictatedTranscript("fix src/old.ts now", { start: 4, end: 14 }, "src/new.ts");
+  assert.equal(replaced.text, "fix src/new.ts now");
+});
+
+test("dictating over a fully selected draft appends and keeps every character", () => {
+  // Selecting all to copy a backup, then dictating a follow-up, must not
+  // wipe the unsent draft.
+  const draft = "my long unsent draft";
+  const merged = mergeDictatedTranscript(draft, { start: 0, end: draft.length }, "follow up");
+  assert.equal(merged.text, "my long unsent draft follow up");
+  assert.deepEqual(merged.selection, { start: merged.text.length, end: merged.text.length });
+  // A selection clamped past the draft bounds still counts as full.
+  const clamped = mergeDictatedTranscript(draft, { start: 0, end: draft.length + 10 }, "again");
+  assert.equal(clamped.text, "my long unsent draft again");
+  // Spacing follows the same boundary rules as any other insertion.
+  const cjk = mergeDictatedTranscript("你好", { start: 0, end: 2 }, "世界");
+  assert.equal(cjk.text, "你好世界");
+  // A partial selection still replaces only that range, even at the edges.
+  const head = mergeDictatedTranscript("old draft text", { start: 0, end: 3 }, "new");
+  assert.equal(head.text, "new draft text");
+  const tail = mergeDictatedTranscript("draft old", { start: 6, end: 9 }, "new");
+  assert.equal(tail.text, "draft new");
+  // An empty draft is just an insertion, and a silent transcript over a
+  // full selection changes nothing.
+  assert.equal(mergeDictatedTranscript("", { start: 0, end: 0 }, "first words").text, "first words");
+  assert.equal(mergeDictatedTranscript(draft, { start: 0, end: draft.length }, "  ").text, draft);
+});
+
+test("silence is the same quiet self-clearing note everywhere, failure keeps retry", () => {
+  const quiet = { tone: "quiet", message: "No speech heard", autoClearMs: NO_SPEECH_NOTE_MS, retry: false };
+  // Composer, settings voice test, and text fields render this one
+  // notice; there is no per-surface variant to drift.
+  assert.deepEqual(dictationNotice(dictationOutcome("")), quiet);
+  assert.deepEqual(dictationNotice(dictationOutcome("um uh")), quiet);
+  assert.deepEqual(dictationNotice({ kind: "silence" }), quiet);
+  assert.deepEqual(dictationNotice({ kind: "failure", message: "provider dropped" }), {
+    tone: "error",
+    message: "provider dropped",
+    autoClearMs: null,
+    retry: true,
+  });
+  assert.equal(dictationNotice({ kind: "transcript", text: "hello" }), null);
+});
+
+test("deferred partials rebase around manual edits, never over them", () => {
+  const published = "hello wrld";
+  const range = { start: 6, end: 10 };
+  assert.deepEqual(rebasePartial(published, range, "src/x.ts hello wrld", "world"), {
+    text: "src/x.ts hello world",
+    voiceRange: { start: 15, end: 20 },
+  });
+  assert.deepEqual(rebasePartial(published, range, "hello wrld please", "world"), {
+    text: "hello world please",
+    voiceRange: { start: 6, end: 11 },
+  });
+  // An edit inside the published voice range defers the partial.
+  assert.equal(rebasePartial(published, range, "hello world", "worlds"), null);
+  assert.equal(rebasePartial(published, range, "say hello wrld please", "world"), null);
+});
+
+function fakeRecognizer({ connect, finish } = {}) {
+  const calls = { connect: 0, sent: [], finish: 0, cancel: 0 };
+  return {
+    calls,
+    async connect() {
+      calls.connect += 1;
+      if (connect) await connect(calls.connect);
+    },
+    sendAudio(chunk) {
+      calls.sent.push([...chunk]);
+    },
+    async finish() {
+      calls.finish += 1;
+      return finish ? finish(calls.finish) : "hello world";
+    },
+    cancel() {
+      calls.cancel += 1;
+    },
+  };
+}
+
+const voicedChunk = () => new Float32Array([0.5, -0.5]);
+const silentChunk = () => new Float32Array([0.001, -0.001]);
+
+test("audio spoken while connecting is buffered and delivered in order", async () => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const recognizer = fakeRecognizer({ connect: () => gate });
+  const controller = new DictationController({ recognizer });
+  await controller.start();
+  controller.pushAudio(new Float32Array([0.5]));
+  controller.pushAudio(new Float32Array([0.25]));
+  assert.deepEqual(recognizer.calls.sent, []);
+  release();
+  const outcome = await controller.stop();
+  assert.deepEqual(outcome, { kind: "transcript", text: "hello world" });
+  assert.deepEqual(recognizer.calls.sent, [[0.5], [0.25]]);
+  assert.equal(controller.session.phase, "idle");
+});
+
+test("stopping early surfaces a connection failure through the stop result", async () => {
+  const recognizer = fakeRecognizer({
+    connect: async () => {
+      throw new Error("connection refused");
+    },
+  });
+  const controller = new DictationController({ recognizer });
+  await controller.start();
+  controller.pushAudio(voicedChunk());
+  assert.deepEqual(await controller.stop(), { kind: "failure", message: "connection refused" });
+  assert.equal(controller.hasRetainedAudio, true);
+});
+
+test("a silent take ends without waiting for the connection and retains nothing", async () => {
+  const recognizer = fakeRecognizer({ connect: () => new Promise(() => {}) });
+  const controller = new DictationController({ recognizer });
+  await controller.start();
+  controller.pushAudio(silentChunk());
+  assert.deepEqual(await controller.stop(), { kind: "silence" });
+  assert.equal(controller.hasRetainedAudio, false);
+  assert.equal(recognizer.calls.finish, 0);
+});
+
+test("send during recording locks editing, then settles once", async () => {
+  const recognizer = fakeRecognizer();
+  const controller = new DictationController({ recognizer });
+  await controller.start();
+  controller.pushAudio(voicedChunk());
+  assert.equal(controller.composerState().editorEditable, true);
+  controller.pressSend();
+  assert.deepEqual(controller.session, { phase: "transcribing", pendingSend: true });
+  assert.equal(controller.composerState().editorEditable, false);
+  assert.deepEqual(await controller.stop(), { kind: "transcript", text: "hello world" });
+  assert.equal(recognizer.calls.finish, 1);
+  assert.equal(controller.composerState().editorEditable, true);
+});
+
+test("partials throttle while unstable, apply at once when stable, never resurrect", async () => {
+  let clock = 0;
+  const controller = new DictationController({
+    recognizer: fakeRecognizer(),
+    now: () => clock,
+    partialThrottleMs: 400,
+  });
+  await controller.start();
+  assert.equal(controller.offerPartial("hel", false), "hel");
+  clock = 100;
+  assert.equal(controller.offerPartial("hello", false), null);
+  assert.equal(controller.flushDeferredPartial(), null);
+  clock = 400;
+  assert.equal(controller.flushDeferredPartial(), "hello");
+  clock = 450;
+  assert.equal(controller.offerPartial("hello world", true), "hello world");
+  controller.cancel();
+  clock = 5000;
+  assert.equal(controller.offerPartial("zombie", true), null);
+  assert.equal(controller.flushDeferredPartial(), null);
+  assert.equal(controller.hasRetainedAudio, false);
+});
+
+test("retry replays retained audio without reopening the microphone", async () => {
+  const recognizer = fakeRecognizer({
+    finish: (attempt) => {
+      if (attempt === 1) throw new Error("provider dropped");
+      return "recovered words";
+    },
+  });
+  const controller = new DictationController({ recognizer });
+  await controller.start();
+  controller.pushAudio(voicedChunk());
+  assert.deepEqual(await controller.stop(), { kind: "failure", message: "provider dropped" });
+  assert.equal(controller.hasRetainedAudio, true);
+  assert.deepEqual(await controller.retry(), { kind: "transcript", text: "recovered words" });
+  // The same chunk was sent once live and once on replay.
+  assert.deepEqual(recognizer.calls.sent, [
+    [0.5, -0.5],
+    [0.5, -0.5],
+  ]);
+});
+
+test("cancel and microphone errors retain nothing", async () => {
+  const cancelled = new DictationController({ recognizer: fakeRecognizer() });
+  await cancelled.start();
+  cancelled.pushAudio(voicedChunk());
+  cancelled.cancel();
+  assert.equal(cancelled.hasRetainedAudio, false);
+  assert.deepEqual(await cancelled.retry(), { kind: "silence" });
+
+  const mic = new DictationController({ recognizer: fakeRecognizer() });
+  await mic.start();
+  mic.pushAudio(voicedChunk());
+  assert.deepEqual(mic.microphoneError(new Error("device unplugged")), {
+    kind: "failure",
+    message: "device unplugged",
+  });
+  assert.equal(mic.hasRetainedAudio, false);
+});
+
+test("the synced credential is redacted from shown errors", async () => {
+  assert.equal(redactVoiceCredential("auth failed for key-123", "key-123"), "auth failed for [redacted]");
+  assert.equal(redactVoiceCredential("token a%20b rejected", "a b"), "token [redacted] rejected");
+  const recognizer = fakeRecognizer({
+    connect: async () => {
+      throw new Error("startup rejected key-123");
+    },
+  });
+  const controller = new DictationController({ recognizer, credential: "key-123" });
+  await controller.start();
+  controller.pushAudio(voicedChunk());
+  assert.deepEqual(await controller.stop(), { kind: "failure", message: "startup rejected [redacted]" });
+  assert.deepEqual(controller.microphoneError(new Error("mic failed with key-123")), {
+    kind: "failure",
+    message: "mic failed with [redacted]",
+  });
+});
+
+test("capture fails rather than sending unfiltered audio", async () => {
+  const recognizer = fakeRecognizer();
+  const controller = new DictationController({
+    recognizer,
+    speakerFilter: async () => {
+      throw new Error("filter model missing");
+    },
+  });
+  await assert.rejects(controller.start(), /filter model missing/);
+  assert.equal(recognizer.calls.connect, 0);
+  assert.deepEqual(recognizer.calls.sent, []);
+  assert.equal(controller.session.phase, "failed");
+
+  const filtered = new DictationController({
+    recognizer,
+    speakerFilter: async () => (chunk) => chunk.map((sample) => sample / 2),
+  });
+  await filtered.start();
+  filtered.pushAudio(new Float32Array([0.5]));
+  await filtered.stop();
+  assert.deepEqual(recognizer.calls.sent, [[0.25]]);
 });

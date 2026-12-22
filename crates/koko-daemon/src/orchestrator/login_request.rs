@@ -197,6 +197,7 @@ impl Checker {
             Plan::Known(recipe) => cli_login::verify(recipe, &self.binary, &self.cwd).await,
             Plan::Custom { verify, .. } => {
                 let mut command = tokio::process::Command::new(cli_login::shell()).no_window();
+                koko_protocol::process::strip_spawn_env(&mut command);
                 command
                     .args(cli_login::shell_args(verify))
                     .current_dir(&self.cwd)

@@ -61,6 +61,15 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
   assert.deepEqual(ids({ query: "codex" }), ["e"]);
   assert.deepEqual(ids({ tag: "urgent" }), ["e"], "the tag filter matches case-insensitively");
   assert.deepEqual(ids({ tag: "waiting" }), []);
+  const tagged = [
+    thread("cafe", { tags: ["Café"] }),
+    thread("city", { tags: ["İstanbul"] }),
+    thread("plain", { tags: ["Istanbul"] }),
+  ];
+  const byTag = (tag) =>
+    filterThreads({ threads: tagged, projects, spaceId: "s1", filter: { ...DEFAULT_FILTER, tag }, isWorking: working }).map((t) => t.id);
+  assert.deepEqual(byTag("cafe"), ["cafe"], "the tag filter folds accents");
+  assert.deepEqual(byTag("istanbul").sort(), ["city", "plain"], "the tag filter folds capital I and dotted capital I alike");
   assert.deepEqual(ids({ query: "urgent" }), ["e"], "search finds tags too");
 });
 
@@ -306,4 +315,25 @@ test("shelves and grouped sections keep running order through steady ticks (#745
   assert.equal(tick("b", now - 10_000), false);
   assert.equal(tick("a", now), false);
   assert.deepEqual(orders(), { shelf: ["b", "a"], groups: ["p2", "p1"], list: ["b", "a"] });
+});
+
+test("shelves: an unseen mention leads Needs you and wakes its group from Snoozed", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("approval", { status: "awaiting-approval", updated_at: at(1) }),
+    thread("mentioned-old", { updated_at: at(90) }),
+    thread("mentioned-snoozed", { updated_at: at(80), snoozed_indefinitely: true }),
+    thread("snoozed", { updated_at: at(70), snoozed_indefinitely: true }),
+    thread("plain", { updated_at: at(5) }),
+  ];
+  const signals = {
+    now,
+    pending: { approval: { own: "approval" } },
+    mentions: { "mentioned-old": "2026-10-24T10:00:00Z", "mentioned-snoozed": "2026-10-24T11:00:00Z" },
+  };
+  const shelves = threadShelves(threads, signals, working);
+  assert.deepEqual(shelves.needsYou.map((t) => t.id), ["mentioned-snoozed", "mentioned-old", "approval"]);
+  assert.deepEqual(shelves.snoozed.map((t) => t.id), ["snoozed"]);
+  assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
+  assert.equal(shelves.counts.needsYou, 3);
 });

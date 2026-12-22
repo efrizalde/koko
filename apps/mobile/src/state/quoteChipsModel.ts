@@ -6,7 +6,9 @@
 // after it in the user's own voice, so quoted material cannot pass as a
 // fresh instruction. Chips live in this store keyed by thread id (or "new"
 // for the new-chat composer), so they survive the composer remounting and
-// navigating away and back, like the rest of the draft.
+// navigating away and back, like the rest of the draft. The store also
+// carries the versioned on-device format (`quoteChips.ts` owns the file),
+// so unsent chips and their comments survive the app restarting too.
 import { MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
 
 export type { QuoteRole };
@@ -26,6 +28,12 @@ export interface QuoteChip {
   /** Canonical message and turn ids, so tapping the chip jumps back to it. */
   sourceMessageId: string;
   sourceTurnId: string;
+  /**
+   * The source thread's project when it was quoted, when known. It tells a
+   * deleted source apart from one merely paged out of the thread list, so
+   * only a truly gone source loses its jump back.
+   */
+  sourceProjectId?: string;
   /** The user's own words about this quote; sent after it, outside the blockquote. */
   comment: string;
 }
@@ -36,6 +44,7 @@ export interface QuoteSource {
   messageId: string;
   turnId: string;
   role: QuoteRole;
+  projectId?: string;
 }
 
 /** A message as a chip: capped, source kept, no comment yet. Null when there is nothing to quote. */
@@ -52,6 +61,7 @@ export function makeQuoteChip(selected: string, source: QuoteSource): QuoteChip 
     sourceSeq: source.seq,
     sourceMessageId: source.messageId,
     sourceTurnId: source.turnId,
+    ...(source.projectId ? { sourceProjectId: source.projectId } : {}),
     comment: "",
   };
 }
@@ -65,10 +75,37 @@ export function addQuoteChip(list: readonly QuoteChip[], chip: QuoteChip): { lis
   return { list: [...list, chip], result: "added" };
 }
 
-/** The chip's source line: whose message, and whether it was cut. */
-export function quoteChipLabel(chip: QuoteChip): string {
+/** The chip's source line: whose message, whether it was cut, and whether its source is gone. */
+export function quoteChipLabel(chip: QuoteChip, sourceAvailable = true): string {
   const whose = chip.role === "user" ? "Your message" : "Assistant reply";
-  return chip.truncated ? `${whose} · truncated` : whose;
+  const parts = [whose];
+  if (chip.truncated) parts.push("truncated");
+  if (!sourceAvailable) parts.push("source unavailable");
+  return parts.join(" · ");
+}
+
+/**
+ * Whether tapping the chip can jump back to its source. A chip whose source
+ * thread is gone still sends as attributed quoted text with its comment;
+ * only the jump goes away. Absence from the thread list alone does not prove
+ * a thread is gone: the list may not have loaded yet, and settled threads
+ * page out of it (`omittedByProject` counts those per project), so both
+ * unknowns keep the jump rather than stranding a live source.
+ */
+export function quoteChipJumpAvailable(
+  chip: QuoteChip,
+  known: {
+    currentThreadId?: string;
+    listedThreadIds: ReadonlySet<string>;
+    listsReady: boolean;
+    omittedByProject: Readonly<Record<string, number>>;
+  },
+): boolean {
+  if (chip.sourceThreadId === known.currentThreadId) return true;
+  if (known.listedThreadIds.has(chip.sourceThreadId)) return true;
+  if (!known.listsReady) return true;
+  if (chip.sourceProjectId && (known.omittedByProject[chip.sourceProjectId] ?? 0) > 0) return true;
+  return false;
 }
 
 /** The chip's one-line face: the quote's first line, clipped. */
@@ -93,16 +130,159 @@ export function serializeQuoteChips(chips: readonly QuoteChip[]): string {
   return chips.map(serializeQuoteChip).join("\n\n");
 }
 
+// ---- the persisted format ----
+
+/**
+ * The on-device envelope version. A file written by a newer app is left
+ * exactly as found (never misread, never overwritten), so downgrading and
+ * upgrading again keeps the chips; see `parseQuoteChipsStore`.
+ */
+export const QUOTE_CHIPS_STORE_VERSION = 1;
+
+/** Every draft's held chips, keyed by thread id or "new". */
+export type QuoteChipDrafts = Record<string, QuoteChip[]>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0;
+
+/**
+ * A stored chip, checked field by field; anything else drops the chip, never
+ * the draft around it. The text is re-capped the way `makeQuoteChip` caps
+ * it, so a hand-edited or half-written file cannot restore a chip that
+ * misstates its quote or sends past the cap.
+ */
+export function readQuoteChip(value: unknown): QuoteChip | null {
+  if (!isRecord(value)) return null;
+  if (!isNonEmptyString(value.id) || !isNonEmptyString(value.text)) return null;
+  if (value.role !== "user" && value.role !== "assistant") return null;
+  if (!isNonEmptyString(value.sourceThreadId)) return null;
+  if (!isNonEmptyString(value.sourceMessageId) || !isNonEmptyString(value.sourceTurnId)) return null;
+  if (typeof value.sourceSeq !== "number" || !Number.isFinite(value.sourceSeq) || value.sourceSeq < 0)
+    return null;
+  if (value.comment !== undefined && typeof value.comment !== "string") return null;
+  if (value.truncated !== undefined && typeof value.truncated !== "boolean") return null;
+  if (value.sourceProjectId !== undefined && !isNonEmptyString(value.sourceProjectId)) return null;
+  const text = value.text.trim();
+  if (!text) return null;
+  const overCap = text.length > MAX_QUOTE_CHARS;
+  return {
+    id: value.id,
+    text: overCap ? text.slice(0, MAX_QUOTE_CHARS).trimEnd() : text,
+    role: value.role,
+    truncated: value.truncated === true || overCap,
+    sourceThreadId: value.sourceThreadId,
+    sourceSeq: Math.trunc(value.sourceSeq),
+    sourceMessageId: value.sourceMessageId,
+    sourceTurnId: value.sourceTurnId,
+    ...(isNonEmptyString(value.sourceProjectId) ? { sourceProjectId: value.sourceProjectId } : {}),
+    comment: typeof value.comment === "string" ? value.comment : "",
+  };
+}
+
+/** Stored chips for one draft: valid ones in order, duplicates dropped, cap kept. */
+export function readQuoteChips(value: unknown): QuoteChip[] {
+  if (!Array.isArray(value)) return [];
+  const chips: QuoteChip[] = [];
+  const seen = new Set<string>();
+  for (const held of value) {
+    const chip = readQuoteChip(held);
+    if (!chip || seen.has(chip.id)) continue;
+    seen.add(chip.id);
+    chips.push(chip);
+    if (chips.length >= MAX_QUOTE_CHIPS) break;
+  }
+  return chips;
+}
+
+export type QuoteChipsStoreRead =
+  | { status: "empty"; drafts: QuoteChipDrafts }
+  | { status: "ok"; drafts: QuoteChipDrafts }
+  | { status: "unsupported"; drafts: QuoteChipDrafts }
+  | { status: "corrupt"; drafts: QuoteChipDrafts };
+
+/**
+ * The saved chips, tolerantly per chip but strictly per envelope: an
+ * unreadable file, or one a newer app wrote, reports its status instead of
+ * pretending to be empty, so the caller can leave the file untouched rather
+ * than overwrite chips it cannot read. A chip whose source thread is gone
+ * is kept whole; only its jump back goes away (`quoteChipJumpAvailable`).
+ */
+export function parseQuoteChipsStore(raw: string | null | undefined): QuoteChipsStoreRead {
+  if (!raw) return { status: "empty", drafts: {} };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: "corrupt", drafts: {} };
+  }
+  if (!isRecord(parsed) || typeof parsed.version !== "number" || !Number.isInteger(parsed.version))
+    return { status: "corrupt", drafts: {} };
+  if (parsed.version > QUOTE_CHIPS_STORE_VERSION) return { status: "unsupported", drafts: {} };
+  if (parsed.version < 1 || !isRecord(parsed.drafts)) return { status: "corrupt", drafts: {} };
+  const drafts: QuoteChipDrafts = {};
+  for (const [key, value] of Object.entries(parsed.drafts)) {
+    if (!key) continue;
+    const chips = readQuoteChips(value);
+    if (chips.length) drafts[key] = chips;
+  }
+  return { status: "ok", drafts };
+}
+
+export function serializeQuoteChipsStore(drafts: QuoteChipDrafts): string {
+  const kept: QuoteChipDrafts = {};
+  for (const [key, chips] of Object.entries(drafts))
+    if (key && chips.length) kept[key] = chips.slice(0, MAX_QUOTE_CHIPS);
+  return JSON.stringify({ version: QUOTE_CHIPS_STORE_VERSION, drafts: kept });
+}
+
+/**
+ * Restored chips meeting chips already held this session (a quote seeded
+ * into the composer before the restore landed): restored order stands, the
+ * session's copy of a chip wins over the saved one (its comment is newer),
+ * session-only chips follow, and the cap still holds.
+ */
+export function mergeRestoredQuoteChips(
+  restored: readonly QuoteChip[],
+  current: readonly QuoteChip[],
+): QuoteChip[] {
+  const merged = restored.map((chip) => current.find((held) => held.id === chip.id) ?? chip);
+  for (const chip of current)
+    if (!merged.some((held) => held.id === chip.id)) merged.push(chip);
+  return merged.slice(0, MAX_QUOTE_CHIPS);
+}
+
 // ---- the per-draft store ----
 
 const chipsByKey = new Map<string, QuoteChip[]>();
 const noChips: QuoteChip[] = [];
 const listeners = new Set<() => void>();
 
-function publish(key: string, list: QuoteChip[]) {
+/**
+ * How a store change reaches the device. Structural changes (add, remove,
+ * take for sending, clear) write at once, so a sent or removed chip can
+ * never resurrect on the next launch; comment typing may coalesce briefly
+ * ("soon"), with a flush when the app backgrounds.
+ */
+export type QuoteChipsPersister = (drafts: QuoteChipDrafts, urgency: "now" | "soon") => void;
+let persister: QuoteChipsPersister | null = null;
+
+/** Attach (or detach, in tests) the on-device writer; `quoteChips.ts` owns the real one. */
+export function setQuoteChipsPersister(next: QuoteChipsPersister | null) {
+  persister = next;
+}
+
+/** A snapshot of every draft's chips, for the persister. */
+export function quoteChipDrafts(): QuoteChipDrafts {
+  return Object.fromEntries([...chipsByKey].map(([key, chips]) => [key, [...chips]]));
+}
+
+function publish(key: string, list: QuoteChip[], urgency: "now" | "soon" = "now") {
   if (list.length) chipsByKey.set(key, list);
   else chipsByKey.delete(key);
   for (const listener of listeners) listener();
+  persister?.(quoteChipDrafts(), urgency);
 }
 
 export function subscribeQuoteChips(listener: () => void): () => void {
@@ -114,6 +294,22 @@ export function quoteChipsFor(key: string): QuoteChip[] {
   return chipsByKey.get(key) ?? noChips;
 }
 
+/**
+ * Restore the saved drafts into the store. Merging (never replacing) keeps a
+ * chip seeded into a composer before the restore landed, and restoring does
+ * not write back: the file already says this.
+ */
+export function hydrateQuoteChips(drafts: QuoteChipDrafts) {
+  let changed = false;
+  for (const [key, restored] of Object.entries(drafts)) {
+    if (!restored.length) continue;
+    const merged = mergeRestoredQuoteChips(restored, quoteChipsFor(key));
+    chipsByKey.set(key, merged);
+    changed = true;
+  }
+  if (changed) for (const listener of listeners) listener();
+}
+
 /** Quote a message into a draft; the result says whether a chip landed, was already held, or the draft is full. */
 export function addQuoteToDraft(key: string, chip: QuoteChip): AddQuoteResult {
   const { list, result } = addQuoteChip(quoteChipsFor(key), chip);
@@ -122,11 +318,21 @@ export function addQuoteToDraft(key: string, chip: QuoteChip): AddQuoteResult {
 }
 
 export function setQuoteChipComment(key: string, id: string, comment: string) {
-  publish(key, quoteChipsFor(key).map((chip) => (chip.id === id ? { ...chip, comment } : chip)));
+  const held = quoteChipsFor(key);
+  if (!held.some((chip) => chip.id === id && chip.comment !== comment)) return;
+  publish(key, held.map((chip) => (chip.id === id ? { ...chip, comment } : chip)), "soon");
 }
 
 export function removeQuoteChip(key: string, id: string) {
-  publish(key, quoteChipsFor(key).filter((chip) => chip.id !== id));
+  const held = quoteChipsFor(key);
+  if (!held.some((chip) => chip.id === id)) return;
+  publish(key, held.filter((chip) => chip.id !== id));
+}
+
+/** Clear a draft's chips whole (the composer was cleared, e.g. stashed), persisted copy included. */
+export function clearQuoteChips(key: string) {
+  if (!chipsByKey.has(key)) return;
+  publish(key, []);
 }
 
 /** Take a draft's chips for sending (or restore them after a failed send). */
@@ -134,6 +340,21 @@ export function takeQuoteChips(key: string): QuoteChip[] {
   const held = quoteChipsFor(key);
   if (held.length) publish(key, []);
   return held;
+}
+
+/**
+ * The thread finished moving to another machine: its chips move to the thread
+ * it continues as, merged beside any chips already held there so neither
+ * draft loses its quotes. A replay finds no chips under the old id.
+ */
+export function carryQuoteChips(fromKey: string, toKey: string): boolean {
+  if (fromKey === toKey) return false;
+  const carried = quoteChipsFor(fromKey);
+  if (!carried.length) return false;
+  const held = quoteChipsFor(toKey);
+  publish(toKey, [...held, ...carried.filter((chip) => !held.some((other) => other.id === chip.id))]);
+  publish(fromKey, []);
+  return true;
 }
 
 export function restoreQuoteChips(key: string, chips: readonly QuoteChip[]) {

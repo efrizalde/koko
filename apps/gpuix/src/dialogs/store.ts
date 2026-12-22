@@ -8,6 +8,8 @@ type Dialog =
   | { kind: 'group'; path: string }
   /** The members of a group project (sidebar menu, palette, badge card). */
   | { kind: 'repositories'; projectId: string }
+  /** #997: the main folder plus additional folders anywhere on the same machine. */
+  | { kind: 'folders'; projectId: string }
   | { kind: 'worktree'; threadId: string; machineId?: string }
   /** Export a thread as a ZIP (`dialogs/ExportThread.tsx`); built on the thread's machine. */
   | { kind: 'export'; threadId: string; machineId?: string }
@@ -30,8 +32,28 @@ type Dialog =
   | { kind: 'secret'; threadId?: string; projectId?: string }
   /** Snooze a thread: presets plus a custom time (`dialogs/Snooze.tsx`). */
   | { kind: 'snooze'; threadId: string }
+  /** A thread's persistent goal editor (#114); `machineId` names the thread's machine when it is not this one. */
+  | { kind: 'goal'; threadId: string; machineId?: string }
 let dialog: Dialog | null = null
+// Every opening is its own instance, even for the same thread or account: an
+// action that finishes late closes only the instance that started it, never
+// the dialog now on screen, and busy/error state never carries across.
+let instance = 0
 const listeners = new Set<() => void>()
 export type WorkspaceDialog = NonNullable<typeof dialog>
-export function showDialog(next: Dialog | null) { dialog = next; for (const listener of listeners) listener() }
+export function showDialog(next: Dialog | null) { dialog = next; instance++; for (const listener of listeners) listener() }
+export const dialogOpen = () => dialog !== null
+/** Close only if `opened` is still the dialog on screen. Returns whether it closed. */
+export function closeDialog(opened: number) {
+  if (opened !== instance || !dialog) return false
+  showDialog(null)
+  return true
+}
+export function currentDialogInstance() { return instance }
 export function useDialog() { return useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => dialog) }
+/** The dialog on screen with its instance id, for keying and scoped close. */
+export function useDialogInstance() {
+  const current = useDialog()
+  const opened = useSyncExternalStore((fn) => { listeners.add(fn); return () => { listeners.delete(fn) } }, () => instance)
+  return { dialog: current, instance: opened }
+}

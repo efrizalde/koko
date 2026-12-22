@@ -88,7 +88,7 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
     {
       id: "bottombar",
       title: TITLES.bottombar,
-      icon: "house",
+      icon: "rectangle.bottomthird.inset.filled",
       subtitle: bottomBarShown
         ? `Home, Threads, ${bottomBarShown}, More`
         : "Home, Threads, More",
@@ -97,15 +97,15 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       id: "computers",
       title: TITLES.computers,
       icon: "laptopcomputer",
-      subtitle: machines.length > 1 ? machinesSummary(machines.map((m) => m.status)) : environment ? `${environment.name} · ${connection}` : "Not connected",
+      subtitle: machines.length > 1 ? machinesSummary(machines) : environment ? `${environment.name} · ${connection}` : "Not connected",
     },
-    { id: "updates", title: TITLES.updates, icon: "arrow.clockwise", subtitle: "Check for updates to Koko on this phone" },
+    { id: "updates", title: TITLES.updates, icon: "square.and.arrow.down", subtitle: "Check for updates to Koko on this phone" },
   ];
   const computerUse = live && settings ? (settings.computer_use.enabled ? "On" : "Off") : null;
   const computer: Category[] = [
-    { id: "general", title: TITLES.general, icon: "slider.horizontal.3", subtitle: "Permissions, worktrees, notifications" },
-    { id: "agents", title: TITLES.agents, icon: "sparkles", subtitle: "Models and configuration" },
-    { id: "delegation", title: TITLES.delegation, icon: "person.2", subtitle: "Coordinator, helper agents and limits" },
+    { id: "general", title: TITLES.general, icon: "switch.2", subtitle: "Permissions, worktrees, notifications" },
+    { id: "agents", title: TITLES.agents, icon: "person.2", subtitle: "Models and configuration" },
+    { id: "delegation", title: TITLES.delegation, icon: "person.2.badge.gearshape", subtitle: "Coordinator, helper agents and limits" },
     {
       id: "accounts",
       title: TITLES.accounts,
@@ -120,8 +120,8 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       icon: "display",
       subtitle: computerUse ? `Let agents use apps on the computer · ${computerUse}` : "Let agents use apps on the computer",
     },
-    { id: "system", title: TITLES.system, icon: "clock", subtitle: "Power, idle limits, and versions" },
-    { id: "access", title: TITLES.access, icon: "lock.shield", subtitle: "Paired devices and Tailscale" },
+    { id: "system", title: TITLES.system, icon: "power", subtitle: "Power, idle limits, and versions" },
+    { id: "access", title: TITLES.access, icon: "iphone.and.arrow.forward", subtitle: "Paired devices and Tailscale" },
   ];
   return { phone, computer, computerName: choice?.name ?? environment?.name ?? "Your computer" };
 }

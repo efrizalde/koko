@@ -4,15 +4,18 @@ mod cleanup;
 mod continue_on;
 mod coordinator;
 mod credentials;
+mod folders;
 mod fork;
 mod image_preview;
 mod machines;
+mod mcp;
 mod mcp_bridge;
 mod open_url;
 mod outbox;
 mod pair;
 mod plugin_sync;
 mod render;
+mod report;
 mod requests;
 mod schedules;
 mod settings_check;
@@ -265,6 +268,18 @@ enum Cmd {
     /// With `--url`, probe that http(s) origin instead of the recorded one.
     /// Exit codes: 0 ready, 2 discovery, 3 unreachable, 4 identity, 5 not ready.
     Status,
+    /// Draft a problem report from the terminal, for when the app will not
+    /// start: reads the crash file and app log locally, redacts them, and
+    /// prints a draft GitHub issue plus its prefilled address. Never
+    /// connects to the daemon and never sends anything.
+    Report {
+        /// What you were doing when it broke, included in the draft.
+        #[arg(long)]
+        describe: Option<String>,
+        /// A title for the draft, instead of one from the crash.
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// Show what the daemon is holding open: clients, agent processes, terminals, queued work.
     Activity,
     /// What Koko's data takes on disk, and compacting the database.
@@ -429,6 +444,13 @@ enum Cmd {
         /// Branch to start from: the worktree forks from it, or the checkout switches to it.
         #[arg(long)]
         branch: Option<String>,
+        /// Use only these additional folders (alias or id; `NAME:ro` for read only). Repeat for each.
+        /// Without it the chat gets every reachable folder at the project's access.
+        #[arg(long = "folder")]
+        folders: Vec<String>,
+        /// Use only the main folder.
+        #[arg(long, conflicts_with = "folders")]
+        no_folders: bool,
         /// Do not stream; return the thread id immediately.
         #[arg(long)]
         detach: bool,
@@ -668,13 +690,18 @@ enum Cmd {
         #[arg(long)]
         no_approval: bool,
     },
-    /// List or revoke access tokens.
+    /// List paired devices, or revoke, restore, or delete one.
     Tokens {
         #[command(subcommand)]
         cmd: Option<TokensCmd>,
     },
     /// Git status for a thread's working directory.
-    Git { thread: String },
+    Git {
+        thread: String,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
+    },
     /// List a project's local branches, most recently committed first.
     Branches { project: String },
     /// Find files in a project by fuzzy path match, or send some to another machine.
@@ -711,6 +738,11 @@ enum Cmd {
     Visuals {
         #[command(subcommand)]
         cmd: VisualsCmd,
+    },
+    /// Manage MCP gateway servers: list, enable, disable, save, remove, found, check.
+    Mcp {
+        #[command(subcommand)]
+        cmd: mcp::McpCmd,
     },
     /// MCP Apps that tool calls opened in a thread.
     McpApps {
@@ -799,6 +831,9 @@ enum Cmd {
         thread: String,
         #[arg(long, short)]
         message: Option<String>,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
     },
     /// Pull requests via the GitHub CLI.
     Pr {
@@ -1249,6 +1284,12 @@ enum ProjectsCmd {
         /// A project id, name or path.
         project: String,
     },
+    /// A project's additional folders anywhere on this machine: list, add, change access, remove.
+    #[command(visible_alias = "roots")]
+    Folders {
+        #[command(subcommand)]
+        cmd: folders::FoldersCmd,
+    },
     /// Create the group folder's missing shared AGENTS.md and CLAUDE.md.
     Instructions {
         /// A project id, name or path.
@@ -1295,7 +1336,17 @@ enum ProjectsCmd {
 #[derive(Subcommand)]
 enum TokensCmd {
     List,
-    Revoke { id: String },
+    Revoke {
+        id: String,
+    },
+    /// Restore a revoked device. Only a revoked device can be restored.
+    Restore {
+        id: String,
+    },
+    /// Delete a revoked device from the list. Only a revoked device can be deleted.
+    Delete {
+        id: String,
+    },
 }
 
 /// Run a pull request action that needs the current head: read it, then act on exactly that head.
@@ -1368,6 +1419,9 @@ enum ActionsCmd {
         limit: u32,
         #[arg(long)]
         excerpt: bool,
+        /// The run the job belongs to, when job ids repeat across runs.
+        #[arg(long)]
+        run: Option<u64>,
         #[arg(long)]
         repo: Option<String>,
     },
@@ -1893,6 +1947,10 @@ pub async fn run() -> Result<()> {
     }
     // Local too: the readiness probe must work (and fail distinctly) while the
     // daemon is down, and never connects as a client.
+    // Local too: the report fallback must work while the app and daemon are down.
+    if let Cmd::Report { describe, title } = &cli.cmd {
+        return report::run(cli.data_dir.clone(), describe.clone(), title.clone(), cli.json);
+    }
     if matches!(cli.cmd, Cmd::Status) {
         std::process::exit(status::run(cli.url.clone(), cli.token.clone(), cli.data_dir.clone(), cli.json).await);
     }
@@ -1926,6 +1984,7 @@ pub async fn run() -> Result<()> {
         Cmd::Coordinator { cmd } => coordinator::coordinator(&client, cmd).await?,
         Cmd::History { cmd } => coordinator::history(&client, cmd).await?,
         Cmd::Status => unreachable!("readiness probe handled before connecting"),
+        Cmd::Report { .. } => unreachable!("terminal report handled before connecting"),
         Cmd::Info => {
             let info = client.call::<DaemonInfoMethod>(Empty {}).await?;
             if json { println!("{}", serde_json::to_string_pretty(&info)?) } else { render::info(&info) }
@@ -2212,7 +2271,7 @@ pub async fn run() -> Result<()> {
             ProjectsCmd::Members { project, set, copy, retry, copy_large } => {
                 let project_id = resolve_project(&client, &project, false).await?;
                 if retry {
-                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large }).await?;
+                    client.call::<ProjectsMembersRetry>(ProjectsMembersRetryParams { project_id, copy_large, shallow: false }).await?;
                 }
                 if set.is_some() || copy.is_some() {
                     client
@@ -2261,6 +2320,17 @@ pub async fn run() -> Result<()> {
             ProjectsCmd::ProvisionStatus { operation_id } => {
                 let result = client.call::<ProjectsProvisionStatusMethod>(ProjectsProvisionStatusParams { operation_id }).await?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
+            }
+            ProjectsCmd::Folders { cmd } => {
+                let key = match &cmd {
+                    folders::FoldersCmd::List { project }
+                    | folders::FoldersCmd::Add { project, .. }
+                    | folders::FoldersCmd::Access { project, .. }
+                    | folders::FoldersCmd::Locate { project, .. }
+                    | folders::FoldersCmd::Remove { project, .. } => project.clone(),
+                };
+                let project_id = resolve_project(&client, &key, false).await?;
+                folders::run(&client, project_id, cmd, json).await?;
             }
             ProjectsCmd::Map { project } => {
                 let project_id = resolve_project(&client, &project, false).await?;
@@ -2320,7 +2390,8 @@ pub async fn run() -> Result<()> {
                 if json { println!("{}", serde_json::to_string_pretty(&p)?) } else { println!("{}  moved to {space_name}", p.name) }
             }
             ProjectsCmd::Remove { id } => {
-                client.call::<ProjectsRemove>(ProjectsRemoveParams { project_id: id.parse()? }).await?;
+                let project_id = verified_project_id(&client, id.parse()?).await?;
+                client.call::<ProjectsRemove>(ProjectsRemoveParams { project_id }).await?;
                 println!("removed");
             }
         },
@@ -2348,8 +2419,14 @@ pub async fn run() -> Result<()> {
                 .await?;
             if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::threads(&r.threads) }
         }
-        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, detach, prompt } => {
+        Cmd::New { project, provider, account, model, effort, mode, worktree, branch, folders, no_folders, detach, prompt } => {
             let project_id = resolve_project(&client, &project, true).await?;
+            let roots = if folders.is_empty() && !no_folders {
+                None
+            } else {
+                folders::require_feature(&client, features::PROJECT_ROOTS_V1).await?;
+                folders::create_roots(&folders::project(&client, project_id).await?, &folders, no_folders)?
+            };
             let prompt = join_prompt(prompt)?;
             let sub = if detach {
                 None
@@ -2361,12 +2438,14 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
             };
             let thread = client
                 .call::<ThreadsCreate>(ThreadsCreateParams {
+                    roots,
                     pin_account: account.is_some(),
                     project_id: Some(project_id),
                     provider: ProviderInstance {
@@ -2407,6 +2486,7 @@ pub async fn run() -> Result<()> {
                             after_seq: None,
                             include_tool_output: None,
                             gap_snapshot: None,
+                            shared_live_tool_output_deltas: None,
                         })
                         .await?,
                 )
@@ -2430,6 +2510,7 @@ pub async fn run() -> Result<()> {
                     thread_id: thread.parse()?,
                     id: message_id.unwrap_or_else(uuid::Uuid::now_v7),
                     message: UserMessage::text(join_prompt(prompt)?),
+                    paused: false,
                 })
                 .await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2482,7 +2563,12 @@ pub async fn run() -> Result<()> {
             QueueCmd::Add { thread, prompt } => {
                 let id = uuid::Uuid::now_v7();
                 client
-                    .call::<QueueAdd>(QueuedMessage { id, thread_id: thread.parse()?, message: UserMessage::text(prompt.join(" ")) })
+                    .call::<QueueAdd>(QueuedMessage {
+                        id,
+                        thread_id: thread.parse()?,
+                        message: UserMessage::text(prompt.join(" ")),
+                        paused: false,
+                    })
                     .await?;
                 println!("{id}");
             }
@@ -2624,6 +2710,7 @@ pub async fn run() -> Result<()> {
                     after_seq: after,
                     include_tool_output: None,
                     gap_snapshot: None,
+                    shared_live_tool_output_deltas: None,
                 })
                 .await?;
             render::watch(&client, sub.subscription_id, json).await?;
@@ -2726,7 +2813,7 @@ pub async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Cmd::Archive { thread } => {
-            client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: thread.parse()? }).await?;
+            client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: thread.parse()?, seen_last_seq: None }).await?;
             println!("archived");
         }
         Cmd::Unarchive { thread } => {
@@ -2930,6 +3017,14 @@ pub async fn run() -> Result<()> {
                 client.call::<TokensRevoke>(TokensRevokeParams { token_id: id.parse()? }).await?;
                 println!("revoked");
             }
+            TokensCmd::Restore { id } => {
+                client.call::<TokensRestore>(TokensRevokeParams { token_id: id.parse()? }).await?;
+                println!("restored");
+            }
+            TokensCmd::Delete { id } => {
+                client.call::<TokensDelete>(TokensRevokeParams { token_id: id.parse()? }).await?;
+                println!("deleted");
+            }
         },
         Cmd::Ports { cmd } => utilities::run_ports(&client, cmd, json).await?,
         Cmd::Cleanup { cmd } => cleanup::run(&client, cmd, json).await?,
@@ -2937,7 +3032,14 @@ pub async fn run() -> Result<()> {
         Cmd::Files { cmd: None, project, query } => {
             let project = project.ok_or_else(|| anyhow!("Name a project: koko files <project> [query], or koko files send --help"))?;
             let r = client
-                .call::<FilesSearch>(FilesSearchParams { project_id: project.parse()?, query, limit: 30, thread_id: None, panel: None })
+                .call::<FilesSearch>(FilesSearchParams {
+                    project_id: verified_project_id(&client, project.parse()?).await?,
+                    query,
+                    limit: 30,
+                    thread_id: None,
+                    panel: None,
+                    root_id: None,
+                })
                 .await?;
             for f in &r.files {
                 println!("{f}");
@@ -3028,6 +3130,7 @@ pub async fn run() -> Result<()> {
                 print_json(&result)?;
             }
         },
+        Cmd::Mcp { cmd } => mcp::run(&client, cmd, json).await?,
         Cmd::McpApps { cmd } => match cmd {
             McpAppsCmd::Frame { thread, tool_call } => {
                 print_json(&client.call::<McpAppFrame>(McpAppFrameParams { thread_id: thread.parse()?, tool_call_id: tool_call }).await?)?;
@@ -3092,7 +3195,8 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Ls { project, path, thread } => {
             let thread_id = thread.map(|t| t.parse()).transpose()?;
-            let r = client.call::<FilesList>(FilesListParams { project_id: project.parse()?, path, thread_id }).await?;
+            let project_id = verified_project_id(&client, project.parse()?).await?;
+            let r = client.call::<FilesList>(FilesListParams { project_id, path, thread_id, root_id: None }).await?;
             for e in &r.entries {
                 match e.kind {
                     FileEntryKind::Directory => println!("{}/", e.name),
@@ -3102,7 +3206,13 @@ pub async fn run() -> Result<()> {
         }
         Cmd::ThreadCat { thread, path } => {
             let r = client
-                .call::<ThreadFileRead>(ThreadFileReadParams { thread_id: thread.parse()?, path, max_bytes: 512 * 1024, if_version: None })
+                .call::<ThreadFileRead>(ThreadFileReadParams {
+                    thread_id: thread.parse()?,
+                    path,
+                    max_bytes: 512 * 1024,
+                    if_version: None,
+                    encoding: None,
+                })
                 .await?;
             if r.binary {
                 eprintln!("binary file, {} bytes", r.size);
@@ -3137,20 +3247,45 @@ pub async fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Write { project, path, from, expected_version } => {
+            let project_id = verified_project_id(&client, project.parse()?).await?;
             let content = read_input(&from)?;
-            let r = client.call::<FilesWrite>(FilesWriteParams { project_id: project.parse()?, path, content, expected_version }).await?;
+            let r = client
+                .call::<FilesWrite>(FilesWriteParams {
+                    project_id,
+                    path,
+                    content,
+                    expected_version,
+                    root_id: None,
+                    encoding: None,
+                    convert_to_utf8: false,
+                })
+                .await?;
             println!("{}  {} bytes", r.version, r.size);
         }
         Cmd::ThreadWrite { thread, path, from, expected_version } => {
             let content = read_input(&from)?;
             let r = client
-                .call::<ThreadFileWrite>(ThreadFileWriteParams { thread_id: thread.parse()?, path, content, expected_version })
+                .call::<ThreadFileWrite>(ThreadFileWriteParams {
+                    thread_id: thread.parse()?,
+                    path,
+                    content,
+                    expected_version,
+                    encoding: None,
+                    convert_to_utf8: false,
+                })
                 .await?;
             println!("{}  {} bytes", r.version, r.size);
         }
         Cmd::Cat { project, path } => {
             let r = client
-                .call::<FilesRead>(FilesReadParams { project_id: project.parse()?, path, max_bytes: 512 * 1024, if_version: None })
+                .call::<FilesRead>(FilesReadParams {
+                    project_id: verified_project_id(&client, project.parse()?).await?,
+                    path,
+                    max_bytes: 512 * 1024,
+                    if_version: None,
+                    root_id: None,
+                    encoding: None,
+                })
                 .await?;
             if r.binary {
                 eprintln!("binary file, {} bytes", r.size);
@@ -3161,8 +3296,10 @@ pub async fn run() -> Result<()> {
                 }
             }
         }
-        Cmd::Git { thread } => {
-            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.parse()? }).await?;
+        Cmd::Git { thread, folder } => {
+            let thread_id = thread.parse()?;
+            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id, root_id }).await?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
         Cmd::Branches { project } => {
@@ -3173,8 +3310,10 @@ pub async fn run() -> Result<()> {
                 println!("{} {}{upstream}", if b.is_current { "*" } else { " " }, b.name);
             }
         }
-        Cmd::Commit { thread, message } => {
-            let r = client.call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message, include_unstaged: None }).await?;
+        Cmd::Commit { thread, message, folder } => {
+            let thread_id = thread.parse()?;
+            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let r = client.call::<GitCommit>(GitCommitParams { thread_id, message, include_unstaged: None, root_id }).await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
         Cmd::Actions { cmd } => match cmd {
@@ -3204,12 +3343,16 @@ pub async fn run() -> Result<()> {
             }
             ActionsCmd::View { project, run, attempt, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let r = client.call::<ActionsRun>(ActionsRunParams { project_id, repo, run_id: run, job_id: None, attempt }).await?;
+                let r = client
+                    .call::<ActionsRun>(ActionsRunParams { project_id, repo, run_id: run, job_id: None, attempt, head_sha: None })
+                    .await?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
             }
-            ActionsCmd::Log { project, job, offset, limit, excerpt, repo } => {
+            ActionsCmd::Log { project, job, offset, limit, excerpt, run, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let r = client.call::<ActionsLog>(ActionsLogParams { project_id, repo, job_id: job, offset, limit, excerpt }).await?;
+                let r = client
+                    .call::<ActionsLog>(ActionsLogParams { project_id, repo, job_id: job, run_id: run, offset, limit, excerpt })
+                    .await?;
                 if !r.available {
                     eprintln!("The job is still running; its log appears when it finishes.");
                 }
@@ -3235,7 +3378,9 @@ pub async fn run() -> Result<()> {
                     (None, true) => ActionsActionKind::RerunFailed,
                     (None, false) => ActionsActionKind::Rerun,
                 };
-                client.call::<ActionsAction>(ActionsActionParams { project_id, repo, action, run_id: run, job_id: job }).await?;
+                client
+                    .call::<ActionsAction>(ActionsActionParams { project_id, repo, action, run_id: run, job_id: job, head_sha: None })
+                    .await?;
             }
             ActionsCmd::Cancel { project, run, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
@@ -3246,6 +3391,7 @@ pub async fn run() -> Result<()> {
                         action: ActionsActionKind::Cancel,
                         run_id: run,
                         job_id: None,
+                        head_sha: None,
                     })
                     .await?;
             }
@@ -4003,9 +4149,31 @@ async fn task_command(client: &Client, cmd: TaskCmd, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Check an id-shaped project identifier against the daemon's project list.
+///
+/// A well-formed id that matches no project is an error naming the id, so a
+/// stale or mistyped id fails before any thread or mutation starts. The
+/// free-chat workspace is exempt: it is daemon-owned, may not exist yet, and
+/// is deliberately absent from the project list.
+fn known_project_id(projects: &[Project], id: ProjectId) -> Result<ProjectId> {
+    if is_free_chat_project(id) || projects.iter().any(|project| project.id == id) {
+        return Ok(id);
+    }
+    Err(anyhow!("project id {id} matches no project"))
+}
+
+/// Verify an id-only project argument (one that takes no name or path).
+pub(crate) async fn verified_project_id(client: &Client, id: ProjectId) -> Result<ProjectId> {
+    if is_free_chat_project(id) {
+        return Ok(id);
+    }
+    let list = client.call::<ProjectsList>(ProjectsListParams { refresh_git: Some(false) }).await?;
+    known_project_id(&list.projects, id)
+}
+
 async fn resolve_project(client: &Client, key: &str, add_if_missing: bool) -> Result<ProjectId> {
     if let Ok(id) = key.parse::<ProjectId>() {
-        return Ok(id);
+        return verified_project_id(client, id).await;
     }
     let list = client.call::<ProjectsList>(ProjectsListParams::default()).await?;
     if let Some(p) = list.projects.iter().find(|p| p.path == key || p.name == key) {
@@ -4021,4 +4189,32 @@ async fn resolve_project(client: &Client, key: &str, add_if_missing: bool) -> Re
         return Ok(p.id);
     }
     Err(anyhow!("project {key} not found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, path: &str) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(),
+            "name": name,
+            "path": path,
+            "is_git": false,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unknown_well_formed_project_id_is_refused_by_name() {
+        let projects = [project("alpha", "/tmp/alpha"), project("beta", "/tmp/beta")];
+        let unknown = uuid::Uuid::now_v7();
+        let error = known_project_id(&projects, unknown).unwrap_err().to_string();
+        assert_eq!(error, format!("project id {unknown} matches no project"));
+        // Existing ids and the daemon-owned free-chat workspace still pass.
+        assert_eq!(known_project_id(&projects, projects[1].id).unwrap(), projects[1].id);
+        assert_eq!(known_project_id(&projects, FREE_CHAT_PROJECT_ID).unwrap(), FREE_CHAT_PROJECT_ID);
+    }
 }

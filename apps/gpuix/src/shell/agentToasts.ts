@@ -1,3 +1,4 @@
+import { sideOwner } from '../dock/sideNavigation.ts'
 import { environmentKey } from './environment.ts'
 // Agent event toasts (desktop `state/rpc.ts` `announce`): a turn that finishes or
 // fails, or an agent that needs an approval or an answer, while the reader is not
@@ -32,6 +33,7 @@ import { startReceivedNotices } from '../machines/utilities.ts'
 import { questionLine, waitingLine } from './waitingLine.ts'
 import { agentName } from '../requests/model.ts'
 import { createThreadNotices } from './threadNotices.ts'
+import { agentNoticeAllowed, type AgentNoticeKind } from './agentNoticeModel.ts'
 
 const DONE_MS = 6000
 
@@ -107,19 +109,23 @@ export function startAgentToasts() {
   /** Done announcements quoting their turn's reply, waiting briefly for late reply text. */
   const doneQuotes = new DoneQuotes()
   stops.push(() => doneQuotes.dispose())
-  const targets = new Map<string, { environment: string; thread: string }>()
+  const targets = new Map<string, { environment: string; thread: string; owner?: string }>()
   stops.push(notifications.onClick(id => {
     // A click on a post older than the remembered ones reports its group, which is the thread (`group` below).
     const target = targets.get(id) ?? (knownThread(id) ? { environment: environmentKey(), thread: id } : undefined)
     // The native delegate activates the app/window. Never open a thread on a
     // different daemon after an environment switch.
-    if (target?.environment === environmentKey()) { markNotificationOpen(target.thread); openThread(target.thread) }
+    if (target?.environment === environmentKey()) { markNotificationOpen(target.thread); openThread(target.thread, undefined, null, target.owner) }
   }))
   let enabled = true
+  let needsYouOnly = false
 
   const readSettings = (settings: Settings | undefined) => {
-    if (settings) enabled = settings.notifications !== false
+    if (!settings) return
+    enabled = settings.notifications !== false
+    needsYouOnly = settings.notifications_needs_you_only === true
   }
+  const allowed = (kind: AgentNoticeKind) => agentNoticeAllowed(kind, { enabled, needsYouOnly })
   const load = () => void client.call('settings.get', {}).then(readSettings, () => {})
   stops.push(client.onNotification('settings.changed', (params) => readSettings((params as { settings?: Settings } | null)?.settings)))
   stops.push(client.onStatus((status) => {
@@ -162,7 +168,7 @@ export function startAgentToasts() {
             : event.kind === 'account_wait_ended' && !event.cancelled
               ? 'resumed'
               : null
-    if (!kind || !enabled) return
+    if (!kind || !allowed(kind)) return
     const own = getState().threads.find((t) => t.id === event.thread_id)
     // Child and subagent threads are not in the list: the desktop's `threadCanNotify`. A delegated agent's request is the exception.
     const delegated = !own && kind === 'blocked' ? rootOf(event.thread_id) : null
@@ -189,7 +195,7 @@ export function startAgentToasts() {
     // thread is already on screen. Done announcements may deliver a few seconds late (below), so
     // focus and viewing are re-read at delivery, not captured from the event.
     const deliver = (body: string) => {
-      if (!enabled || getClient() !== client) return
+      if (!allowed(kind) || getClient() !== client) return
       const current = getState().threads.find((t) => t.id === event.thread_id) ?? thread
       const navNow = getNav()
       const viewingNow = (onScreen(event.thread_id) || (!!delegated && onScreen(thread.id))) && navNow.page === 'home' && !navNow.settingsOpen
@@ -197,10 +203,10 @@ export function startAgentToasts() {
       const currentTitle = current.title || title
       if (!isWindowFocused()) {
         const id = `agent:${event.thread_id}:${event.seq}`
-        targets.set(id, { environment: environmentKey(), thread: event.thread_id })
+        targets.set(id, { environment: environmentKey(), thread: event.thread_id, owner: sideOwner(own) })
         if (targets.size > 256) targets.delete(targets.keys().next().value!)
         void notifications.requestPermission().then(status => {
-          if (status === 'granted' && getClient() === client && enabled && !isWindowFocused()) {
+          if (status === 'granted' && getClient() === client && allowed(kind) && !isWindowFocused()) {
             const approval = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.id : null
             return notifications.post({ id, title: currentTitle, body, group: event.thread_id }).then(posted => {
               if (posted) notices.posted(event.thread_id, approval)
@@ -212,7 +218,8 @@ export function startAgentToasts() {
       }
       // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
       if (viewingNow && isWindowVisible()) return
-      const open = { label: 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id) } }
+      const owner = sideOwner(own)
+      const open = { label: owner ? 'Open side chat' : 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id, undefined, null, owner) } }
       if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
         const id = `agent-input:${event.approval.id}`
         waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))

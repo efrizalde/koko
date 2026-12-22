@@ -1,12 +1,11 @@
-import { AlertCircleIcon, AppleIcon, ComputerIcon, Download04Icon, PauseCircleIcon, WindowsNewIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { Badge } from '../kit/Badge.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
 
 export const SETUP_ICONS = {
-  computer: glyph(ComputerIcon), apple: glyph(AppleIcon), windows: glyph(WindowsNewIcon),
-  download: glyph(Download04Icon), attention: glyph(AlertCircleIcon), pause: glyph(PauseCircleIcon),
+  computer: glyph('computer'), apple: glyph('apple'), windows: glyph('windows-new'),
+  download: glyph('download-04'), attention: glyph('alert-circle'), pause: glyph('pause-circle'),
 }
 
 /** Platform marks use known metadata; an unknown host keeps the neutral computer. */

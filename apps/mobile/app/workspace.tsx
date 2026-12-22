@@ -1,4 +1,6 @@
 import { isChildThread } from "../../../packages/koko-client/src/subagents";
+import { autoCompactMark, canCompactThread } from "../../../packages/koko-client/src/compaction";
+import { useSettings } from "../src/state/settings";
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView, View } from "react-native";
@@ -14,8 +16,9 @@ import { Terminal } from "../src/features/Terminal";
 import { Artifacts } from "../src/features/Artifacts";
 import { ThreadNotes } from "../src/features/ThreadNotes";
 import { archiveThread, snoozeThread, togglePinThread, unarchiveThread, wakeThread } from "../src/features/threadActions";
+import { archiveConfirmMessage } from "../src/state/archiveConfirm";
 import { restoredSortTime } from "../src/state/restoredPlace";
-import { isSnoozed, SNOOZE_PRESETS, wakeLabel } from "../../../packages/koko-client/src/snooze";
+import { isSnoozed, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel } from "../../../packages/koko-client/src/snooze";
 import { type Checkpoint, type RuntimeTask } from "../src/state/protocol";
 import {
   errorText,
@@ -50,6 +53,7 @@ export default function Workspace() {
   }>();
   const app = useApp();
   const snapshot = useThread(threadId ?? "");
+  const { settings } = useSettings();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
@@ -151,13 +155,13 @@ export default function Workspace() {
               <InsetGroup>
                 <ListRow
                   title={thread.pinned ? "Unpin thread" : "Pin thread"}
-                  leading="pin"
+                  leading={thread.pinned ? "pin.slash" : "pin"}
                   onPress={() => void run(() => togglePinThread(thread))}
                 />
                 {thread.status !== "archived" && isSnoozed(thread) ? (
                   <ListRow
                     title={`Wake thread (snoozed ${wakeLabel(thread)})`}
-                    leading="bell"
+                    leading="bell.fill"
                     onPress={() => void run(() => wakeThread(thread))}
                   />
                 ) : null}
@@ -165,7 +169,7 @@ export default function Workspace() {
                   ? SNOOZE_PRESETS.map((preset) => (
                       <ListRow
                         key={preset.id}
-                        title={`Snooze ${preset.label.toLowerCase()}`}
+                        title={`Snooze ${snoozePresetLabel(preset).replace(/^./, (c) => c.toLowerCase())}`}
                         leading="moon"
                         onPress={() => void run(() => snoozeThread(thread, preset.choice(new Date())))}
                       />
@@ -179,7 +183,7 @@ export default function Workspace() {
                 />
                 <ListRow
                   title="Hand off to another agent"
-                  leading="arrow.triangle.swap"
+                  leading="arrow.left.arrow.right"
                   chevron
                   onPress={() => router.push({ pathname: "/configure", params: { threadId: thread.id, handoff: "1" } })}
                 />
@@ -189,16 +193,18 @@ export default function Workspace() {
                   chevron
                   onPress={() => router.push({ pathname: "/capabilities", params: { threadId: thread.id } })}
                 />
-                <ListRow
-                  title="Compact conversation"
-                  subtitle="The agent summarizes its context to make room"
-                  leading="arrow.down.right.and.arrow.up.left"
-                  onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
-                />
+                {canCompactThread(thread.provider.kind, !!thread.provider_session_id, snapshot.providerCommands ?? []) ? (
+                  <ListRow
+                    title="Compact conversation"
+                    subtitle="The agent summarizes its context to make room"
+                    leading="arrow.down.right.and.arrow.up.left"
+                    onPress={() => void run(() => rpc("threads.compact", { thread_id: thread.id }), "Compacting the conversation")}
+                  />
+                ) : null}
                 <ListRow
                   title="Release agent session"
                   subtitle="Frees resources; your next message resumes it"
-                  leading="pause.circle"
+                  leading="stop.circle"
                   onPress={() => void run(() => rpc("threads.release", { thread_id: thread.id }), "Session released")}
                 />
                 {thread.status === "archived" ? (
@@ -229,16 +235,16 @@ export default function Workspace() {
                         const children = preview?.archived_child_thread_ids?.length ?? 0;
                         confirm({
                           title: "Archive this thread?",
-                          message: children
-                            ? `${children} finished child thread${children === 1 ? "" : "s"} will archive with it. You can find them in the Archived filter in Threads.`
-                            : "You can find it in the Archived filter in Threads.",
+                          message: archiveConfirmMessage(thread.title, children),
                           confirm: "Archive",
                           destructive: false,
                           onConfirm: () =>
                             void run(async () => {
                               // The shared action patches the listed row at once and shows the Undo toast (#711).
-                              await archiveThread(thread.id, restoredSortTime(thread));
-                              router.dismissTo("/library");
+                              // A stale refusal keeps this screen: the thread
+                              // was not archived and has activity to see.
+                              if (await archiveThread(thread.id, restoredSortTime(thread), thread.last_seq))
+                                router.dismissTo("/library");
                             }),
                         });
                       })()
@@ -248,17 +254,19 @@ export default function Workspace() {
               </InsetGroup>
               <SectionHeader title="Agent limits" />
               <InsetGroup>
-                {snapshot.providerUsage?.context && (
+                {snapshot.providerUsage?.context ? (
                   <ListRow
                     title="Context used"
-                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens`}
+                    subtitle={`${snapshot.providerUsage.context.used_tokens.toLocaleString()} of ${snapshot.providerUsage.context.window_tokens.toLocaleString()} tokens${(() => { const mark = snapshot.thread ? autoCompactMark(settings?.compaction?.auto_compact_tokens?.[snapshot.thread.provider.kind], snapshot.providerUsage.context.window_tokens) : null; return mark ? ` · ${mark.label}` : ""; })()}`}
                   />
-                )}
+                ) : snapshot.contextMeter ? (
+                  <ListRow title="Context used" subtitle={snapshot.contextMeter === "unknown" ? "Unknown after compaction. It updates on the next reply." : "Cleared. It updates on the next reply."} />
+                ) : null}
                 {snapshot.providerUsage?.limits?.map((limit) => (
                   <ListRow
                     key={limit.name}
                     title={limit.name}
-                    subtitle={limit.resets_at ? `Resets ${new Date(limit.resets_at * 1000).toLocaleString()}` : undefined}
+                    subtitle={limit.resets_at ? `Resets ${new Date(limit.resets_at * 1000).toLocaleString()}` : limit.resets_text ? `Resets ${limit.resets_text}` : undefined}
                     meta={`${Math.round(limit.used_percent)}% used`}
                   />
                 ))}

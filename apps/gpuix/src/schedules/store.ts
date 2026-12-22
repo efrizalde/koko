@@ -21,6 +21,8 @@ import type {
 } from '../../../../packages/koko-client/src/types.ts'
 import { NETWORK_FEATURES, REPO_SCHEDULES_FILE } from '../../../../packages/koko-client/src/types.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
+import { isOutcomeUnknown } from '../../../../packages/koko-client/src/client.ts'
+import { replaySchedulePositions } from '../../../../packages/koko-client/src/listReplay.ts'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { getClient, useApp } from '../state.ts'
@@ -144,12 +146,52 @@ function saveCache() {
 function publish(patch: Partial<State> = {}) {
   setSchedules({ schedules: mergeLists(lists), ...patch })
 }
+/**
+ * A list read in flight for one keeper, and the rows confirmed while it runs
+ * (`listReplay.ts`): their position replays over the read's snapshot instead
+ * of being put back, and the change schedules one follow-up read rather than
+ * joining this one, which may predate it.
+ */
+interface ScheduleRead {
+  puts: Map<string, Schedule>
+  drops: Set<string>
+  again: boolean
+}
+const scheduleReads = new Map<Holder, Set<ScheduleRead>>()
+function beginScheduleRead(holder: Holder): ScheduleRead {
+  const read: ScheduleRead = { puts: new Map(), drops: new Set(), again: false }
+  const active = scheduleReads.get(holder) ?? new Set()
+  active.add(read)
+  scheduleReads.set(holder, active)
+  return read
+}
+function finishScheduleRead(holder: Holder, read: ScheduleRead, snapshot: Schedule[]): { schedules: Schedule[]; again: boolean } {
+  scheduleReads.get(holder)?.delete(read)
+  return { schedules: replaySchedulePositions(snapshot, read.puts.values(), read.drops), again: read.again }
+}
+function noteSchedulePut(holder: Holder, schedule: Schedule, before: Schedule | undefined) {
+  if (before && JSON.stringify(before) === JSON.stringify(schedule)) return
+  for (const read of scheduleReads.get(holder) ?? []) {
+    read.puts.set(schedule.id, schedule)
+    read.drops.delete(schedule.id)
+    read.again = true
+  }
+}
+function noteScheduleDrop(holder: Holder, id: string) {
+  for (const read of scheduleReads.get(holder) ?? []) {
+    read.drops.add(id)
+    read.puts.delete(id)
+    read.again = true
+  }
+}
 function putIn(holder: Holder, schedule: Schedule) {
   const list = lists[holder] ?? { schedules: [], offline: false }
+  noteSchedulePut(holder, schedule, list.schedules.find((s) => s.id === schedule.id))
   lists[holder] = { ...list, schedules: [...list.schedules.filter((s) => s.id !== schedule.id), schedule] }
 }
 function dropFrom(holder: Holder, id: string) {
   const list = lists[holder]
+  if (list?.schedules.some((s) => s.id === id)) noteScheduleDrop(holder, id)
   if (list) lists[holder] = { ...list, schedules: list.schedules.filter((s) => s.id !== id) }
 }
 
@@ -210,21 +252,30 @@ export function holderClient(holder: Holder): KokoClient {
 
 let generation = 0
 async function readList(holder: Holder, token: number): Promise<void> {
+  const read = beginScheduleRead(holder)
   try {
     const result = await holderClient(holder).call('schedules.list', {})
+    const { schedules, again } = finishScheduleRead(holder, read, result.schedules)
     if (token !== generation) return
-    lists[holder] = { schedules: result.schedules, offline: false }
+    lists[holder] = { schedules, offline: false }
     if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
     else {
       saveCache()
       publish({ holderErrors: { ...state.holderErrors, [holder]: undefined } })
     }
+    // A change confirmed during this read gets one follow-up read, so fields
+    // the replay does not carry (a new name, say) land without another event.
+    if (again) await readList(holder, token)
   } catch (error) {
+    const { again } = finishScheduleRead(holder, read, [])
     if (token !== generation) return
-    if (!holder) return publish({ loaded: true, error: failure('load the schedules', error) })
-    // Away (or a Koko without schedules): its last list stays, marked unavailable.
-    if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
-    publish({ holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
+    if (!holder) publish({ loaded: true, error: failure('load the schedules', error) })
+    else {
+      // Away (or a Koko without schedules): its last list stays, marked unavailable.
+      if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
+      publish({ holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
+    }
+    if (again) await readList(holder, token)
   }
 }
 
@@ -249,12 +300,18 @@ export function useProposalFeed(holder: Holder | null) {
       if (event.schedule) putIn(holder, event.schedule)
       publish()
     })
-    void client.call('schedules.list', {}).then(result => {
-      if (!live || !Array.isArray(result.schedules)) return
-      lists[holder] = { schedules: result.schedules, offline: false }
-      publish()
-      setReady(holder)
-    }).catch(() => { /* Older daemons may not support schedules. */ })
+    const readOnce = () => {
+      const read = beginScheduleRead(holder)
+      void client.call('schedules.list', {}).then(result => {
+        const { schedules, again } = finishScheduleRead(holder, read, Array.isArray(result.schedules) ? result.schedules : [])
+        if (!live || !Array.isArray(result.schedules)) return
+        lists[holder] = { schedules, offline: false }
+        publish()
+        setReady(holder)
+        if (again) readOnce()
+      }).catch(() => { finishScheduleRead(holder, read, []) /* Older daemons may not support schedules. */ })
+    }
+    readOnce()
     return () => { live = false; off() }
   }, [holder, online])
   return holder !== null && ready === holder && (!holder || online)
@@ -413,6 +470,10 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
       const threadId = run.thread_id
       const machine = run.machine_id || schedule.holder || undefined
       toast(`${schedule.name} queued behind the running turn`, { action: { label: 'Open', onClick: () => openThread(threadId, machine) } })
+    } else if (run.outcome === 'starting') {
+      // Accepted on the keeping machine (#497): it launches there and the list follows it live.
+      // No Open yet: the thread may not exist until the launch lands.
+      toast(`${schedule.name} starting`)
     } else if (run.outcome === 'started' && run.thread_id) {
       const threadId = run.thread_id
       // A run's machine is named from the keeping machine's side: empty is that machine.
@@ -423,6 +484,17 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
     }
     return run
   } catch (error) {
+    // Sent to another machine and unanswered (#497): it may already be running there, so this
+    // is not a failure and offers no re-run. Refresh the list and let it say what happened.
+    // A failure before sending, and any local failure, stays a plain problem.
+    if (schedule.holder && isOutcomeUnknown(error)) {
+      toast.warning(`${schedule.name}: outcome unknown`, {
+        description: 'The request may already be running on the other machine. Check the list before running it again.',
+        duration: 10_000,
+      })
+      void refreshSchedules(schedule.holder)
+      return null
+    }
     toastProblem(error, { action: 'run the schedule' })
     return null
   }

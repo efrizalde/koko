@@ -4,6 +4,8 @@ import { actOnThreadFile } from './threadFiles.ts'
 // `/threads/{id}/image` route, as written: relative to the thread's own folder (worktree, Coordinator and delegated
 // threads included), or an absolute or `~/` path in any folder (ADE-122). It works the same for remote environments. A source that cannot load shows a card with the caption, the reason and what to do, never a bare
 // link; one written moments before the reply finished is retried once. Fresh images resolve from a blur (`ResponseImage`).
+// A cached tile is checked again whenever one mounts: an agent that saves a new screenshot over the same path gets the new
+// one in its tile, not only in the viewer that a click opens. The daemon answers an unchanged file with a 304 (its `ETag`).
 import { useEffect, useState } from 'react'
 import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { ThreadVideo } from './ThreadVideo.tsx'
@@ -24,16 +26,43 @@ import { osLabels } from '../platform/os.ts'
 /** Retried once after this, for an image the agent wrote moments before its reply arrived. */
 const RETRY_MS = 1500
 const CACHE_ENTRIES = 256
+/** A tile checked this recently is not asked about again: a virtual list remounting rows as it scrolls asks once. */
+const RECHECK_MS = 1000
 
-/** `source`: the image as a cached file (`imageFiles.ts`), never a `data:` URL. */
-type Loaded = { source: string }
+/** `source`: the image as a cached file (`imageFiles.ts`), never a `data:` URL. `tag`: the daemon's `ETag` for it, when it
+ *  sends one (daemons before it did not, and their tiles are not checked again). `checked`: when the daemon last said so. */
+type Loaded = { source: string; tag?: string; checked: number }
 type Failure = { status: number; reason: string }
 const cache = new Map<string, Loaded>()
+/** The tiles showing each key, told when a check finds a new version. */
+const watchers = new Map<string, Set<(image: Loaded) => void>>()
+/** The check under way for each key, so tiles mounting together ask once. */
+const checking = new Map<string, Promise<void>>()
 
 function remember(key: string, value: Loaded) {
+  const before = cache.get(key)
   cache.delete(key)
   cache.set(key, value)
   while (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value!)
+  if (before?.source !== value.source) for (const tell of watchers.get(key) ?? []) tell(value)
+}
+
+function watch(key: string, tell: (image: Loaded) => void) {
+  let set = watchers.get(key)
+  if (!set) watchers.set(key, set = new Set())
+  set.add(tell)
+  return () => { set.delete(tell); if (!set.size) watchers.delete(key) }
+}
+
+/** Ask the daemon whether the cached tile is still the file; a new version replaces it everywhere it shows. A failed check
+ *  keeps the tile (the file may be gone for a moment, or the machine offline). */
+function recheck(key: string, threadId: string, source: string) {
+  const hit = cache.get(key)
+  if (!hit?.tag || Date.now() - hit.checked < RECHECK_MS || checking.has(key)) return
+  const run = load(threadId, source, new AbortController().signal, true, hit.tag)
+    .then(image => { remember(key, image === 'unchanged' ? { ...hit, checked: Date.now() } : image) }, () => {})
+    .finally(() => checking.delete(key))
+  checking.set(key, run)
 }
 
 /** What the reader is told, by the daemon's answer. */
@@ -54,17 +83,21 @@ export const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
 export const threadImageUrl = (threadId: string, source: string, preview: boolean): string =>
   `/threads/${encodeURIComponent(threadId)}/image?path=${encodeURIComponent(reference(source))}${preview ? '&preview=true' : ''}`
 
-async function load(threadId: string, source: string, signal: AbortSignal, preview = true): Promise<Loaded> {
+async function load(threadId: string, source: string, signal: AbortSignal, preview?: boolean): Promise<Loaded>
+async function load(threadId: string, source: string, signal: AbortSignal, preview: boolean, known: string): Promise<Loaded | 'unchanged'>
+async function load(threadId: string, source: string, signal: AbortSignal, preview = true, known?: string): Promise<Loaded | 'unchanged'> {
   const owner = threadClient(threadId)
   if (!owner) throw imageFailure(0, '')
-  const response = await owner.fetch(threadImageUrl(threadId, source, preview), { signal })
+  const response = await owner.fetch(threadImageUrl(threadId, source, preview), { signal, headers: known ? { 'If-None-Match': known } : undefined })
+  if (known && response.status === 304) return 'unchanged'
   // No static preview could be made for this image (422), or the daemon did not take the preview request (400): the tile
   // falls back to the original. A 404 stays a 404 — the image itself is gone, and asking again would only repeat the miss.
   if (preview && (response.status === 422 || response.status === 400)) return load(threadId, source, signal, false)
   if (!response.ok) throw imageFailure(response.status, await response.text().catch(() => ''))
   const media = response.headers.get('content-type')?.split(';')[0] ?? ''
   if (!media.startsWith('image/')) throw imageFailure(415, '')
-  return { source: await storeImageBytes(new Uint8Array(await response.arrayBuffer()), media) }
+  const tag = response.headers.get('etag') ?? undefined
+  return { source: await storeImageBytes(new Uint8Array(await response.arrayBuffer()), media), tag, checked: Date.now() }
 }
 
 /** The original, for the viewer: fetched on open, cached beside the tile's preview. */
@@ -80,10 +113,16 @@ export function useThreadImage(threadId: string | null, source: string) {
   const key = `${environment.revision}:${threadId}:${source}`
   const [state, setState] = useState<{ key: string; image?: Loaded; failure?: Failure; attempt: number }>(() => ({ key, image: cache.get(key), attempt: 0 }))
   const current = state.key === key ? state : { key, image: cache.get(key), attempt: 0 }
+  // A check that finds a new version, from this tile or another showing the same file, repaints this one.
+  useEffect(() => watch(key, image => setState(s => (s.key === key ? { key, image, attempt: s.attempt } : s))), [key])
   useEffect(() => {
     if (!threadId) return
     const hit = cache.get(key)
-    if (hit) { setState(s => (s.key === key && s.image === hit ? s : { key, image: hit, attempt: 0 })); return }
+    if (hit) {
+      setState(s => (s.key === key && s.image === hit ? s : { key, image: hit, attempt: 0 }))
+      recheck(key, threadId, source)
+      return
+    }
     const abort = new AbortController(), attempt = current.attempt
     let retry: ReturnType<typeof setTimeout> | undefined
     // `again`: the one automatic retry. It keeps `attempt`, which counts Retry presses only (the effect reloads when it

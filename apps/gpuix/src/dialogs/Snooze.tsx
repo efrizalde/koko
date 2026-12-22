@@ -3,7 +3,7 @@
 // silently reuses the last duration. Opened from the thread menus, the
 // composer strip's Change time, and ⌘⇧Z on the open thread.
 import { useState } from 'react'
-import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, wakeLabel, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { isSnoozed, parseCustomSnooze, SNOOZE_PRESETS, snoozePresetLabel, wakeLabel, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { snoozeThread, wakeThread } from '../nav/actions.ts'
@@ -54,7 +54,7 @@ export function SnoozeDialog({ threadId, close }: { threadId: string; close: () 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {SNOOZE_PRESETS.map((preset) => (
             <Button key={preset.id} variant="ghost" size="sm" testId={`snooze-preset-${preset.id}`} disabled={busy} onClick={() => void apply(preset.choice(new Date()))}>
-              {preset.label}
+              {snoozePresetLabel(preset)}
             </Button>
           ))}
         </div>

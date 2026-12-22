@@ -11,9 +11,13 @@ const CACHE_ENTRIES = 128
 
 const client = createSvgWorkerClient<{ tex: string; color: string; fontPx: number }>({
   dirPrefix: 'koko-gpuix-math-',
-  workerPath: fileURLToPath(new URL('./mathWorker.ts', import.meta.url)),
+  // Compiled Bun entrypoints live in the executable, outside the installed resources folder.
+  workerPath: process.env.KOKO_GPUIX_RESOURCES
+    ? './src/transcript/mathWorker.js'
+    : fileURLToPath(new URL('./mathWorker.ts', import.meta.url)),
   maxCache: CACHE_ENTRIES,
-  buildPayload: ({ tex, color, fontPx }) => ({ tex, color, fontPx }),
+  // The packaged worker loads MathJax from the install's resources (`mathWorker.ts`).
+  buildPayload: ({ tex, color, fontPx }) => ({ tex, color, fontPx, resources: process.env.KOKO_GPUIX_RESOURCES }),
 })
 
 /** Headless MathJax runs inside a Bun Worker with zero WebView requirement. */

@@ -2,7 +2,6 @@
 // `views/notes/FormatBar.tsx`): Turn into, bold, italic, strike, code, link; and
 // Open / Edit / Remove while the caret is inside a link. The Notes page formats
 // from its toolbar, so there only the link bubble shows.
-import { ArrowLeft01Icon, ChevronDownIcon, Link01Icon, SourceCodeIcon, TextBoldIcon, TextItalicIcon, TextStrikethroughIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { glyph, Icon } from '../icons.tsx'
@@ -15,13 +14,14 @@ import { TURN_INTO_ITEMS } from './slash.ts'
 import { pressTransform } from '../motion/press.ts'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import type { IconMotion } from '../motion/iconMotion.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
 import type { ControlSize } from '../kit/controls.ts'
 
 const ICONS = {
-  bold: glyph(TextBoldIcon), italic: glyph(TextItalicIcon), strike: glyph(TextStrikethroughIcon), code: glyph(SourceCodeIcon),
-  link: glyph(Link01Icon), back: glyph(ArrowLeft01Icon), check: glyph(Tick02Icon), chevron: glyph(ChevronDownIcon),
+  bold: glyph('text-bold'), italic: glyph('text-italic'), strike: glyph('text-strikethrough'), code: glyph('source-code'),
+  link: glyph('link-01'), back: glyph('arrow-left-01'), check: glyph('tick-02'), chevron: glyph('chevron-down'),
 }
 type Command = (command: Record<string, unknown>) => unknown
 
@@ -39,10 +39,10 @@ function linkLabel(href: string): string {
 }
 
 /** `FormatButton`: a kit `IconButton` (28, or `sm` 24) with the tooltip; `active` is the current mark or block. */
-export function FormatButton({ icon, label, shortcut, active, onClick, size = 'md', iconSize = 14, testId }: { icon: string; label: string; shortcut?: string; active?: boolean; onClick: () => void; size?: ControlSize; iconSize?: number; testId?: string }) {
+export function FormatButton({ icon, motion, label, shortcut, active, onClick, size = 'md', iconSize = 14, testId }: { icon: string; motion?: IconMotion; label: string; shortcut?: string; active?: boolean; onClick: () => void; size?: ControlSize; iconSize?: number; testId?: string }) {
   return (
     <Tip label={shortcut ? `${label} ${shortcut}` : label}>
-      <IconButton testId={testId ?? `editor-format-${label.toLowerCase().replaceAll(' ', '-')}`} icon={icon} label={label} size={size} glyph={iconSize} active={active} onClick={onClick} />
+      <IconButton testId={testId ?? `editor-format-${label.toLowerCase().replaceAll(' ', '-')}`} icon={icon} motion={motion} label={label} size={size} glyph={iconSize} active={active} onClick={onClick} />
     </Tip>
   )
 }
@@ -66,7 +66,7 @@ export function LinkField({ initial, command, onDone, width = 224 }: { initial: 
   }
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-      <IconButton testId="editor-link-back" icon={ICONS.back} label="Back to formatting" size="sm" glyph={14} onClick={() => { onDone(); command({ cmd: 'focus' }) }} />
+      <IconButton testId="editor-link-back" icon={ICONS.back} motion="linkBack" label="Back to formatting" size="sm" glyph={14} onClick={() => { onDone(); command({ cmd: 'focus' }) }} />
       <TextField ref={input} testId="editor-link-address" label="Link address" value={value} placeholder="Paste a link"
         interceptKeys={['escape']}
         onChange={setValue}
@@ -109,12 +109,12 @@ export function FormatBar({ state, command }: { state: EditorState; command: Com
           : <>
             <PickerChip quiet size="sm" testId="editor-turn-into" label={`Turn into. Now ${blockTitle}`} maxWidth={120} onClick={() => setMode('turn')}>{blockTitle}</PickerChip>
             {separator}
-            <FormatButton icon={ICONS.bold} label="Bold" shortcut="⌘B" active={state.marks.bold} onClick={() => run({ cmd: 'mark', mark: 'bold' })} />
-            <FormatButton icon={ICONS.italic} label="Italic" shortcut="⌘I" active={state.marks.italic} onClick={() => run({ cmd: 'mark', mark: 'italic' })} />
-            <FormatButton icon={ICONS.strike} label="Strikethrough" shortcut="⌘⇧S" active={state.marks.strike} onClick={() => run({ cmd: 'mark', mark: 'strike' })} />
-            <FormatButton icon={ICONS.code} label="Code" shortcut="⌘E" active={state.marks.code} onClick={() => run({ cmd: 'mark', mark: 'code' })} />
+            <FormatButton icon={ICONS.bold} motion="bold" label="Bold" shortcut="⌘B" active={state.marks.bold} onClick={() => run({ cmd: 'mark', mark: 'bold' })} />
+            <FormatButton icon={ICONS.italic} motion="italic" label="Italic" shortcut="⌘I" active={state.marks.italic} onClick={() => run({ cmd: 'mark', mark: 'italic' })} />
+            <FormatButton icon={ICONS.strike} motion="strike" label="Strikethrough" shortcut="⌘⇧S" active={state.marks.strike} onClick={() => run({ cmd: 'mark', mark: 'strike' })} />
+            <FormatButton icon={ICONS.code} motion="codeInline" label="Code" shortcut="⌘E" active={state.marks.code} onClick={() => run({ cmd: 'mark', mark: 'code' })} />
             {separator}
-            <FormatButton icon={ICONS.link} label={state.link ? 'Edit link' : 'Add link'} active={!!state.link} onClick={() => setMode('link')} />
+            <FormatButton icon={ICONS.link} motion="addLink" label={state.link ? 'Edit link' : 'Add link'} active={!!state.link} onClick={() => setMode('link')} />
           </>}
     </PopupLayer>
   )

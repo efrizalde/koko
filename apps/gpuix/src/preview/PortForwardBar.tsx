@@ -11,6 +11,7 @@ import { useTheme } from '../ui.tsx'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
 import { parseForwardTarget } from './remote.ts'
 import { openRemoteServer, previewState, setPreview, usePreview } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The machines a server can be forwarded from: every other machine that is reachable now. */
 export function useForwardSources() {
@@ -34,6 +35,6 @@ export function PortForwardBar({ threadId }: { threadId: string }) {
     </Menu> : <Button size="sm" variant="ghost" disabled>No other machine is online</Button>}
     <TextField size="sm" testId="preview-forward-port" label="Port" value={port} placeholder="Port, such as 5173" onChange={setPort} onSubmit={submit} shell={{ flexGrow: 1, minWidth: 0 }} />
     <Button size="sm" variant="primary" testId="preview-forward-go" disabled={!chosen || !port.trim() || s.busy} onClick={submit}>Forward</Button>
-    <IconButton icon={N.x} label="Close" size="sm" onClick={close} />
+    <IconButton icon={A.closePortForward} motion="closePortForward" label="Close" size="sm" onClick={close} />
   </div>
 }

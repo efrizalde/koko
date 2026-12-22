@@ -99,8 +99,9 @@ function assignmentBefore(text: string, at: number): { name: string | null; star
   return { name: name && !GENERIC_NAME.test(name) ? name : null, start: at - match[1]!.length }
 }
 
-/** The first secret in `text` whose value overlaps the character range `[from, to)` (the inserted run), or null. */
-export function findSecret(text: string, from = 0, to = text.length): SecretMatch | null {
+/** Every secret in `text` whose value overlaps the character range `[from, to)` (the inserted run), in text order.
+ * Overlapping readings of one run (an assignment and the bare key inside it) count once: the earliest, longest wins. */
+export function findSecrets(text: string, from = 0, to = text.length): SecretMatch[] {
   const found: SecretMatch[] = []
   const add = (index: number, value: string, provider: string, name: string, assignment: { name: string | null; start: number } | null = assignmentBefore(text, index)) => {
     if (index + value.length <= from || index >= to) return
@@ -112,30 +113,81 @@ export function findSecret(text: string, from = 0, to = text.length): SecretMatc
     found.push({ start, end, value, provider, name: assignment?.name ?? name })
   }
 
+  const all = (pattern: RegExp) => text.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`))
   for (const rule of RULES) {
-    const match = rule.pattern.exec(text)
-    if (match && !TEST_KEY.test(match[0])) add(match.index, match[0], rule.provider, rule.name)
+    for (const match of all(rule.pattern)) if (!TEST_KEY.test(match[0])) add(match.index, match[0], rule.provider, rule.name)
   }
-  const pem = PRIVATE_KEY.exec(text)
-  if (pem) add(pem.index, pem[0].trimEnd(), 'a private key', 'PRIVATE_KEY', null)
-  const jwt = JWT.exec(text)
-  if (jwt && jwt[0].length >= 100) add(jwt.index, jwt[0], 'a JWT', 'JWT')
-  const url = URL_CREDENTIALS.exec(text)
-  if (url && !PLACEHOLDER_PASSWORD.test(safeDecode(url[1]!))) add(url.index, url[0], 'a service URL', /^(?:postgres|postgresql|mysql|mongodb|redis|amqp)/i.test(url[0]) ? 'DATABASE_URL' : 'SERVICE_URL')
-  const assignment = ASSIGNMENT.exec(text)
-  if (assignment && looksRandom(assignment[3]!)) {
+  for (const pem of all(PRIVATE_KEY)) add(pem.index, pem[0].trimEnd(), 'a private key', 'PRIVATE_KEY', null)
+  for (const jwt of all(JWT)) if (jwt[0].length >= 100) add(jwt.index, jwt[0], 'a JWT', 'JWT')
+  for (const url of all(URL_CREDENTIALS)) {
+    if (!PLACEHOLDER_PASSWORD.test(safeDecode(url[1]!))) add(url.index, url[0], 'a service URL', /^(?:postgres|postgresql|mysql|mongodb|redis|amqp)/i.test(url[0]) ? 'DATABASE_URL' : 'SERVICE_URL')
+  }
+  for (const assignment of all(ASSIGNMENT)) {
+    if (!looksRandom(assignment[3]!)) continue
     const value = assignment[3]!, valueAt = assignment.index + assignment[0].length - assignment[2]!.length - value.length
     const name = toEnvName(assignment[1]!) ?? 'API_KEY'
     add(valueAt, value, 'a key', name, { name, start: assignment.index })
   }
 
-  if (!found.length) return null
-  // The earliest wins; on a tie the longer match (the assignment over its bare value).
-  return found.sort((a, b) => a.start - b.start || b.end - a.end)[0]!
+  // The earliest wins; on a tie the longer match (the assignment over its bare value). A run already claimed
+  // by an accepted match is not a second key.
+  const accepted: SecretMatch[] = []
+  for (const match of found.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (accepted.length && match.start < accepted[accepted.length - 1]!.end) continue
+    accepted.push(match)
+  }
+  return accepted
+}
+
+/** The first secret in `text` whose value overlaps `[from, to)`, or null. */
+export function findSecret(text: string, from = 0, to = text.length): SecretMatch | null {
+  return findSecrets(text, from, to)[0] ?? null
+}
+
+/**
+ * The hits that are newly held next to the keys already waiting: a value the person already chose to keep as
+ * text is not flagged again, and re-reading a run that is already held does not hold it twice. A suggested
+ * name another held key already carries gets a `_2`, `_3`… suffix, so each key's choice in the name form is
+ * its own; the name stays editable there.
+ */
+export function newHeldSecrets(held: readonly SecretMatch[], hits: readonly SecretMatch[], kept: ReadonlySet<string>): SecretMatch[] {
+  const names = new Set(held.map(match => match.name))
+  const fresh: SecretMatch[] = []
+  for (const hit of hits) {
+    if (kept.has(hit.value)) continue
+    if ([...held, ...fresh].some(match => match.value === hit.value && match.start === hit.start && match.end === hit.end)) continue
+    let name = hit.name
+    for (let n = 2; names.has(name); n++) name = `${hit.name.slice(0, 124)}_${n}`
+    names.add(name)
+    fresh.push(name === hit.name ? hit : { ...hit, name })
+  }
+  return fresh
+}
+
+/**
+ * Where each held key sits in `text` now, aligned with `held`: null for a key that was deleted or edited
+ * into something else, so resolving or removing one never releases another. Identical values pair with the
+ * nearest occurrence, so keeping the first of two copies leaves the second held at its own range.
+ */
+export function relocateHeldSecrets(held: readonly SecretMatch[], text: string): (SecretMatch | null)[] {
+  const occurrences = findSecrets(text)
+  const used = new Set<number>()
+  return held.map(match => {
+    let best = -1
+    for (let i = 0; i < occurrences.length; i++) {
+      if (used.has(i) || occurrences[i]!.value !== match.value) continue
+      if (best < 0 || Math.abs(occurrences[i]!.start - match.start) < Math.abs(occurrences[best]!.start - match.start)) best = i
+    }
+    if (best < 0) return null
+    used.add(best)
+    const found = occurrences[best]!
+    return found.start === match.start && found.end === match.end ? match : { ...match, start: found.start, end: found.end }
+  })
 }
 
 const safeDecode = (value: string) => { try { return decodeURIComponent(value) } catch { return value } }
 
+const DIFF_CHUNK = 2048
 /**
  * What `next` inserted compared to `previous`: the common prefix and suffix are kept, the rest is the insert.
  * A replacement counts (selecting text and pasting a key over it, even over longer text); `null` when nothing new is there (a deletion, or no change).
@@ -143,16 +195,30 @@ const safeDecode = (value: string) => { try { return decodeURIComponent(value) }
 export function insertedRange(previous: string, next: string): { start: number; end: number } | null {
   if (next.startsWith(previous)) return next.length === previous.length ? null : { start: previous.length, end: next.length }
   if (previous.startsWith(next)) return null
-  let start = 0
   const max = Math.min(previous.length, next.length)
-  while (start < max && previous[start] === next[start]) start++
+  let start = 0
+  // Compare large matching runs natively in chunks, then finish inside the first differing chunk.
+  while (start + DIFF_CHUNK <= max && previous.slice(start, start + DIFF_CHUNK) === next.slice(start, start + DIFF_CHUNK)) start += DIFF_CHUNK
+  while (start < max && previous.charCodeAt(start) === next.charCodeAt(start)) start++
   let tail = 0
-  while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++
+  const remaining = max - start
+  while (tail + DIFF_CHUNK <= remaining) {
+    const fromPrevious = previous.length - tail - DIFF_CHUNK
+    const fromNext = next.length - tail - DIFF_CHUNK
+    if (previous.slice(fromPrevious, fromPrevious + DIFF_CHUNK) !== next.slice(fromNext, fromNext + DIFF_CHUNK)) break
+    tail += DIFF_CHUNK
+  }
+  while (tail < max - start && previous.charCodeAt(previous.length - 1 - tail) === next.charCodeAt(next.length - 1 - tail)) tail++
   const end = next.length - tail
   return end > start ? { start, end } : null
 }
 
 export function scanInsert(next: string, range: { start: number; end: number } | null): SecretMatch | null {
-  if (!range || range.end - range.start < MIN_INSERT) return null
-  return findSecret(next, range.start, range.end)
+  return scanInsertedSecrets(next, range)[0] ?? null
+}
+
+/** Every recognized key in one insert: a paste of two keys holds both, never just the first. */
+export function scanInsertedSecrets(next: string, range: { start: number; end: number } | null): SecretMatch[] {
+  if (!range || range.end - range.start < MIN_INSERT) return []
+  return findSecrets(next, range.start, range.end)
 }

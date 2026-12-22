@@ -38,6 +38,19 @@ test("a bare dollar opens the full list and letter-led names filter", () => {
   assert.deepEqual(skillTriggerAt("use $review then", 11), { start: 4, query: "review" });
 });
 
+test("the trigger opens after full-width punctuation and opening brackets", () => {
+  for (const text of ["你好，$review", "你好。$review", "你好；$review", "（$review", "($review", "[$review", "{$review", "「$review"])
+    assert.deepEqual(skillTriggerAt(text, text.length), { start: text.indexOf("$"), query: "review" }, text);
+  // A bare dollar after punctuation opens the full list too.
+  assert.deepEqual(skillTriggerAt("你好，$", 4), { start: 3, query: "" });
+  // Bracketed and punctuated prices stay prose.
+  for (const text of ["($20", "（$20", "，$20", "costs ($5.99", "（$2bn"])
+    assert.equal(skillTriggerAt(text, text.length), null, text);
+  // Punctuation inside the query still closes the list.
+  for (const text of ["$review，", "，$review。", "($review)"])
+    assert.equal(skillTriggerAt(text, text.length), null, text);
+});
+
 test("the query rule is empty or letter-led name characters", () => {
   for (const query of ["", "a", "Abc-9_x:y"]) assert.equal(isSkillTriggerQuery(query), true, query);
   for (const query of ["9", "9a", "a/b", "a.b", "a b", "a$", "_a", "-a", ":a"])

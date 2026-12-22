@@ -5,6 +5,8 @@ import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import type { AccountLogin, AccountsShared, AccountSummary, DaemonUpdate } from '../../../../packages/koko-client/src/types.ts'
 import type { SignInItem } from '../accounts/queue.ts'
 import type { MachineAccounts } from '../accounts/unified.ts'
+import { showDialog, useDialog } from './store.ts'
+import { setNav } from '../nav/store.ts'
 import { harness } from './gpuixHarness.tsx'
 
 const real = {
@@ -32,6 +34,7 @@ const NEW = { features: ['accounts.write.v1', 'antigravity.accounts.v1', 'accoun
 const machineAccounts = (machineId: string, features: string[] | undefined): MachineAccounts => ({ machineId, name: machineId, isLocal: machineId === 'mac', online: !!features, state: features ? 'ready' : 'unreachable', accounts: [], providers: null, limits: [], globalLimits: [], features: features ?? [] })
 
 interface World {
+  localOnly?: boolean
   /** The accounts the other machine lists. */
   accounts?: AccountSummary[]
   info: Record<string, { features: string[]; scopes: string[]; version?: string }>
@@ -52,7 +55,8 @@ mock.module('../accounts/store.ts', () => ({
   refreshOfferInputs: async () => {},
   refreshAllAccounts: async () => {},
   useAccountsEverywhere: () => {
-    const machines = [machineAccounts('mac', ['accounts.shared.v1']), { ...machineAccounts('fedora', world.info.fedora?.features), accounts: world.accounts ?? [] }]
+    const machines = [machineAccounts('mac', world.info.mac?.features ?? ['accounts.shared.v1'])]
+    if (!world.localOnly) machines.push({ ...machineAccounts('fedora', world.info.fedora?.features), accounts: world.accounts ?? [] })
     return { machines, groups: [], shared: {}, supportsShared: true, primaryId: 'mac', legacy: false, loaded: true, sharing: null }
   },
 }))
@@ -129,6 +133,24 @@ describe('a sign-in that can’t be followed', () => {
     expect(sheet.h.text()).toContain('The sign-in ended')
     expect(sheet.h.find('account-retry')).toBeDefined()
     expect(sheet.h.find('account-show-terminal')).toBeUndefined()
+  })
+
+  test('one that ends canceled before a code shows the failure, and Try again retries in place', async () => {
+    let starts = 0
+    const fedora = fakeClient({
+      'providers.accounts.login.start': () => (++starts === 1 ? login({ phase: 'canceled', error: 'raw provider secret' }) : login({ id: 'l2' })),
+      'providers.accounts.login.cancel': () => login({ phase: 'canceled' }),
+    })
+    world = { info: { fedora: NEW }, clients: { fedora }, own: fakeClient() }
+    const sheet = open()
+    await settle()
+    expect(sheet.h.text()).toContain('Unable to sign in')
+    expect(sheet.h.text()).toContain('The sign-in stopped before it finished. Try again.')
+    expect(sheet.h.text()).not.toContain('secret')
+    sheet.click('account-retry')
+    await settle()
+    expect(starts).toBe(2)
+    expect(sheet.h.find('account-code')).toBeDefined()
   })
 
   test('a machine that is away offers Try again, which works once it is back', async () => {
@@ -247,4 +269,39 @@ describe('“Authorize”', () => {
     await settle()
     expect(own.calls.filter(([method]) => method === 'providers.accounts.login.handoff.cancel')).toEqual([['providers.accounts.login.handoff.cancel', { login_id: 'l1' }]])
   })
+})
+
+test('adding Antigravity on a signed-out computer opens a new named account straight away, never its own login', () => {
+  const own = fakeClient({}, NEW.features)
+  world = { localOnly: true, info: { mac: NEW }, clients: { mac: own }, own }
+  setNav({ providersLoaded: true, providers: [{
+    kind: 'antigravity', display_name: 'Antigravity', available: true, supported_permission_modes: [],
+    supports_fork: false, supports_model_switch: true, models: [], instances: ['default'],
+  }] })
+  const observed: { dialog: ReturnType<typeof useDialog> } = { dialog: null }
+  function Observer() {
+    observed.dialog = useDialog()
+    return null
+  }
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Account close={() => {}} /></ThemeProvider>)
+    const tile = h.find('account-provider-antigravity')!
+    expect(h.listeners(tile).has('click')).toBe(true)
+    h.fire(tile, { eventType: 'click' })
+    // The stock host filters aria-checked. Verify the selection through the resulting account item.
+    const start = h.find('account-start')!
+    expect(h.listeners(start).has('click')).toBe(true)
+    h.fire(start, { eventType: 'click' })
+    // Read the store on mount after the synchronous showDialog call.
+    h.render(<Observer />)
+    const dialog = observed.dialog
+    const items = dialog?.kind === 'account' ? dialog.items : undefined
+    expect(items?.map(item => [item.machineId, item.kind, item.named, item.ownLogin ?? false, item.instance]))
+      .toEqual([['mac', 'antigravity', true, false, undefined]])
+  } finally {
+    h.close()
+    showDialog(null)
+    setNav({ providers: [], providersLoaded: false })
+  }
 })

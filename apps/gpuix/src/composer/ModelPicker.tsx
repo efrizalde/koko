@@ -43,7 +43,8 @@ import type {
   ProviderModel,
   ProviderStatus,
 } from '../../../../packages/koko-client/src/types.ts'
-import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts } from '../../../../packages/koko-client/src/pickerRefusals.ts'
+import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts, refusedEffortsFor } from '../../../../packages/koko-client/src/pickerRefusals.ts'
+import { effortStatus, effortStatusLine } from '../../../../packages/koko-client/src/effortStatus.ts'
 import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { useLoopRunning } from '../native/loop-visibility.ts'
@@ -52,6 +53,8 @@ import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
+import { RADIUS, useControls } from '../kit/controls.ts'
+import { withAlpha } from '../kit/Switch.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -59,12 +62,13 @@ import { useFooterFit } from './footerWidth.tsx'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
-import { CheckMark, muted, PickerItem, PickerMenu, PopupLayer, popoverStyle } from './Menu.tsx'
+import { CheckMark, muted, PickerItem, PickerMenu, PopupLayer, PopupPresence, popoverStyle } from './Menu.tsx'
 import { EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { compareKey, type CompareSelection } from './compare.ts'
+import { effortRange } from './effortStep.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { halo, planets, trails, ULTRA_AURA_REST, ultraSky, ultraSurge, universe, type SkyLayerStyle } from './effortSky.ts'
@@ -105,7 +109,6 @@ function sameAccount(a: ProviderInstance, b: ProviderInstance) {
 }
 
 type Row =
-  | { kind: 'default'; key: string }
   | { kind: 'model'; key: string; account: ProviderInstance; model: ProviderModel; showBackend: boolean; disabled?: boolean }
   | { kind: 'more'; key: string; section: string; hidden: number }
   | { kind: 'custom'; key: string; id: string; disabled?: boolean }
@@ -203,6 +206,10 @@ export function ModelPicker(props: ModelPickerProps) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const [open, setOpen] = useState(false)
+  const [instantClose, setInstantClose] = useState(false)
+  // A reopen can interrupt the exit. Keep the animated surface, but start a fresh
+  // search on the committed provider instead of reusing the dismissed preview.
+  const panelSession = useRef(0)
   const favoriteSource = useRef<string | null>(null)
   const pressedWhileOpen = useRef(false)
   const dismissedByOutside = useRef(false)
@@ -211,6 +218,7 @@ export function ModelPicker(props: ModelPickerProps) {
   const fit = useFooterFit()
   const onOpenChangeRef = useRef(props.onOpenChange)
   onOpenChangeRef.current = props.onOpenChange
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   useEffect(() => {
     if (!props.onRegisterOpen || !enabled) return
     return props.onRegisterOpen(() => {
@@ -218,9 +226,11 @@ export function ModelPicker(props: ModelPickerProps) {
       onOpenChangeRef.current?.(true)
     })
   }, [props.onRegisterOpen, enabled])
-  const close = () => {
+  const close = (instant = false) => {
+    panelSession.current++
     setOpen(false)
     props.onOpenChange?.(false)
+    setInstantClose(instant)
     if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
   }
   return (
@@ -230,6 +240,7 @@ export function ModelPicker(props: ModelPickerProps) {
           triggerRef.current = el
         }}
         testId="model-picker"
+        aria-expanded={open}
         onKeyDown={props.trigger ? e => {
           if (enabled && (e.key === 'enter' || e.key === 'space' || e.key === 'down')) {
             e.preventDefault()
@@ -257,11 +268,11 @@ export function ModelPicker(props: ModelPickerProps) {
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
       >
-        {props.trigger ? props.trigger(open) : <PickerChip bare truncate open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
+        {props.trigger ? props.trigger(open) : <PickerChip bare truncate motion="modelPicker" open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
           {props.label(t.text)}
         </PickerChip>}
       </div>
-      {open && (
+      <PopupPresence instant={instantClose}>{open && (
         // The desktop popover's open (`ModelPicker.tsx:129`): 250 ms smooth-out fade from the trigger.
         <PopupLayer
           side={props.side ?? 'top'}
@@ -279,11 +290,11 @@ export function ModelPicker(props: ModelPickerProps) {
           }}
           style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: props.canPickModel ? PANEL_WIDTH : RAIL_WIDTH + 2 }}
         >
-          <ModelPickerPanel {...props} close={close}
+          <ModelPickerPanel key={panelSession.current} {...props} close={close}
             fromFavorites={favoriteSource.current === (props.chatKey ?? '')}
             rememberSource={(starred) => { favoriteSource.current = starred ? props.chatKey ?? '' : null }} />
         </PopupLayer>
-      )}
+      )}</PopupPresence>
     </div>
   )
 }
@@ -316,7 +327,7 @@ function ModelPickerPanel({
   fromFavorites,
   rememberSource,
 }: ModelPickerProps & {
-  close: () => void
+  close: (instant?: boolean) => void
   fromFavorites: boolean
   rememberSource: (starred: boolean) => void
 }) {
@@ -455,7 +466,6 @@ function ModelPickerPanel({
     if (search) {
       const shown = offeredModels(viewed, results).slice(0, SEARCH_RESULT_LIMIT)
       const out: Block[] = []
-      if ('agent default'.includes(search.toLowerCase())) out.push({ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] })
       const sections: ModelSection<ProviderModel>[] = multiBackend ? modelSections(shown) : [{ key: 'results', label: null, models: shown }]
       for (const section of sections) out.push({ key: section.key, label: section.label, rows: section.models.map((item) => modelRow(section.key, item)) })
       const custom = customModelId(search)
@@ -463,8 +473,8 @@ function ModelPickerPanel({
         out.push({ key: 'custom', label: null, rows: [{ kind: 'custom', key: 'custom', id: custom, disabled: isRefusedModel(refusalsFor(viewed), custom) }] })
       return out
     }
-    const out: Block[] = [{ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] }]
-    if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed), model) })
+    const out: Block[] = []
+    if (model && !current) out.push({ key: 'current-custom', label: null, rows: [{ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed), model) }] })
     const grouped = sections.length > 1
     if (grouped) {
       const starred = offeredModels(viewed, [...catalogFavorites.keys()])
@@ -494,10 +504,11 @@ function ModelPickerPanel({
   const [measured, setMeasured] = useState<number | null>(null)
   const listHeight = measured ?? LIST_FALLBACK
   const isSelected = (row: Row) =>
-    !preview && (row.kind === 'default' ? !selectedId : row.kind === 'model' ? sameAccount(row.account, provider) && row.model.id === selectedId : row.kind === 'custom' && row.id === selectedId)
+    // With no model pinned the agent runs its default, so that model's row reads as selected.
+    !preview && (row.kind === 'model' ? sameAccount(row.account, provider) && (row.model.id === selectedId || (!selectedId && !!row.model.is_default)) : row.kind === 'custom' && row.id === selectedId)
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
   // A refused current value stays visible but cannot be navigated to or picked.
-  const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'default' && row.kind !== 'more' && row.disabled)), [rows])
+  const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'more' && row.disabled)), [rows])
   const initialKey = (search ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])?.key
   const [cursor] = useState(() => createRowCursor(initialKey))
   useLayoutEffect(() => cursor.sync(navigableRows, initialKey), [cursor, navigableRows, initialKey])
@@ -578,14 +589,14 @@ function ModelPickerPanel({
     patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, kind, row.model, instance, config) }))
   }
 
-  const pick = async (row: Row) => {
+  const pick = async (row: Row, instant = false) => {
     if (busy) return
-    if (row.kind !== 'default' && row.kind !== 'more' && row.disabled) return
+    if (row.kind !== 'more' && row.disabled) return
     if (row.kind === 'more') {
       setExpanded((value) => ({ ...value, [row.section]: (value[row.section] ?? MODEL_SECTION_PREVIEW) + SECTION_STEP }))
       return
     }
-    const target = row.kind === 'model' ? row.model : row.kind === 'default' ? catalog.find((item) => item.is_default) : undefined
+    const target = row.kind === 'model' ? row.model : undefined
     const { kind, instance } = row.kind === 'model' ? row.account : viewed
     const account = { kind, instance }
     const isCurrentAccount = sameAccount(account, provider)
@@ -608,12 +619,11 @@ function ModelPickerPanel({
     }
     const variant = selectedVariant(target, id)
     const nextEfforts = variant?.efforts?.length ? variant.efforts : target?.efforts ?? []
-    const steps = row.kind === 'default' && !nextEfforts.length ? status?.supported_efforts ?? [] : nextEfforts
+    const steps = nextEfforts
     const offeredSteps = offerableEfforts(steps, memory, [variant?.id, target?.id, id], null).steps
     const wantedDefault = variant?.default_effort ?? target?.default_effort ?? undefined
     const previous = preview ? staged?.effort ?? null : isCurrentAccount ? effortValue : null
-    const nextEffort = row.kind === 'default' && !staged ? undefined :
-      preview && previous && offeredSteps.includes(previous) ? previous :
+    const nextEffort = preview && previous && offeredSteps.includes(previous) ? previous :
       favoriteEffort(favorite, offeredSteps) ?? manualEffort(offeredSteps, previous, wantedDefault, steps.length > 0)
     const saved = isCurrentAccount
       ? await onModelChange(id ?? '', nextEffort)
@@ -624,7 +634,7 @@ function ModelPickerPanel({
         const key = `${kind}:${instance}`
         patch((d) => ({ recents: { ...d.recents, [key]: rememberModel(d.recents[key] ?? [], row.kind === 'model' ? row.model.id : id) } }))
       }
-      close()
+      close(instant)
     } else {
       // The agent may just have refused this value; re-read its memory so
       // the still-open panel stops offering it.
@@ -633,13 +643,21 @@ function ModelPickerPanel({
   }
 
   const compareKeys = useMemo(() => new Set((compare?.selected ?? []).map(compareKey)), [compare?.selected])
+  // Select mode: the compare control (or a first shift-click) turns rows into checkboxes, so a plain click or Enter toggles.
+  const [comparing, setComparing] = useState(false)
+  const compareActive = !!compare && (comparing || compare.selected.length > 0)
+  const clearCompare = () => {
+    setComparing(false)
+    compare?.onClear()
+    focusInput()
+  }
   /** Shift-click / Shift+Enter: toggle this row's route in the comparison set; the panel stays open. */
   const toggleCompareRow = (row: Row) => {
     if (!compare || busy) return
-    if (row.kind !== 'model' && row.kind !== 'custom' && row.kind !== 'default') return
-    if (row.kind !== 'default' && row.disabled) return
+    if (row.kind !== 'model' && row.kind !== 'custom') return
+    if (row.disabled) return
     const account = row.kind === 'model' ? row.account : viewed
-    const target = row.kind === 'model' ? row.model : catalog.find((item) => item.is_default)
+    const target = row.kind === 'model' ? row.model : undefined
     const offered = [...(target?.efforts ?? []), ...(target?.variants ?? []).flatMap((variant) => variant.efforts ?? [])]
     const favorite = row.kind === 'model' ? favoriteForModel(favorites, account.kind, row.model, account.instance) : undefined
     const effort = favoriteEffort(favorite, offered) ??
@@ -649,19 +667,19 @@ function ModelPickerPanel({
       provider: account,
       ...(key ? { accountKey: key } : {}),
       pinAccount: account.instance !== 'default' || showFavorites || !!preview?.pinAccount,
-      model: row.kind === 'model' ? row.model.id : row.kind === 'custom' ? row.id : undefined,
+      model: row.kind === 'model' ? row.model.id : row.id,
       ...(effort ? { effort } : {}),
     })
   }
 
   const onKeyDown = (key: string, cmd: boolean, shift = false) => {
     if (key === 'escape') {
-      close()
+      close(true)
       return
     }
     if (cmd && /^[1-9]$/.test(key)) {
       const row = shortcutRows[Number(key) - 1]
-      if (row) void pick(row)
+      if (row) void pick(row, true)
       return
     }
     if (!navigableRows.length || !(key === 'up' || key === 'down' || key === 'enter' || (cmd && key === 'd'))) return
@@ -672,10 +690,10 @@ function ModelPickerPanel({
       const next = navigableRows[(index + step + navigableRows.length) % navigableRows.length]!.key
       cursor.move(next)
       reveal(next)
-    } else if (key === 'enter' && activeRow && shift && compare) {
+    } else if (key === 'enter' && activeRow && (shift || compareActive) && compare) {
       toggleCompareRow(activeRow)
     } else if (key === 'enter' && activeRow) {
-      void pick(activeRow)
+      void pick(activeRow, true)
     } else if (key === 'd' && cmd && activeRow?.kind === 'model') {
       star(activeRow)
     }
@@ -781,9 +799,9 @@ function ModelPickerPanel({
         cursor={cursor}
         shortcut={shortcutOf.get(row.key)}
         selected={isSelected(row)}
-        compareSelected={compare ? compareKeys.has(compareKey({
+        compareSelected={compareActive && row.kind !== 'more' ? compareKeys.has(compareKey({
           provider: row.kind === 'model' ? row.account : viewed,
-          model: row.kind === 'model' ? row.model.id : row.kind === 'custom' ? row.id : undefined,
+          model: row.kind === 'model' ? row.model.id : row.id,
         })) : undefined}
         favorite={!!favorite}
         favoriteDetail={favoriteDetail}
@@ -878,6 +896,16 @@ function ModelPickerPanel({
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
+          {compare && (
+            <CompareControl
+              count={compare.selected.length}
+              active={compareActive}
+              busy={busy}
+              tipPriority={tipPriority}
+              onStart={() => { setComparing(true); focusInput() }}
+              onClear={clearCompare}
+            />
+          )}
           {canReloadCatalog && <ReloadButton loading={catalogLoading} tipPriority={tipPriority} onReload={preview ? () => browseCatalog(preview, true) : onReload} />}
         </div>
         {divider}
@@ -925,20 +953,6 @@ function ModelPickerPanel({
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
-          {compare && <>
-            {divider}
-            <div testId="model-compare-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
-              <Label color={muted(t, 0.7)} size={12} truncate>
-                {compare.selected.length > 1
-                  ? `${compare.selected.length} runs will start, each in its own worktree`
-                  : 'Shift-click models to run one prompt on several'}
-              </Label>
-              <div style={{ flexGrow: 1 }} />
-              {compare.selected.length > 0 && (
-                <Button variant="ghost" size="sm" testId="model-compare-clear" disabled={busy} onClick={compare.onClear}>Clear</Button>
-              )}
-            </div>
-          </>}
           {divider}
           <ModelFooter
             key={`${viewed.kind}:${viewed.instance}:${preview ? 'browse' : 'selected'}`}
@@ -989,6 +1003,65 @@ function ReloadButton({ loading, tipPriority, onReload }: { loading: boolean; ti
   )
 }
 
+/**
+ * Model comparison (#42) beside the search field, in place of a hint strip under the list. Idle, one icon whose tip
+ * teaches Shift-click; pressed, it starts select mode. Active, a pill counts the runs and its × clears them.
+ */
+function CompareControl({ count, active, busy, tipPriority, onStart, onClear }: {
+  count: number
+  active: boolean
+  busy: boolean
+  tipPriority?: number
+  onStart: () => void
+  onClear: () => void
+}) {
+  const t = useTheme()
+  const c = useControls()
+  const [hover, setHover] = useState(false)
+  const [clearHover, setClearHover] = useState(false)
+  if (!active) {
+    return (
+      <Tip label="Compare models · or Shift-click rows" side="bottom" size={28} priority={tipPriority}>
+        <div
+          testId="model-compare-start"
+          role="button"
+          aria-label="Compare models: run one prompt on several"
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          onClick={() => !busy && onStart()}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: ROW_RADIUS, flexShrink: 0, cursor: 'pointer', ...(hover && !busy ? { backgroundColor: t.buttonSecondaryHover } : {}) }}
+        >
+          <Icon source={G.worktree} size={14} color={hover ? t.text : muted(t, 0.6)} style={{ pointerEvents: 'none' }} />
+        </div>
+      </Tip>
+    )
+  }
+  const summary = count > 1 ? `${count} runs, each in its own worktree` : count === 1 ? 'Add one more model to compare' : 'Click models to compare them'
+  return (
+    <div testId="model-compare-hint" style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: 7, borderRadius: 12, flexShrink: 0, backgroundColor: c.chip.selBg }}>
+      <Tip label={summary} side="bottom" priority={tipPriority}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <Icon source={G.worktree} size={13} color={c.chip.selFg} style={{ pointerEvents: 'none' }} />
+          <Label color={c.chip.selFg} size={12} weight={600} lineHeight={16} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{String(count)}</Label>
+        </div>
+      </Tip>
+      <Tip label="Stop comparing" side="bottom" size={22} priority={tipPriority}>
+        <div
+          testId="model-compare-clear"
+          role="button"
+          aria-label="Stop comparing and clear the selection"
+          onMouseEnter={() => setClearHover(true)}
+          onMouseLeave={() => setClearHover(false)}
+          onClick={() => !busy && onClear()}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, marginLeft: 1, marginRight: 1, borderRadius: 11, cursor: 'pointer', ...(clearHover && !busy ? { backgroundColor: c.chip.selBg } : {}) }}
+        >
+          <Icon source={G.x} size={11} color={clearHover ? c.chip.selFg : withAlpha(c.chip.selFg, 0.7)} style={{ pointerEvents: 'none' }} />
+        </div>
+      </Tip>
+    </div>
+  )
+}
+
 /** A section's label over its rows ("Favorites", "Recent", a backend). */
 const SectionHeader = memo(function SectionHeader({ label, icon }: { label: string; icon?: ProviderKind }) {
   const t = useTheme()
@@ -1013,7 +1086,6 @@ function sameRowData(a: Row, b: Row): boolean {
     }
     case 'more': return a.hidden === (b as typeof a).hidden && a.section === (b as typeof a).section
     case 'custom': return a.id === (b as typeof a).id && !!a.disabled === !!(b as typeof a).disabled
-    case 'default': return true
   }
 }
 
@@ -1071,7 +1143,7 @@ const ModelRow = memo(function ModelRow({
     borderRadius: ROW_RADIUS,
     cursor: 'default' as const,
     ...(disabled ? { opacity: 0.55 } : {}),
-    ...(selected || compareSelected ? { backgroundColor: t.buttonSecondary } : active && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
+    ...(selected ? { backgroundColor: t.buttonSecondary } : active && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
   }
   if (row.kind === 'more') {
     return (
@@ -1083,10 +1155,7 @@ const ModelRow = memo(function ModelRow({
   let title: string
   let detail: string | null = null
   let description: string | null = null
-  if (row.kind === 'default') {
-    title = 'Agent default'
-    description = null
-  } else if (row.kind === 'custom') {
+  if (row.kind === 'custom') {
     title = row.id
     detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
   } else {
@@ -1103,7 +1172,7 @@ const ModelRow = memo(function ModelRow({
           starClicked.current = false
           return
         }
-        if (e.modifiers?.shift && onToggle) {
+        if (onToggle && (e.modifiers?.shift || compareSelected !== undefined)) {
           onToggle(row)
           return
         }
@@ -1111,11 +1180,13 @@ const ModelRow = memo(function ModelRow({
       }}
       style={{ ...base, ...(description ? { minHeight: 38, paddingTop: 4, paddingBottom: 4 } : { height: ROW_HEIGHT }) }}
     >
+      {compareSelected !== undefined && <CompareBox checked={compareSelected} testId={compareSelected ? `model-compare-check-${row.kind === 'model' ? row.model.id : row.kind}` : undefined} />}
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
           <Label color={t.text} lineHeight={18} truncate>
             {title}
           </Label>
+          {row.kind === 'model' && row.model.is_default && <DefaultTag testId={`model-default-tag-${row.model.id}`} />}
           {detail && (
             <Label color={muted(t, 0.5)} size={13} style={{ flexShrink: 0 }}>
               {detail}
@@ -1128,11 +1199,6 @@ const ModelRow = memo(function ModelRow({
           </Label>
         )}
       </div>
-      {compareSelected && (
-        <div testId={`model-compare-check-${row.kind === 'model' ? row.model.id : row.kind}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: 9, flexShrink: 0, backgroundColor: t.v('--color-accent-blue') }}>
-          <CheckMark color="#ffffff" />
-        </div>
-      )}
       {shortcut && <Kbd keys={['⌘', String(shortcut)]} testId={`model-shortcut-${shortcut}`} />}
       {row.kind === 'model' && (
         <Tip label={starUpdates ? 'Update favorite effort' : favorite ? 'Remove from favorites' : 'Pin to favorites'} side="left" size={22} priority={tipPriority}>
@@ -1163,6 +1229,29 @@ const ModelRow = memo(function ModelRow({
     </div>
   )
 }, sameModelRow)
+
+/** The model the agent runs when none is pinned: a quiet outlined tag after its name. */
+function DefaultTag({ testId }: { testId?: string }) {
+  const t = useTheme()
+  return (
+    <div testId={testId} style={{ display: 'flex', alignItems: 'center', alignSelf: 'center', height: 16, paddingLeft: 5, paddingRight: 5, borderRadius: 4, flexShrink: 0,
+      boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: ink(t, 0.14), inset: true } }}>
+      <Label color={muted(t, 0.65)} size={11} weight={500} lineHeight={14}>Default</Label>
+    </div>
+  )
+}
+
+/** Select mode's leading checkbox, in the kit checkbox's colours (`kit/Checkbox.tsx`): an ink ring, or the accent with a white tick.
+ * Display only: the row's click toggles it, so the kit control (which handles its own click) would toggle twice. */
+function CompareBox({ checked, testId }: { checked: boolean; testId?: string }) {
+  const c = useControls()
+  return (
+    <div testId={testId} aria-checked={checked} role="checkbox" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: RADIUS.check, flexShrink: 0,
+      ...(checked ? { backgroundColor: c.check.on } : { borderWidth: 1.5, borderColor: c.check.edge }) }}>
+      {checked && <Icon source={G.checkBold} size={11} color={c.check.tick} style={{ pointerEvents: 'none' }} />}
+    </div>
+  )
+}
 
 function isUltraCode(value: string) {
   return /^ultra[ _-]?code$/i.test(value)
@@ -1210,13 +1299,27 @@ const ModelFooter = memo(function ModelFooter({
   onEffortChange: (effort: string) => Promise<boolean>
 }) {
   const variant = selectedVariant(current, model)
-  const modelEfforts = variant?.efforts?.length ? variant.efforts : current?.efforts
-  const catalogEfforts = modelEfforts?.length || (model && current) ? modelEfforts ?? [] : fallbackEfforts ?? []
-  const defaultEffort = variant?.default_effort ?? current?.default_effort ?? null
-  const effortValue = effort ?? selectorEffort(current, model) ?? defaultEffort
-  // Refused steps leave the slider; a refused current effort stays as a
-  // dimmed step that cannot be committed again (#337).
-  const { steps: efforts, refused: refusedSteps } = offerableEfforts(catalogEfforts, refusals, [variant?.id, current?.id, model], effortValue)
+  // The range the effort keys step through too (`effortStep.ts`): refused
+  // steps leave the slider; a refused current effort stays as a dimmed
+  // step that cannot be committed again (#337).
+  const range = effortRange({ current, model, effort, fallbackEfforts, refusals })
+  const catalogEfforts = range.catalogEfforts
+  const defaultEffort = range.defaultEffort
+  const effortValue = range.value
+  const efforts = range.steps
+  const refusedSteps = range.refused
+  // No slider applies for three different reasons; the footer names which
+  // one instead of a blanket unsupported note. Silence from a connection
+  // that reported no tiers is unknown, never unsupported.
+  const status = effortStatus({
+    catalog: catalogEfforts,
+    steps: efforts.filter((step) => !refusedSteps.has(step)),
+    reported: current?.efforts_reported,
+    refusedNone: refusedEffortsFor(refusals, [variant?.id, current?.id, model]).none,
+  })
+  const statusLine = !current && !model
+    ? 'Choose a model to see its available options'
+    : effortStatusLine(status, formatEffort)
   const ultra = ultraParameter(current)
   const ultraSwitch = ultra && parameterSwitch(ultra)
   const parameters = current?.parameters ?? []
@@ -1310,7 +1413,8 @@ const ModelFooter = memo(function ModelFooter({
         disabled={busy}
         tipPriority={tipPriority}
         fast={fastControl}
-        unavailable={!current && !model ? 'Choose a model to see its available options' : 'Not supported by this model'}
+        statusLine={statusLine}
+        fixed={status.kind === 'fixed'}
         onReset={changed && !busy ? () => void reset() : undefined}
         onChange={commitEffort}
       />
@@ -1509,7 +1613,8 @@ export function EffortSlider({
   onToggleUltra,
   disabled,
   fast,
-  unavailable,
+  statusLine,
+  fixed = false,
   tipPriority,
   onReset,
   onChange,
@@ -1524,7 +1629,10 @@ export function EffortSlider({
   onToggleUltra?: () => void
   disabled: boolean
   fast?: EffortFastControl
-  unavailable?: string
+  /** One compact line naming why no slider applies; null while it does. */
+  statusLine?: string | null
+  /** The single offered tier is fixed; its indicator dots the status line. */
+  fixed?: boolean
   tipPriority?: number
   onReset?: () => void
   onChange: (effort: string) => Promise<boolean>
@@ -1558,11 +1666,14 @@ export function EffortSlider({
   const mode = ultra ? 'ultracode' : visual.tier === 'ultra' || visual.tier === 'persistent' ? visual.tier : null
   const adjustable = efforts.length > 1
   const locked = disabled || !adjustable
-  const reason = adjustable ? undefined : unavailable ?? 'No other effort levels available'
+  const reason = adjustable ? undefined : statusLine ?? 'No other effort levels available'
   const pulse = useLoopRunning((adjustable || ultra) && PATCHED_NATIVE && !REDUCED_MOTION)
   const sky = trails[visual.tier]
   const fastColors = fastModeStyle(dark)
-  const caption = efforts.length ? formatEffort(label) : 'Effort'
+  // The status line carries the tier name when fixed, so the caption stays
+  // the plain section name rather than repeating it.
+  const showStatus = !adjustable && !ultra && !!statusLine
+  const caption = showStatus ? 'Effort' : efforts.length ? formatEffort(label) : 'Effort'
 
   const prevCommittedIndex = useRef(index)
   const prevEffortsKey = useRef(efforts.join(','))
@@ -1617,8 +1728,8 @@ export function EffortSlider({
   const offset = SPAN * at
   const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
   const burstCenter = THUMB / 2
-  const fastReason = fast ? fast.reason : unavailable
-  const fastTip = fastReason ? `Fast mode — ${fastReason}` : fast?.active ? 'Turn off Fast mode' : 'Turn on Fast mode'
+  const fastReason = fast ? fast.reason : 'not offered for this model'
+  const fastTip = fastReason ? `Fast mode: ${fastReason}` : fast?.active ? 'Turn off Fast mode' : 'Turn on Fast mode'
   const boostTip = !onToggleUltra ? 'UltraCode is unavailable for this model configuration'
     : ultra ? 'Turn off UltraCode' : 'Turn on UltraCode'
 
@@ -1627,7 +1738,7 @@ export function EffortSlider({
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Tip label={reason ?? effortDescription(label)} side="top" size={144} priority={tipPriority}>
           <div testId="effort-tier-badge" style={{ display: 'flex', alignItems: 'center', height: 24, width: 144 }}>
-            <Label color={efforts.length ? visual.accent : t.textSecondary} weight={600} size={12} lineHeight={16} truncate>
+            <Label color={!showStatus && efforts.length ? visual.accent : t.textSecondary} weight={600} size={12} lineHeight={16} truncate>
               {caption}
             </Label>
             {ultra && <Label color={ultraStyle.accent} size={12} weight={600}> · UltraCode</Label>}
@@ -1635,24 +1746,33 @@ export function EffortSlider({
         </Tip>
         <div style={{ flexGrow: 1 }} />
         <Tip label={fastTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline}
+          <IconButton testId="fast-toggle" label={fastTip} size="sm" icon={G.boltOutline} motion="bolt"
             disabled={disabled || !fast || fast.disabled} active={fast?.active} onClick={fast?.onToggle}
             style={fast?.active ? { backgroundColor: fastColors.bg } : undefined}>
             {fast?.active ? <Icon source={G.bolt} size={14} color={fastColors.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
         </Tip>
         <Tip label={boostTip} side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} disabled={disabled || !onToggleUltra} active={ultra}
+          <IconButton testId="effort-ultracode" label={boostTip} size="sm" icon={G.spark} motion="spark" disabled={disabled || !onToggleUltra} active={ultra}
             onClick={onToggleUltra} style={ultra ? { backgroundColor: ultraStyle.pillBg } : undefined}>
             {ultra ? <Icon source={G.spark} size={14} color={ultraStyle.accent} style={{ pointerEvents: 'none' }} /> : null}
           </IconButton>
         </Tip>
         <div style={{ width: 1, height: 14, backgroundColor: t.border }} />
         <Tip label="Reset effort and model options" side="top" size={24} priority={tipPriority}>
-          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} disabled={disabled || !onReset} onClick={onReset} />
+          <IconButton testId="effort-reset" label="Reset to defaults" size="sm" icon={G.reset} motion="resetDefaults" disabled={disabled || !onReset} onClick={onReset} />
         </Tip>
       </div>
 
+      {showStatus ? (
+        // One quiet line in the track's place: a dead slider would promise
+        // a choice that is not there. Height matches the track so switching
+        // models does not resize the panel.
+        <div testId="effort-status" style={{ display: 'flex', alignItems: 'center', gap: 6, height: BAR.height, paddingLeft: 4 }}>
+          {fixed && <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: visual.accent, flexShrink: 0 }} />}
+          <Label color={t.textSecondary} size={12} lineHeight={16} truncate>{statusLine}</Label>
+        </div>
+      ) : (
       <div
         ref={(el) => {
           track.current = el
@@ -1847,6 +1967,7 @@ export function EffortSlider({
         </>
         )}
       </div>
+      )}
     </Dim>
   )
 }

@@ -13,7 +13,15 @@ where
     std::thread::Builder::new()
         .stack_size(crate::RUNTIME_THREAD_STACK)
         .spawn(move || {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make());
+            // Both peers need to service heartbeats while the test performs synchronous
+            // store and checkout work. Keep the daemon stack size on workers too.
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_stack_size(crate::RUNTIME_THREAD_STACK)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(make());
         })
         .unwrap()
         .join()
@@ -325,6 +333,7 @@ mod schedule_remote_tests {
         node.state
             .orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: Some(project_id),
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -381,7 +390,12 @@ mod schedule_remote_tests {
 
         // The kept thread moves from b back to a, arriving there as a new thread.
         let arrived = quiet_thread(&home.a, home.schedule.project_id).await;
-        let a_name = home.b.state.orchestrator.remote_hub().and_then(|hub| hub.target(&home.a.id())).unwrap().name;
+        // Until b sees a's capabilities it treats a as an older home and replaces a moved thread.
+        let a_name = eventually(|| async {
+            let target = home.b.state.orchestrator.remote_hub()?.target(&home.a.id())?;
+            target.features?.iter().any(|f| f == features::SCHEDULES_MOVED_THREAD_V1).then_some(target.name)
+        })
+        .await;
         home.b.state.store.thread_set_moved(kept, Some(&departed(&home.a.id(), &a_name, arrived))).unwrap();
 
         let skipped = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
@@ -612,6 +626,7 @@ mod schedule_home_tests {
             .state
             .orchestrator
             .create_thread(methods::ThreadsCreateParams {
+                roots: None,
                 pin_account: false,
                 project_id: Some(pair.project_a.id),
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),

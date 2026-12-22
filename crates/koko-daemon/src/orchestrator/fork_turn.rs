@@ -226,8 +226,23 @@ impl Orchestrator {
             side_chat: params.side_chat,
         };
 
+        // A fork keeps the source's folders, narrowed like a delegated child's (#997); a fork
+        // into its own worktree reads them without writing to their shared checkouts.
+        let roots = super::thread_roots::inherit(
+            &super::thread_roots::effective(&source, &project),
+            super::thread_roots::snapshot(
+                &project,
+                None,
+                if worktree.is_some() { super::thread_roots::Isolation::ReadOnly } else { super::thread_roots::Isolation::Shared },
+                target.provider.kind,
+                permission_mode,
+            )?,
+            target.provider.kind,
+            permission_mode,
+        );
         let now = Utc::now();
         let mut thread = Thread {
+            roots,
             id: fork_id,
             project_id: source.project_id,
             title,
@@ -253,6 +268,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             latest_reply_preview: None,
             read_only: false,
@@ -370,6 +386,10 @@ impl Orchestrator {
                 },
             )?;
         }
+
+        // The fork inherits the source's current goal (#114) as its own
+        // copy, even when the goal was set after the fork boundary.
+        self.inherit_thread_goal(source.id, thread.id)?;
 
         // Per-turn settings the transcript markers and handoff labels read.
         for turn in &live[..=chosen_index] {

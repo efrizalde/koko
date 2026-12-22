@@ -47,6 +47,8 @@ fn git_project(name: &str, path: &std::path::Path) -> Project {
         kind: Default::default(),
         members: Vec::new(),
         worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
         worktree_seed: true,
         instructions_offer_dismissed: false,
     }
@@ -685,6 +687,55 @@ async fn removing_the_target_makes_its_children_unreachable_with_a_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_the_remote_session_settles_once_with_an_unconfirmed_result() {
+    let Some(p) = Pair::new().await else { return };
+    let vanished = task_id_of(&p.delegate(json!({"task": "Vanishing job"})).await);
+    let survivor = task_id_of(&p.delegate(json!({"task": "Surviving job"})).await);
+    eventually(|| async { p.child_on_b(vanished) }).await;
+    eventually(|| async { p.child_on_b(survivor) }).await;
+    p.agent("Vanishing job").await;
+    let survivor_agent = p.agent("Surviving job").await;
+
+    // The session is deleted on b while a cannot see b, so a's next poll is
+    // the first word of it: a strict not-found for that exact task.
+    p.b_offline().await;
+    let child_id = p.child_on_b(vanished).unwrap().id;
+    p.b.state.orchestrator.delete_thread(child_id).await.unwrap();
+    assert!(p.child_on_b(vanished).is_none());
+    p.end_parent_turn().await;
+    p.b_online().await;
+
+    eventually(|| async { (p.row(vanished).state == RemoteChildState::Unreachable).then_some(()) }).await;
+    let error = p.row(vanished).info.error.clone().unwrap_or_default();
+    assert!(error.contains("could not be confirmed"), "{error}");
+    assert!(!error.contains("did not run"), "{error}");
+    let items = eventually(|| async { Some(p.results()).filter(|items| !items.is_empty()) }).await;
+    assert_eq!(items.len(), 1, "one unconfirmed-result report: {items:?}");
+    assert_eq!((items[0].task_id, items[0].status), (vanished, DelegationStatus::Failed));
+    eventually(|| async { p.row(vanished).info.parent_notified.then_some(()) }).await;
+
+    // A restart re-sends only unnotified outcomes: the report is not repeated
+    // and the settled child is not followed again.
+    p.a.state.orchestrator.remote_start();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(p.results().len(), 1, "no duplicate report after restart");
+    assert_eq!(p.row(vanished).state, RemoteChildState::Unreachable);
+
+    // The other delegated task on the same machine kept working throughout.
+    survivor_agent.finish("Survived.").await;
+    let items = eventually(|| async { Some(p.results()).filter(|items| items.len() >= 2) }).await;
+    assert!(items.iter().any(|item| item.task_id == survivor && item.status == DelegationStatus::Completed), "{items:?}");
+    eventually(|| async { (p.row(survivor).state == RemoteChildState::Completed).then_some(()) }).await;
+
+    // Mere absence from the member list is not removal: an unknown machine
+    // is retryable, never a final "gone".
+    let hub = p.a.state.orchestrator.remote_hub().unwrap();
+    assert!(!hub.target_removed("no-such-machine"));
+    let failure = hub.call("no-such-machine", "peer.delegation.get", json!({})).await.unwrap_err();
+    assert!(matches!(failure, super::remote_delegation::CallFailure::Offline(_)), "{failure:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_item_that_waited_seven_days_expires_and_retry_runs_it() {
     let Some(p) = Pair::new().await else { return };
     p.b_offline().await;
@@ -1047,4 +1098,79 @@ async fn clients_see_a_remote_childs_record_and_hear_it_settle() {
     assert!(settled.completed_at_from_target, "the end time came from the target");
     let listed = p.a.state.orchestrator.remote_children_list(p.parent.id).unwrap();
     assert_eq!((listed[0].state, listed[0].completed_at_from_target), (RemoteChildState::Completed, true));
+}
+
+/// Antigravity whose spawn waits for the test to release it, so a cancel can
+/// land while the provider is still starting.
+struct SlowStartThere {
+    scripted: ScriptedDriver,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl koko_drivers::AgentDriver for SlowStartThere {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Antigravity
+    }
+    fn permission_mode_refusal(&self, _mode: PermissionMode) -> Option<koko_drivers::DriverError> {
+        None
+    }
+    async fn probe(&self, binary: Option<&PathBuf>) -> ProviderStatus {
+        ProviderStatus { kind: ProviderKind::Antigravity, ..self.scripted.probe(binary).await }
+    }
+    async fn spawn(&self, config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        self.scripted.spawn(config).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_while_the_remote_agent_is_starting_never_delivers_the_brief() {
+    let spawned = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let Some(p) = Pair::build_with(None, |drivers| {
+        drivers.register(Arc::new(SlowStartThere {
+            scripted: ScriptedDriver { kind: ProviderKind::Antigravity, spawned: spawned.clone() },
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
+    })
+    .await
+    else {
+        return;
+    };
+    let started = p.delegate(json!({"task": "Slow starting job", "provider": "antigravity"})).await;
+    let task_id = task_id_of(&started);
+    tokio::time::timeout(Duration::from_secs(10), entered.notified()).await.expect("the provider is starting");
+
+    // The cancel reaches b while the provider process is still starting:
+    // there is no session to interrupt yet.
+    p.b.state
+        .orchestrator
+        .peer_dispatch(&p.a.id(), "peer.delegation.cancel", json!({"task_id": task_id}))
+        .await
+        .unwrap();
+    assert_eq!(p.child_on_b(task_id).unwrap().delegation.unwrap().status, DelegationStatus::Cancelled);
+
+    release.notify_one();
+    // The brief is never delivered, the started session is interrupted, and
+    // the delegation stays cancelled instead of running or failing.
+    eventually(|| async {
+        let agents = spawned.lock().unwrap().clone();
+        match agents.first() {
+            Some(agent) if agent.interrupts.load(Ordering::SeqCst) >= 1 => Some(agent.clone()),
+            _ => None,
+        }
+    })
+    .await;
+    let agent = spawned.lock().unwrap().first().cloned().expect("one agent spawned");
+    assert!(!agent.transcript().await.contains("Slow starting job"), "the brief was not delivered");
+    let child = eventually(|| async {
+        p.child_on_b(task_id).filter(|child| child.status != ThreadStatus::Running)
+    })
+    .await;
+    assert_eq!(child.delegation.unwrap().status, DelegationStatus::Cancelled);
 }

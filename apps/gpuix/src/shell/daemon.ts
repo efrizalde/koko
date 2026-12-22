@@ -1,5 +1,6 @@
 // The local shell owns startup, not the WebSocket transport. Mirrors
 // desktop/src-tauri/src/lib.rs, including the pre-recovery announcement.
+import { safeToRestart, canReuseDaemon, waitForIdle } from './compatibility.ts'
 import { existsSync, closeSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -7,7 +8,7 @@ import { executableName, pathPlan, withPath } from '../platform/os.ts'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Endpoint } from '../../../../packages/koko-client/src/client.ts'
-import { PROTOCOL_VERSION, type DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
+import { PROTOCOL_VERSION, type DaemonActivity, type DaemonDrainReport, type DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import { normalizeDaemonUrl } from '../../../../packages/koko-client/src/address.ts'
 import { compareVersions, endpointCandidates, formatHost } from './platform.ts'
 import { rejectedSettings, runSettingsCommand, setSettingsRejection, SettingsRejectedError, type SettingsCommandRunner } from './settingsRecovery.ts'
@@ -159,20 +160,29 @@ async function startupLock(root: string, deps: Pick<DaemonDependencies, 'now' | 
   }
 }
 
+class UnsupportedMethod extends Error {}
+
 /** One authenticated RPC, without a compatible-protocol gate (needed for upgrades). */
-export function daemonRpc<T>(endpoint: Endpoint, method: string, timeoutMs = 750): Promise<T> {
+export function daemonRpc<T>(endpoint: Endpoint, method: string, timeoutMs = 750, params: object = {}): Promise<T> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(endpoint.url, { headers: { origin: 'tauri://localhost', Authorization: `Bearer ${endpoint.token}` } } as never)
     let settled = false
     const finish = (error?: Error, value?: T) => { if (settled) return; settled = true; clearTimeout(timer); socket.close(); if (error) reject(error); else resolve(value!) }
     const timer = setTimeout(() => finish(Error('The daemon did not respond in time')), timeoutMs)
-    socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }))
-    socket.onmessage = event => { try { const response = JSON.parse(String(event.data)); if (response.id === 1) finish(response.error ? Error('The daemon rejected the request') : undefined, response.result) } catch { finish(Error('The daemon returned an invalid response')) } }
+    socket.onopen = () => socket.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }))
+    socket.onmessage = event => {
+      try {
+        const response = JSON.parse(String(event.data))
+        if (response.id !== 1) return
+        if (response.error?.code === -32601) finish(new UnsupportedMethod(method))
+        else finish(response.error ? Error('The daemon rejected the request') : undefined, response.result)
+      } catch { finish(Error('The daemon returned an invalid response')) }
+    }
     socket.onerror = () => finish(Error('Unable to reach the daemon'))
     socket.onclose = () => finish(Error('The daemon closed the connection'))
   })
 }
-export interface LocalDaemonOptions { root: string; url?: string; token?: string; binary?: string; version?: string; port?: string; allowRestart?: boolean }
+export interface LocalDaemonOptions { root: string; url?: string; token?: string; binary?: string; version?: string; port?: string; allowRestart?: boolean; compatibility?: unknown }
 export interface DaemonDependencies {
   rpc: typeof daemonRpc
   /** `path` is the login-shell PATH lookup started by `prepare()` on a cold start; a launch without it looks it up itself. */
@@ -217,6 +227,22 @@ const defaults: DaemonDependencies = {
 }
 export function createLocalDaemonResolver(options: LocalDaemonOptions, dependencies: Partial<DaemonDependencies> = {}) {
   const deps = { ...defaults, ...dependencies }
+  let watching = false
+  // A background retry uses the same per-data-directory startup lock as every
+  // window. Recheck the version and drain under that lock before replacing it.
+  function watchIdle(endpoint: Endpoint) {
+    if (watching) return
+    watching = true
+    void waitForIdle(() => deps.rpc<DaemonActivity>(endpoint, 'daemon.activity', 5000), deps.sleep, deps.now)
+      .then(() => {
+        watching = false
+        return resolver()
+      })
+      .catch(error => {
+        watching = false
+        console.warn('[daemon] Deferred restart will retry on reconnect', error)
+      })
+  }
   let resolving: Promise<Endpoint> | undefined
   let starting: { endpoint: Endpoint; at: number; child: ChildProcess } | undefined
   const info = (endpoint: Endpoint, timeoutMs?: number) => deps.rpc<DaemonInfo>(endpoint, 'daemon.info', timeoutMs).catch(() => null)
@@ -286,8 +312,8 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
     // may precede daemon.port while the existing daemon recovers its agents.
     if (!configured) {
       try {
-        const pending = JSON.parse(await readFile(path.join(root, '.gpuix-starting.json'), 'utf8')) as { port: number; pid: number; at: number }
-        if (deps.now() - pending.at < 10000 && pending.at <= deps.now() && Number.isInteger(pending.port) && pending.port > 0 && pending.port < 65536 && pending.pid > 0 && deps.alive(pending.pid)) return { url: `ws://127.0.0.1:${pending.port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() }
+        const pending = JSON.parse(await readFile(path.join(root, '.gpuix-starting.json'), 'utf8')) as { port: number; pid: number; at: number; version?: string }
+        if (pending.version === (options.version ?? desktopVersion()) && deps.now() - pending.at < 10000 && pending.at <= deps.now() && Number.isInteger(pending.port) && pending.port > 0 && pending.port < 65536 && pending.pid > 0 && deps.alive(pending.pid)) return { url: `ws://127.0.0.1:${pending.port}/ws`, token: (await readFile(path.join(root, 'daemon.token'), 'utf8')).trim() }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
     }
     let endpoint: Endpoint | undefined
@@ -336,7 +362,37 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
         console.error(`[daemon] ${root}: keeping kokod ${existing.version} (this development build does not restart daemons it did not start; set KOKO_ALLOW_DAEMON_RESTART=1 to allow it)`)
         return endpoint!
       }
-      await deps.rpc(endpoint!, 'daemon.shutdown', 2000)
+      // The installer leaves kokod alive. Reattach to its sessions until an idle launch
+      // can replace it. A zero-wait drain closes admission across the check/shutdown race.
+      const activity = await deps.rpc<DaemonActivity>(endpoint!, 'daemon.activity', 5000).catch(() => null)
+      const idle = safeToRestart(activity)
+      let settled = false
+      let canDrain = true
+      if (idle) {
+        try {
+          const report = await deps.rpc<DaemonDrainReport>(endpoint!, 'daemon.drain', 5000, { timeout_ms: 0, reason: 'a desktop update' })
+          settled = report.settled === true
+        } catch (error) {
+          // An idle snapshot alone cannot rule out a newly admitted turn.
+          // Keep a compatible legacy service until it exits on its own.
+          if (error instanceof UnsupportedMethod) canDrain = false
+          else await deps.rpc(endpoint!, 'daemon.drain_cancel', 2000).catch(() => {})
+        }
+      }
+      if (!settled) {
+        const compatible = existing.version === version
+          ? existing.protocol_version === PROTOCOL_VERSION
+          : canReuseDaemon(version, existing, options.compatibility)
+        if (!compatible) throw Error('Koko needs to restart its background service. Reconnect once running work finishes.')
+        if (canDrain) watchIdle(endpoint!)
+        return endpoint!
+      }
+      try {
+        await deps.rpc(endpoint!, 'daemon.shutdown', 2000)
+      } catch (error) {
+        await deps.rpc(endpoint!, 'daemon.drain_cancel', 2000).catch(() => {})
+        throw error
+      }
       const deadline = deps.now() + 30000
       while (existsSync(path.join(root, 'daemon.port')) || existsSync(path.join(root, 'daemon.listen')) || await info(endpoint!)) {
         if (deps.now() >= deadline) throw Error('The old daemon is still shutting down; wait for its agents to close, then reconnect')
@@ -357,7 +413,7 @@ export function createLocalDaemonResolver(options: LocalDaemonOptions, dependenc
           const endpoint = { url: `ws://127.0.0.1:${data.port}/ws`, token }
           await writeFile(path.join(root, 'desktop.port'), String(data.port))
           starting = { endpoint, at: deps.now(), child }
-          if (child.pid) await writeFile(path.join(root, '.gpuix-starting.json'), JSON.stringify({ port: data.port, pid: child.pid, at: starting.at }), { mode: 0o600 })
+          if (child.pid) await writeFile(path.join(root, '.gpuix-starting.json'), JSON.stringify({ port: data.port, pid: child.pid, at: starting.at, version }), { mode: 0o600 })
           return endpoint
         } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error }
         if (child.exitCode !== null || child.signalCode !== null) await startupExit(binary, 'kokod exited before announcing its startup endpoint. Check daemon.log and reconnect.')

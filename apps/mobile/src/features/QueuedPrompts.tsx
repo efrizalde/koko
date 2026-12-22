@@ -10,21 +10,23 @@ import type { QueueEditReceipt } from "../../../../packages/koko-client/src/queu
 import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "../../../../packages/koko-client/src/queueMove";
 import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation, previousQueuedId } from "../../../../packages/koko-client/src/queueMerge";
 import { confirm } from "../ui/Alert";
-import type { QueuedMessage } from "../state/protocol";
+import type { QueueHold, QueuedMessage } from "../state/protocol";
+import { queueHoldNotice, queuedSummary } from "../../../../packages/koko-client/src/queueHold";
 import { orchestrationLabel } from "../state/orchestration";
 import { releaseQueueEdit } from "../state/queueEditLock";
-import { errorText, refreshQueue, rpc, supportsQueueEditLock, useThreadLive } from "../state/runtime";
+import { errorText, refreshQueue, rpc, supportsQueueEditLock, supportsQueuePause, useThreadLive } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Button, Field, Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 
 /** "2 queued ›" on the bottom bar: opens the Queued messages sheet. */
-export function QueuedCapsule({ threadId, count }: { threadId: string; count: number }) {
+export function QueuedCapsule({ threadId, count, paused = false, pausedCount = 0 }: { threadId: string; count: number; paused?: boolean; pausedCount?: number }) {
   const { colors } = useTheme();
+  const summary = queuedSummary(count, pausedCount, paused);
   return (
     <Tap
-      label={`${count} queued ${count === 1 ? "message" : "messages"}. Open queue`}
+      label={`${summary}. Open queue`}
       onPress={() => router.push({ pathname: "/queued", params: { threadId } })}
       hitSlop={{ top: 4, bottom: 4 }}
       style={{
@@ -40,7 +42,7 @@ export function QueuedCapsule({ threadId, count }: { threadId: string; count: nu
       }}
     >
       <T variant="label" style={{ fontVariant: ["tabular-nums"] }}>
-        {count} queued
+        {summary}
       </T>
       <Icon name="chevron.right" size={12} color={colors.muted} />
     </Tap>
@@ -48,7 +50,7 @@ export function QueuedCapsule({ threadId, count }: { threadId: string; count: nu
 }
 
 /** The queue as inset rows, numbered in send order: tap to edit a prompt, long-press to move or remove it. */
-export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
+export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; hold?: QueueHold | null }) {
   // The editor opens only on a confirmed edit lock, so the message cannot
   // send half-edited; leaving the editor releases it, and a release that
   // hits a dropped connection is resent unlock-only on reconnect.
@@ -91,8 +93,32 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
     if (editing) void releaseQueueEdit(editing);
     setEditing(null);
   }
+  const [resuming, setResuming] = useState(false);
+  async function resume() {
+    if (!hold || resuming) return;
+    setResuming(true);
+    try {
+      await rpc("queue.resume", { thread_id: hold.thread_id, turn_id: hold.turn_id });
+      refreshQueue(hold.thread_id);
+    } catch (e) {
+      refreshQueue(hold.thread_id);
+      showToast(errorText(e, "resume the queued messages"));
+    } finally {
+      setResuming(false);
+    }
+  }
   return (
     <View style={{ gap: space.lg }}>
+      {hold && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
+          <T variant="footnote" tone="muted" style={{ flex: 1 }}>
+            {queueHoldNotice(hold.reason)}
+          </T>
+          <Button role="tinted" size="medium" busy={resuming} disabled={resuming} onPress={() => void resume()}>
+            Resume
+          </Button>
+        </View>
+      )}
       <InsetGroup>
         {items.map((item, index) => {
           const relayed = orchestrationLabel(item.message);
@@ -109,16 +135,19 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
               title={text}
               titleLines={3}
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
-              subtitle={item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
-              subtitleLines={item.blocked_reason ? 3 : undefined}
+              subtitle={item.paused ? "Paused" : item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
+              subtitleLines={!item.paused && item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => void startEdit(item)}
-              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
+              swipe={{ trailing: [{ title: "Remove", icon: "minus.circle", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
               menu={[
                 ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => void startEdit(item) }]),
+                ...(supportsQueuePause(item.thread_id)
+                  ? [{ title: item.paused ? "Resume" : "Pause", icon: item.paused ? "play.circle" as const : "pause.circle" as const, onPress: () => void setPaused(item) }]
+                  : []),
                 ...(previousId ? [{ title: "Merge with previous", icon: "arrow.triangle.merge" as const, disabled: !canMerge, onPress: () => merge(items, item) }] : []),
-                { title: "Move up", icon: "arrow.up" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
-                { title: "Move down", icon: "arrow.down" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
-                { title: "Remove from queue", icon: "trash" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing?.id === item.id }), onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) },
+                { title: "Move up", icon: "arrow.up.circle.fill" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
+                { title: "Move down", icon: "arrow.down.circle.fill" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
+                { title: "Remove from queue", icon: "minus.circle" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing?.id === item.id }), onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) },
               ]}
             />
           );
@@ -127,6 +156,17 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
       {editingItem && editing && <QueuedEditor key={editing.session_id} item={editingItem} receipt={editing} onDone={closeEditor} />}
     </View>
   );
+}
+
+/** Pause or resume one follow-up: later ones keep sending around a paused row. */
+async function setPaused(item: QueuedMessage) {
+  try {
+    await rpc("queue.set_paused", { thread_id: item.thread_id, id: item.id, paused: !item.paused });
+    refreshQueue(item.thread_id);
+  } catch (e) {
+    refreshQueue(item.thread_id);
+    showToast(errorText(e, item.paused ? "resume the queued message" : "pause the queued message"));
+  }
 }
 
 /** One position per move, past the neighbor crossed. A refusal re-reads the queue and says why. */

@@ -1,10 +1,10 @@
-// This process's window in the window registry, and its title: "<machine> — Koko", the machine the user is at.
+// This process's window in the window registry, and its title: "<machine> · Koko", the machine the user is at.
 import type { NativeRenderer } from '@gpuix/react'
 import { activeEnvironment } from '../shell/environment.ts'
 import { focusAppWindow } from '../shell/window.ts'
 import { startWindowRegistry } from './registry.ts'
 
-export const windowTitle = (name: string) => `${name} — Koko`
+export const windowTitle = (name: string) => `${name} · Koko`
 
 let started = false
 export function startEnvironmentWindow(renderer: NativeRenderer) {

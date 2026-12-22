@@ -5,19 +5,21 @@
 // fill), `ghost` the lowest weight (no fill until hover), `destructive` a confirm that removes something. `danger` turns a
 // secondary or ghost label red (the macOS "Don't Save" placement). One primary per surface (spec §1.4).
 //
-// States are native where they can be: `hover`, `active` (pressed) and `focusVisible` (a 2 px accent ring, keyboard focus only)
+// States are native where they can be: `hover`, `active` (pressed) and `focusVisible` (a 2 px accent ring, keyboard focus only; the primary's ring sits 2 px out so it cannot merge into its accent tint, `kit/focusOutline.ts`)
 // paint with no React state. The ghost label also lights on hover, which a native hover cannot do to a child, so a ghost tracks
 // the pointer itself. A disabled button drops to the disabled fill and label, loses its shadow and never reacts: it no longer
 // looks like the primary. `busy` keeps the label, leads it with a 12 px spinner and is disabled.
-import type { StyleDesc } from '@gpuix/react'
-import { useState, type ReactNode } from 'react'
+import type { PublicInstance, StyleDesc } from '@gpuix/react'
+import { useState, type ReactNode, type Ref } from 'react'
 import { Icon, ICONS, type IconName } from '../icons.tsx'
 import { SCALE, SwapOnChange } from '../motion/kit.tsx'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { N } from '../nav/glyphs.ts'
 import { shortcutLabel } from '../platform/keys.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { CONTROL, useControls, type ControlSize } from './controls.ts'
+import { focusVisibleOutline } from './focusOutline.ts'
 import { Spinner } from './Spinner.tsx'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'destructive'
@@ -37,6 +39,8 @@ export interface ButtonProps {
   icon?: string
   /** Trailing glyph. */
   iconAfter?: string
+  /** Bespoke glyph micro-motion on hover/focus (`motion/iconMotion.ts`); rest is still. */
+  motion?: IconMotion | false
   /** A menu trigger: a trailing 12 px chevron (`open` turns it, as `PickerChip` does not need to). */
   chevron?: boolean
   /** A shortcut hint after the label, in the label's colour at 55% (`⌘↵`; `Ctrl+Enter` off macOS). The primary owns ⌘↵. */
@@ -59,13 +63,17 @@ export interface ButtonProps {
   block?: boolean
   testId?: string
   style?: StyleDesc
+  /** The button's element, for returning focus to it after a surface it opened closes. */
+  ref?: Ref<PublicInstance>
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, motion, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style, ref }: ButtonProps) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const c = useControls()
   const g = CONTROL[size]
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   const off = disabled || busy
   const filled = variant !== 'ghost'
   const v = variant === 'primary' ? c.primary : variant === 'destructive' ? c.destructive : variant === 'secondary' ? c.secondary : null
@@ -80,6 +88,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
   const run = () => { if (!off) onClick?.() }
   const hasIcon = !!icon || busy
   const hasAfter = !!iconAfter || chevron || !!trailing
+  const iconSet = variant === 'primary' || variant === 'destructive' ? 'current' : undefined
   const weight = variant === 'primary' || variant === 'destructive' ? 600 : 500
   const labelNode = typeof children === 'string' || typeof children === 'number'
     ? swap && typeof children === 'string'
@@ -89,6 +98,7 @@ export function Button({ children, variant = 'secondary', danger = false, accent
   const only = children == null && !kbd
   return (
     <div
+      ref={ref as never}
       testId={testId}
       role="button"
       tabIndex={off || !onClick ? -1 : 0}
@@ -96,10 +106,10 @@ export function Button({ children, variant = 'secondary', danger = false, accent
       aria-disabled={off || undefined}
       onClick={onClick ? run : undefined}
       onKeyDown={onClick ? (e) => { if (e.key === 'enter' || e.key === 'space') { onKeyboard?.(); run() } } : undefined}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      onMouseEnter={variant === 'ghost' ? () => setHover(true) : undefined}
-      onMouseLeave={variant === 'ghost' ? () => setHover(false) : undefined}
+      onFocus={() => { setFocused(true); onFocus?.() }}
+      onBlur={() => { setFocused(false); onBlur?.() }}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
       paintTransform={pressTransform(!off && !!onClick && !block, SCALE.press)}
       style={{
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: g.gap, flexShrink: 0,
@@ -109,17 +119,17 @@ export function Button({ children, variant = 'secondary', danger = false, accent
         ...(off ? {} : {
           hover: { backgroundColor: variant === 'ghost' ? c.ghost.hover : v!.hover },
           active: { backgroundColor: variant === 'ghost' ? c.ghost.press : v!.press },
-          focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
+          focusVisible: focusVisibleOutline(c.focus, variant === 'primary'),
         }),
         ...style,
       }}
     >
-      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon source={glyphSource(icon)} size={g.glyph} color={fg} style={{ pointerEvents: 'none' }} /> : null}
+      {busy ? <Spinner size={12} color={fg} /> : icon ? <Icon set={iconSet} source={glyphSource(icon)} size={g.glyph} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ pointerEvents: 'none' }} /> : null}
       {labelNode}
       {kbd && <Label color={fg} size={g.font - 1} lineHeight={g.line} weight={500} style={{ opacity: 0.55, marginLeft: 2, pointerEvents: 'none' }}>{shortcutLabel(kbd)}</Label>}
       {trailing}
-      {iconAfter && <Icon source={glyphSource(iconAfter)} size={13} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
-      {chevron && <Icon source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {iconAfter && <Icon set={iconSet} source={glyphSource(iconAfter)} size={13} color={fg} paintTransform={iconMotionTransform?.(motion, !off && (hover || focused), label ?? (typeof children === 'string' ? children : undefined))} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
+      {chevron && <Icon set={iconSet} source={N.chevronDown} size={12} color={fg} style={{ opacity: 0.7, pointerEvents: 'none' }} />}
     </div>
   )
 }

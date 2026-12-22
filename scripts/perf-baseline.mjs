@@ -146,10 +146,38 @@ export function captureEnvironment() {
   }
 }
 
-// RSS and CPU time for one pid. Linux reads /proc (PSS from smaps_rollup
-// when readable); elsewhere `ps` gives RSS and cumulative CPU time. An
-// unavailable gauge stays null instead of being estimated.
+// Windows has no Unix ps. Read all agents in one invocation so the sampling
+// overhead does not grow by one PowerShell startup for every simulated agent.
+function sampleWindows(pids) {
+  const rows = new Map()
+  const ids = pids.filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+  if (ids.length) {
+    const command = `Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue |
+      ForEach-Object { "$($_.Id) $($_.WorkingSet64) $($_.TotalProcessorTime.Ticks)" }`
+    try {
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10000,
+      })
+      for (const line of output.trim().split(/\r?\n/)) {
+        const [id, rss, ticks] = line.trim().split(/\s+/).map(Number)
+        if (Number.isFinite(rss)) {
+          rows.set(id, { rss_bytes: rss, pss_bytes: null, cpu_ms: Number.isFinite(ticks) ? round(ticks / 10000) : null, context_switches: null })
+        }
+      }
+    } catch {
+      // Missing counters stay unavailable, as on Linux and macOS.
+    }
+  }
+  return pids.map(pid => rows.get(pid) ?? { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null })
+}
+
+function sampleAgents(children) {
+  const pids = children.map(child => child.pid)
+  return process.platform === 'win32' ? sampleWindows(pids) : pids.map(sampleProcess)
+}
+
 export function sampleProcess(pid) {
+  if (process.platform === 'win32') return sampleWindows([pid])[0]
   if (process.platform === 'linux') {
     try {
       const status = readFileSync(`/proc/${pid}/status`, 'utf8')
@@ -158,6 +186,12 @@ export function sampleProcess(pid) {
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
       const ticksPerSecond = 100
       const cpuMs = ((Number(fields[11]) + Number(fields[12])) / ticksPerSecond) * 1000
+      // Wakeup proxy for the idle budget: voluntary plus nonvoluntary
+      // context switches over the window. Linux only; null elsewhere.
+      const voluntary = Number(status.match(/^voluntary_ctxt_switches:\s+(\d+)/m)?.[1])
+      const nonvoluntary = Number(status.match(/^nonvoluntary_ctxt_switches:\s+(\d+)/m)?.[1])
+      const contextSwitches =
+        Number.isFinite(voluntary) && Number.isFinite(nonvoluntary) ? voluntary + nonvoluntary : null
       let pssBytes = null
       try {
         const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8')
@@ -170,9 +204,10 @@ export function sampleProcess(pid) {
         rss_bytes: Number.isFinite(rssKb) ? rssKb * 1024 : null,
         pss_bytes: pssBytes,
         cpu_ms: Number.isFinite(cpuMs) ? round(cpuMs) : null,
+        context_switches: contextSwitches,
       }
     } catch {
-      return { rss_bytes: null, pss_bytes: null, cpu_ms: null }
+      return { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null }
     }
   }
   try {
@@ -192,9 +227,10 @@ export function sampleProcess(pid) {
       rss_bytes: Number.isFinite(Number(rssKb)) ? Number(rssKb) * 1024 : null,
       pss_bytes: null,
       cpu_ms: cpuSeconds == null ? null : round(cpuSeconds * 1000),
+      context_switches: null,
     }
   } catch {
-    return { rss_bytes: null, pss_bytes: null, cpu_ms: null }
+    return { rss_bytes: null, pss_bytes: null, cpu_ms: null, context_switches: null }
   }
 }
 
@@ -273,18 +309,26 @@ export async function measureExec({ command, args = [], readyPattern = null, idl
     const sampleEveryMs = Math.max(250, Math.min(60_000, (windowSeconds * 1000) / 10))
     while (performance.now() - windowStart < windowSeconds * 1000 && child.exitCode == null) {
       await sleep(Math.min(sampleEveryMs, windowSeconds * 1000 - (performance.now() - windowStart)))
-      samples.push({ at_ms: round(performance.now() - windowStart), ...sampleProcess(child.pid) })
+      const sample = sampleProcess(child.pid)
+      samples.push({ at_ms: round(performance.now() - windowStart), ...sample })
     }
     const last = samples[samples.length - 1] ?? first
     const wallMs = performance.now() - windowStart
     const cpuDeltaMs =
       first.cpu_ms != null && last.cpu_ms != null ? round(last.cpu_ms - first.cpu_ms) : null
+    const switchDelta =
+      first.context_switches != null && last.context_switches != null
+        ? last.context_switches - first.context_switches
+        : null
     idle = {
       window_ms: round(wallMs),
       cpu_ms: cpuDeltaMs,
       cpu_percent_one_core: cpuDeltaMs == null ? null : round((cpuDeltaMs / wallMs) * 100, 2),
       rss_bytes: last.rss_bytes,
       pss_bytes: last.pss_bytes,
+      context_switches: switchDelta,
+      context_switches_per_second:
+        switchDelta == null ? null : round((switchDelta / wallMs) * 1000, 2),
       samples,
     }
   }
@@ -329,10 +373,10 @@ export async function measureSimulatedAgents(count, seconds) {
       ),
     )
     const startupMs = round(performance.now() - started)
-    const before = children.map(child => sampleProcess(child.pid))
+    const before = sampleAgents(children)
     const windowStart = performance.now()
     await sleep(seconds * 1000)
-    const after = children.map(child => sampleProcess(child.pid))
+    const after = sampleAgents(children)
     const wallMs = performance.now() - windowStart
     const sum = (rows, field) =>
       rows.every(row => row[field] != null)
@@ -416,6 +460,9 @@ export async function buildReport(options) {
     'Synthetic transcript pages measure the in-process data path, not a rendered UI.',
     'Frame, mobile, tailnet, packaged-app, and long-duration numbers require runs under those conditions; the condition label records where a report was taken, it does not upgrade a local run into one.',
   ]
+  if (process.platform === 'win32') {
+    limitations.push('Windows reports working set and process CPU time. PowerShell sampling adds time to the measured window, especially on short runs. PSS is unavailable.')
+  }
   if (options.exec) {
     const runs = []
     for (let index = 0; index < options.runs; index++) {
@@ -438,6 +485,14 @@ export async function buildReport(options) {
       'bytes',
       runs.map(run => run.idle?.rss_bytes).filter(Number.isFinite),
     )
+    const pssSamples = runs.map(run => run.idle?.pss_bytes).filter(Number.isFinite)
+    if (pssSamples.length) workloads['app-idle-pss-bytes'] = workload('bytes', pssSamples)
+    const switchRates = runs
+      .map(run => run.idle?.context_switches_per_second)
+      .filter(Number.isFinite)
+    if (switchRates.length) {
+      workloads['app-idle-context-switches-per-second'] = workload('per_second', switchRates)
+    }
     workloads['app-cleanup-ms'] = workload('ms', runs.map(run => run.cleanup_ms), {
       orphaned_processes: runs.filter(run => run.orphaned).length,
     })
@@ -457,6 +512,10 @@ export async function buildReport(options) {
       runs.map(run => run.aggregate_rss_bytes).filter(Number.isFinite),
       { runs },
     )
+    const agentPss = runs.map(run => run.aggregate_pss_bytes).filter(Number.isFinite)
+    if (agentPss.length) {
+      workloads[`simulated-agents-${count}-pss-bytes`] = workload('bytes', agentPss)
+    }
     workloads[`simulated-agents-${count}-cpu-percent-one-core`] = workload(
       'percent',
       runs.map(run => run.cpu_percent_one_core).filter(Number.isFinite),

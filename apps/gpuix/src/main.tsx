@@ -1,5 +1,8 @@
 // Koko on GPUIX: the desktop client's look, painted by Zed's GPUI instead of
 // a web view. Run with `pnpm dev` (hot reload) or `pnpm start`.
+// A whitespace-only Windows `TMP` is pointed at a validated custom `TEMP` before anything reads
+// the temp folder (`platform/tempEnv.ts`); every other shape is left exactly as found.
+import './platform/tempEnv.ts'
 // A pending factory reset erases Koko's folders before anything below opens them (`shell/factoryReset.ts`).
 import './shell/factoryReset.ts'
 // Must stay the first import: it picks the native module before @gpuix loads.
@@ -31,7 +34,8 @@ import { handbackOnFocus, installFocusHandback } from './native/focusHandback.ts
 import { hasSavedFrame, installWindowFrame, startWindowShell } from './shell/window.ts'
 import { savedFrameOptions, startWindowChrome } from './shell/windowChrome.ts'
 import { BASE_MIN_SIZE, installUiZoom, launchWindowOptions } from './shell/uiZoom.ts'
-import { onSiblingUiZoom, tellOtherWindowsUiZoom } from './windows/registry.ts'
+import { onSiblingPanelWidth, onSiblingUiZoom, tellOtherWindowsPanelWidth, tellOtherWindowsUiZoom } from './windows/registry.ts'
+import { installSharedPanelWidthSiblings } from './dock/sharedWidth.ts'
 import { onWindowStateChange } from './native/windowState.ts'
 import { startEnvironmentWindow } from './windows/window.ts'
 import { installCrashRecorder } from './shell/crash.ts'
@@ -76,6 +80,8 @@ function Fonts({ children }: { children: ReactNode }) {
     startWindowShell(renderer)
     // Interface size (#292): the display it must fit, the View menu, and a size another window saved (`shell/uiZoom.ts`).
     installUiZoom(renderer, onWindowStateChange, { tell: tellOtherWindowsUiZoom, listen: onSiblingUiZoom })
+    // Shared panel width (#1116): a resize or toggle in another window applies here without reopening.
+    installSharedPanelWidthSiblings({ tell: tellOtherWindowsPanelWidth, listen: onSiblingPanelWidth }, onWindowStateChange)
     // Windows and Linux: the title bar's window state, the OS theme and motion, the saved frame (`shell/windowChrome.ts`).
     startWindowChrome(renderer)
     // One window per environment across processes; the title names the environment (`windows/`).
@@ -141,6 +147,8 @@ const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, ge
 startupMark('render-start')
 // Before `render`, so a throw from a timer or promise degrades to a toast instead of GPUIX's full-window error screen.
 installRuntimeSafetyNet()
+// The real window receives `onSelectionChange`, so treat initial window selection as empty until native reports one.
+noteWindowSelectionChange(false)
 render(
   <ThemeProvider>
     <Fonts>

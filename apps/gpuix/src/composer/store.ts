@@ -1,21 +1,27 @@
 import type { GroupChoice } from '../groups/tray.ts'
 import {readAccounts} from '../requests/accounts.ts'
+import { createProviderFollowUp, followProviderRefresh, type ProviderFollowUp } from '../../../../packages/koko-client/src/providerFollowUp.ts'
 import { load, save } from '../shell/persist.ts'
 import { addPending, pendingFor, removePending, updatePending, type PendingSend } from './pending.ts'
 import { asSendFailure, sendFailure } from './failure.ts'
 import { newChats } from './newChats.ts'
-import { queueSend, watchOutbox } from './outbox.ts'
+import { queueSend, readBeforeQueue, watchOutbox } from './outbox.ts'
+import { createHeldChats, MissingAttachmentError } from './heldChat.ts'
+import { exceedsQueuedAttachmentLimit, isQueuedAttachmentRefusal } from '../../../../packages/koko-client/src/attachmentBudget.ts'
+import { machineLive } from '../machines/away.ts'
+import { observeSteerFeedback, steerPreview, type SteerFeedbackCopy, type SteerObservation, type SteerOutcome } from './steerFeedback.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
 import { previousQueuedId } from '../../../../packages/koko-client/src/queueMerge.ts'
+import { queueHoldMayChange } from '../../../../packages/koko-client/src/queueHold.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 import { isSteerTurnEnded, runningTurnId } from '../../../../packages/koko-client/src/steering.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import type { PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
 // choices. Every RPC here is the one the desktop uses (`state/rpc.ts`,
@@ -26,8 +32,8 @@ import type { PickerRefusals } from '../../../../packages/koko-client/src/types.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
-import { clientFor } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent } from '../state.ts'
+import { clientFor, machineHub } from '../machines/index.ts'
+import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
   AccountSummary,
@@ -38,6 +44,7 @@ import type {
   ProviderInstance,
   ProviderKind,
   ProviderStatus,
+  QueueHold,
   QueuedMessage,
   Settings,
   Thread,
@@ -52,6 +59,7 @@ import type {
 import type { DraftReferences } from './Completion.tsx'
 import type { CompareSelection } from './compare.ts'
 import type { Quote } from './quotes.ts'
+import type { RootsChoice } from '../../../../packages/koko-client/src/projectRoots.ts'
 import type { FavoriteModel } from '../../../../packages/koko-client/src/models.ts'
 import { gpuixCacheDir } from '../platform/os.ts'
 
@@ -66,6 +74,8 @@ export interface DraftChoices {
   baseBranch: string | null
   /** Group projects: the members and per-member branches of the new chat (`groups/tray.ts`), for one project. */
   group?: GroupChoice | null
+  /** The project folders the new chat gets (`projectRoots.ts`), for one project; absent is every folder (#997). */
+  roots?: RootsChoice | null
   /** Source member path → target member path, keyed by logical project, source project id and target machine. */
   groupPaths?: Record<string, Record<string, string>>
   /** The machine a new chat starts on, by logical project (`composer/machineTarget.ts`): the pick, and the last machine used.
@@ -104,11 +114,15 @@ export interface ComposerData {
   /** Bumped when every catalog must be read again (Cursor finished updating its SDK). */
   catalogEpoch: number
   queued: Record<ThreadId, QueuedMessage[]>
+  /** Each thread's paused queue, as the daemon last reported it (`queue.list`
+   * holds): the latest turn stopped, failed, or hit a usage limit and the
+   * follow-ups wait for Resume. Absent means not paused. */
+  queuedHolds: Record<ThreadId, QueueHold>
   /** The queued follow-up each thread's composer is editing, if any: a merge
    * touching it would fold under the edit, so merge actions wait for it. */
   queuedEditing: Record<ThreadId, string>
   /** The branches of a project's checkout; `machineId` is unset for the machine the user is at. `fetching` while the remotes are fetched. */
-  branches: { projectId: ProjectId; machineId?: MachineId | undefined; result: GitBranchesResult; fetching?: boolean } | null
+  branches: { projectId: ProjectId; machineId?: MachineId | undefined; result: GitBranchesResult; fetching?: boolean; failed?: boolean } | null
   draft: DraftChoices
   favorites: FavoriteModel[]
   recents: Record<string, string[]>
@@ -125,6 +139,7 @@ const initialData: ComposerData = {
   catalogLoading: null,
   catalogEpoch: 0,
   queued: {},
+  queuedHolds: {},
   queuedEditing: {},
   branches: null,
   draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
@@ -263,6 +278,8 @@ export function reloadComposerCatalogs() {
 }
 
 let providerLoad: Promise<ProviderStatus[]> | null = null
+/** Re-reads that converge a seeded catalog answer (#478) to the fresh one. */
+const providerFollowUp = createProviderFollowUp()
 export function loadProviders(force: boolean, projectId?: ProjectId): Promise<ProviderStatus[]> {
   if (providerLoad && !force) return providerLoad
   patch({ providersLoading: true })
@@ -273,6 +290,7 @@ export function loadProviders(force: boolean, projectId?: ProjectId): Promise<Pr
       if (owner() !== client) return r.providers
       patch({ providers: r.providers })
       if (!projectId) writeProviderCache(providerCacheKey(client), r.providers)
+      followProviderRefresh(providerFollowUp, r.refreshing, () => void loadProviders(false, projectId).catch(() => {}))
       return r.providers
     })
     .finally(() => {
@@ -315,6 +333,7 @@ function writeProviderCache(key: string | null, providers: ProviderStatus[]) {
 /** A machine's agents, accounts and settings, for a composer that starts a chat there or shows a thread it owns. One load per
  *  machine at a time; `force` probes the agent CLIs again. A machine that cannot be reached keeps what it last answered. */
 const remoteLoads = new Map<MachineId, Promise<void>>()
+const remoteFollowUps = new Map<MachineId, ProviderFollowUp>()
 export function loadMachineLists(machineId: MachineId, force = false, projectId?: ProjectId): Promise<void> {
   const running = remoteLoads.get(machineId)
   if (running && !force) return running
@@ -327,7 +346,12 @@ export function loadMachineLists(machineId: MachineId, force = false, projectId?
     owner.call('providers.list', { ...(projectId ? { project_id: projectId } : {}), ...(force ? { force_refresh: true } : {}) }),
     readAccounts(owner),
     owner.call('settings.get', {}),
-  ]).then(([providers, accounts, settings]) => set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true }))
+  ]).then(([providers, accounts, settings]) => {
+    set({ providers: providers.providers, accounts: accounts.accounts, settings, loading: false, loaded: true })
+    let followUp = remoteFollowUps.get(machineId)
+    if (!followUp) { followUp = createProviderFollowUp(); remoteFollowUps.set(machineId, followUp) }
+    followProviderRefresh(followUp, providers.refreshing, () => void loadMachineLists(machineId, false, projectId))
+  })
     .catch(() => set({ loading: false }))
     .finally(() => { if (remoteLoads.get(machineId) === load) remoteLoads.delete(machineId) })
   remoteLoads.set(machineId, load)
@@ -349,6 +373,54 @@ export async function loadTarget(threadId: ThreadId, machineId?: string) {
   } catch {
     // An old daemon has no target API; the thread's own fields stand in.
   }
+}
+
+/**
+ * Closing a thread without sending lapses its armed harness switch (#218),
+ * leaving everything untouched like Cancel. Conditional on the arm's
+ * identity, so a pick made after reopening (or on another client) is never
+ * cancelled by this late signal, and a same-harness pending pick (#496),
+ * which carries no identity, survives closing. No visible control changes:
+ * Cancel stays the one action on the armed row.
+ */
+async function lapseArmedSwitch(threadId: ThreadId, machineId?: string, windowClosing = false) {
+  let client: ReturnType<typeof rpc>
+  try { client = rpc(threadId, machineId) } catch { return }
+  let armedId = targets.get(threadId)?.state.armed_switch_id ?? undefined
+  if (!armedId) {
+    // The target had not loaded here (armed elsewhere, closed at once):
+    // read it once, but only lapse while the thread is still closed, so a
+    // pick made after reopening is never the one this signal cancels.
+    try {
+      const state = await client.call('threads.target.get', { thread_id: threadId })
+      targets.set(threadId, { threadId, state })
+      armedId = state.armed_switch_id ?? undefined
+    } catch { return }
+    if (!armedId || (!windowClosing && threadShownInPane(threadId, machineId))) return
+  }
+  try {
+    const state = await client.call('threads.target.lapse_armed', { thread_id: threadId, armed_switch_id: armedId })
+    if (threadClient(threadId, machineId) === client) { targets.set(threadId, { threadId, state }); patch({}) }
+  } catch {
+    // An older daemon has no lapse; the arm stands, as it did before.
+  }
+}
+onThreadClosed((threadId, machineId) => { void lapseArmedSwitch(threadId, machineId) })
+
+/**
+ * The window closing closes every thread it shows (#218): lapse each shown
+ * thread's armed switch before the close is allowed, the same conditional
+ * signal as leaving a thread. The wait is bounded so an away machine cannot
+ * hold the window open; the request itself is already on its way.
+ */
+export async function lapseArmedSwitchesOnWindowClose() {
+  const shown = new Map<string, { threadId: ThreadId; machineId?: string }>()
+  for (const paneId of getPaneIds()) {
+    const pane = getPane(paneId)
+    if (pane?.selectedId) shown.set(`${pane.machineId ?? ''}\0${pane.selectedId}`, { threadId: pane.selectedId, machineId: pane.machineId })
+  }
+  const lapses = Promise.allSettled([...shown.values()].map(({ threadId, machineId }) => lapseArmedSwitch(threadId, machineId, true)))
+  await Promise.race([lapses, new Promise((resolve) => setTimeout(resolve, 1500))])
 }
 
 const catalogSeq = new Map<string, number>()
@@ -436,7 +508,11 @@ export async function loadQueue(threadId: ThreadId) {
       const listed = r.messages.filter((m) => m.thread_id === threadId)
         .map((m) => blocked.has(m.id) ? { ...m, blocked_reason: blocked.get(m.id) } : m)
       const local = (d.queued[threadId] ?? []).filter((m) => queueing.has(m.id) && !listed.some((l) => l.id === m.id))
-      return { queued: { ...d.queued, [threadId]: [...listed, ...local] } }
+      const hold = (r.holds ?? []).find((h) => h.thread_id === threadId)
+      const queuedHolds = { ...d.queuedHolds }
+      if (hold) queuedHolds[threadId] = hold
+      else delete queuedHolds[threadId]
+      return { queued: { ...d.queued, [threadId]: [...listed, ...local] }, queuedHolds }
     })
   } catch {
     // Older daemons have no queue.
@@ -446,8 +522,20 @@ export async function loadQueue(threadId: ThreadId) {
 /** Optimistic: a send or steer shows as a pending user block on this frame and this returns before the daemon answers;
  * a rejection stays on that block as "Not sent" with Retry (`pending.ts`). A queued follow-up joins the queue list at
  * once and rejects (the composer gets the text back) when `queue.add` fails. */
-/** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`). */
-export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false): Promise<string> {
+/** Confirmed outcomes of steers someone is watching (`steerQueued`), by send id. `deliverPending`
+ *  reports each outcome once; watching never changes the send. */
+const steerWatchers = new Map<string, (outcome: SteerOutcome) => void>()
+function noteSteerOutcome(send: PendingSend, outcome: SteerOutcome) {
+  if (send.delivery !== 'steer') return
+  const watch = steerWatchers.get(send.id)
+  if (!watch) return
+  steerWatchers.delete(send.id)
+  watch(outcome)
+}
+
+/** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`).
+ *  `onSteerOutcome` hears the confirmed outcome of a steer (`steerFeedback.ts`); it does not steer the send. */
+export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false, onSteerOutcome?: (outcome: SteerOutcome) => void): Promise<string> {
   // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
   // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
   // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.
@@ -491,6 +579,7 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
   const open = getState().open
   const expectedTurnId = delivery === 'steer' && !fromQueue && open.thread?.id === threadId ? runningTurnId(open.blocks, open.thread.status) : undefined
   const send: PendingSend = { id: crypto.randomUUID(), threadId, message, at: new Date().toISOString(), delivery, state: 'sending', ...(expectedTurnId ? { expectedTurnId } : {}) }
+  if (delivery === 'steer' && onSteerOutcome) steerWatchers.set(send.id, onSteerOutcome)
   addPending(send)
   const before = inflight.get(threadId)
   if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return send.id }
@@ -530,7 +619,7 @@ async function deliverPending(send: PendingSend) {
           return updatePending(send.threadId, send.id, { state: 'failed', error, dismissed: false })
         }
         if (done.state === 'waiting') {
-          updatePending(send.threadId, chat.messageId, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+          updatePending(send.threadId, chat.messageId, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
           if (done.machineId) return queueSend(done.machineId, { thread_id: send.threadId, message: send.message, message_id: send.id })
           return updatePending(send.threadId, send.id, { state: 'waiting' })
         }
@@ -545,10 +634,24 @@ async function deliverPending(send: PendingSend) {
         const done = await newChats.retry(send.threadId, chat.messageId === send.id ? undefined : { message: send.message, messageId: send.id })
         if (done?.state === 'failed') return updatePending(send.threadId, send.id, { state: 'failed', error: asSendFailure(done.error ?? ''), dismissed: false })
         if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
-        if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', ...(done.machineId ? { machineId: done.machineId } : {}) })
+        if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
     } else if (send.delivery === 'send') await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
-    else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
+    else {
+      const result = await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message, ...(send.expectedTurnId ? { expected_turn_id: send.expectedTurnId } : {}) })
+      if (result?.queued) {
+        // The turn could not take it and the daemon queued it as a normal
+        // follow-up under this id: the tray row is its one representation,
+        // not an accepted bubble beside it, and it was not steered.
+        removePending(send.threadId, send.id)
+        noteSteerOutcome(send, 'returned-to-queue')
+        await loadQueue(send.threadId)
+        return
+      }
+      updatePending(send.threadId, send.id, { state: 'accepted' })
+      noteSteerOutcome(send, 'steered')
+      return
+    }
     updatePending(send.threadId, send.id, { state: 'accepted' })
   } catch (e) {
     // A named steer whose turn ended was refused before anything was
@@ -560,12 +663,18 @@ async function deliverPending(send: PendingSend) {
     // goes when the machine returns, shown waiting only after the local queue write lands.
     const machine = e instanceof OfflineError ? machineOfThreadId(send.threadId) : undefined
     if (machine) {
-      try { return await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id }) } catch (queueError) {
+      try {
+        await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id })
+        // Held in the outbox for the away machine: confirmed queued, not steered and not failed.
+        noteSteerOutcome(send, 'still-queued')
+        return
+      } catch (queueError) {
         // The local write failed, so the send was never accepted: the draft and its attachments go
         // back to the composer for editing and retry, and no bubble stays behind. With no composer
         // showing the thread, the failed bubble keeps the message instead of losing it.
         if (restoreToComposer(`thread:${send.threadId}`, send.message.parts, send.message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''))) {
           removePending(send.threadId, send.id)
+          noteSteerOutcome(send, 'failed')
           void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(queueError, { action: 'queue your message for the other machine' })).catch(() => {})
           return
         }
@@ -573,6 +682,7 @@ async function deliverPending(send: PendingSend) {
       }
     }
     updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
+    noteSteerOutcome(send, 'failed')
   }
 }
 
@@ -583,6 +693,7 @@ async function requeueRefusedSteer(send: PendingSend) {
     await rpc(send.threadId).call('queue.add', { id: send.id, thread_id: send.threadId, message: send.message })
   } catch (e) {
     updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
+    noteSteerOutcome(send, 'failed')
     return
   }
   patch((d) => {
@@ -590,6 +701,7 @@ async function requeueRefusedSteer(send: PendingSend) {
     return queued.some((m) => m.id === send.id) ? {} : { queued: { ...d.queued, [send.threadId]: [...queued, { id: send.id, thread_id: send.threadId, message: send.message }] } }
   })
   removePending(send.threadId, send.id)
+  noteSteerOutcome(send, 'returned-to-queue')
   await loadQueue(send.threadId)
 }
 
@@ -753,7 +865,7 @@ export function attachFileToComposer(draftKey: string, path: string): boolean {
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const attach = fileAttachers.get(keys.includes(focused) ? focused : keys[0] ?? '')
   if (!attach) {
-    waitingFiles.set(draftKey, [...(waitingFiles.get(draftKey) ?? []).slice(-3), path])
+    waitingFiles.set(draftKey, [...(waitingFiles.get(draftKey) ?? []).slice(-63), path])
     return false
   }
   attach(path)
@@ -788,6 +900,41 @@ export function restoreAnswersToComposer(draftKey: string, lines: string[]): boo
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const ordered = keys.includes(focused) ? [focused, ...keys.filter((key) => key !== focused)] : keys
   return ordered.some((key) => answerRestorers.get(key)?.(lines))
+}
+
+/** Resume a paused queue: acknowledge the settled turn that paused it and
+ * let the follow-ups dispatch in order. A stale hold changes nothing on the
+ * daemon; either way the queue re-reads, so the tray shows the truth. */
+export async function resumeQueued(threadId: ThreadId, hold: QueueHold) {
+  const client = rpc(threadId)
+  try {
+    await client.call('queue.resume', { thread_id: threadId, turn_id: hold.turn_id })
+  } finally {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+  }
+}
+
+/** True when the daemon running this thread can pause one follow-up on
+ * its own (`queue.pause.v1`); an older daemon's rows get no Pause control
+ * instead of a control that would only fail. */
+export function supportsQueuePause(threadId: ThreadId): boolean {
+  try { return !!rpc(threadId).info?.features?.includes(QUEUE_PAUSE_FEATURE) } catch { return false }
+}
+
+/** Pause or resume one queued follow-up. The row shows its new state at
+ * once; the daemon owns the flag, and the queue re-reads either way so
+ * the tray never shows a pause the daemon refused (a row already
+ * sending). Later follow-ups keep sending around a paused row. */
+export async function setQueuedPaused(threadId: ThreadId, id: string, paused: boolean) {
+  const client = rpc(threadId)
+  patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).map((m) => m.id === id ? { ...m, paused } : m) } }))
+  try {
+    await client.call('queue.set_paused', { thread_id: threadId, id, paused })
+  } catch (e) {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+    throw e
+  }
+  if (threadClient(threadId) === client) await loadQueue(threadId)
 }
 
 export async function removeQueued(threadId: ThreadId, id: string) {
@@ -854,8 +1001,10 @@ export function setQueuedEditing(threadId: ThreadId, id: string | null) {
 
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
+// A turn starting or resuming re-reads it too: a manual send elsewhere
+// clears the pause, and the tray must not keep showing it.
 onThreadEvent((threadId, event) => {
-  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
+  if (!queueHoldMayChange(event.kind) && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
 })
@@ -905,11 +1054,45 @@ export function requestEditFromHere(threadId: ThreadId, draft: EditFromHereDraft
 }
 
 /** A queued follow-up sent into the running turn now. It leaves the queue first, so the turn's end cannot deliver it too;
- *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. A steer whose turn has ended by
- *  then goes as a normal send (`deliverPending`). */
-export async function steerQueued(threadId: ThreadId, item: QueuedMessage) {
+ *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. What happened is reported for
+ *  that message (`steerFeedback.ts`): steered, back in the queue as a normal follow-up, still queued after a short wait,
+ *  or unconfirmed after a longer one. Reporting only observes the send by id; it never cancels, resends, or reorders it.
+ *  `onFeedback` replaces the toast (tests, a caller with its own surface). */
+export async function steerQueued(threadId: ThreadId, item: QueuedMessage, onFeedback?: (outcome: SteerOutcome, copy: SteerFeedbackCopy, sendId: string) => void) {
   await removeQueued(threadId, item.id)
-  await sendToThread(threadId, item.message, 'steer', true)
+  // The send can confirm before its id comes back here; buffer that outcome
+  // until the observer exists so a fast steer is still reported.
+  let observer: ReturnType<typeof observeSteerFeedback> | null = null
+  let buffered: SteerOutcome | null = null
+  const sendId = await sendToThread(threadId, item.message, 'steer', true, (outcome) => {
+    if (observer) observer.settle(outcome)
+    else buffered = outcome
+  })
+  const report = onFeedback
+    ? (outcome: SteerOutcome, copy: SteerFeedbackCopy) => onFeedback(outcome, copy, sendId)
+    : (outcome: SteerOutcome, copy: SteerFeedbackCopy) => {
+        // One toast per tracked message: a later confirmed outcome updates
+        // the still-queued or unconfirmed toast in place.
+        void import('../shell/toasts.tsx')
+          .then(({ toast }) => toast[copy.kind](copy.title, { id: `steer-${sendId}`, description: copy.description, duration: copy.duration }))
+          .catch(() => {})
+      }
+  observer = observeSteerFeedback({
+    preview: steerPreview(item.message.parts),
+    report,
+    observe: (): SteerObservation => {
+      if ((data.queued[threadId] ?? []).some((m) => m.id === sendId)) return 'queued'
+      const pending = pendingFor(threadId).find((p) => p.id === sendId)
+      if (pending?.state === 'failed') return 'failed'
+      if (pending?.state === 'waiting' || pending?.state === 'waiting_update') return 'queued'
+      const open = getState().open
+      if (open.thread?.id === threadId && open.blocks.some((b) => b.kind === 'user' && b.id === sendId)) return 'landed'
+      return pending ? 'in-flight' : 'unknown'
+    },
+    onExpire: () => { steerWatchers.delete(sendId) },
+  })
+  if (buffered) observer.settle(buffered)
+  return sendId
 }
 
 export async function interruptThread(threadId: ThreadId) {
@@ -943,7 +1126,7 @@ export function launchNewChat(opts: {
     if (chat.adoptedId) return adoptNewChat(paneId, opts.threadId, chat.adoptedId, send.id)
     if (chat.state === 'failed') updatePending(opts.threadId, send.id, { state: 'failed', error: asSendFailure(chat.error ?? ''), dismissed: false })
     // Queued for a machine that is away: the bubble stays, with no timeout, until the machine takes it (`watchOutbox`).
-    else if (chat.state === 'waiting') updatePending(opts.threadId, send.id, { state: 'waiting', ...(chat.machineId ? { machineId: chat.machineId } : {}) })
+    else if (chat.state === 'waiting') updatePending(opts.threadId, send.id, { state: 'waiting', held: !!chat.held, ...(chat.machineId ? { machineId: chat.machineId } : {}) })
     else if (chat.messageId === send.id) updatePending(opts.threadId, send.id, { state: 'accepted' })
     // The list catches up behind the page; nothing waits for it.
     if (localClient() === client) void refreshLists()
@@ -959,8 +1142,54 @@ export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 
   if (target.state === 'online') {
     try { return await clientFor(target.machineId).call('threads.create', params) } catch (error) { if (!(error instanceof OfflineError)) throw error }
   }
-  const item = await need(localClient()).call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
-  return { queued: { outboxId: item.id } }
+  // Too large to queue: hold the chat in this app instead of failing it (`composer/heldChat.ts`).
+  // At or under the limit it queues through the outbox exactly as before, app closed or not.
+  if (params.message && exceedsQueuedAttachmentLimit(params.message.parts)) return holdCreate(target.machineId, params)
+  try {
+    const client = need(localClient())
+    await readBeforeQueue(client)
+    const item = await client.call('outbox.enqueue', { target: target.machineId, operation: queuedCreate(params) })
+    return { queued: { outboxId: item.id } }
+  } catch (error) {
+    // The daemon refused the queue for its attachment limit (its count of what this machine holds
+    // can differ from the composer's): hold rather than fail, for that reason only.
+    if (isQueuedAttachmentRefusal(error)) return holdCreate(target.machineId, params)
+    throw error
+  }
+}
+
+/** The chats this window holds for away machines; made on first use, like the hub it watches. */
+let heldChats: ReturnType<typeof createHeldChats> | undefined
+function holdCreate(machineId: MachineId, params: ThreadsCreateParams & { thread_id: ThreadId }): QueuedCreate {
+  heldChats ??= createHeldChats({
+    reachable: (id) => machineLive(id),
+    onMachinesChanged: (listener) => machineHub().onMachinesChanged(listener),
+    copyAttachment: async (id, attachment) => {
+      const bytes = await assetBytes(attachment.asset_id)
+      if (!bytes) throw new MissingAttachmentError(attachment.name)
+      // The same asset id on the target, so the message names it unchanged and a retry after a
+      // drop copies nothing twice. No fallback to this machine: the bytes are already here.
+      await uploadBytes(attachment.name, attachment.media_type, bytes, undefined, id, { uploadId: attachment.asset_id, noFallback: true })
+    },
+    create: (id, held) => clientFor(id).call('threads.create', held),
+  })
+  heldChats.hold(machineId, params, (outcome) => {
+    // Delivery or failure through the same bubble a queued send resolves (`composer/outbox.ts`).
+    const chat = newChats.heldOutcome(params.thread_id, outcome.state === 'failed' ? { state: 'failed', error: sendFailure(outcome.error) } : outcome)
+    if (!chat) {
+      // A background start has no bubble to resolve: the list catches up, or the failure is toasted.
+      if (outcome.state === 'created') void refreshLists().catch(() => {})
+      else void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(outcome.error, { action: 'start the held chat' })).catch(() => {})
+      return
+    }
+    if (outcome.state === 'created') {
+      updatePending(params.thread_id, chat.messageId, { state: 'accepted', held: false })
+      void refreshLists().catch(() => {})
+    } else {
+      updatePending(params.thread_id, chat.messageId, { state: 'failed', held: false, error: sendFailure(outcome.error), dismissed: false })
+    }
+  })
+  return { queued: { held: true } }
 }
 
 /** The daemon made the thread under its own id (one that ignores ours): its copy replaces the optimistic one, and a page
@@ -981,7 +1210,7 @@ function adoptNewChat(paneId: string, from: ThreadId, to: ThreadId, sendId: stri
 
 /** Lists the branches at once (local, then remote-tracking), then again after fetching every remote. */
 export async function loadBranches(projectId: ProjectId, machineId?: MachineId) {
-  const empty = { projectId, machineId, result: { current: null, branches: [] } }
+  const empty = { projectId, machineId, result: { current: null, branches: [] }, failed: true }
   // A project only an offline machine has: the branch chip waits with no branches instead of failing.
   const pick = () => (machineId ? clientFor(machineId) : projectClient(projectId))
   const client = (() => { try { return need(pick()) } catch { return null } })()
@@ -1076,13 +1305,23 @@ export async function assetTextHead(assetId: string, threadId?: ThreadId, machin
 }
 
 /** Clipboard images use the same upload contract as files, without a temporary file. */
-export async function uploadBytes(name: string, mediaType: string, bytes: ArrayBuffer | Uint8Array, threadId?: ThreadId, machineId?: MachineId): Promise<UploadedAsset> {
+export async function uploadBytes(
+  name: string,
+  mediaType: string,
+  bytes: ArrayBuffer | Uint8Array,
+  threadId?: ThreadId,
+  machineId?: MachineId,
+  /** `uploadId`: store under this asset id (a held chat's copy keeps its id, and a retry is the same
+   *  upload). `noFallback`: an away machine fails instead of landing the bytes on this one. */
+  options?: { uploadId?: string; noFallback?: boolean },
+): Promise<UploadedAsset> {
   const post = (client: ReturnType<typeof assetsOwner>) => client.fetch('/assets', {
     method: 'POST',
     headers: {
       origin: 'tauri://localhost',
       'content-type': mediaType,
       'x-koko-filename': name,
+      ...(options?.uploadId ? { 'x-koko-upload-id': options.uploadId } : {}),
     },
     body: bytes as BodyInit,
   })
@@ -1095,7 +1334,7 @@ export async function uploadBytes(name: string, mediaType: string, bytes: ArrayB
     // The thread's machine is away: the upload lands on the machine the user is at instead, so the draft keeps
     // its attachment and the queued send carries the bytes from there when the machine returns.
     const home = localClient()
-    if (!(e instanceof OfflineError) || !home || home === owner) throw e
+    if (!(e instanceof OfflineError) || options?.noFallback || !home || home === owner) throw e
     response = await post(home)
     uploadedTo = ''
   }

@@ -729,6 +729,7 @@ mod tests {
             last_seen_at: None,
             relay_via: None,
             harnesses: vec![],
+            time_zone: None,
             allow: Default::default(),
             added_by: None,
             added_via: None,

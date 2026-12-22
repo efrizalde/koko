@@ -2,7 +2,6 @@
 // "Start a thread"; the title, the description in Markdown and the comments as the pull request Timeline draws them; and the
 // sidebar with assignees, labels, milestone and the pull requests that close it. Below 832 px the sidebar leads the list.
 import { toastProblem } from '../../problems/toast.ts'
-import { CancelCircleIcon, CheckmarkCircle02Icon, GitMergeIcon, LinkSquare02Icon, SparklesIcon, Target01Icon } from '@hugeicons/core-free-icons'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { FILL_ISLAND } from '../../MatrixLoader.tsx'
@@ -36,8 +35,9 @@ import { commentEvents, stateWord, type IssueStateWord } from './model.ts'
 import { startIssueThread } from './startThread.ts'
 import { usePullMachine } from '../client.ts'
 import { useIssue } from './useIssue.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
-const ICONS = { open: glyph(Target01Icon), done: glyph(CheckmarkCircle02Icon), muted: glyph(CancelCircleIcon), start: glyph(SparklesIcon), merge: glyph(GitMergeIcon), external: glyph(LinkSquare02Icon) }
+const ICONS = { open: glyph('target-01'), done: glyph('checkmark-circle-02'), muted: glyph('cancel-circle'), start: glyph('sparkles'), merge: glyph('git-merge'), external: glyph('link-square-02') }
 /** The reading width of the description and the comments (the Timeline's rows are 780 wide). */
 const COLUMN = 780
 const READING = 680
@@ -168,18 +168,18 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
   </>
   return <div testId="issue-detail" style={{ ...column, flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 8, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to issues" testId="issue-back" onClick={onBack} />}
+      {showBack && <IconButton icon={A.backIssues} motion="backIssues" label="Back to issues" testId="issue-back" onClick={onBack} />}
       <RepoBadge testId="issue-repo" name={repoName} projectId={project.id} {...(repo ? { repo } : {})} maxWidth={width < 600 ? 104 : 240} />
       <Label color={t.textSecondary} size={12.5} lineHeight={18}>{`#${number}`}</Label>
       {issue && <><Label color={t.textTertiary} size={12.5} lineHeight={18}>·</Label><StatePill word={stateWord(issue)} /></>}
       <div style={{ flexGrow: 1 }} />
       {loading && <SpinIcon testId="issue-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
-      <Menu testId="issue-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More actions" testId="issue-more-trigger" />}>
+      <Menu testId="issue-more" align="end" trigger={() => <IconButton icon={A.menuIssue} motion="menuIssue" label="More actions" testId="issue-more-trigger" />}>
         <MenuItem id="refresh" testId="issue-refresh-detail" label="Refresh" disabled={loading} onSelect={refresh} />
         <MenuItem id="copy" testId="issue-copy-link" label="Copy link" disabled={!issue} onSelect={() => issue && copy(issue.url)} />
       </Menu>
-      <IconButton icon={ICONS.external} label="Open on GitHub" testId="issue-open-github" disabled={!issue} onClick={() => issue && openUrl(issue.url)} />
-      <Button variant="primary" icon={ICONS.start} label="Start a thread" testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>{width < 600 ? undefined : 'Start a thread'}</Button>
+      <IconButton icon={ICONS.external} motion="openGithub" label="Open on GitHub" testId="issue-open-github" disabled={!issue} onClick={() => issue && openUrl(issue.url)} />
+      <Button variant="primary" icon={ICONS.start} motion="startThread" label="Start a thread" testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>{width < 600 ? undefined : 'Start a thread'}</Button>
     </div>
     {error && !detail && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this issue" refresh={refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label="Loading issue…" /></div>}

@@ -245,6 +245,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
     let own = |title: &str, origin: Option<Origin>| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: title.into(),
@@ -270,6 +271,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -529,6 +531,8 @@ async fn a_dev_server_on_the_other_machine_is_previewed_from_here_through_a_forw
 async fn computer_tools_run_on_the_machine_that_has_them_ready_and_ask_there() {
     use crate::computer::fake::{Fake, everything};
     let Some(p) = Pair::new().await else { return };
+    // This test answers the consent card as soon as it appears; the answer floor has its own test.
+    p.b.state.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
     p.set_mode(PermissionMode::FullAccess);
     // Not set up on b: the call fails there and says so; nothing is offered in presence.
     assert!(!p.b.state.network.features().iter().any(|feature| feature == koko_protocol::features::COMPUTER_USE_V1));
@@ -580,10 +584,15 @@ async fn messaging_a_finished_remote_child_reopens_both_copies_and_notifies_agai
     let sent = p.on_b("koko_thread_send", json!({"thread_id":child.id,"body":"Continue checking the second case"})).await.unwrap();
     assert!(sent["message_id"].is_string());
     // The harness runs the network/outbox workers, but the production queue
-    // worker lives in lib.rs. Consume the accepted follow-up explicitly here.
-    p.b.state.orchestrator.drain_queues().await.unwrap();
+    // worker lives in lib.rs. Consume the accepted follow-up explicitly here,
+    // draining until it lands like that worker does: one drain can pass while
+    // the finished child is not idle yet, and then nothing retries it.
     // The inbound proxy has a different id from the delegating parent on a.
-    eventually(|| async { agent.transcript().await.contains("Continue checking the second case").then_some(()) }).await;
+    eventually(|| async {
+        p.b.state.orchestrator.drain_queues().await.unwrap();
+        agent.transcript().await.contains("Continue checking the second case").then_some(())
+    })
+    .await;
     assert_eq!(p.child_on_b(task).unwrap().delegation.unwrap().status, DelegationStatus::Running);
     eventually(|| async { (p.row(task).state == RemoteChildState::Running).then_some(()) }).await;
     let reopened = p.row(task);
@@ -618,6 +627,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         id: Uuid::now_v7(),
         thread_id: inbound.id,
         message: UserMessage::text("should be rejected"),
+        paused: false,
     };
     let err = p.b.state.orchestrator.enqueue(new_msg).unwrap_err().to_string();
     assert!(err.contains("only records tool calls"), "{err}");
@@ -628,6 +638,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         .state
         .orchestrator
         .create_thread(methods::ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(inbound.project_id),
             provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -669,6 +680,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
         id: stuck_id,
         thread_id: inbound.id,
         message: UserMessage::text("stuck since Nov 10"),
+        paused: false,
     };
     p.b.state.orchestrator.emit(inbound.id, None, EventPayload::MessageQueued { message: stuck_queued }).unwrap();
     assert_eq!(p.b.state.store.queue_list(Some(inbound.id)).unwrap().len(), 1);
@@ -693,6 +705,8 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
     );
 
     // While a forwarded call IS waiting on an approval, session_activity counts it as busy (live=1, idle=0).
+    // The card is answered as soon as it appears; the answer floor has its own test.
+    p.b.state.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
     let computer = p.b.state.orchestrator.computer();
     computer.use_backend(Fake::new(everything()));
     let mut settings = p.b.state.settings.get();
@@ -806,6 +820,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
     let record = |title: &str| {
         let now = chrono::Utc::now();
         Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: fixture.project.id,
             title: title.into(),
@@ -839,6 +854,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -956,7 +972,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
-})
+            promote_side_chat: false,
+        })
         .unwrap_err();
     typed(&error);
     let error = orchestrator
@@ -975,7 +992,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
-})
+            promote_side_chat: false,
+        })
         .await
         .unwrap_err();
     typed(&error);
@@ -985,11 +1003,11 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
     let error = orchestrator.send(thread.id, UserMessage::text("hello?")).await.unwrap_err();
     typed(&error);
     let error = orchestrator
-        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("steer") })
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("steer"), paused: false })
         .await
         .unwrap_err();
     typed(&error);
-    let error = orchestrator.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("later") }).unwrap_err();
+    let error = orchestrator.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("later"), paused: false }).unwrap_err();
     typed(&error);
 
     let after = fixture.store.thread_get(thread.id).unwrap().unwrap();

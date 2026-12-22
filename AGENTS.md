@@ -1,5 +1,21 @@
 # Working rules for this checkout
 
+Read this file before coding. For UI work also read the Voice section of
+`DESIGN.md` first.
+
+## Copy rules, always
+
+- No AI slop text in the UI. Never use an em dash or a double hyphen as a
+  dash in user-facing copy. Use a comma, a colon, a period, or a shorter
+  sentence. Short plain labels, no corporate filler, no buzzwords.
+- A lone dash as an empty-value placeholder is fine. Shell and CLI syntax
+  (`set --`, flags) is not copy and stays as is.
+- Smallest complete change wins: reuse what exists, no new abstraction,
+  option, or dependency for a few lines. Deletion beats addition.
+- Rust floor: no production `unwrap` or `expect`, no silent drop of a
+  fallible result, every `unsafe` carries a `// SAFETY:` comment, every
+  `#[allow]` carries a reason, never hold a lock guard across `.await`.
+
 Use a focused local feedback loop. The [GitHub CI workflow](.github/workflows/ci.yml) carries the full pull-request and cross-platform coverage. A local change in one area does not call for `cargo test --workspace`.
 
 ## Which edits travel furthest
@@ -73,6 +89,18 @@ debug = 0
 ```
 
 Choose a fast platform linker such as rust-lld on Windows MSVC, or mold/lld on Linux. Install cargo-nextest if you want local process isolation and the same security profile CI uses.
+
+## Pull requests and screenshots
+
+Before creating or updating a PR, read the [PR template](.github/pull_request_template.md) and use it for the body, including when passing `--body` or `--body-file` to `gh`. Keep the **Screenshots** section in every PR. Capture and embed the images without waiting for the user to ask.
+
+- **Existing desktop or mobile UI**: show **Before** from the base and **After** from the PR head side by side. Match the state, data, viewport and theme. Include each affected style and capture both light and dark themes for color or material changes.
+- **New UI**: show the new surface in use under **What's new**.
+- **No UI change**: write “No UI change” and explain why in one line.
+
+For desktop captures, use the [GPUIX visual fixture harness](apps/gpuix/visual/) with a seeded daemon. Inspect the images before publishing. If a state genuinely cannot be captured, name it and explain the blocker in **Screenshots**.
+
+After publishing, read back the PR body with `gh pr view <number> --json body`. Verify the images load for reviewers and the verification receipt matches the head. Refresh affected screenshots and checks whenever the UI changes during review.
 
 ## Git commit convention
 

@@ -180,9 +180,7 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => Some(output.stdout),
         _ => None,
@@ -281,6 +279,7 @@ pub(crate) fn omp_models_from_json(output: &[u8]) -> Option<Vec<ProviderModel>> 
                 description: None,
                 provider,
                 efforts,
+                efforts_reported: item.get("thinking").and_then(Value::as_array).is_some(),
                 default_effort: None,
             })
         })
@@ -407,9 +406,7 @@ impl AgentDriver for PiDriver {
         if let Some(effort) = &config.effort {
             cmd.args(["--thinking", effort]);
         }
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         if self.flavor == Flavor::Omp {
             let env = config.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             cmd.env("OMP_PROFILE", crate::omp_profile::resolve(&env)?);
@@ -587,7 +584,7 @@ struct State {
     current_block: Option<usize>,
     block_content: HashMap<usize, (String, String)>,
     turn_usage: Usage,
-    turn_cost: f64,
+    turn_cost: Option<f64>,
     turn_started: Option<std::time::Instant>,
     turn_error: Option<String>,
     aborted: bool,
@@ -905,7 +902,7 @@ impl PiSession {
                     st.active = true;
                     st.turn_started = Some(std::time::Instant::now());
                     st.turn_usage = Usage::default();
-                    st.turn_cost = 0.0;
+                    st.turn_cost = None;
                     st.turn_error = None;
                     st.aborted = false;
                 }
@@ -955,9 +952,9 @@ impl PiSession {
                     let event = ev.get("type").and_then(Value::as_str);
                     let delta = ev.get("delta").and_then(Value::as_str).unwrap_or("");
                     match event {
-                        Some("text_delta") => content.0.push_str(delta),
+                        Some("text_delta") | Some("refusal_delta") => content.0.push_str(delta),
                         Some("thinking_delta") => content.1.push_str(delta),
-                        Some("text_end") => {
+                        Some("text_end") | Some("refusal_end") => {
                             if let Some(text) = ev.get("content").and_then(Value::as_str) {
                                 content.0 = text.into();
                             }
@@ -971,7 +968,7 @@ impl PiSession {
                     }
                     drop(st);
                     match event {
-                        Some("text_delta") => {
+                        Some("text_delta") | Some("refusal_delta") => {
                             self.emit(DriverEvent::TextDelta { message_id: block_id, origin: EventOrigin::Root, delta: delta.into() }).await
                         }
                         Some("thinking_delta") => {
@@ -982,13 +979,13 @@ impl PiSession {
                             self.emit(DriverEvent::ThinkingCompleted { message_id: block_id, origin: EventOrigin::Root }).await;
                             self.complete_omp_block().await;
                         }
-                        Some("text_end") => self.complete_omp_block().await,
+                        Some("text_end") | Some("refusal_end") => self.complete_omp_block().await,
                         _ => {}
                     }
                     return;
                 }
                 match ev.get("type").and_then(|t| t.as_str()) {
-                    Some("text_delta") => {
+                    Some("text_delta") | Some("refusal_delta") => {
                         if let Some(d) = ev.get("delta").and_then(|d| d.as_str()) {
                             self.state.lock().await.current_text.push_str(d);
                             self.emit(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta: d.to_string() }).await;
@@ -1040,17 +1037,21 @@ impl PiSession {
                     let mut thinking = String::new();
                     for block in msg.get("content").and_then(|c| c.as_array()).into_iter().flatten().filter(|_| self.flavor == Flavor::Pi) {
                         match block.get("type").and_then(|t| t.as_str()) {
-                            Some("text") => text.push_str(block.get("text").and_then(|t| t.as_str()).unwrap_or("")),
+                            Some("text") | Some("refusal") => text.push_str(crate::assistant_block_text(block).unwrap_or("")),
                             Some("thinking") => thinking.push_str(block.get("thinking").and_then(|t| t.as_str()).unwrap_or("")),
                             _ => {}
                         }
                     }
                     if let Some(u) = msg.get("usage") {
+                        // Basis: `input` is fresh input; cache reads and writes are apart.
                         st.turn_usage.input_tokens += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.output_tokens += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_read_tokens += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_write_tokens += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_cost += u.pointer("/cost/total").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        // No cost total is no reported cost, not a reported zero.
+                        if let Some(cost) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
+                            *st.turn_cost.get_or_insert(0.0) += cost;
+                        }
                     }
                     match msg.get("stopReason").and_then(|s| s.as_str()) {
                         Some("error") => {
@@ -1066,7 +1067,7 @@ impl PiSession {
                     // calls belongs to the work log, not to the terminal answer.
                     for (index, block) in msg.get("content").and_then(Value::as_array).into_iter().flatten().enumerate() {
                         let (text, thinking) = match block.get("type").and_then(Value::as_str) {
-                            Some("text") => (block.get("text").and_then(Value::as_str).unwrap_or("").to_string(), None),
+                            Some("text") | Some("refusal") => (crate::assistant_block_text(block).unwrap_or("").to_string(), None),
                             Some("thinking") => (String::new(), block.get("thinking").and_then(Value::as_str).map(str::to_string)),
                             _ => continue,
                         };
@@ -1175,10 +1176,11 @@ impl PiSession {
                     st.retrying = true;
                     st.activity_revision += 1;
                 }
+                let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
                 self.emit(DriverEvent::Notice {
                     level: NoticeLevel::Warning,
-                    text: format!("retrying ({})", v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error")),
-                    data: None,
+                    text: format!("retrying ({reason})"),
+                    data: Some(crate::retry_notice_data(reason)),
                 })
                 .await;
             }
@@ -1193,12 +1195,20 @@ impl PiSession {
                 }
             }
             "compaction_start" | "auto_compaction_start" => {
-                {
+                let manual = {
                     let mut st = self.state.lock().await;
                     st.activity_revision += 1;
                     st.compacting = true;
-                }
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "compacting context".into(), data: None }).await
+                    st.manual_compacting
+                };
+                // Automatic compaction says so; a manual one keeps its words.
+                // Pi names the trigger in `reason` (`threshold` for its own),
+                // and the auto frame needs no reason at all.
+                let automatic = !manual
+                    && (v.get("type").and_then(Value::as_str) == Some("auto_compaction_start")
+                        || matches!(v.get("reason").and_then(Value::as_str), Some("threshold" | "overflow" | "auto" | "automatic")));
+                let text = if automatic { "Automatically compacting context" } else { "compacting context" };
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: text.into(), data: None }).await
             }
             "compaction_end" | "auto_compaction_end" => {
                 {
@@ -1326,9 +1336,10 @@ impl PiSession {
             self.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Interrupted,
                 usage: Usage::default(),
-                cost_usd: Some(0.0),
+                cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
+                partial: false,
             })
             .await;
             return Ok(None);
@@ -1351,7 +1362,7 @@ impl PiSession {
         st.native_command = None;
         st.turn_started = Some(std::time::Instant::now());
         st.turn_usage = Usage::default();
-        st.turn_cost = 0.0;
+        st.turn_cost = None;
         st.turn_error = None;
         st.aborted = false;
         st.tool_previews.clear();
@@ -1440,7 +1451,15 @@ impl PiSession {
             st.bash_commands.clear();
             let duration = st.turn_started.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             let handoff_notice = self.flavor == Flavor::Omp && st.native_command.as_deref() == Some("handoff") && !st.compaction_noticed;
-            break (anchor, std::mem::take(&mut st.turn_usage), st.turn_cost, duration, st.turn_error.take(), st.aborted, handoff_notice);
+            break (
+                anchor,
+                std::mem::take(&mut st.turn_usage),
+                st.turn_cost.take(),
+                duration,
+                st.turn_error.take(),
+                st.aborted,
+                handoff_notice,
+            );
         };
         self.withdraw_requests().await;
         // OMP handoff can compact without emitting the compaction lifecycle frames.
@@ -1449,11 +1468,11 @@ impl PiSession {
         }
         let anchors = crate::TurnAnchors { turn_id: anchor, previous_end: None };
         let ev = if aborted {
-            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: Some(cost), duration_ms, anchors }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: cost, duration_ms, anchors, partial: true }
         } else if let Some(error) = error {
             DriverEvent::turn_failed(PiDriver::kind_of(self.flavor), error)
         } else {
-            DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: Some(cost), duration_ms, anchors }
+            DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: cost, duration_ms, anchors, partial: false }
         };
         self.emit(ev).await;
         drop(_gate);
@@ -2195,9 +2214,7 @@ fn omp_async_result_outcomes(message: &Value) -> Vec<OmpJobOutcome> {
     let jobs = message.pointer("/details/jobs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let text = match message.get("content") {
         Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(blocks)) => {
-            blocks.iter().filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect()
-        }
+        Some(Value::Array(blocks)) => blocks.iter().filter_map(crate::assistant_block_text).collect(),
         _ => String::new(),
     };
     jobs.iter()
@@ -3187,6 +3204,38 @@ pub(crate) mod tests {
         assert!(completions.contains(&("m1:b0".into(), "Checking files.".into())));
         assert_eq!(completions.last(), Some(&("m1:b3".into(), "Done.\n\nAll checks pass.".into())));
         assert!(!completions.iter().any(|(_, text)| text.contains("Checking files.Done")));
+        session.child.close().await;
+    }
+
+    #[tokio::test]
+    async fn omp_refusal_blocks_stream_and_complete_as_text() {
+        let (events, mut rx) = mpsc::channel(64);
+        let session = omp_session(Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap()), events, State::default());
+        session.handle_frame(json!({"type":"message_start","message":{"role":"assistant"}})).await;
+        session
+            .handle_frame(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"refusal_delta","contentIndex":0,"delta":"I can't help. "
+            }}))
+            .await;
+        session
+            .handle_frame(json!({"type":"message_update","assistantMessageEvent":{
+                "type":"refusal_end","contentIndex":0,"content":"I can't help. Try rephrasing."
+            }}))
+            .await;
+        session
+            .handle_frame(json!({"type":"message_end","message":{"role":"assistant","content":[
+                {"type":"refusal","refusal":"I can't help. Try rephrasing."}
+            ]}}))
+            .await;
+        let mut shape = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+                DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+                _ => {}
+            }
+        }
+        assert_eq!(shape, ["delta:I can't help. ", "done:I can't help. Try rephrasing.", "done:I can't help. Try rephrasing."]);
         session.child.close().await;
     }
 

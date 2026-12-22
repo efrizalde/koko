@@ -6,7 +6,6 @@
 // `onBlur`). Focus going to the page itself, or out of the window, keeps it full screen.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { ArrowShrink02Icon } from '@hugeicons/core-free-icons'
 import { PopupLayer } from '../composer/Menu.tsx'
 import { glyph } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -19,7 +18,7 @@ import { markUserInput } from '../platform/userInput.ts'
 import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
 import { Label, useTheme } from '../ui.tsx'
 
-const EXIT = glyph(ArrowShrink02Icon)
+const EXIT = glyph('arrow-shrink-02')
 /** T3's header: `h-10 px-3 border-b`. */
 const HEADER = 40
 
@@ -79,7 +78,7 @@ export function FullscreenView({ server, onExit, onSize, children, size, strip, 
     {strip > 0 && <div windowDrag style={{ position: 'absolute', left: 0, top: 0, right: 0, height: strip }}>{controls}</div>}
     <div testId="mcp-app-fullscreen-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: HEADER, flexShrink: 0, paddingLeft: 12, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
       <Label color={t.text} size={14} lineHeight={20} truncate style={{ flexShrink: 1, minWidth: 0 }}>{server}</Label>
-      <IconButton ref={exit} testId="mcp-app-fullscreen-exit" icon={EXIT} label="Exit full screen" onClick={() => leave.current()} onBlur={blurred} />
+      <IconButton ref={exit} testId="mcp-app-fullscreen-exit" icon={EXIT} motion="exitFullscreen" label="Exit full screen" onClick={() => leave.current()} onBlur={blurred} />
     </div>
     <div ref={setBox as never} testId="mcp-app-fullscreen-page" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
       {children(height)}

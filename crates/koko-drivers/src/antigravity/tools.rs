@@ -125,7 +125,8 @@ fn map(agy_name: &str, params: &Value) -> (String, Value) {
             put(
                 &mut input,
                 "description",
-                text(params, &["Role", "Description", "TaskName", "Name", "Title", "TypeName"]).or_else(|| Some(agy_name.replace('_', " "))),
+                text(params, &["Role", "Description", "TaskName", "Name", "Title", "TypeName"])
+                    .or_else(|| Some(agy_name.replace('_', " "))),
             );
             put(&mut input, "subagent_type", text(params, &["TypeName", "SubagentType", "AgentType"]));
             put(&mut input, "model", text(params, &["Model"]).filter(|model| !model.eq_ignore_ascii_case("inherit")));

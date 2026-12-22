@@ -5,13 +5,16 @@ import { Keyboard, Pressable, ScrollView, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import { CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
 import type { IconName } from "../ui/icons";
-import Svg, { Circle } from "react-native-svg";
+import Svg, { Circle, Line } from "react-native-svg";
 import { router } from "expo-router";
 import { useComposerProviders } from "../state/machineProviders";
 import { setDraft, useDraft } from "../state/draft";
 import { accountLabel } from "../state/accountLabel";
+import { accountMenuRows } from "../state/accountMenu";
+import { loadAccounts, useAccounts } from "../state/accounts";
 import type { CoordinatorSwitchHarnessParams, PermissionMode, PickerRefusals, ProviderStatus, Thread } from "../state/protocol";
-import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts } from "../../../../packages/koko-client/src/pickerRefusals";
+import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts, refusedEffortsFor } from "../../../../packages/koko-client/src/pickerRefusals";
+import { effortStatus, effortStatusLine } from "../../../../packages/koko-client/src/effortStatus";
 import { coordinatorEditsEnforced } from "../../../../packages/koko-client/src/coordinator";
 import { providerDisplayName } from "../state/protocol";
 import {
@@ -22,6 +25,7 @@ import {
   useThreadValue,
 } from "../state/runtime";
 import { Icon, T, Tap, styles, ErrorBanner } from "../ui/primitives";
+import { Busy } from "../ui/Busy";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../ui/List";
 import { SearchField } from "../ui/Search";
 import { Toggle } from "../ui/Toggle";
@@ -29,6 +33,7 @@ import { showToast } from "../ui/Toast";
 import type { MenuItem } from "../ui/menuModel";
 import { ProviderMark } from "../ui/ProviderMark";
 import { useLayout } from "../state/layout";
+import { rememberArmedSwitch } from "../state/armedSwitch";
 import { radius, space, useTheme } from "../ui/theme";
 import type { ThreadState } from "../state/transcript";
 import {
@@ -50,9 +55,12 @@ import {
   type ModelChoice,
 } from "../../../../packages/koko-client/src/models";
 import { useFavoriteModels } from "../state/favoriteModels";
-import { favoriteRowsInOrder } from "../state/favoriteModelsModel";
-import { onlyFullAccess, permissionLockNote } from "../../../../packages/koko-client/src/permissionModes";
+import { useSettings } from "../state/settings";
+import { autoCompactMark, canCompactThread } from "../../../../packages/koko-client/src/compaction";
+import { favoriteEntries, favoriteRowsInOrder, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
+import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
+const selectCommands = (state: ThreadState) => state.providerCommands;
 
 const modes: { value: PermissionMode; label: string; detail: string }[] = [
   {
@@ -112,6 +120,8 @@ export function ComposerControls({
     context && context.window_tokens > 0
       ? Math.max(0, Math.min(1, context.used_tokens / context.window_tokens))
       : 0;
+  const { settings } = useSettings();
+  const autoMark = autoCompactMark(settings?.compaction?.auto_compact_tokens?.[kind], context?.window_tokens);
   const effortLabel = effort
     ? effort.charAt(0).toUpperCase() + effort.slice(1)
     : "";
@@ -165,6 +175,9 @@ export function ComposerControls({
               rotation={-90}
               origin="10, 10"
             />
+            {autoMark ? (
+              <Line x1={10} y1={1.2} x2={10} y2={3.4} stroke={colors.warning} strokeWidth={2} strokeLinecap="round" rotation={autoMark.fraction * 360} origin="10, 10" />
+            ) : null}
           </Svg>
           <T variant="caption" tone={fraction >= 0.85 ? "warning" : "secondary"} style={{ fontVariant: ["tabular-nums"] }}>
             {Math.round(fraction * 100)}%
@@ -226,6 +239,7 @@ export function ComposerOptions({
 }) {
   const draft = useDraft();
   const usage = useThreadValue(thread?.id ?? "", selectUsage);
+  const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const { colors } = useTheme();
   const kind = thread?.provider.kind ?? draft.provider;
   const instance = thread?.provider.instance ?? draft.instance ?? "default";
@@ -243,6 +257,9 @@ export function ComposerOptions({
     context && context.window_tokens > 0
       ? Math.min(1, context.used_tokens / context.window_tokens)
       : 0;
+  const { settings } = useSettings();
+  const autoMark = autoCompactMark(settings?.compaction?.auto_compact_tokens?.[kind], context?.window_tokens);
+  const meter = useThreadValue(thread?.id ?? "", (state: ThreadState) => state.contextMeter);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [modelQuery, setModelQuery] = useState("");
@@ -264,7 +281,13 @@ export function ComposerOptions({
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   // A provider subagent's harness and model belong to its parent.
   const canSwitchAgent = !thread?.subagent && idle;
-  const { favorites, toggleFavorite } = useFavoriteModels();
+  const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
+  // The account menu reads the accounts list for identity and sign-in state;
+  // listing probes each account, so it loads once when the sheet opens.
+  const { accounts: accountSummaries } = useAccounts();
+  useEffect(() => {
+    if (open === "model") void loadAccounts();
+  }, [open]);
   const { models: allChoices, customId } = modelChoices(provider?.models ?? [], model, modelQuery);
   const visibleModels = allChoices.filter((choice) => !choice.id || modelOffered(refusals, choice.id, selectedModel?.id ?? model));
   // Starred models surface first: their own section when browsing, ahead of
@@ -287,6 +310,12 @@ export function ComposerOptions({
   });
   const otherChoices = visibleModels.filter((choice) => !favoriteChoices.includes(choice));
   const searching = modelQuery.trim().length > 0;
+  // Favorites pinned under another agent or account: listed with their agent named, choosable in
+  // one tap, and kept visible (marked unavailable) when their agent, account, or model is gone.
+  const crossFavorites = favoriteEntries(favorites, providers).filter(
+    (entry) => entry.favorite.kind !== kind || (entry.favorite.instance ?? "default") !== instance,
+  );
+  const shownCrossFavorites = searchFavoriteEntries(crossFavorites, modelQuery);
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
   const catalogEfforts =
@@ -302,6 +331,14 @@ export function ComposerOptions({
     effort,
   );
   const efforts = ["", ...effortSteps];
+  // When no effort choice applies, the row stays and names why: no tier
+  // information from the connection, one fixed tier, or no tiers to choose.
+  const status = effortStatus({
+    catalog: catalogEfforts,
+    steps: effortSteps.filter((step) => !refusedEfforts.has(step)),
+    reported: selectedModel?.efforts_reported,
+    refusedNone: refusedEffortsFor(refusals, [selectedVariant(selectedModel, model)?.id, selectedModel?.id, model]).none,
+  });
   const traits = selectedModel?.parameters ?? [];
   const values = traitValues(selectedModel, model);
 
@@ -338,11 +375,11 @@ export function ComposerOptions({
     await act(async () => {
       if (coordinator) await switchCoordinator({ provider: { kind: next.kind, instance: inst }, permission_mode: permission });
       else {
-        await rpc("threads.target.set", {
+        rememberArmedSwitch(thread.id, await rpc("threads.target.set", {
           thread_id: thread.id,
           target: { provider: { kind: next.kind, instance: inst }, ...(next.kind === kind ? { model, effort } : {}) },
           inherit_account: false,
-        });
+        }));
         await Promise.all([refresh(), loadThread(thread.id)]);
       }
       showToast(next.kind === kind ? (ran && inst === "default" ? "Using the CLI account" : `Using the ${accountLabel(inst)} account`) : coordinator ? `Switched to ${next.display_name}` : `Switch to ${next.display_name} on send`);
@@ -401,6 +438,88 @@ export function ComposerOptions({
         Keyboard.dismiss();
       }
     });
+  };
+  /** One tap on a favorite from another agent or account: agent, account, model, effort, and speed together. */
+  const chooseFavorite = (entry: FavoriteEntry) => {
+    if (!entry.available || !entry.agent || !entry.row || busy || !canSwitchAgent) return;
+    const target = providers.find((item) => item.kind === entry.favorite.kind);
+    if (!target) return;
+    const inst = entry.favorite.instance ?? "default";
+    const row = findModel(target.models ?? [], entry.row.id) ?? entry.row;
+    const speedVariant = favoriteSpeedVariant(row, row.id, entry.favorite);
+    const offered = (speedVariant?.efforts?.length ? speedVariant.efforts : row.efforts) ?? [];
+    const stored = favoriteEffort(entry.favorite, offered);
+    const chosenModel = speedVariant?.id ?? row.id;
+    const chosenEffort = stored ?? speedVariant?.default_effort ?? row.default_effort ?? "";
+    const permission = target.supported_permission_modes.includes(mode) ? mode : target.supported_permission_modes[0] ?? "supervised";
+    if (!thread) {
+      setDraft({
+        provider: target.kind,
+        instance: inst,
+        model: chosenModel,
+        effort: chosenEffort,
+        ...(onlyFullAccess(target) ? {} : { permission }),
+      });
+      setModelQuery("");
+      return;
+    }
+    void act(async () => {
+      if (coordinator)
+        await switchCoordinator({
+          provider: { kind: target.kind, instance: inst },
+          model: chosenModel,
+          ...(chosenEffort ? { effort: chosenEffort } : {}),
+          permission_mode: permission,
+        });
+      else {
+        rememberArmedSwitch(thread.id, await rpc("threads.target.set", {
+          thread_id: thread.id,
+          target: { provider: { kind: target.kind, instance: inst }, model: chosenModel, effort: chosenEffort },
+          inherit_account: false,
+        }));
+        await Promise.all([refresh(), loadThread(thread.id)]);
+      }
+      showToast(`Switch to ${target.display_name} on send`);
+    });
+    setModelQuery("");
+  };
+  const crossFavoriteRow = (entry: FavoriteEntry) => {
+    const title = entry.row?.display_name ?? entry.favorite.id;
+    const inst = entry.favorite.instance ?? "default";
+    const detail = [
+      entry.agent?.display_name ?? providerDisplayName(entry.favorite.kind),
+      inst !== "default" ? accountLabel(inst, false) : null,
+      entry.favorite.effort ? effortWord(entry.favorite.effort) : null,
+      entry.favorite.speed ? "Fast" : null,
+      entry.unavailableReason ?? (!canSwitchAgent ? "Finish or stop the current turn to switch agents" : null),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <ListRow
+        key={`${entry.favorite.kind}/${inst}/${entry.favorite.id}`}
+        title={title}
+        subtitle={detail || undefined}
+        leading={<ProviderMark kind={entry.favorite.kind} size={22} />}
+        disabled={busy || !entry.available || !canSwitchAgent}
+        dimmed={!entry.available}
+        label={`${title}, favorite on ${detail}`}
+        onPress={() => chooseFavorite(entry)}
+        trailing={
+          <Tap
+            label={`Unstar ${title}`}
+            selected
+            disabled={busy}
+            feedback="none"
+            hitSlop={8}
+            onPress={() => removeFavorite(entry.favorite)}
+            style={{ width: 36, height: 44, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name="star.fill" size={19} color={colors.warning} />
+          </Tap>
+        }
+      />
+    );
   };
   const modelRow = (m: ModelChoice) => {
     const row = catalogRow(m);
@@ -477,6 +596,8 @@ export function ComposerOptions({
       onPress: () => void chooseTarget(p),
     }));
   const accounts = provider?.instances ?? [];
+  const accountRows = accountMenuRows(accounts, accountSummaries, kind, instance, ran);
+  const currentAccount = accountRows.find((row) => row.instance === instance);
   const selectedModelId = selectedModel?.id ?? model ?? "";
 
   if (open === "permissions")
@@ -493,7 +614,7 @@ export function ComposerOptions({
                 title={m.label}
                 subtitle={isRefusedMode(refusals, m.value) ? "Not available for this agent" : m.detail}
                 leading={m.value === "full-access" ? <Icon name="lock.open" size={20} color={colors.warning} /> : m.value === "supervised" ? "lock" : "lock.shield"}
-                checked={mode === m.value}
+                checked={permissionModeFor(provider, mode) === m.value}
                 disabled={busy || locked || isRefusedMode(refusals, m.value)}
                 onPress={() => void update({ permission_mode: m.value }).then((saved) => saved && router.back())}
               />
@@ -513,14 +634,24 @@ export function ComposerOptions({
         <SectionHeader title="Context" inset first />
         <InsetGroup>
           <ListRow
-            title={context ? `${Math.round(fraction * 100)}% used` : "Not reported yet"}
+            title={context ? `${Math.round(fraction * 100)}% used` : meter === "unknown" ? "Unknown after compaction" : meter === "cleared" ? "Cleared" : "Not reported yet"}
             subtitle={
               context
-                ? `${context.used_tokens.toLocaleString()} of ${context.window_tokens.toLocaleString()} tokens`
-                : "The agent reports its context window after its first turn."
+                ? `${context.used_tokens.toLocaleString()} of ${context.window_tokens.toLocaleString()} tokens${autoMark ? ` · ${autoMark.label}` : ""}`
+                : meter
+                  ? "It updates on the next reply."
+                  : "The agent reports its context window after its first turn."
             }
           />
-          {thread ? (
+          {context && autoMark ? (
+            <View style={{ paddingHorizontal: space.lg, paddingBottom: space.md }}>
+              <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.line }}>
+                <View style={{ width: `${Math.round(fraction * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colors.secondary }} />
+                <View style={{ position: "absolute", left: `${autoMark.fraction * 100}%`, top: -2, width: 2, height: 8, borderRadius: 1, backgroundColor: colors.warning }} />
+              </View>
+            </View>
+          ) : null}
+          {thread && canCompactThread(thread.provider.kind, !!thread.provider_session_id, commands ?? []) ? (
             <ListRow
               title="Compact conversation"
               subtitle="Summarize earlier turns to free context"
@@ -547,7 +678,7 @@ export function ComposerOptions({
                   value={`${Math.round(l.used_percent)}%`}
                   subtitle={
                     [
-                      l.resets_at ? `Resets ${new Date(l.resets_at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : null,
+                      l.resets_at ? `Resets ${new Date(l.resets_at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}` : l.resets_text ? `Resets ${l.resets_text}` : null,
                       limitPace(l, Date.now())?.label,
                     ]
                       .filter(Boolean)
@@ -576,23 +707,25 @@ export function ComposerOptions({
           <ListRow
             title="Account"
             leading="person.crop.circle"
-            value={accountLabel(instance, ran)}
+            value={currentAccount?.title ?? accountLabel(instance, ran)}
             valueMenu={
               canSwitchAgent
-                ? accounts.map((item) => ({
-                    title: accountLabel(item, ran),
-                    checked: item === instance,
-                    onPress: () => void chooseTarget(provider!, item),
+                ? accountRows.map((row) => ({
+                    title: row.title,
+                    subtitle: row.subtitle,
+                    checked: row.instance === instance,
+                    disabled: row.disabled && row.instance !== instance,
+                    onPress: () => void chooseTarget(provider!, row.instance),
                   }))
                 : undefined
             }
             disabled={busy}
           />
         )}
-        {efforts.length > 1 && (
+        {status.kind === "slider" ? (
           <ListRow
             title="Reasoning effort"
-            leading="sparkles"
+            leading="gauge.with.dots.needle.33percent"
             value={effortWord(effort)}
             valueMenu={efforts.map((e) => ({
               title: effortWord(e),
@@ -601,6 +734,14 @@ export function ComposerOptions({
               subtitle: refusedEfforts.has(e) ? "Not available for this agent" : undefined,
               onPress: () => void update({ effort: e }),
             }))}
+            disabled={busy}
+          />
+        ) : (
+          <ListRow
+            title="Reasoning effort"
+            leading="sparkles"
+            value={status.kind === "fixed" ? effortWord(status.tier) : undefined}
+            subtitle={status.kind === "fixed" ? "Fixed tier, the only one offered" : effortStatusLine(status, effortWord) ?? undefined}
             disabled={busy}
           />
         )}
@@ -667,14 +808,20 @@ export function ComposerOptions({
           fill={colors.surface}
           onSubmit={() => customId && !visibleModels.length && chooseModel(customId, null, true)}
         />
-        {favoriteChoices.length > 0 && !searching ? (
+        {(favoriteChoices.length > 0 || shownCrossFavorites.length > 0) && !searching ? (
           <>
             <SectionHeader title="Favorites" inset first />
-            <InsetGroup>{favoriteChoices.map(modelRow)}</InsetGroup>
+            <InsetGroup>
+              {favoriteChoices.map(modelRow)}
+              {shownCrossFavorites.map(crossFavoriteRow)}
+            </InsetGroup>
             {otherChoices.length > 0 && <InsetGroup>{otherChoices.map(modelRow)}</InsetGroup>}
           </>
-        ) : visibleModels.length > 0 ? (
-          <InsetGroup>{[...favoriteChoices, ...otherChoices].map(modelRow)}</InsetGroup>
+        ) : visibleModels.length > 0 || shownCrossFavorites.length > 0 ? (
+          <InsetGroup>
+            {[...favoriteChoices, ...otherChoices].map(modelRow)}
+            {shownCrossFavorites.map(crossFavoriteRow)}
+          </InsetGroup>
         ) : null}
         {customId && modelOffered(refusals, customId, model) && (
           <InsetGroup>
@@ -682,7 +829,7 @@ export function ComposerOptions({
               title={`Use “${customId}”`}
               mono
               subtitle={isRefusedModel(refusals, customId) ? "Not available for this agent" : "Custom model ID"}
-              leading="plus"
+              leading="cpu"
               disabled={busy || isRefusedModel(refusals, customId)}
               onPress={() => chooseModel(customId, null, true)}
             />
@@ -721,7 +868,8 @@ function Sheet({ children, top }: { children: ReactNode; top?: ReactNode }) {
 /**
  * The composer's send control (ux-thread M4). Empty: a quiet `raised` disc with a
  * muted arrow (it is not a dimmed primary). Ready: `ink` with an `inverse` arrow.
- * Running with nothing typed: Stop. The fill cross-fades in 120 ms.
+ * Running with nothing typed: Stop; a stop already pending: disabled
+ * "Stopping…" with the busy mark in the same disc. The fill cross-fades in 120 ms.
  */
 export function SendButton({
   state,
@@ -730,7 +878,7 @@ export function SendButton({
   onPress,
   disabled,
 }: {
-  state: "empty" | "ready" | "stop";
+  state: "empty" | "ready" | "stop" | "stopping";
   icon: IconName;
   label: string;
   onPress: () => void;
@@ -764,11 +912,15 @@ export function SendButton({
             transitionTimingFunction: CSS_EASE_OUT,
           }}
         >
-          <Icon
-            name={state === "stop" ? "stop.fill" : icon}
-            size={state === "stop" ? 14 : 18}
-            color={on ? colors.inverse : colors.muted}
-          />
+          {state === "stopping" ? (
+            <Busy color={colors.inverse} accessibilityLabel="Stopping…" />
+          ) : (
+            <Icon
+              name={state === "stop" ? "stop.fill" : icon}
+              size={state === "stop" ? 14 : 18}
+              color={on ? colors.inverse : colors.muted}
+            />
+          )}
         </Animated.View>
       )}
     </Pressable>

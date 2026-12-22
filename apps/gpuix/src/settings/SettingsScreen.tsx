@@ -13,6 +13,7 @@ import { noteRegionFocus, registerFocusRegion, useActiveRegion } from '../nav/fo
 import { ink, Label, REDUCED_MOTION, useMaterial, useTheme } from '../ui.tsx'
 import { enterTransform } from '../motion/kit.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { SectionEnter, settingsOverlayOwnsEscape } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -37,23 +38,23 @@ import { Skills } from '../skills/Skills.tsx'
 import { Tools } from './Tools.tsx'
 
 export const TABS = [
-  ['general', 'General', 'Defaults for new threads and workspace behavior.', N.settings, 'defaults workspace behavior'],
-  ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'look feel'],
-  ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, ''],
-  ['keyboard', 'Keyboard', 'Record, unassign, and reset keyboard shortcuts.', N.command, 'shortcuts keybindings hotkeys'],
-  ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'providers'],
-  ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share'],
-  ['integrations', 'Integrations', 'Plugins and connectors for your agents.', S.plugin, 'tools mcp skills authentication'],
-  ['tools', 'Tools', 'MCP servers set up once on this machine and offered to the threads you choose.', S.mcp, 'mcp gateway servers connectors'],
-  ['skills', 'Skills', 'Your skills on every machine, in the folders each agent reads. Copy one where it’s missing; nothing copies by itself.', S.skills, ''],
-  ['plugins', 'Plugins', 'Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.', S.plugin, ''],
-  ['projects', 'Projects', 'What happens when a project’s threads settle, and the space its worktrees take.', N.folder, ''],
-  ['computer', 'Computer use', 'Let agents read and use apps on your computer.', N.laptop, ''],
-  ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.laptop, ''],
-  ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', N.users, ''],
-  ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'activity'],
-  ['storage', 'Storage', `The space Koko’s threads and files use ${osLabels().onThisComputer}.`, S.storage, ''],
-  ['about', 'About', 'App version, updates, and connected machine.', N.info, ''],
+  ['general', 'General', 'Defaults for new threads and workspace behavior.', N.settings, 'defaults workspace behavior', 'settingsGeneral'],
+  ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'look feel', 'settingsAppearance'],
+  ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, '', 'settingsNotifications'],
+  ['keyboard', 'Keyboard', 'Record, unassign, and reset keyboard shortcuts.', N.command, 'shortcuts keybindings hotkeys', 'settingsKeyboard'],
+  ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'providers', 'settingsAgents'],
+  ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share', 'settingsAccounts'],
+  ['integrations', 'Integrations', 'Plugins and connectors for your agents.', S.integrations, 'tools mcp skills authentication', 'settingsIntegrations'],
+  ['tools', 'Tools', 'MCP servers set up once on this machine and offered to the threads you choose.', S.mcp, 'mcp gateway servers connectors', 'settingsTools'],
+  ['skills', 'Skills', 'Your skills on every machine, in the folders each agent reads. Copy one where it’s missing; nothing copies by itself.', S.skills, '', 'settingsSkills'],
+  ['plugins', 'Plugins', 'Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.', S.plugin, '', 'settingsPlugins'],
+  ['projects', 'Projects', 'What happens when a project’s threads settle, and the space its worktrees take.', N.folder, '', 'settingsProjects'],
+  ['computer', 'Computer use', 'Let agents read and use apps on your computer.', S.computer, '', 'settingsComputer'],
+  ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.server, '', 'settingsMachines'],
+  ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', S.devices, '', 'settingsDevices'],
+  ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'activity', 'settingsBackground'],
+  ['storage', 'Storage', `The space Koko’s threads and files use ${osLabels().onThisComputer}.`, S.storage, '', 'settingsStorage'],
+  ['about', 'About', 'App version, updates, and connected machine.', N.info, '', 'settingsAbout'],
 ] as const
 export type Tab = SettingsTabId
 let lastTab: Tab = 'general'
@@ -61,8 +62,8 @@ const tabListeners = new Set<() => void>()
 /** The save failure already shown, so reopening Settings doesn't show it again. */
 let toasted: unknown = null
 /** Open Settings on `tab`, scrolled to `section` when given (a stable id on its `<Section>`; `anchor.ts`). */
-export function openSettings({ tab, section }: { tab: Tab; section?: SettingsSectionId }) {
- aimAt(section ?? null)
+export function openSettings({ tab, section, control }: { tab: Tab; section?: SettingsSectionId; control?: string }) {
+ aimAt(section ?? null, control ?? null)
  lastTab = tab; setSettingsTitle(TABS.find(item => item[0] === tab)![1]);
  for (const listener of tabListeners) listener()
  if (!getNav().settingsOpen) setNav({ settingsOpen: true })
@@ -73,6 +74,7 @@ const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notificatio
 export function SettingsScreen() {
   const environment = useEnvironment()
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const fills = useMaterial()
   const { renderer } = useGpuix()
   const [previousFocus] = useState(() => renderer?.getFocusedElementId?.())
@@ -86,6 +88,8 @@ export function SettingsScreen() {
     return () => { tabListeners.delete(changed) }
   }, [])
   const [keyboard, setKeyboard] = useState(false)
+  const [hoverTab, setHoverTab] = useState<string | null>(null)
+  const [focusTab, setFocusTab] = useState<string | null>(null)
   // A tab chosen by pointer rises in (heading and first section, `settings-section-in`); the keyboard, search and links from elsewhere show it at once.
   const [pointerSwitch, setPointerSwitch] = useState(false)
   const sectionEnter = useMemo(() => { let n = 0; return { play: pointerSwitch, next: () => n++ } }, [tab, pointerSwitch])
@@ -106,6 +110,7 @@ export function SettingsScreen() {
       const el = tabRefs.current.get(`tab:${tabLive.current}`)
       if (!el) return false
       renderer?.focusElement?.(el.id)
+      renderer?.scrollIntoView?.(el.id)
       return true
     },
     visible: () => getNav().settingsOpen,
@@ -126,7 +131,7 @@ export function SettingsScreen() {
     const at = items.indexOf(from as Tab)
     const next = items[Math.max(0, Math.min(items.length - 1, at + direction))]
     const el = next ? tabRefs.current.get(`tab:${next}`) : undefined
-    if (el) renderer?.focusElement?.(el.id)
+    if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id) }
   }
   useEffect(() => {
     return () => { if (previousFocus != null) queueMicrotask(() => renderer?.focusElement?.(previousFocus)) }
@@ -135,6 +140,7 @@ export function SettingsScreen() {
   // A search result lands on its section (scroll, tint, focus: `anchor.ts`), or opens its tab at the top.
   const selectResult = (result: SettingsSearchResult, key = false) => {
     if (result.kind === 'section') { openSettings({ tab: result.tab, section: result.section }); setKeyboard(key); setPointerSwitch(false); setQuery('') }
+    else if (result.kind === 'control') { openSettings({ tab: result.tab, section: result.section, control: result.control }); setKeyboard(key); setPointerSwitch(false); setQuery('') }
     else select(result.tab, key)
   }
   const close = (fromKeyboard = false) => setNav({ settingsOpen: false, keyboardNav: fromKeyboard, panelInstant: fromKeyboard })
@@ -146,12 +152,12 @@ export function SettingsScreen() {
     const items = TABS.filter((item) => group.ids.includes(item[0]))
     if (items.length) { rows.push({ group: group.label }); rows.push(...items.map((item) => ({ item }))) }
   }
-  const resultKey = (result: SettingsSearchResult) => result.kind === 'section' ? `section:${result.section}` : `tab:${result.tab}`
+  const resultKey = (result: SettingsSearchResult) => result.kind === 'control' ? `control:${result.control}` : result.kind === 'section' ? `section:${result.section}` : `tab:${result.tab}`
   const moveResultFocus = (from: string, direction: 1 | -1) => {
     const keys = results.map(resultKey)
     const next = keys[Math.max(0, Math.min(keys.length - 1, keys.indexOf(from) + direction))]
     const el = next ? tabRefs.current.get(next) : undefined
-    if (el) renderer?.focusElement?.(el.id)
+    if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id) }
   }
   let offset = 0
   let pillTop = -1
@@ -162,16 +168,19 @@ export function SettingsScreen() {
   const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance /> : tab === 'agents' ? <Agents /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div onMouseDown={() => noteRegionFocus('settings-sections')} style={{ display: 'flex', flexDirection: 'column', width: 256, flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 8, paddingBottom: 12, backgroundColor: fills.panel, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, ...ring('settings-sections') }}>
-      <div testId="settings-back" tabIndex={0} autoFocus onClick={() => close()} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') close(true) }} style={{ display: 'flex', alignItems: 'center', height: 28, gap: 8, paddingLeft: 8, borderRadius: 8, hover: { backgroundColor: t.hover } }}><Icon source={N.arrowLeft} size={16} color={t.iconSecondary} /><Label color={t.text} size={14} lineHeight={21}>Back to workspace</Label></div>
-      <div style={{ display: 'flex', paddingTop: 8, paddingBottom: 8 }}><SearchField testId="settings-search" label="Search settings" placeholder="Search settings…" value={query} onChange={setQuery} width="100%" onSubmit={() => { if (results[0]) selectResult(results[0], true) }} onKeyDown={(e) => { if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} /></div>
-      <div style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      <div testId="settings-back" tabIndex={0} autoFocus onMouseEnter={() => setHoverTab('back')} onMouseLeave={() => setHoverTab(null)} onFocus={() => setFocusTab('back')} onBlur={() => setFocusTab(null)} onClick={() => close()} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') close(true) }} style={{ display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, gap: 8, paddingLeft: 8, borderRadius: 8, hover: { backgroundColor: t.hover } }}><div paintTransform={iconMotionTransform?.('settingsBack', hoverTab === 'back' || focusTab === 'back')} style={{ display: 'flex', flexShrink: 0 }}><Icon source={N.arrowLeft} size={16} color={t.iconSecondary} /></div><Label color={t.text} size={14} lineHeight={21}>Back to workspace</Label></div>
+      <div style={{ display: 'flex', flexShrink: 0, paddingTop: 8, paddingBottom: 8 }}><SearchField testId="settings-search" label="Search settings" placeholder="Search settings…" value={query} onChange={setQuery} width="100%" onSubmit={() => { if (results[0]) selectResult(results[0], true) }} onKeyDown={(e) => { if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} /></div>
+      {/* Back and search stay fixed; only the category menu scrolls, so every category stays reachable at short window heights. The pill lives inside the scrolling column and tracks its tab. */}
+      <div testId="settings-menu" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
+      <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         {/* `t-tabs` (250 ms smooth-out): the pill sits in the first row's slot and is moved by paint (`paintTransform` translation); the keyboard moves it at once. */}
         {!query && pillTop >= 0 && <div paintTransform={PATCHED_NATIVE ? { initial: false, animate: { translateY: pillTop }, transition: { duration: keyboard || REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] }, retain: true } : undefined} style={{ position: 'absolute', left: 0, right: 0, top: PATCHED_NATIVE ? 0 : pillTop, height: 28, borderRadius: 6, backgroundColor: t.v('--sidebar-accent-active'), pointerEvents: 'none' }} />}
-        {!searching && rows.map((row) => 'group' in row ? <div key={row.group} style={{ display: 'flex', alignItems: 'flex-start', paddingTop: 4, height: 33, marginTop: rows.indexOf(row) === 0 ? 0 : 12, paddingLeft: 8 }}><Label color={t.textSecondary} size={14} lineHeight={21} weight={500}>{row.group}</Label></div> : <div key={row.item[0]} testId={`settings-tab-${row.item[0]}`} ref={(el) => { if (el) tabRefs.current.set(`tab:${row.item[0]}`, el); else tabRefs.current.delete(`tab:${row.item[0]}`) }} tabIndex={0} aria-label={row.item[1]} onClick={() => select(row.item[0])} onFocus={() => noteRegionFocus('settings-sections')} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') select(row.item[0], true); else if (e.key === 'down') moveTabFocus(row.item[0], 1); else if (e.key === 'up') moveTabFocus(row.item[0], -1) }} style={{ display: 'flex', position: 'relative', alignItems: 'center', height: 28, marginBottom: 2, paddingLeft: 8, paddingRight: 8, gap: 8, borderRadius: 6, hover: { backgroundColor: row.item[0] === tab ? 'transparent' : t.hover } }}><Icon source={row.item[3]} size={16} color={t.text} /><Label color={t.text} size={14} lineHeight={21}>{row.item[1]}</Label></div>)}
-        {searching && results.map((result, index) => { const key = resultKey(result); const icon = TABS.find((item) => item[0] === result.tab)![3]; return <div key={key} testId={result.kind === 'section' ? `settings-result-${result.section}` : `settings-tab-${result.tab}`} ref={(el) => { if (el) tabRefs.current.set(key, el); else tabRefs.current.delete(key) }} tabIndex={0} aria-label={result.kind === 'section' ? `${result.title}, ${result.tabLabel}` : result.tabLabel} onClick={() => selectResult(result)} onFocus={() => noteRegionFocus('settings-sections')} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') selectResult(result, true); else if (e.key === 'down') moveResultFocus(key, 1); else if (e.key === 'up') moveResultFocus(key, -1) }} style={{ display: 'flex', position: 'relative', alignItems: 'center', height: 28, marginBottom: 2, paddingLeft: 8, paddingRight: 8, gap: 8, borderRadius: 6, backgroundColor: index === 0 ? t.v('--sidebar-accent-active') : 'transparent', hover: { backgroundColor: t.hover } }}><Icon source={icon} size={16} color={t.text} /><Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1, minWidth: 0 }}>{result.kind === 'section' ? result.title : result.tabLabel}</Label>{result.kind === 'section' && <Label color={t.textSecondary} size={12} lineHeight={18} truncate style={{ flexShrink: 1, minWidth: 0 }}>{result.tabLabel}</Label>}</div> })}
+        {!searching && rows.map((row) => 'group' in row ? <div key={row.group} style={{ display: 'flex', alignItems: 'flex-start', paddingTop: 4, height: 33, marginTop: rows.indexOf(row) === 0 ? 0 : 12, paddingLeft: 8 }}><Label color={t.textSecondary} size={14} lineHeight={21} weight={500}>{row.group}</Label></div> : <div key={row.item[0]} testId={`settings-tab-${row.item[0]}`} ref={(el) => { if (el) tabRefs.current.set(`tab:${row.item[0]}`, el); else tabRefs.current.delete(`tab:${row.item[0]}`) }} tabIndex={0} aria-label={row.item[1]} onClick={() => select(row.item[0])} onMouseEnter={() => setHoverTab(row.item[0])} onMouseLeave={() => setHoverTab(null)} onFocus={() => { setFocusTab(row.item[0]); noteRegionFocus('settings-sections') }} onBlur={() => setFocusTab(null)} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') select(row.item[0], true); else if (e.key === 'down') moveTabFocus(row.item[0], 1); else if (e.key === 'up') moveTabFocus(row.item[0], -1) }} style={{ display: 'flex', position: 'relative', alignItems: 'center', height: 28, marginBottom: 2, paddingLeft: 8, paddingRight: 8, gap: 8, borderRadius: 6, hover: { backgroundColor: row.item[0] === tab ? 'transparent' : t.hover } }}><div paintTransform={iconMotionTransform?.(row.item[5] as IconMotion, hoverTab === row.item[0] || focusTab === row.item[0] || row.item[0] === tab)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={row.item[3]} size={16} color={t.text} /></div><Label color={t.text} size={14} lineHeight={21}>{row.item[1]}</Label></div>)}
+        {searching && results.map((result, index) => { const key = resultKey(result); const tabItem = TABS.find((item) => item[0] === result.tab)!; const icon = tabItem[3]; return <div key={key} testId={result.kind === 'control' ? `settings-result-${result.control}` : result.kind === 'section' ? `settings-result-${result.section}` : `settings-tab-${result.tab}`} ref={(el) => { if (el) tabRefs.current.set(key, el); else tabRefs.current.delete(key) }} tabIndex={0} aria-label={result.kind === 'control' ? `${result.title}, ${result.sectionTitle}, ${result.tabLabel}` : result.kind === 'section' ? `${result.title}, ${result.tabLabel}` : result.tabLabel} onClick={() => selectResult(result)} onMouseEnter={() => setHoverTab(resultKey(result))} onMouseLeave={() => setHoverTab(null)} onFocus={() => { setFocusTab(resultKey(result)); noteRegionFocus('settings-sections') }} onBlur={() => setFocusTab(null)} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') selectResult(result, true); else if (e.key === 'down') moveResultFocus(key, 1); else if (e.key === 'up') moveResultFocus(key, -1) }} style={{ display: 'flex', position: 'relative', alignItems: 'center', height: 28, marginBottom: 2, paddingLeft: 8, paddingRight: 8, gap: 8, borderRadius: 6, backgroundColor: index === 0 ? t.v('--sidebar-accent-active') : 'transparent', hover: { backgroundColor: t.hover } }}><div paintTransform={iconMotionTransform?.(tabItem[5] as IconMotion, hoverTab === resultKey(result) || focusTab === resultKey(result) || index === 0)} style={{ display: 'flex', flexShrink: 0 }}><Icon source={icon} size={16} color={t.text} /></div><Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1, minWidth: 0 }}>{result.kind === 'tab' ? result.tabLabel : result.title}</Label>{result.kind !== 'tab' && <Label color={t.textSecondary} size={12} lineHeight={18} truncate style={{ flexShrink: 1, minWidth: 0 }}>{result.kind === 'control' ? `${result.sectionTitle} · ${result.tabLabel}` : result.tabLabel}</Label>}</div> })}
         {searching && !results.length && <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, padding: 8 }}><Label color={t.textSecondary} size={14} lineHeight={21}>{`No settings match “${query}”.`}</Label><Button testId="settings-clear-search" variant="ghost" size="sm" onClick={() => setQuery('')}>Clear search</Button></div>}
       </div>
-      <div style={{ flexGrow: 1 }} /><div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 8, paddingTop: 8 }}><div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: ink(t, 0.58 * 0.5) }} /><Label color={t.textSecondary} size={14} lineHeight={21}>{environment.name}</Label></div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, gap: 8, paddingLeft: 8, paddingRight: 8, paddingTop: 8 }}><div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: ink(t, 0.58 * 0.5) }} /><Label color={t.textSecondary} size={14} lineHeight={21}>{environment.name}</Label></div>
     </div>
     <div ref={contentNode} tabIndex={0} onMouseDown={() => noteRegionFocus('settings-content')} onFocus={() => noteRegionFocus('settings-content')} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, backgroundColor: fills.content, ...ring('settings-content') }}>
       {error && !saveError && <div style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} retry={() => void refreshSettings()} testId="settings-problem" /></div>}

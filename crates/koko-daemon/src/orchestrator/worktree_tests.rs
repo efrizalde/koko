@@ -581,10 +581,11 @@ async fn a_worktree_that_fails_half_way_can_be_created_again_with_the_same_id() 
 }
 
 /// Workspace creation and the first checkpoint snapshot (the first send's
-/// preparation) succeed on an empty commit and on a sparse checkout that
-/// excludes every tracked file, instead of bouncing the first message.
+/// preparation) succeed on an empty commit, on a sparse checkout that
+/// excludes every tracked file, and in a fresh repository with no commit
+/// yet, instead of bouncing the first message.
 #[tokio::test]
-async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
+async fn empty_sparse_and_unborn_worktrees_accept_the_first_snapshot() {
     // Empty commit.
     let mut fixture = Fixture::new();
     std::fs::create_dir_all(&fixture.root).unwrap();
@@ -608,6 +609,19 @@ async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
     let thread = fixture.thread(ThreadStatus::Idle);
     let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
     assert!(!PathBuf::from(&wt.path).join("tracked.txt").exists(), "the sparse scope holds no file");
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
+
+    // Fresh repository, no commit yet: HEAD is unborn and has no paths
+    // to check out, so creation starts orphaned instead of failing.
+    let mut fixture = Fixture::new();
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    run_git(&fixture.root, &["init", "-q"]);
+    run_git(&fixture.root, &["config", "core.autocrlf", "false"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None, None).await.unwrap();
+    assert_eq!(Repo::new(&wt.path).current_branch().await, Some(format!("koko/{}", thread.id)));
     Repo::new(&wt.path).snapshot("first").await.unwrap();
 }
 
@@ -739,6 +753,7 @@ async fn a_picked_base_branch_is_remembered_for_later_composer_chats_only() {
     run_git(&fixture.root, &["checkout", "-q", &main]);
 
     let create = |base_branch: Option<&str>, fresh_base: bool| methods::ThreadsCreateParams {
+        roots: None,
         pin_account: false,
         project_id: Some(fixture.project.id),
         provider: ProviderInstance::default_for(ProviderKind::Codex),

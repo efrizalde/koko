@@ -1,3 +1,4 @@
+import { nativeLaunchState } from '../subagents/nativeLaunch.ts'
 import { ProviderMark } from '../ui.tsx'
 import { WorkWindow } from './WorkWindow.tsx'
 import { getState, usePaneId, type StateThread } from '../state.ts'
@@ -20,6 +21,7 @@ import { SignInChip } from './SignInChip.tsx'
 import { ForkOpen } from './ForkNotice.tsx'
 import { HookNotice } from './HookNotice.tsx'
 import { AccountNoticeRow } from './AccountNotice.tsx'
+import { HarnessCompactionRow, noticeCompaction } from './Compaction.tsx'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
 import { harnessSwitchDetails, harnessSwitchNotice, type HarnessSwitchNotice } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import { HistoryRow } from './HistoryBlock.tsx'
@@ -48,15 +50,16 @@ import { chunkKey, chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, type 
 import { RUN_ANCHOR, RUN_TICK_END, WorkRunRow } from './WorkRun.tsx'
 import { orchestrationLabel, orchestrationTool, parseDelegateInput, parseDelegateResult, parseSendInput } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { isPreviewOpenTool, previewToolLabel } from '../../../../packages/koko-client/src/previewTool.ts'
-import { computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
+import { record, computerConsent, connectorApproval, isUserInput, notesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import { shouldRevealLiveText, type Block } from '../../../../packages/koko-client/src/transcript.ts'
-import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentPhase, subagentStatusSegments, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
+import { findSubagentFor, subagentCounts, subagentGroupDefaultOpen, subagentGroupTitle, subagentStatusSegments, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } from '../../../../packages/koko-client/src/delegations.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, RuntimeTask, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { Icon, ICONS } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
+import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { isRetryNotice, retryNoticeText, retryRemainingMs } from '../../../../packages/koko-client/src/retryNotice.ts'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -75,9 +78,12 @@ import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export interface RowContext {
   threadId: ThreadId
+  /** The turn is still running: a retry notice counts down instead of keeping its settled words. */
+  running?: boolean
   inlineItemIds?: ReadonlySet<string>
   tasksByToolCall: ReadonlyMap<string, RuntimeTask>
   childrenByParent: ReadonlyMap<string, ToolBlock[]>
@@ -174,12 +180,13 @@ function surfaceLabel(surface: ToolSurface, input: JsonValue, complete: boolean,
     case 'observe': return complete ? `Read ${app ?? 'an app window'}` : `Reading ${app ?? 'an app window'}`
     case 'screenshot': return complete ? (app ? `Took a screenshot of ${app}` : 'Took a screenshot') : app ? `Taking a screenshot of ${app}` : 'Taking a screenshot'
     case 'help': return complete ? 'Read computer use help' : 'Reading computer use help'
+    case 'note': return complete ? 'Saved an app note' : 'Saving an app note'
   }
   return complete ? `Used ${target}` : `Using ${target}`
 }
 
 export function approvalRowText(approval: ApprovalRequest, decision: ApprovalDecision | null, live = true, auto = false): string {
-  if (auto) return `Allowed by Full access — ${approval.summary || approval.tool_name}`
+  if (auto) return `Allowed by Full access, ${approval.summary || approval.tool_name}`
   const secret = secretRequestInput(approval)
   if (secret) return secretPartsText(secretOutcomeLine(secret, decision, live))
   const provision = provisionCardInput(approval)
@@ -312,7 +319,8 @@ function treePlace(chunk: WorkChunk): { joint: Joint; anchor: number; tickEnd?: 
     case 'user':
       return { joint: 'pass', anchor: 16 }
     case 'notice':
-      return { joint: 'node', anchor: 14, tickEnd: 2 - TICK_GAP }
+      // A compaction row centres its icon on its 24px line (`Compaction.tsx`); other notices top-align theirs.
+      return { joint: 'node', anchor: noticeCompaction(block) ? 16 : 14, tickEnd: 2 - TICK_GAP }
     case 'approval':
       return { joint: 'node', anchor: 16, tickEnd: 2 - TICK_GAP }
     case 'tool':
@@ -426,6 +434,21 @@ function NarrationGate({ block, children }: { block: Block; children: React.Reac
   return <>{children}</>
 }
 
+/** A notice's words. A retry counts down once a second while its turn runs, on one clipped line. */
+function NoticeText({ block, running }: { block: Extract<Block, { kind: 'notice' }>; running?: boolean }) {
+  const t = useTheme()
+  const retry = isRetryNotice(block.data)
+  const remaining = retry ? retryRemainingMs(block, Date.now(), !!running) : null
+  useLoaderSecond(remaining !== null && remaining > 0)
+  const color = block.level === 'error' ? t.red : muted(t)
+  if (!retry) return <Para color={color} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>{block.text}</Para>
+  return (
+    <Label color={color} lineHeight={ROW_LINE} truncate style={{ flexGrow: 1 }}>
+      {retryNoticeText(block, Date.now(), !!running)}
+    </Label>
+  )
+}
+
 export const WorkRow = memo(function WorkRow({
   block,
   ctx,
@@ -488,15 +511,21 @@ export const WorkRow = memo(function WorkRow({
       if (switched) return <HarnessSwitchRow blockId={block.id} text={block.text} notice={switched} rise={tree.rise} lines={tree.lines} />
       const account = accountNotice(block.data)
       if (account) return <AccountNoticeRow threadId={ctx.threadId} text={block.text} notice={account} />
+      const compaction = noticeCompaction(block)
+      if (compaction) return <HarnessCompactionRow block={block} compaction={compaction} running={ctx.running} />
       // A fork notice ("Forked to satyamas") offers the new thread beside its words.
       const fork = block.data ? forkNotice(block.data) : null
       const open = fork?.threadId ? fork : null
       return (
         <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
           <RowIcon box={20} size={16} source={T.alert} color={block.level === 'error' ? t.red : muted(t)} />
-          <Para color={block.level === 'error' ? t.red : muted(t)} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>
-            {fork ? forkNoticeText(fork, block.text) : block.text}
-          </Para>
+          {fork ? (
+            <Para color={block.level === 'error' ? t.red : muted(t)} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>
+              {forkNoticeText(fork, block.text)}
+            </Para>
+          ) : (
+            <NoticeText block={block} running={ctx.running} />
+          )}
           {open && <div style={{ display: 'flex', alignItems: 'center', height: ROW_LINE }}><ForkOpen machineId={open.machineId} threadId={open.threadId!} machineName={open.machineName} /></div>}
           {tree.lines}
         </div>
@@ -697,8 +726,8 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
   // Wait for the saved result before falling back to the edit arguments.
   const diff = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
     ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
-  const rich = useMemo(() => diff || surface || item || block.outputOmitted || block.streamOmitted
-    ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, item, block])
+  const rich = useMemo(() => diff || surface || block.outputOmitted || block.streamOmitted
+    ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, block])
   const target = useFindTarget(block.seq, 'tool_output')
   const out = useMemo(() => {
     if (raw) return rawToolOutput(block.output, block.stream) || 'No output'
@@ -729,6 +758,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
     return <Para color={muted(t, 0.7)} size={13} lineHeight={19.5}>Loading the saved result.</Para>
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
+  const numberedDiff = !!diff && typeof record(record(block.output).details).diff === 'string'
   const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
   const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
@@ -760,12 +790,12 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
             <Icon source={glyph} size={14} color={muted(t)} />
             <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
             <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
-            <IconButton size="sm" icon={T.copy} label="Copy output" onClick={() => copyText(out)} />
-            <IconButton size="sm" icon={T.expand} label="Expand output" onClick={() => setAll(true)} />
+            <IconButton size="sm" icon={T.copyOutput} motion="copyOutput" label="Copy output" onClick={() => copyText(out)} />
+            <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
             <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
-          </div> : diff && !raw ? <DiffChunk text={preview} wrap /> : <code
+          </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
               ? numberedSource(preview, rich.startLine)
@@ -882,7 +912,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
         </div>
       )}
       {showText && (
-        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant' })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
+        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
           <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} linkedVideos />
           {prose.lines}
         </div>
@@ -944,7 +974,7 @@ const LaunchGroupRow = memo(function LaunchGroupRow({ kind, blocks, ctx }: { kin
         const call = block.kind === 'tool' ? block : null
         const thread = launchThread(block, ctx)
         const title = thread?.title || task?.title || (call ? toolLine(call.call, call.complete).detail : '') || (kind === 'subagents' ? 'Subagent' : 'Delegated agent')
-        let phase: SubagentPhase = thread?.subagent ? subagentThreadPhase(thread) : task ? subagentPhase(task.status) : call?.complete ? (call.isError ? 'failed' : 'done') : 'working'
+        let phase: SubagentPhase = nativeLaunchState(thread, task?.status, call).phase
         if (kind === 'delegations' && call) {
           const state = launchState(thread, call)
           phase = state.phase === 'working' || state.phase === 'waiting' ? 'working' : state.phase === 'failed' ? 'failed' : state.phase === 'stopped' ? 'stopped' : 'done'

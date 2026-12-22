@@ -1,136 +1,72 @@
-// The desktop renders its glyphs from the Hugeicons free set at a 2.25 stroke
-// (`apps/desktop/src/lib/kit/icons.tsx`). GPUIX paints a monochrome `<svg>` from
-// raw source and tints it with `style.color`, so each glyph is serialized once
-// with a black stroke and the same widths.
-import {
-  Alert02Icon,
-  Analytics01Icon,
-  ArrowDataTransferHorizontalIcon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  CancelCircleIcon,
-  Clock01Icon,
-  ComputerRemoveIcon,
-  Copy01Icon,
-  Download04Icon,
-  Folder01Icon,
-  FolderOpenIcon,
-  HammerIcon,
-  Home01Icon,
-  LaptopIcon,
-  LockIcon,
-  MoreHorizontalIcon,
-  Note01Icon,
-  Notification03Icon,
-  PencilEdit02Icon,
-  PinIcon,
-  PlusSignIcon,
-  Search01Icon,
-  Settings01Icon,
-  ShieldIcon,
-  SidebarLeftIcon,
-  SidebarRightIcon,
-  AppWindowMacIcon,
-  Task01Icon,
-  Tick02Icon,
-  GitPullRequestIcon,
-  Robot01Icon,
-  CheckListIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
-  SidebarLeft01Icon,
-  CommandLineIcon,
-  File01Icon,
-  Edit02Icon,
-  Globe02Icon,
-  UserGroupIcon,
-} from '@hugeicons/core-free-icons'
+// Desktop glyphs: every icon is a meaning (icons/meanings.ts) drawn by the
+// active icon set (icons/iconSets.ts: Line by default, Anime, Kawaii,
+// Kubai, Koko Duotone, Clay or a downloaded pack). glyph() hands out a meaning token, not
+// artwork, and the Icon primitive below resolves it against the set the
+// person picked in Settings › Appearance, so a switch repaints the whole
+// app live with no call-site changes. Colour artwork bypasses the caller
+// tint (quiet tints dim it); Koko Duotone and identity marks stay monochrome
+// and tint with style.color, as GPUIX paints an <svg> alpha mask.
 import type { StyleDesc } from '@gpuix/react'
+import type { PaintTransformProps } from '@gpuix/native/host'
+import { identityToken, iconToken, parseIconToken, resolveGlyph, useIconAppearance, type IconSetId } from './icons/iconSets.ts'
+import type { MeaningId } from './icons/meanings.ts'
 
-type IconData = readonly (readonly [string, Record<string, unknown>])[]
+export type { MeaningId }
 
-const STROKE = 2.25
+/** A glyph by meaning. `stroke` only weights the Koko Duotone silhouette. */
+export const glyph = (meaning: MeaningId, stroke?: number) => iconToken(meaning, stroke)
+
+/** An identity mark (provider, operating system, file type, space logo):
+ * Koko Duotone monochrome in every set, so recognition never changes. */
+export const identityGlyph = (meaning: MeaningId, stroke?: number) => identityToken(meaning, stroke)
+
 const FOLDER_STROKE = 2
 
-function kebab(name: string) {
-  return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)
-}
-
-function toSvg(icon: IconData, strokeWidth: number): string {
-  const body = icon
-    .map(([tag, attrs]) => {
-      const out: string[] = []
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k === 'key') continue
-        if (k === 'stroke' || k === 'strokeWidth') continue
-        if (k === 'fill' && v !== 'none') {
-          out.push(`fill="#000"`)
-          continue
-        }
-        out.push(`${kebab(k)}="${String(v)}"`)
-      }
-      out.push(`stroke="#000"`, `stroke-width="${strokeWidth}"`)
-      return `<${tag} ${out.join(' ')}/>`
-    })
-    .join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">${body}</svg>`
-}
-
-/** Serialize a Hugeicons glyph at the kit stroke (2.25; folders 2, send 2). */
-export const glyph = (icon: unknown, stroke = STROKE) => toSvg(icon as IconData, stroke)
-
-/** Solid variant, like `hugeGlyphFilled`: paths filled, no stroke override. */
-export function filled(icon: unknown): string {
-  return toSvg(icon as IconData, 0).replace(/ stroke-width="0"/g, '').replace(/fill="none"\/>/g, 'fill="#000"/>').replace(/<(path|circle|rect)((?:(?!fill=)[^>])*)\/>/g, '<$1$2 fill="#000"/>')
-}
-
 export const ICONS = {
-  home: glyph(Home01Icon),
-  note: glyph(Note01Icon),
-  tasks: glyph(Task01Icon),
-  pullRequest: glyph(GitPullRequestIcon),
-  usage: glyph(Analytics01Icon),
-  settings: glyph(Settings01Icon),
-  search: glyph(Search01Icon),
-  bell: glyph(Notification03Icon),
-  laptop: glyph(LaptopIcon),
-  compose: glyph(PencilEdit02Icon),
-  clock: glyph(Clock01Icon),
-  folder: glyph(Folder01Icon, FOLDER_STROKE),
-  folderOpen: glyph(FolderOpenIcon, FOLDER_STROKE),
-  chevronDown: glyph(ChevronDownIcon),
-  chevronRight: glyph(ChevronRightIcon),
-  arrowLeft: glyph(ArrowLeft01Icon),
-  arrowRight: glyph(ArrowRight01Icon),
-  arrowDown: glyph(ArrowDown01Icon),
-  send: glyph(ArrowUp01Icon, 2),
-  plus: glyph(PlusSignIcon),
-  shield: glyph(ShieldIcon),
-  handoff: glyph(ArrowDataTransferHorizontalIcon),
-  ellipsis: glyph(MoreHorizontalIcon),
-  panelLeft: glyph(SidebarLeftIcon),
-  panelRight: glyph(SidebarRightIcon),
-  window: glyph(AppWindowMacIcon),
-  pin: glyph(PinIcon),
-  copy: glyph(Copy01Icon),
-  hammer: glyph(HammerIcon),
-  bot: glyph(Robot01Icon),
-  checklist: glyph(CheckListIcon),
-  layoutSidebar: glyph(SidebarLeft01Icon),
-  console: glyph(CommandLineIcon),
-  file: glyph(File01Icon),
-  edit: glyph(Edit02Icon),
-  globe: glyph(Globe02Icon),
-  users: glyph(UserGroupIcon),
-  alert: glyph(Alert02Icon),
-  lock: glyph(LockIcon),
-  offline: glyph(ComputerRemoveIcon),
-  failed: glyph(CancelCircleIcon),
-  download: glyph(Download04Icon),
-  check: glyph(Tick02Icon),
-  pinFilled: filled(PinIcon),
+  home: glyph('home-01'),
+  note: glyph('note-01'),
+  tasks: glyph('check-list'),
+  pullRequest: glyph('git-pull-request'),
+  usage: glyph('analytics-01'),
+  settings: glyph('settings-01'),
+  search: glyph('search-01'),
+  bell: glyph('notification-03'),
+  laptop: glyph('laptop'),
+  compose: glyph('pencil-edit-02'),
+  clock: glyph('clock-01'),
+  folder: glyph('folder-01', FOLDER_STROKE),
+  folderOpen: glyph('folder-open', FOLDER_STROKE),
+  chevronDown: glyph('chevron-down'),
+  chevronRight: glyph('chevron-right'),
+  arrowLeft: glyph('arrow-left-01'),
+  arrowRight: glyph('arrow-right-01'),
+  arrowDown: glyph('arrow-down-01'),
+  send: glyph('arrow-up-02', 2.2),
+  plus: glyph('plus-sign'),
+  shield: glyph('shield'),
+  handoff: glyph('arrow-data-transfer-horizontal'),
+  ellipsis: glyph('more'),
+  panelLeft: glyph('sidebar-left'),
+  panelRight: glyph('sidebar-right'),
+  window: glyph('monitor'),
+  pin: glyph('pin'),
+  copy: glyph('copy-01'),
+  hammer: glyph('hammer'),
+  bot: glyph('ai-brain-01'),
+  checklist: glyph('check-list'),
+  layoutSidebar: glyph('sidebar-left-01'),
+  console: glyph('command-line'),
+  file: glyph('file-01'),
+  edit: glyph('edit-03'),
+  globe: glyph('globe-02'),
+  users: glyph('user-group'),
+  alert: glyph('alert-02'),
+  lock: glyph('lock'),
+  offline: glyph('computer-remove'),
+  failed: glyph('cancel-circle'),
+  download: glyph('download-04'),
+  check: glyph('tick-02'),
+  pinFilled: glyph('pin-filled'),
 } as const
 
 export type IconName = keyof typeof ICONS
@@ -149,12 +85,22 @@ export function AttentionDot({ variant, slot, testId }: { variant: 'dark' | 'lig
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: slot, height: slot, flexShrink: 0 }}>{dot}</div>
 }
 
-/** A kit glyph by name, or any monochrome SVG `source` (see `glyph`). */
-export function Icon({ name, source, size = 16, color, style }: { name?: IconName; source?: string; size?: number; color: string; style?: StyleDesc }) {
-  return (
-    <svg
-      source={source ?? ICONS[name!]}
-      style={{ width: size, height: size, flexShrink: 0, color, ...style }}
-    />
-  )
+/**
+ * A glyph by kit name, a meaning token from `glyph()`, or any monochrome
+ * SVG `source` (custom marks, identity artwork). Meaning tokens resolve
+ * against the active icon set; raw SVG sources render as before.
+ */
+export function Icon({ name, source, size = 16, color, style, paintTransform, paintAnimation, testId, set: forcedSet }: { name?: IconName; source?: string; size?: number; color: string; style?: StyleDesc; paintTransform?: PaintTransformProps; paintAnimation?: object; testId?: string; /** Preview a specific set (the Appearance picker); defaults to the active set. */ set?: IconSetId }) {
+  const { set, variant } = useIconAppearance()
+  const raw = source ?? ICONS[name!]
+  const token = parseIconToken(raw)
+  if (!token) {
+    return <svg testId={testId} source={raw} paintTransform={paintTransform} {...(paintAnimation ? { paintAnimation } : {})} style={{ width: size, height: size, flexShrink: 0, color, ...style }} />
+  }
+  const resolved = resolveGlyph(token, forcedSet ?? set, variant, color)
+  if (resolved.kind === 'svg') {
+    return <svg testId={testId} source={resolved.source} paintTransform={paintTransform} {...(paintAnimation ? { paintAnimation } : {})} style={{ width: size, height: size, flexShrink: 0, color, ...style }} />
+  }
+  const opacity = (style?.opacity as number | undefined) ?? 1
+  return <img testId={testId} src={resolved.src} alt="" objectFit="contain" paintTransform={paintTransform} style={{ width: size, height: size, flexShrink: 0, pointerEvents: 'none', ...style, opacity: opacity * resolved.opacity }} />
 }

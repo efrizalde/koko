@@ -13,12 +13,16 @@ import { isEmacsCtrl } from '../platform/keys.ts'
 // paint-only), and closes instantly unless the owner passes `leaving` (then it
 // scales to 99% and fades over 150 ms, and `onLeft` fires).
 // Keyboard: ↑/↓ move the highlight, Enter/Space pick, Escape closes and returns
-// focus to the trigger. Nothing is highlighted until the pointer or a key moves,
-// like Base UI menus opened with the pointer.
+// focus to the trigger. A keyboard dismissal (Escape, Enter, Space) unmounts
+// at once; a pointer dismissal plays the exit. Nothing is highlighted until
+// the pointer or a key moves, like Base UI menus opened with the pointer.
 import { useGpuix, type AnchoredProps, type Props, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import {
+  cloneElement,
   createContext,
+  type ReactElement,
   forwardRef,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -30,12 +34,13 @@ import {
 } from 'react'
 import { Icon } from '../icons.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
-import type { Theme } from '../theme.ts'
+import type { GlassTokens, Theme } from '../theme.ts'
 import { BLUR, DURATION, EASE, POPUP, popupOrigin, popupTransform, SCALE } from '../motion/kit.tsx'
 import { EXIT, exitsInstantly, nextPresenceGeneration, presenceTransform } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
 import type { PaintTransformProps } from '@gpuix/native/host'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { G } from './glyphs.ts'
 import { WebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
 
@@ -59,6 +64,15 @@ export function popoverStyle(t: Theme): StyleDesc {
     borderRadius: PICKER_RADIUS,
     boxShadow: surfaceShadow(t),
   }
+}
+
+/**
+ * The fill a popup takes on a translucent window. A plain menu frosts; a tooltip and a `dense` popup (a submenu,
+ * which opens over or beside its parent picker) take the near-opaque dense fill with no blur under it, so the
+ * parent's labels never read through its rows. Solid windows never reach here: their popover stays opaque.
+ */
+export function popupGlassFill(kind: string, dense: boolean, g: GlassTokens, t: Theme): string {
+  return kind === 'tooltip' || dense ? (g.on ? g.denseFloat : t.glass.dense) : frostFill(g, 'menus', t.glass.dense, 'frostMenu')
 }
 
 /** Where the popup grows from when `anchor` names the corner of the popup that sits at `position` (default top-left). */
@@ -111,6 +125,8 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   priority?: number
   occlude?: boolean
   material?: 'popup' | 'none'
+  /** Opens over another popover (a submenu): near-opaque fill on translucent windows, so the parent never shows through. */
+  dense?: boolean
   still?: boolean
   fade?: { opacity?: number; rise?: number }
   /** Fill of the `<anchored>` surface itself, replacing GPUI's opaque dark backing (a translucent scrim). */
@@ -128,7 +144,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   /**
    * The owner is closing this popup but keeps it mounted until `onLeft`: it scales to 99% and fades out over 150 ms (80 ms
    * and 98% for a tooltip), non-interactive, retargeting back to rest if `leaving` turns false again. Reduce Motion fades 100 ms.
-   * Keyboard closes should unmount at once instead (do not set `leaving`). `onLeft` fires when the exit completes, or right
+   * `onLeft` fires when the exit completes, or right
    * away when the popup cannot animate (`still`, stock addon, hidden window).
    */
   leaving?: boolean
@@ -159,6 +175,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
     onLeft,
     appear,
     material = 'popup',
+    dense = false,
     backdrop: explicitBackdrop,
     style,
     children,
@@ -174,7 +191,7 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // A dialog's card frosts like a menu on whole-window glass only; Sidebar only and Solid keep its opaque popover (and its scrim never frosts).
   const glass = t.scope !== 'none' && material !== 'none' && (!appear || (appear === 'dialog' && g.on))
   const radiusPx = typeof (style as StyleDesc | undefined)?.borderRadius === 'number' ? (style as StyleDesc).borderRadius as number : 16
-  const menuBackdrop = kind === 'tooltip' ? undefined : frostBackdrop(g, 'menus', radiusPx)
+  const menuBackdrop = kind === 'tooltip' || dense ? undefined : frostBackdrop(g, 'menus', radiusPx)
   const blurred = glass && !!menuBackdrop
   const webLayer = useWebOcclusion(undefined, typeof style?.borderRadius === 'number' ? style.borderRadius : 0, backing?.startsWith('rgba(0, 0, 0, ') ? Number(backing.slice(14, -1)) : 0)
   // Decided on mount: a later change must not restart or drop the tween.
@@ -187,10 +204,10 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   const { duration, ease, distance } = POPUP[kind]
   const d = REDUCED_MOTION ? 0 : distance
   const opacity = fade?.opacity ?? 1
-  const from = fade
+  const from = mode !== 'layout' ? undefined : fade
     ? { top: REDUCED_MOTION ? 0 : (fade.rise ?? 0) }
     : side === 'bottom' ? { top: -d } : side === 'top' ? { top: d } : side === 'right' ? { left: -d } : { left: d }
-  const motion = {
+  const motion = mode !== 'layout' ? undefined : {
     generation,
     isExit: false,
     initial: { opacity: 0, ...from },
@@ -214,7 +231,12 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // Nothing will animate (or can: a hidden window has no native frames), so an owner waiting on `onLeft` must not wait.
   // Otherwise the exit ends on `onMotionComplete`; the timer only guarantees it if a layer never reports (ADE-70).
   const left = useRef(false)
-  const leave = () => { if (!left.current) { left.current = true; onLeft?.() } }
+  const closingGeneration = phase.current.generation
+  const leave = () => {
+    if (phase.current.generation !== closingGeneration || left.current) return
+    left.current = true
+    onLeft?.()
+  }
   if (!leaving) left.current = false
   useEffect(() => {
     if (!leaving) return
@@ -227,22 +249,21 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
   // A leaving popup is already closed: it answers no keys or outside presses (an Enter just after a pointer pick would run
   // the picked item again during the 150 ms exit).
   const { onKeyDown, onKeyUp, onMouseDownOutside, ...rest } = props as typeof props & { onKeyDown?: unknown; onKeyUp?: unknown; onMouseDownOutside?: unknown }
-  const input = leaving ? {} : { onKeyDown, onKeyUp, onMouseDownOutside }
+  const input = leaving ? { 'aria-hidden': true, autoFocus: false, tabIndex: -1 } : { onKeyDown, onKeyUp, onMouseDownOutside }
   const glassBackdrop = blurred ? explicitBackdrop ?? menuBackdrop : undefined
   // Whole-window glass layers a hairline rim and a top highlight over the tint; a tooltip is dense and plain.
   const layered = glass && g.on && kind !== 'tooltip'
   const innerStyle = glass && (style as StyleDesc | undefined)?.backgroundColor
     ? {
         ...style as StyleDesc,
-        // A tooltip is a tint only (no blur under it): the dense float, so the text behind never reads through.
-        backgroundColor: kind === 'tooltip' ? (g.on ? g.denseFloat : t.glass.dense) : frostFill(g, 'menus', t.glass.dense, 'frostMenu'),
+        backgroundColor: popupGlassFill(kind, dense, g, t),
         ...(layered ? { position: 'relative' as const, borderColor: g.frostRim, boxShadow: undefined } : {}),
       }
     : style
   return (
     <anchored
       backdrop={transform ? { blur: 0 } : glassBackdrop ?? (glass ? { blur: 0 } : undefined)}
-      {...((mode === 'layout' ? { motion } : {}) as object)}
+      {...((motion ? { motion } : {}) as object)}
       style={{ ...(radius !== undefined ? { borderRadius: radius } : {}), ...(fade?.opacity !== undefined ? { opacity } : {}), ...(backing ? { backgroundColor: backing } : {}) }}
       {...placement}
       fit={fit}
@@ -275,6 +296,29 @@ export const PopupLayer = forwardRef<PublicInstance, Omit<Props, 'ref'> & {
 export function muted(t: Theme, fraction: number): string {
   return ink(t, (t.variant === 'dark' ? 0.58 : 0.598) * fraction)
 }
+
+/** Freeze the open layer's children through the native exit. A quick reopen retargets
+ * the same layer without remounting expensive lists or restarting their entrance. */
+export type PopupExit = { leaving?: boolean; onLeft?: () => void }
+export const PopupPresence = memo(function PopupPresence({ children, instant = false }: { children: ReactElement<PopupExit> | false | null; /** The dismissal came from the keyboard: unmount now, no exit. Reset by the owner on each open. */ instant?: boolean }) {
+  const last = useRef<ReactElement<PopupExit> | null>(null)
+  const [present, setPresent] = useState(!!children)
+  if (children) {
+    last.current = children
+    if (!present) setPresent(true)
+    return children
+  }
+  if (!present || !last.current) return null
+  const gone = () => {
+    last.current = null
+    setPresent(false)
+  }
+  if (instant || exitsInstantly(EXIT.menu)) {
+    gone()
+    return null
+  }
+  return cloneElement(last.current, { leaving: true, onLeft: gone })
+})
 
 interface Entry {
   key: string
@@ -352,6 +396,9 @@ export function PickerMenu({
   const { renderer } = useGpuix()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = openProp ?? ownOpen
+  // How the last dismissal arrived: keyboard closes at once, pointer plays the exit.
+  const [instantClose, setInstantClose] = useState(false)
+  useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const [active, setActive] = useState<string | null>(null)
   const entries = useRef<Entry[]>([])
   const triggerRef = useRef<PublicInstance | null>(null)
@@ -365,9 +412,10 @@ export function PickerMenu({
   }, [open])
 
   const setOpen = useCallback(
-    (next: boolean) => {
+    (next: boolean, instant = false) => {
       if (openProp === undefined) setOwnOpen(next)
       onOpenChange?.(next)
+      setInstantClose(!next && instant)
       setActive(null)
       if (!next && triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
     },
@@ -382,11 +430,11 @@ export function PickerMenu({
   }, [])
 
   const pick = useCallback(
-    (key: string) => {
+    (key: string, instant = false) => {
       const entry = entries.current.find((e) => e.key === key)
       if (!entry || entry.disabled) return
       entry.onSelect()
-      if (!entry.keepOpen) setOpen(false)
+      if (!entry.keepOpen) setOpen(false, instant)
     },
     [setOpen],
   )
@@ -438,7 +486,7 @@ export function PickerMenu({
       >
         {trigger(open)}
       </div>
-      {open && (
+      <PopupPresence instant={instantClose}>{open && (
         <PopupLayer
           side={side}
           align={align}
@@ -459,10 +507,10 @@ export function PickerMenu({
           }}
           onKeyDown={(e) => {
             // Esc closes the menu only: a dock or dialog around the chip must not take the same press.
-            if (e.key === 'escape') { e.preventDefault(); setOpen(false) }
+            if (e.key === 'escape') { e.preventDefault(); setOpen(false, true) }
             else if (e.key === 'down' || (e.key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
             else if (e.key === 'up' || (e.key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
-            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active)
+            else if ((e.key === 'enter' || e.key === 'space') && active) pick(active, true)
           }}
           style={{
             ...popoverStyle(t),
@@ -475,7 +523,7 @@ export function PickerMenu({
         >
           <MenuContext.Provider value={context}>{children}</MenuContext.Provider>
         </PopupLayer>
-      )}
+      )}</PopupPresence>
     </div>
   )
 }
@@ -483,6 +531,8 @@ export function PickerMenu({
 /** A menu row: highlight on hover or keys, instant fill, dims when disabled. */
 export function PickerItem({
   id,
+  icon,
+  motion,
   onSelect,
   disabled = false,
   keepOpen = false,
@@ -491,6 +541,9 @@ export function PickerItem({
   testId,
 }: {
   id: string
+  /** Lead glyph source, drawn with its bespoke motion while the row is active. */
+  icon?: string
+  motion?: IconMotion
   onSelect: () => void
   disabled?: boolean
   keepOpen?: boolean
@@ -499,6 +552,7 @@ export function PickerItem({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
@@ -532,6 +586,7 @@ export function PickerItem({
         ...style,
       }}
     >
+      {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform?.(motion, active, id)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
       {typeof children === 'function' ? children({ active }) : children}
     </div>
   )

@@ -31,6 +31,7 @@ import { projectClient } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { openQuietly } from '../platform/os.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const AUTO_DISMISS_MS = 6000
 
@@ -125,7 +126,7 @@ function OfferCard({ project, missing, done, onCreated, onHide }: {
           </div>
           <Label color={t.text} size={13} lineHeight={19} truncate style={{ flexGrow: 1, minWidth: 0 }}>{instructionsCreatedText(done, name)}</Label>
           {local && done.includes('AGENTS.md') && <Button variant="ghost" size="sm" onClick={openAgents}>{GROUP_COPY.openAgentsMd}</Button>}
-          <IconButton size="sm" icon={N.x} label="Dismiss" onClick={() => onHide(false)} />
+          <IconButton size="sm" icon={A.dismissOffer} label="Dismiss" onClick={() => onHide(false)} />
         </div>
       ) : (
         <div testId="instructions-offer" role="region" aria-label={GROUP_COPY.instructionsOfferTitle} style={{ ...card, position: 'relative', display: 'flex', gap: 12, paddingLeft: 14, paddingRight: 14, paddingTop: 14, paddingBottom: 12 }}>
@@ -150,7 +151,7 @@ function OfferCard({ project, missing, done, onCreated, onHide }: {
             </div>
           </div>
           <div style={{ position: 'absolute', top: 8, right: 8 }}>
-            <IconButton testId="instructions-close" size="sm" icon={N.x} label="Hide this suggestion" onClick={() => onHide(true)} />
+            <IconButton testId="instructions-close" size="sm" icon={A.hideSuggestion} label="Hide this suggestion" onClick={() => onHide(true)} />
           </div>
         </div>
       )}

@@ -44,6 +44,46 @@ export function toggleCompare(
   return seed
 }
 
+/**
+ * The primary route changed after the set was picked (effort stepped, another
+ * model or account chosen): the entry that was the primary follows it, so the
+ * run that starts is the route the chip shows, not the one captured earlier.
+ * A primary that is not in the set leaves the set alone. Landing on a route
+ * already in the set merges the two entries into the new one.
+ */
+export function retargetCompare(
+  selections: readonly CompareSelection[],
+  previous: CompareSelection,
+  next: CompareSelection,
+): CompareSelection[] {
+  const previousKey = compareKey(previous)
+  if (!selections.some((selection) => compareKey(selection) === previousKey)) return [...selections]
+  const out: CompareSelection[] = []
+  const seen = new Set<string>()
+  for (const selection of selections) {
+    const entry = compareKey(selection) === previousKey ? next : selection
+    const key = compareKey(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
+}
+
+/**
+ * A set shrunk to one route that is not the draft's current route: that route
+ * is the one left standing, so it becomes the draft's route. Otherwise the
+ * ordinary send that follows would run the unchecked current model instead.
+ */
+export function soleCompareRoute(
+  selections: readonly CompareSelection[],
+  current: CompareSelection,
+): CompareSelection | undefined {
+  return selections.length === 1 && compareKey(selections[0]!) !== compareKey(current)
+    ? selections[0]
+    : undefined
+}
+
 /** The set as stored on the draft: duplicates dropped, capped, malformed entries (an older draft) ignored. */
 export function normalizeCompare(value: unknown): CompareSelection[] {
   if (!Array.isArray(value)) return []

@@ -3,6 +3,7 @@
 
 import type { JsonValue, ToolCall } from "./types.ts"
 import { isPreviewOpenTool, previewToolLabel } from "./previewTool.ts"
+import { nativeName } from "./nativeToolResult.ts"
 import { orchestrationLabel, orchestrationTool } from "./orchestrationTools.ts"
 import { agentItemLabel, agentItemTool } from "./agentItemTools.ts"
 import { clipGraphemesWithin } from "./text.ts"
@@ -30,6 +31,8 @@ export interface ToolActivityLine {
   detail: string
   mono: boolean
   kind: ToolActivityKind
+  /** The call read an image: kind stays "read", the glyph and summary count it apart. */
+  image?: boolean
 }
 
 const NESTED_INPUT_KEYS = [
@@ -91,11 +94,7 @@ const DELEGATE_TOOLS = new Set([
 ])
 const PLAN_TOOLS = new Set(["todowrite", "todo", "plan", "updateplan"])
 const IMAGE_GENERATION_TOOLS = new Set(["imagegeneration", "generateimage", "imagegen"])
-const IMAGE_TOOLS = new Set([
-  "imageview",
-  "viewimage",
-  ...IMAGE_GENERATION_TOOLS,
-])
+const IMAGE_VIEW_TOOLS = new Set(["imageview", "viewimage"])
 const READ_COMMANDS = new Set([
   "cat",
   "nl",
@@ -369,6 +368,29 @@ function line(
   return { verb, detail, mono, kind }
 }
 
+/** A path whose own name ends in a raster image extension. An svg opens as text, so it stays a file. */
+function isImagePath(value: string | undefined): boolean {
+  if (!value) return false
+  const name = value.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? ""
+  return /.+\.(?:png|jpe?g|gif|webp)$/i.test(name)
+}
+
+/** A read row: an image path says so, keeping the read kind for chips and failure copy. */
+function readLine(
+  detail: string,
+  complete: boolean,
+  path: string | undefined = detail
+): ToolActivityLine {
+  if (!isImagePath(path)) return line("read", detail, complete)
+  return {
+    verb: complete ? "Read image" : "Reading image",
+    detail,
+    mono: true,
+    kind: "read",
+    image: true,
+  }
+}
+
 interface CommandAction {
   type: string
   command?: string
@@ -409,7 +431,7 @@ function commandActionLine(
       action.name && !READ_TOOLS.has(normalized(action.name))
         ? action.name
         : undefined
-    return line("read", name ?? compactPath(action.path), complete)
+    return readLine(name ?? compactPath(action.path), complete, action.path)
   }
   if (type === "search" || type === "find") {
     const path = compactPath(action.path)
@@ -1386,7 +1408,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
     // `cat > file <<'EOF'` writes the file rather than reading it.
     const written = tool === "cat" ? redirectTarget(args) : undefined
     if (written) return line("edit", compactPath(written), complete)
-    return line("read", compactPath(positional.at(-1)) || "a file", complete)
+    return readLine(compactPath(positional.at(-1)) || "a file", complete, positional.at(-1))
   }
   if (SEARCH_COMMANDS.has(tool)) {
     const query = positional[0]
@@ -1483,9 +1505,17 @@ function titleLine(
                 : word.startsWith("delegat")
                   ? "delegate"
                   : "image"
+  const detail = match[2]?.trim() ?? ""
+  if (kind === "read") {
+    // A title may already say "image": keep the path, drop the repeat.
+    const named = /^image\s+(.+)$/i.exec(detail)
+    if (named && isImagePath(named[1])) return readLine(named[1]!, complete)
+    return readLine(detail, complete)
+  }
+  if (kind === "image" && isImagePath(detail)) return readLine(detail, complete)
   return line(
     kind,
-    match[2]?.trim() ?? "",
+    detail,
     complete,
     kind !== "delegate" && kind !== "image"
   )
@@ -1505,23 +1535,73 @@ export function locationPaths(input: JsonValue): string[] {
   return []
 }
 
-function changedPaths(input: JsonValue): string[] {
-  for (const record of inputRecords(input)) {
-    const changes = record.changes
-    if (!Array.isArray(changes)) continue
-    const paths = changes
-      .map((change) => asRecord(change))
-      .map((change) =>
-        change
-          ? (directString(change, "path") ??
-            directString(change, "file_path") ??
-            directString(change, "filePath"))
-          : undefined
-      )
-      .filter((path): path is string => !!path)
-    if (paths.length > 0) return paths.map(compactPath)
+/** OMP puts a line window and mode on the read path. Keep the selector out of file links. */
+export function readSelector(call: ToolCall) {
+  if (call.name !== "read" || inputString(call.input, ["file_path", "filePath"])) return null
+  const path = inputString(call.input, ["path"])
+  if (!path || path.includes("://")) return null
+  const match = /:(?:raw|img|(?:raw:)?(\d+(?:[-\u2013]\d*|\+\d+)?|-\d+)(?::raw)?)$/.exec(path)
+  if (!match?.index) return null
+  return { path: path.slice(0, match.index), start: match[1] ? parseInt(match[1], 10) : undefined }
+}
+
+/** OMP hashline headers name the file even when an edit failed before producing a result. */
+function patchPaths(input: JsonValue): string[] {
+  const text = inputText(input, ["input", "patch", "patchText", "patch_text"])
+  if (!text) return []
+  const paths = new Set<string>()
+  const hashline = /^(?:\*\*\* Begin Patch\s+)?\[/.test(text)
+  if (!hashline && !text.startsWith("*** ")) return []
+  for (const line of text.split(/\r?\n/)) {
+    const header = hashline ? /^\[(.+)\]\s*$/.exec(line) : /^\*\*\* (?:Add|Update|Delete|Edit) File:\s*(.+)$/.exec(line)
+    if (!header) continue
+    const raw = header[1]!.trim()
+    const path = (hashline ? raw.replace(/#[\da-f]{4}$/i, "") : raw).replace(/^(["'])(.*)\1$/, "$2")
+    if (path) paths.add(path)
   }
-  return locationPaths(input).map(compactPath)
+  return [...paths]
+}
+
+function changedPaths(input: JsonValue, edit = false): string[] {
+  const paths = changedFilePaths(input)
+  if (paths.length) return paths
+  const locations = locationPaths(input)
+  if (locations.length || !edit || inputString(input, ["file_path", "filePath", "path"])) return locations
+  return patchPaths(input)
+}
+
+const nativeActions: Record<string, [string, string]> = {
+  html_preview: ["Previewing HTML", "Previewed HTML"],
+  html_publish: ["Publishing visual", "Published visual"],
+  workspace_diff: ["Checking workspace changes", "Checked workspace changes"],
+  project_map: ["Reading project map", "Read project map"],
+  list_terminals: ["Listing terminals", "Listed terminals"],
+  read_terminal: ["Reading terminal output", "Read terminal output"],
+  runtime_tasks: ["Checking background tasks", "Checked background tasks"],
+  thread_context: ["Reading thread context", "Read thread context"],
+  thread_read: ["Reading conversation", "Read conversation"],
+  threads_search: ["Searching threads", "Searched threads"],
+  thread_snooze: ["Updating thread reminder", "Updated thread reminder"],
+  ask_user: ["Asking a question", "Asked a question"],
+  pending_questions: ["Checking agent questions", "Checked agent questions"],
+  answer_question: ["Responding to agent", "Responded to agent"],
+  request_login: ["Requesting sign-in", "Requested sign-in"],
+  request_secret: ["Requesting a secret", "Requested a secret"],
+  request_permission: ["Requesting permission", "Requested permission"],
+  request_pick: ["Requesting a selection", "Requested a selection"],
+  schedule_propose: ["Proposing schedule", "Proposed schedule"],
+  coordinator_propose_brief: ["Proposing project brief", "Proposed project brief"],
+  coordinator_propose_settings: ["Proposing project settings", "Proposed project settings"],
+  coordinator_propose_note_changes: ["Proposing note changes", "Proposed note changes"],
+  git: ["Running Git", "Ran Git"],
+  machines: ["Checking machines", "Checked machines"],
+  project_add_to_machine: ["Requesting project setup", "Requested project setup"],
+  computer_note: ["Saving an app note", "Saved an app note"],
+  computer_apps: ["Checking windows", "Checked windows"],
+  computer_observe: ["Reading app window", "Read app window"],
+  computer_screenshot: ["Taking screenshot", "Took screenshot"],
+  computer_help: ["Reading computer use help", "Read computer use help"],
+  computer_act: ["Using computer", "Used computer"],
 }
 
 /** Provider-agnostic, tense-aware activity for a tool call. */
@@ -1538,6 +1618,13 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const orchestration = orchestrationTool(name)
   if (orchestration) return line("delegate", "", complete, false, orchestrationLabel(orchestration, complete, false))
   if (isPreviewOpenTool(name)) return line("other", "", complete, false, previewToolLabel(input, complete, false))
+  const native = nativeName(name)
+  if (native === "read_file") return readLine(inputString(input, ["path"]) ?? "", complete)
+  if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
+  if (native && Object.hasOwn(nativeActions, native)) {
+    const detail = inputString(input, ["title", "path", "section", "query", "app"]) || ""
+    return line("other", detail, complete, false, nativeActions[native]![complete ? 1 : 0])
+  }
 
   if (!WEB_SEARCH_TOOLS.has(tool) && (matchesTool(COMMAND_TOOLS, tool, leaf) || leaf === "execcommand")) {
     const actions = commandActions(input)
@@ -1563,10 +1650,11 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   if (matchesTool(READ_TOOLS, tool, leaf) || /^(?:read|getfile|viewfile)/.test(leaf)) {
     const path = inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]
     const title = titleLine(inputString(input, ["title"]), complete)
-    return line("read", compactPath(path) || title?.detail || readableName, complete)
+    if (title?.image && !path) return title
+    return readLine(compactPath(path) || title?.detail || readableName, complete, path)
   }
   if (tool === "delete" || /^(?:deletefile|removefile|unlink)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1604,7 +1692,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     )
   }
   if (matchesTool(EDIT_TOOLS, tool, leaf) || /^(?:edit|updatefile|applypatch)/.test(leaf)) {
-    const paths = changedPaths(input)
+    const paths = changedPaths(input, true).map(compactPath)
     const detail =
       paths.length > 0
         ? paths.join(", ")
@@ -1661,7 +1749,30 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       false
     )
   if (matchesTool(PLAN_TOOLS, tool, leaf)) return line("plan", "", complete, false)
-  if (matchesTool(IMAGE_TOOLS, tool, leaf) || leaf === "imagegen")
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) {
+    const path =
+      inputString(input, ["path", "file_path", "filePath"]) ??
+      locationPaths(input)[0]
+    if (path)
+      return { ...readLine(compactPath(path), complete, path), image: true, verb: complete ? "Read image" : "Reading image" }
+    const title = inputString(input, ["title"])
+    if (title)
+      return {
+        verb: complete ? "Read image" : "Reading image",
+        detail: isImagePath(title) ? compactPath(title) : title,
+        mono: isImagePath(title),
+        kind: "read",
+        image: true,
+      }
+    return {
+      verb: complete ? "Read" : "Reading",
+      detail: "an image",
+      mono: false,
+      kind: "read",
+      image: true,
+    }
+  }
+  if (matchesTool(IMAGE_GENERATION_TOOLS, tool, leaf) || leaf === "imagegen")
     return line(
       "image",
       inputString(input, ["path", "file_path", "filePath", "title"]) ??
@@ -1710,6 +1821,11 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  if (activity.image) return "image"
+  const native = nativeName(name)
+  if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"
+  if (native === "git") return "github"
+  if (native === "read_file" || native === "list_files") return activity.kind
   const item = agentItemTool(call.name)
   if (item) return item.kind
   const orchestration = orchestrationTool(call.name)
@@ -1747,13 +1863,14 @@ export interface ToolCallSummary {
   entryCount: number
 }
 
-type SummaryCategory = "command" | "edit" | "read" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
+type SummaryCategory = "command" | "edit" | "read" | "imageRead" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
 
 /** By importance: what changed, what ran, then what was looked at. */
 const SUMMARY_ORDER: readonly SummaryCategory[] = [
   "edit",
   "command",
   "read",
+  "imageRead",
   "search",
   "agent",
   "computer",
@@ -1787,8 +1904,8 @@ export function toolSummaryPhrases(items: readonly ToolSummaryItem[]): string[] 
   const fileKeys = new Map<SummaryCategory, Set<string>>()
   for (const item of items) {
     const activity = toolLine(item.call, true)
-    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : summaryCategory(activity.kind))
-    if (category === "read" || category === "edit") {
+    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : activity.image ? "imageRead" : summaryCategory(activity.kind))
+    if (category === "read" || category === "imageRead" || category === "edit") {
       const keys = summaryFileKeys(item.call, activity)
       if (keys.length > 0) {
         const seen = fileKeys.get(category) ?? new Set<string>()
@@ -1842,12 +1959,12 @@ function summaryFileKeys(
   call: ToolCall,
   activity: ToolActivityLine
 ): string[] {
-  const changed = changedPaths(call.input)
+  const changed = changedPaths(call.input, activity.kind === "edit")
   if (changed.length > 0) return changed
   const direct = inputString(call.input, ["file_path", "filePath", "path"])
-  if (direct) return [direct]
+  if (direct) return [readSelector(call)?.path ?? direct]
   const detail = activity.detail.trim()
-  if (!detail || detail === "a file") return []
+  if (!detail || detail === "a file" || detail === "an image") return []
   return detail.split(/,\s+/).filter(Boolean)
 }
 
@@ -1860,6 +1977,8 @@ function summaryPhrase(category: SummaryCategory, count: number): string {
       return `edited ${count} ${plural("file")}`
     case "read":
       return `read ${count} ${plural("file")}`
+    case "imageRead":
+      return `read ${count} ${plural("image")}`
     case "search":
       return `searched ${count} ${plural("time")}`
     case "agent":
@@ -1900,13 +2019,13 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
     case "write":
     case "delete":
     case "move": {
-      const changed = changedFilePaths(input)
+      const changed = activity.kind === "edit" ? changedPaths(input, true) : changedFilePaths(input)
       if (changed.length > 0) return { kind: "files", paths: changed }
       const direct =
         inputString(input, ["file_path", "filePath", "path", "source", "from"]) ??
         locationPaths(input)[0] ??
         actions.find((action) => action.path && /read/i.test(action.type))?.path
-      if (direct) return { kind: "files", paths: [direct] }
+      if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
       if (!operands) return null
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null
@@ -2127,6 +2246,7 @@ export function approvalHeadline(call: ToolCall, connector?: ApprovalHeadlineCon
         return "Approval needed"
     }
   }
+  if (matchesTool(IMAGE_VIEW_TOOLS, tool, leaf)) return "View an image?"
   const activity = toolLine(call, false)
   const files = (verb: string) => {
     const count = approvalFileCount(call, activity.kind)

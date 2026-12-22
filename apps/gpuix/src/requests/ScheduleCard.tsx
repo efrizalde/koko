@@ -36,6 +36,7 @@ import { Label, ProviderMark } from '../ui.tsx'
 import { CardShell, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { agentLabel, permissionLabels, approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
 import { focusCard } from './ui.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Mode = 'review' | 'edit' | 'ask' | 'note'
 type Preview = { times: string[]; error?: string | null }
@@ -183,10 +184,10 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
       else onHide()
       return true
     }}>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.lg, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.md, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.lg }}>
-        <Tip label={nextRun}>
-          <div style={{ display: 'flex', flexDirection: 'column', width: 48, alignItems: 'center', borderRadius: RADIUS.md, borderWidth: 1, borderColor: t.cardEdge, overflow: 'hidden' }}>
+        {editing && <Tip label={nextRun}>
+          <div style={{ display: 'flex', flexDirection: 'column', width: 40, alignItems: 'center', borderRadius: RADIUS.md, borderWidth: 1, borderColor: t.cardEdge, overflow: 'hidden' }}>
             {info.day ? <>
               <div style={{ display: 'flex', width: '100%', justifyContent: 'center', backgroundColor: c.chip.selBg }}>
                 <Label color={c.accentFg} size={11} lineHeight={17} weight={600}>{info.month?.toLocaleUpperCase()}</Label>
@@ -194,28 +195,26 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
               <Label color={t.text} size={21} lineHeight={30} weight={600}>{info.day}</Label>
             </> : <Icon source={N.schedules} size={22} color={t.textSecondary} style={{ marginTop: SPACE.lg, marginBottom: SPACE.lg }} />}
           </div>
-        </Tip>
+        </Tip>}
         <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, gap: SPACE.xxs }}>
+          <Label color={t.textSecondary} size={12} lineHeight={17}>{subtitle}</Label>
           {editing
             ? <TextField testId="schedule-name" label="Name" placeholder="Schedule name" value={draft.name} onChange={name => patch({ name })} />
             : <Tip label={s.name} rootStyle={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
-                  <Label color={t.text} size={width < 400 ? 16 : 18} lineHeight={24} weight={600} truncate>{s.name}</Label>
+                  <Label color={t.text} size={15} lineHeight={20} weight={500} truncate>{s.name}</Label>
                 </div>
               </Tip>}
-          <Label color={t.textSecondary} size={12} lineHeight={17}>
-            {subtitle}
-          </Label>
         </div>
         {editing && <Tip label="More options in Schedules" size={28}>
-          <IconButton icon={N.settings} label="More options" onClick={() => { openSchedule(listKey(s.holder, s.id)); goPage('schedules') }} />
+          <IconButton icon={A.scheduleMoreOptions} label="More options" onClick={() => { openSchedule(listKey(s.holder, s.id)); goPage('schedules') }} />
         </Tip>}
         <Tip label="Hide while I read" size={28}>
           <IconButton icon={N.chevronDown} testId="request-hide" label="Hide while I read" onClick={onHide} />
         </Tip>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.lg, minWidth: 0, maxHeight: bodyHeight, overflowY: 'scroll' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: editing ? SPACE.lg : SPACE.sm, minWidth: 0, maxHeight: bodyHeight, overflowY: 'scroll' }}>
         {editing ? <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.md, flexShrink: 0, padding: SPACE.xxs }}>
           <WhenCard preset={presetOf(timing)} timing={timing} preview={times}
             panel={{ once: parts && { ...parts, set: editOnce }, zoneField:
@@ -231,7 +230,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
           {zoneValid && !dateError && (!times || info.next) && <Label color={t.textSecondary} size={13} lineHeight={18}>{nextRun}</Label>}
         </div> : <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.md, flexShrink: 0 }}>
           <Icon source={RG.clock} color={t.iconSecondary} size={16} />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xxs, minWidth: 0, flexShrink: 1 }}>
+          <div testId="schedule-time" style={{ display: 'flex', flexDirection: 'column', gap: SPACE.xxs, minWidth: 0, flexGrow: 1, flexBasis: 0 }}>
             <Label color={t.text} weight={600} size={14} lineHeight={20}>{info.when}</Label>
             <Label color={t.textSecondary} size={13} lineHeight={18}>{nextRun}</Label>
           </div>
@@ -240,19 +239,19 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
         <RunSettings stack={width < 400} schedule={s} draft={shown} info={info} home={home} patch={editing ? patch : undefined} />
 
         <Well style={{ marginTop: 0, paddingLeft: SPACE.lg, paddingRight: SPACE.lg, flexShrink: 0, ...(editing ? { backgroundColor: t.surface, borderWidth: 1, borderColor: promptFocus ? c.focus : t.cardEdge } : {}) }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.sm, marginBottom: SPACE.xs, height: 24 }}>
+          {(editing || hidden > 0) && <div style={{ display: 'flex', alignItems: 'center', gap: SPACE.sm, marginBottom: SPACE.xs, height: 24 }}>
             <Icon source={editing ? N.pencil : T.note} size={14} color={t.textSecondary} />
             <Label color={t.textSecondary} size={12} weight={500}>Prompt</Label>
             <div style={{ flexGrow: 1 }} />
-            {(editing || hidden > 0) && <Tip label={expanded ? 'Show less' : 'Show full prompt'} shortcut={['⌘', 'E']}>
+            <Tip label={expanded ? 'Show less' : 'Show full prompt'} shortcut={['⌘', 'E']}>
               <div style={{ display: 'flex' }}>
                 <Button variant="ghost" size="sm" icon={expanded ? N.chevronDown : T.expand}
                   testId={expanded ? 'schedule-less' : 'schedule-expand'} onClick={toggle}>
                   {expanded ? 'Show less' : editing ? 'Expand' : `Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`}
                 </Button>
               </div>
-            </Tip>}
-          </div>
+            </Tip>
+          </div>}
           {editing
             ? <TextArea startAtTop testId="schedule-prompt" bare placeholder="What should the agent do each time?" label="Prompt" value={draft.prompt}
                 onFocus={() => setPromptFocus(true)} onBlur={() => setPromptFocus(false)} minRows={4} maxRows={expanded ? 10 : 4} onChange={prompt => patch({ prompt })} />
@@ -280,7 +279,7 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, de
             return <div key={label} style={{ display: 'flex', ...(i === order[0] ? { flexGrow: 1 } : {}) }}>
               <Tip label={tip} shortcut={[String(i + 1)]}>
                 <div style={{ display: 'flex', borderRadius: RADIUS.md, ...(navigating && index === i ? { outlineColor: c.focus, outlineWidth: 2 } : {}) }}>
-                  <Button variant={i === 0 ? 'primary' : i === 3 || editing ? 'ghost' : 'secondary'} icon={glyph} danger={i === 3}
+                  <Button variant={i === 0 ? 'primary' : i === 3 || editing ? 'ghost' : 'secondary'} icon={width < 520 || editing ? glyph : undefined} kbd={width >= 520 && !editing ? String(i + 1) : undefined} danger={i === 3}
                     label={label} disabled={i === 0 && disabled} size={width < 480 ? 'sm' : 'md'}
                     testId={`schedule-choice-${i}`} onClick={() => choose(i)}>{iconOnly ? undefined : width < 436 && i === 2 ? 'Ask' : label}</Button>
                 </div>
@@ -354,6 +353,15 @@ function RunSettings({ stack, schedule, draft, info, home, patch }: {
   const agent = model ? agentLabel(draft, model.display_name) : info.agent
   const fixed = schedule.machine.kind === 'fixed' ? schedule.machine : null
   const mode = draft.permission_mode ?? 'supervised'
+  if (!patch) return <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, rowGap: 4, flexShrink: 0 }}>
+    <text style={{ color: t.textSecondary, fontSize: 13, lineHeight: 18, minWidth: 0, flexShrink: 1 }}>{[info.where, info.policy, agent].join(' · ')}</text>
+    <Tip label={'The agent ' + PERMISSION_WORDS[mode] + '.'}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <Icon source={RG.shield} size={13} color={info.elevated ? t.warning : t.textSecondary} />
+        <Label weight={500} color={mode === 'full-access' ? t.red : t.text} size={13}>{info.permission}</Label>
+      </div>
+    </Tip>
+  </div>
   return <div style={{ display: 'flex', flexDirection: 'column', gap: SPACE.lg, flexShrink: 0, borderTopWidth: 1, borderColor: t.cardEdge, paddingTop: SPACE.lg }}>
     <FactPair stacked={stack}
       left={<Setting stack={stack} label="Model & effort" provider={draft.provider.kind} value={agent}

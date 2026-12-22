@@ -1,98 +1,67 @@
-// Composer glyphs, the same Hugeicons the desktop maps in `lib/kit/icons.tsx`
-// (2.25 stroke unless noted). Pass to `<Icon source={…}>`.
-import {
-  AiSparklesIcon,
-  Attachment01Icon,
-  Cancel01Icon,
-  Clock01Icon,
-  Comment01Icon,
-  CommandLineIcon,
-  CpuIcon,
-  CubeIcon,
-  Edit03Icon,
-  FlashIcon,
-  GitBranchIcon,
-  GitForkIcon,
-  GitPullRequestIcon,
-  LockKeyholeIcon,
-  LockOpenIcon,
-  File01Icon,
-  CursorPointer01Icon,
-  FolderLibraryIcon,
-  Image01Icon,
-  Key01Icon,
-  Target02Icon,
-  Upload01Icon,
-  WorkflowSquare01Icon,
-  Note01Icon,
-  PuzzleIcon,
-  Refresh01Icon,
-  RefreshIcon,
-  Search01Icon,
-  ShieldCheckIcon,
-  StarIcon,
-  SquareArrowDown01Icon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
-import { filled, glyph, ICONS } from '../icons.tsx'
+// Composer glyphs by meaning (`icons/meanings.ts`). Pass to `<Icon source={…}>`.
+import { glyph, identityGlyph, ICONS } from '../icons.tsx'
 
 export const G = {
   folder: ICONS.folder,
   /** `DeviceLaptopIcon` (Checkout). */
   laptop: ICONS.laptop,
   /** `LockKeyholeIcon` (Ask for approval): the closed padlock, same body as the open one. */
-  lock: glyph(LockKeyholeIcon),
+  lock: glyph('lock-keyhole'),
   /** `LockOpenIcon` (Full access): the open padlock. */
-  lockOpen: glyph(LockOpenIcon),
+  lockOpen: glyph('lock-open'),
   /** `PencilIcon` = Edit03 (Approve edits). */
-  pencil: glyph(Edit03Icon),
+  pencil: glyph('edit-03'),
   /** `ShieldCheckIcon` (Approve for me). */
-  shieldCheck: glyph(ShieldCheckIcon),
+  shieldCheck: glyph('shield-check'),
   /** `CheckIcon` = Tick02. Menu radio indicators draw it at 12px with a 2 stroke. */
-  check: glyph(Tick02Icon, 2),
-  checkBold: glyph(Tick02Icon),
-  paperclip: glyph(Attachment01Icon),
-  branch: glyph(GitBranchIcon),
+  check: glyph('tick-02',2),
+  checkBold: glyph('tick-02'),
+  paperclip: glyph('attachment-01'),
+  branch: glyph('git-branch'),
   /** `WorktreeIcon` = GitFork. */
-  worktree: glyph(GitForkIcon),
-  message: glyph(Comment01Icon),
+  worktree: glyph('git-fork'),
+  message: glyph('comment-01'),
   /** `NoteIcon`; rows in the @ picker draw every non-task glyph at stroke 2. */
-  note: glyph(Note01Icon, 2),
-  file: glyph(File01Icon),
+  note: glyph('note-01',2),
+  file: glyph('file-01'),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
-  workflow: glyph(WorkflowSquare01Icon),
-  /** `ChangesIcon`: the plain pencil (Edit03), matching the Environment panel. */
-  changes: glyph(Edit03Icon),
+  workflow: glyph('compass'),
+  /** `ChangesIcon`: a compare glyph, distinct from the edit pencil. */
+  changes: glyph('git-compare'),
+  /** Stashed prompts: a bookmark, not the note glyph. */
+  stash: glyph('bookmark-01'),
+  /** Copy an attachment preview: a clipboard, not copy-message. */
+  copyPreview: glyph('copy-01'),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
-  folders: glyph(FolderLibraryIcon, 2),
-  star: glyph(StarIcon),
-  starFilled: filled(StarIcon),
-  refresh: glyph(RefreshIcon),
+  folders: glyph('folder-library',2),
+  star: glyph('star'),
+  starFilled: glyph('star-filled'),
+  refresh: glyph('rotate-clockwise'),
   /** `ResetIcon`: Refresh01 mirrored (the desktop flips it with `-scale-x-100`). */
-  reset: glyph(Refresh01Icon)
+  reset: glyph('refresh-01')
     .replace(/(<svg[^>]*>)/, '$1<g transform="translate(24 0) scale(-1 1)">')
     .replace('</svg>', '</g></svg>'),
-  x: glyph(Cancel01Icon),
-  bolt: filled(FlashIcon),
-  boltOutline: glyph(FlashIcon),
-  skill: glyph(CubeIcon),
-  plugin: glyph(PuzzleIcon),
+  x: identityGlyph('cancel-01'),
+  bolt: glyph('flash-filled'),
+  boltOutline: glyph('flash'),
+  skill: glyph('mortarboard-01'),
+  plugin: glyph('puzzle'),
   /** `GitPullRequestIcon`: a `#` pull-request reference and its picker rows. */
-  pullRequest: glyph(GitPullRequestIcon),
+  pullRequest: glyph('git-pull-request'),
   /** `CpuIcon`: a model reference for delegation. */
-  model: glyph(CpuIcon),
-  terminal: glyph(CommandLineIcon),
-  search: glyph(Search01Icon),
-  clock: glyph(Clock01Icon),
+  model: glyph('ai-chip'),
+  terminal: glyph('computer-terminal-01'),
+  search: glyph('search-01'),
+  clock: glyph('clock-01'),
   /** `Key01Icon`: a stored secret's chip and the catcher's strip. */
-  key: glyph(Key01Icon),
+  key: glyph('key-01'),
   /** `Target02Icon`: an element the user pointed at. */
-  target: glyph(Target02Icon),
-  pointer: glyph(CursorPointer01Icon),
-  image: glyph(Image01Icon),
-  upload: glyph(Upload01Icon),
-  /** The stop control's 10px rounded square. */
-  background: glyph(SquareArrowDown01Icon),
-  spark: glyph(AiSparklesIcon, 1.75),
+  target: glyph('crosshair'),
+  pointer: glyph('cursor-pointer-01'),
+  image: glyph('image-01'),
+  upload: glyph('upload-01'),
+  background: glyph('inbox'),
+  spark: glyph('ai-sparkles',1.75),
+  stopOutline: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="2" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   stop: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" fill="#000"/></svg>',
 } as const

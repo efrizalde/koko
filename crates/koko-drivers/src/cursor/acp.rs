@@ -7,6 +7,7 @@
 //! with `session/load`, which replays history as notifications we ignore.
 
 use koko_protocol::process::NoWindow;
+use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::acp::{self, AcpFlavor, Ask, Extension, ExtensionAsk, PermissionCard, Startup};
+use crate::acp::{self, AcpFlavor, Ask, Extension, ExtensionAsk, PermissionCard, Startup, rejects_arguments, stderr_text};
 use crate::binary::{resolve, version_of};
 use crate::{AgentDriver, DriverError, DriverEvent, ProbeContext, Result, SessionConfig, SpawnedSession};
 
@@ -29,6 +30,23 @@ use crate::{AgentDriver, DriverError, DriverEvent, ProbeContext, Result, Session
 pub(crate) struct CursorAcpDriver;
 
 const MODEL_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
+const INSTALL_COMMAND_SHELL: &str = "curl https://cursor.com/install -fsS | bash";
+const INSTALL_COMMAND_POWERSHELL: &str = "irm 'https://cursor.com/install?win32=true' | iex";
+
+/// How to get the Cursor CLI when it is not installed, for this platform.
+fn install_hint() -> String {
+    install_hint_for(cfg!(windows))
+}
+
+fn install_hint_for(windows: bool) -> String {
+    if windows {
+        format!("Install in PowerShell with: {INSTALL_COMMAND_POWERSHELL}")
+    } else {
+        format!("Install with: {INSTALL_COMMAND_SHELL}")
+    }
+}
 
 fn parse_cursor_models(output: &[u8]) -> Vec<ProviderModel> {
     String::from_utf8_lossy(output)
@@ -47,6 +65,7 @@ fn parse_cursor_models(output: &[u8]) -> Vec<ProviderModel> {
                 description: None,
                 provider: None,
                 efforts: Vec::new(),
+                efforts_reported: false,
                 default_effort: None,
                 is_default,
                 parameters: Vec::new(),
@@ -64,9 +83,7 @@ async fn cursor_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Pro
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => parse_cursor_models(&output.stdout),
         _ => Vec::new(),
@@ -94,7 +111,7 @@ impl CursorAcpDriver {
         let bin = match resolve(ProviderKind::Cursor, context.binary.as_ref()) {
             Ok(bin) => bin,
             Err(error) => {
-                status.unavailable_reason = Some(format!("{error}. See https://cursor.com/docs/cli for installation instructions"));
+                status.unavailable_reason = Some(format!("{error}. {}", install_hint()));
                 return status;
             }
         };
@@ -306,18 +323,22 @@ impl AcpFlavor for Cursor {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let mut cmd = crate::binary::command(bin).no_window();
         cmd.arg("acp");
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd
     }
 
-    fn startup_error(&self, _step: Startup, _detail: &str, _stderr: &str) -> DriverError {
-        DriverError::ProcessExited("cursor agent exited during startup".into())
+    fn startup_error(&self, step: Startup, detail: &str, stderr: &str) -> DriverError {
+        DriverError::problem(startup_problem(step, detail, stderr))
     }
 
-    fn exited_during_startup(&self, _stderr: &std::sync::Mutex<String>) -> DriverError {
-        DriverError::ProcessExited("cursor agent exited during startup".into())
+    fn exited_during_startup(&self, stderr: &std::sync::Mutex<String>) -> DriverError {
+        let stderr = stderr_text(stderr);
+        let detail = if stderr.is_empty() {
+            "cursor agent exited during startup".to_string()
+        } else {
+            format!("cursor agent exited during startup: {stderr}")
+        };
+        DriverError::problem(startup_problem(Startup::Launch, &detail, &stderr))
     }
 
     fn auth_method(&self) -> Option<&str> {
@@ -414,6 +435,36 @@ impl AcpFlavor for Cursor {
     }
 }
 
+/// What a failed start means: an agent that does not know an option needs an update, a cause
+/// `failure::classify` names (signed out, offline, a limit), or else the step that failed.
+/// `detail` is the technical text, kept for Show details; the generic exited line is only the
+/// fallback when there is no detail and no stderr to show.
+fn startup_problem(step: Startup, detail: &str, stderr: &str) -> Problem {
+    let kind = ProviderKind::Cursor;
+    let detail = match (detail.trim(), stderr.trim()) {
+        ("", "") => "cursor agent exited during startup".to_string(),
+        ("", stderr) => format!("cursor agent exited during startup: {stderr}"),
+        (detail, _) => detail.to_string(),
+    };
+    if matches!(step, Startup::Launch | Startup::Initialize) && rejects_arguments(stderr) {
+        return crate::failure::update_needed_problem(kind, &detail);
+    }
+    if let Some(problem) = crate::failure::classify(kind, &detail) {
+        return problem;
+    }
+    const CHECK: &str = "Check that Cursor is signed in, then try again.";
+    let (title, hint) = match step {
+        Startup::Launch => ("Cursor quit while starting", CHECK),
+        Startup::Initialize => ("Cursor didn't start", CHECK),
+        Startup::NewSession => ("Cursor couldn't start a conversation", CHECK),
+        Startup::Resume => ("Cursor couldn't reopen this conversation", "Try again, or start a new thread if it keeps happening."),
+        Startup::ResumeTimedOut => {
+            ("Cursor didn't reopen this conversation", "It didn't answer in time. Try again, or start a new thread if it keeps happening.")
+        }
+    };
+    Problem::new(ProblemKind::Internal, detail).with_subject("cursor").with_copy(title, hint).with_action(ProblemAction::retry("Try again"))
+}
+
 fn of_kind(options: &[PermissionOption], kind: PermissionOptionKind) -> Option<&PermissionOption> {
     options.iter().find(|option| option.kind == kind)
 }
@@ -455,6 +506,12 @@ mod tests {
     use koko_protocol::{ContentPart, UserMessage};
 
     #[test]
+    fn missing_binary_hint_names_the_vendor_install_command_for_the_platform() {
+        assert_eq!(super::install_hint_for(false), "Install with: curl https://cursor.com/install -fsS | bash");
+        assert_eq!(super::install_hint_for(true), "Install in PowerShell with: irm 'https://cursor.com/install?win32=true' | iex");
+    }
+
+    #[test]
     fn cursor_uses_its_native_skill_command_syntax() {
         let message = UserMessage { parts: vec![ContentPart::Skill { name: "review".into(), path: "/skills/review/SKILL.md".into() }] };
 
@@ -480,6 +537,53 @@ mod tests {
             crate::AgentSession::steer(&handle, "s1", &UserMessage::text("nudge")).await,
             Err(crate::DriverError::SteerFallback)
         ));
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    fn title(error: &DriverError) -> Option<String> {
+        crate::failure::classify_error(ProviderKind::Cursor, error).and_then(|problem| problem.title)
+    }
+
+    #[test]
+    fn a_startup_failure_shows_the_agent_detail() {
+        let error = Cursor.startup_error(Startup::NewSession, "session/new: Internal error: boom", "");
+        assert_eq!(error.to_string(), "session/new: Internal error: boom");
+        assert_eq!(title(&error).as_deref(), Some("Cursor couldn't start a conversation"));
+    }
+
+    #[test]
+    fn a_startup_timeout_names_the_step_that_timed_out() {
+        let error = Cursor.startup_error(Startup::Initialize, "initialize: no answer in 60 seconds", "");
+        assert!(error.to_string().contains("initialize"), "{error}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor didn't start"));
+
+        let error = Cursor.startup_error(Startup::ResumeTimedOut, "session/load abc: no answer or replay in 60 seconds", "");
+        assert!(error.to_string().contains("session/load abc"), "{error}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor didn't reopen this conversation"));
+    }
+
+    #[test]
+    fn an_agent_that_quits_during_startup_shows_its_stderr_tail() {
+        let tail = std::sync::Mutex::new(String::new());
+        for line in 0..100 {
+            crate::acp::remember_stderr(&tail, &format!("error line {line}"));
+        }
+        let error = Cursor.exited_during_startup(&tail);
+        let message = error.to_string();
+        assert!(message.starts_with("cursor agent exited during startup: "), "{message}");
+        assert!(message.contains("error line 99") && !message.contains("error line 0\n"), "{message}");
+        assert_eq!(title(&error).as_deref(), Some("Cursor quit while starting"));
+    }
+
+    #[test]
+    fn no_detail_and_no_stderr_keeps_the_generic_exited_line() {
+        let tail = std::sync::Mutex::new(String::new());
+        assert_eq!(Cursor.exited_during_startup(&tail).to_string(), "cursor agent exited during startup");
+        assert_eq!(Cursor.startup_error(Startup::Initialize, "", "").to_string(), "cursor agent exited during startup");
     }
 }
 
@@ -676,6 +780,7 @@ for line in sys.stdin:
             // Grok's quiet rule, shortened below the fake's pause. Cursor has none, so this must not end its wait.
             env: [(TEST_REPLAY_IDLE_MS.to_string(), "200".to_string())].into_iter().collect(),
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         };
         // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
         let mut attempts = 0;
@@ -769,6 +874,7 @@ for line in sys.stdin:
             binary: Some(binary),
             env: Default::default(),
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         };
         let SpawnedSession { session, mut events } =
             tokio::time::timeout(Duration::from_secs(20), CursorAcpDriver.spawn(config)).await.unwrap().unwrap();

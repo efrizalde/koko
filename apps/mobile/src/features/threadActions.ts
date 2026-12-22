@@ -11,19 +11,46 @@ import { offersMachineMoves, threadMachineModel } from "../state/threadMachineMo
 import type { Thread } from "../state/protocol";
 import { forgetRestoredPlace, rememberRestoredPlace, restoredSortTime } from "../state/restoredPlace";
 import { optimisticThreadWrite } from "../state/optimisticThread";
-import { errorText, listedThread, mutate, rpc } from "../state/runtime";
+import { errorText, listedThread, mutate, refresh, rpc } from "../state/runtime";
+import { noteUnseenActivity } from "../state/listState";
+import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
 import { failedToast } from "../ui/failedToast";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
-import { isSnoozed, SNOOZE_PRESETS, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
+import { isSnoozed, SNOOZE_PRESETS, snoozePatch, snoozePresetLabel, wakeLabel, WAKE_PATCH, type SnoozeChoice } from "../../../../packages/koko-client/src/snooze";
 
-/** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
-export async function archiveThread(threadId: string, updatedAt?: string) {
-  // The row leaves the live lists at once; a refused archive puts it back (#711).
-  const result = await optimisticThreadWrite(listedThread(threadId), { status: "archived" }, () =>
-    mutate("threads.archive", { thread_id: threadId }),
-  );
+/**
+ * Archive a thread, then "Thread archived · Undo" for five seconds. The
+ * archive names `seenLastSeq`, the `last_seq` of the row it was swiped or
+ * tapped from (the listed row when the caller names none), so activity that
+ * landed after that row was drawn refuses it instead of being buried
+ * unseen (#1085); the same sequence travels with a replayed action. A
+ * refusal is handled here, once: the optimistic row returns, the list
+ * refreshes, the thread reads unread, and one short notice says why.
+ * Returns false for that refusal; other failures reject as before. An
+ * older daemon ignores the sequence and archives as it always has.
+ */
+export async function archiveThread(threadId: string, updatedAt?: string, seenLastSeq?: number): Promise<boolean> {
+  const listed = listedThread(threadId);
+  const seen = seenLastSeq ?? listed?.last_seq;
+  let result;
+  try {
+    // The row leaves the live lists at once; a refused archive puts it back (#711).
+    result = await optimisticThreadWrite(listed, { status: "archived" }, () =>
+      mutate("threads.archive", { thread_id: threadId, ...(seen !== undefined ? { seen_last_seq: seen } : {}) }, undefined, (receipt) =>
+        // Confirmed: out of the startup cache now (#909), children included.
+        machineHub().confirmArchive(threadId, receipt?.archived_child_thread_ids ?? []),
+      ),
+    );
+  } catch (e) {
+    if (!isArchiveNewActivity(e)) throw e;
+    noteUnseenActivity(threadId);
+    await refresh(machineHub().machineOfThread(threadId)).catch(() => {});
+    showToast("Not archived: this thread has new activity");
+    return false;
+  }
   showArchivedToast(threadId, updatedAt, result?.archived_child_thread_ids?.length ?? 0);
+  return true;
 }
 
 /** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back to its exact prior place. */
@@ -41,7 +68,13 @@ export async function unarchiveThread(threadId: string, updatedAt?: string): Pro
   try {
     // The row reads idle at once; a refused unarchive restores it (#711).
     await optimisticThreadWrite(listedThread(threadId), { status: "idle" }, () =>
-      mutate("threads.unarchive", { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) }),
+      mutate(
+        "threads.unarchive",
+        { thread_id: threadId, ...(updatedAt ? { restore_updated_at: updatedAt } : {}) },
+        undefined,
+        // Confirmed: back in the startup cache now (#909).
+        (thread) => machineHub().confirmRestore(thread),
+      ),
     );
     return true;
   } catch (e) {
@@ -126,7 +159,7 @@ export function snoozeMenuItems(thread: Thread, refresh: () => unknown, fail: (e
     items.push({ title: `Wake (snoozed ${wakeLabel(thread)})`, icon: "bell", onPress: () => void wakeThread(thread).then(refresh).catch(fail) });
   for (const preset of SNOOZE_PRESETS)
     items.push({
-      title: `Snooze ${preset.label.toLowerCase()}`,
+      title: `Snooze ${snoozePresetLabel(preset).replace(/^./, (c) => c.toLowerCase())}`,
       icon: "moon",
       onPress: () => void snoozeThread(thread, preset.choice(new Date())).then(refresh).catch(fail),
     });
@@ -153,13 +186,13 @@ export function threadMenuItems(
   const items: MenuItem[] = [
     {
       title: thread.pinned ? "Unpin thread" : "Pin thread",
-      icon: thread.pinned ? "pin.fill" : "pin",
+      icon: thread.pinned ? "pin.slash" : "pin",
       onPress: () => void togglePinThread(thread).then(options.refresh).catch(fail),
     },
   ];
   if (!archived) items.push(...snoozeMenuItems(thread, options.refresh, fail));
   if (!archived && thread.older_at)
-    items.push({ title: "Reopen thread", icon: "arrow.up", onPress: () => update({ move_out_of_older: true }) });
+    items.push({ title: "Reopen thread", icon: "tray.and.arrow.up", onPress: () => update({ move_out_of_older: true }) });
   else if (
     !archived &&
     options.older &&
@@ -169,7 +202,7 @@ export function threadMenuItems(
   )
     items.push({
       title: "Settle thread",
-      icon: "checkmark.circle",
+      icon: "moon.zzz",
       onPress: () => {
         void rpc("threads.update", { thread_id: thread.id, settle: true, ...(thread.pinned ? { pinned: false } : {}) })
           .then((updated) => {
@@ -181,7 +214,7 @@ export function threadMenuItems(
       },
     });
   if (!archived && thread.keep_out_of_older)
-    items.push({ title: "Allow auto-settling", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
+    items.push({ title: "Allow auto-settling", icon: "clock.badge.checkmark", onPress: () => update({ keep_out_of_older: false }) });
   else if (!archived && options.older && !thread.pinned && !thread.coordinator_project_id)
     items.push({ title: "Never auto-settle", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
   if (!archived)
@@ -195,7 +228,7 @@ export function threadMenuItems(
   items.push(
     archived
       ? { title: "Unarchive thread", icon: "tray.and.arrow.up", onPress: () => void unarchiveThread(thread.id) }
-      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, restoredSortTime(thread)).catch(fail) },
+      : { title: "Archive thread", icon: "archivebox", onPress: () => void archiveThread(thread.id, restoredSortTime(thread), thread.last_seq).catch(fail) },
   );
   return items;
 }
@@ -215,7 +248,7 @@ export function useThreadMachineItems(thread: Thread | null | undefined): MenuIt
     if (!offersMachineMoves(model, view.machines.length)) return [];
     const open = (mode: "fork" | "move") => router.push({ pathname: "/fork-machine", params: { threadId: thread.id, mode } });
     return [
-      { title: "Fork to another machine…", icon: "arrow.triangle.branch" as const, onPress: () => open("fork") },
+      { title: "Fork to another machine…", icon: "arrow.trianglehead.branch" as const, onPress: () => open("fork") },
       { title: "Continue on another machine…", icon: "arrow.triangle.swap" as const, onPress: () => open("move") },
     ];
   }, [thread, view]);

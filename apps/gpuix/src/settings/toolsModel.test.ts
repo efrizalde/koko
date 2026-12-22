@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { McpGatewayServerView } from '../../../../packages/koko-client/src/types.ts'
-import { emptyForm, formFromServer, nameProblem, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
+import { emptyForm, formFromServer, nameProblem, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
 
 const view = (name: string, state: McpGatewayServerView['status']['state'], extra: Partial<McpGatewayServerView['status']> = {}): McpGatewayServerView => ({
   server: { name, enabled: true, transport: { kind: 'stdio', command: 'npx', args: ['-y', name] } },
@@ -9,7 +9,7 @@ const view = (name: string, state: McpGatewayServerView['status']['state'], extr
 
 describe('serverOrder', () => {
   test('servers that need the person lead, then by name', () => {
-    const order = serverOrder([view('b', 'connected'), view('z', 'failed'), view('a', 'connected'), view('y', 'needs_sign_in'), view('c', 'not_running', { missing_secrets: ['TOKEN'] })])
+    const order = serverOrder([view('b', 'connected'), view('z', 'failed'), view('a', 'connected'), view('y', 'needs_sign_in'), view('c', 'not_running', { missing_variables: ['HOST'] })])
     expect(order.map((entry) => entry.server.name)).toEqual(['c', 'y', 'z', 'a', 'b'])
   })
 })
@@ -20,6 +20,11 @@ describe('serverStatus', () => {
     expect(serverStatus(view('a', 'failed', { problem: 'Koko can’t find npx.' }), true)).toEqual({ line: 'Koko can’t find npx.', tone: 'danger', fix: 'check' })
     expect(serverStatus(view('a', 'needs_sign_in'), true).fix).toBe('add_token')
     expect(serverStatus(view('a', 'not_running', { missing_secrets: ['TOKEN'] }), true).line).toBe('Needs TOKEN. Edit it to enter the value.')
+    expect(serverStatus(view('a', 'not_running', { missing_variables: ['HOST', 'REGION'] }), true)).toEqual({ line: 'Needs environment variables HOST, REGION. Set them for Koko, or edit the server to add a default.', tone: 'warning', fix: null })
+    const both = serverStatus(view('a', 'failed', { missing_secrets: ['TOKEN'], missing_variables: ['HOST'] }), true)
+    expect(both.line).toContain('secret TOKEN')
+    expect(both.line).toContain('environment variable HOST')
+    expect(both.fix).toBe('add_token')
     expect(serverStatus(view('a', 'connected', { tools: ['x'] }), false).line).toBe('Off while the gateway is off.')
   })
 })
@@ -55,5 +60,40 @@ describe('forms', () => {
     expect(serverFromForm({ ...emptyForm(), name: 'x', command: 'run', values: [{ key: 'T', value: '', secret: true, saved: false }] })).toEqual({ problem: 'Enter the secret value for T.' })
     const local = serverFromForm({ ...emptyForm(), name: 'x', kind: 'http', url: 'http://127.0.0.1:9000/mcp', projects: ['p'] })
     expect(local).toEqual({ server: { name: 'x', enabled: true, transport: { kind: 'http', url: 'http://127.0.0.1:9000/mcp' }, scope: { projects: ['p'] } } })
+  })
+})
+
+describe('processes', () => {
+  test('the row says how the server runs; an address has no process to say', () => {
+    expect(processSummary({ ...view('browser', 'connected'), per_thread: true })).toBe('One process per thread (automatic)')
+    expect(processSummary(view('github', 'connected'))).toBe('One shared process (automatic)')
+    const forced = view('browser', 'connected')
+    expect(processSummary({ ...forced, server: { ...forced.server, process: 'shared' }, per_thread: false })).toBe('One shared process')
+    expect(processSummary({ server: { name: 'web', transport: { kind: 'http', url: 'https://example.com/mcp' } }, status: { state: 'connected' } })).toBeNull()
+  })
+  test('automatic is left out when saved; an override round-trips', () => {
+    const form = { ...emptyForm(), name: 'browser', command: 'npx', args: '@playwright/mcp' }
+    const auto = serverFromForm(form)
+    expect('server' in auto && auto.server.process).toBeUndefined()
+    const pinned = serverFromForm({ ...form, process: 'per_thread' })
+    expect('server' in pinned && pinned.server.process).toBe('per_thread')
+    expect(formFromServer({ name: 'b', transport: { kind: 'stdio', command: 'npx' }, process: 'shared' }).process).toBe('shared')
+    expect(formFromServer({ name: 'b', transport: { kind: 'stdio', command: 'npx' } }).process).toBe('auto')
+  })
+})
+
+describe('idle stops', () => {
+  test('a server stopped for being idle says so and that it starts again', () => {
+    expect(serverStatus(view('a', 'not_running', { stopped_idle: true }), true)).toEqual({ line: 'Stopped because no thread used it for a while. It starts again when a thread needs it.', tone: 'normal', fix: 'check' })
+    expect(serverStatus(view('a', 'not_running'), true).line).toBe('Starts when a thread that may use it begins a turn.')
+  })
+  test('keep running is left out unless chosen, and round-trips', () => {
+    const form = { ...emptyForm(), name: 'db', command: 'npx', args: 'db-mcp' }
+    const plain = serverFromForm(form)
+    expect('server' in plain && plain.server.keep_running).toBeUndefined()
+    const warm = serverFromForm({ ...form, keepRunning: true })
+    expect('server' in warm && warm.server.keep_running).toBe(true)
+    expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' }, keep_running: true }).keepRunning).toBe(true)
+    expect(formFromServer({ name: 'db', transport: { kind: 'stdio', command: 'npx' } }).keepRunning).toBe(false)
   })
 })

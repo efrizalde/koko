@@ -88,6 +88,7 @@ async fn run_turn(kind: ProviderKind, mode: PermissionMode) -> Vec<DriverEvent> 
             binary: None,
             env: env.clone(),
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         })
         .await
         .expect("spawn");
@@ -142,6 +143,7 @@ async fn run_turn(kind: ProviderKind, mode: PermissionMode) -> Vec<DriverEvent> 
                 binary: None,
                 env,
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             })
             .await
             .expect("resume SDK agent");
@@ -318,6 +320,7 @@ async fn run_native_bridge_turn(kind: ProviderKind) {
                 HashMap::new()
             },
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         })
         .await
         .unwrap_or_else(|error| panic!("{kind}: native bridge spawn failed: {error}"));
@@ -442,6 +445,7 @@ async fn spawn_with_guide(
                 HashMap::new()
             },
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         })
         .await
         .unwrap_or_else(|error| panic!("{kind}: spawn with guide failed: {error}"));
@@ -682,6 +686,7 @@ fn antigravity_config(dir: &std::path::Path, resume: Option<String>, agy: Agy) -
         binary: None,
         env: agy.env(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     }
 }
 
@@ -903,6 +908,7 @@ fn grok_config(dir: &std::path::Path, resume: Option<String>) -> SessionConfig {
         binary: None,
         env: HashMap::new(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     }
 }
 

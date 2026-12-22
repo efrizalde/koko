@@ -90,6 +90,8 @@ export const checkRows = (report: DoctorReport, names: ReadonlyMap<MachineId, st
 export interface DeviceToken {
   machineId: MachineId;
   machineName: string;
+  /** This connection may change access on that machine (the shared writes value). */
+  writes: boolean;
   token: TokenInfo;
 }
 
@@ -99,6 +101,11 @@ export interface DeviceGroup {
   machines: string[];
   tokens: DeviceToken[];
   lastUsedAt?: string;
+  /** Every token of this device is revoked: it stays listed so it can be restored or deleted. */
+  revoked: boolean;
+  /** Access may be changed on every machine this device reaches. One read-only machine hides the actions,
+   * so a group action never lands on some machines and fails on the rest. */
+  writes: boolean;
 }
 
 /** "On Mac Studio", "On Mac Studio and satyamas", "On Mac Studio, satyamas and instabox". */
@@ -107,15 +114,19 @@ export function reachText(machines: readonly string[]): string {
   return `On ${machines.slice(0, -1).join(", ")} and ${machines[machines.length - 1]}`;
 }
 
-/** One entry per device across every machine, the most recently used first. Revoked tokens are not devices any more. */
+/** One entry per device across every machine, the most recently used first. Revoked devices stay listed. */
 export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
   const groups = new Map<string, DeviceGroup>();
   for (const entry of entries) {
-    if (entry.token.revoked) continue;
+    // The bootstrap token is the host itself, not a paired device: never list
+    // it, so it can never be offered revoke, restore, or delete here.
+    if (entry.token.label.trim().toLowerCase() === "bootstrap") continue;
     const key = entry.token.label.trim().toLowerCase();
-    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [] };
+    const group = groups.get(key) ?? { label: entry.token.label.trim() || "Unnamed device", machines: [], tokens: [], revoked: true, writes: true };
     if (!group.machines.includes(entry.machineName)) group.machines.push(entry.machineName);
     group.tokens.push(entry);
+    if (!entry.token.revoked) group.revoked = false;
+    if (!entry.writes) group.writes = false;
     const used = entry.token.last_used_at ?? undefined;
     if (used && (!group.lastUsedAt || Date.parse(used) > Date.parse(group.lastUsedAt))) group.lastUsedAt = used;
     groups.set(key, group);
@@ -125,7 +136,7 @@ export function groupDevices(entries: readonly DeviceToken[]): DeviceGroup[] {
 
 export function deviceSubtitle(group: DeviceGroup): string {
   const used = group.lastUsedAt ? `Last used ${new Date(group.lastUsedAt).toLocaleDateString()}` : "Not used yet";
-  return `${reachText(group.machines)} · ${used}`;
+  return `${group.revoked ? "Revoked · " : ""}${reachText(group.machines)} · ${used}`;
 }
 
 // ---- a machine's page ----

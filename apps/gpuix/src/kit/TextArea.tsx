@@ -7,6 +7,7 @@ import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableF
 import { FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { FieldShell, type FieldSize } from './Field.tsx'
+import { useEditMenu } from './EditMenu.tsx'
 
 export interface TextAreaProps extends Omit<TextareaProps, 'value' | 'onChange' | 'style' | 'readOnly'> {
   /** Open a long existing value at its first line without focusing the field. */
@@ -32,6 +33,7 @@ export function TextArea({ startAtTop, label, value, onChange, size = 'md', widt
   const ownerRef = useKeyboardOwnerRef()
   const { renderer } = useGpuix()
   const field = useRef<number | null>(null)
+  const editMenu = useEditMenu({ value, disabled, testId, elementId: () => field.current, focus: () => { if (!disabled && field.current != null) renderer?.focusElement?.(field.current) } })
   const touched = useRef(false)
   // Like ForkSheet, account for the host applying the initial value over several
   // frames. Leave the selection alone once the reader enters the field.
@@ -54,7 +56,8 @@ export function TextArea({ startAtTop, label, value, onChange, size = 'md', widt
   const [focused, setFocused] = useState(false)
   const fontSize = typeof style?.fontSize === 'number' ? style.fontSize : size === 'lg' ? 14 : 13
   return (
-    <FieldShell size={size} focused={focused} invalid={invalid} disabled={disabled} bare={bare} multiline width={width} style={bare ? { minHeight: 0, paddingTop: 0, paddingBottom: 0, ...shell } : shell}>
+    <>
+    <FieldShell size={size} focused={focused} invalid={invalid} disabled={disabled} bare={bare} multiline width={width} onAuxClick={editMenu.onAuxClick} style={bare ? { minHeight: 0, paddingTop: 0, paddingBottom: 0, ...shell } : shell}>
       {/* The theme's placeholder colour, as `TextField` paints it (the native one is a fixed grey). */}
       <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
         {placeholder && !value && (
@@ -64,7 +67,7 @@ export function TextArea({ startAtTop, label, value, onChange, size = 'md', widt
         )}
         <textarea
           {...props}
-          ref={startAtTop ? el => { field.current = el?.id ?? null; ownerRef(el) } : ownerRef}
+          ref={el => { field.current = el?.id ?? null; ownerRef(el) }}
           testId={testId}
           tabIndex={disabled ? -1 : 0}
           aria-label={label}
@@ -79,5 +82,7 @@ export function TextArea({ startAtTop, label, value, onChange, size = 'md', widt
         />
       </div>
     </FieldShell>
+    {editMenu.menu}
+    </>
   )
 }

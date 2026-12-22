@@ -4,10 +4,11 @@
 // `message_pin_updated`, so this button only sends the intent and folds back.
 import { useState } from 'react'
 import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
-import { IconButton } from '../kit/IconButton.tsx'
+import { MessageAction } from './MessageAction.tsx'
 import { N } from '../nav/glyphs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { requireThreadClient, useApp } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function PinAction({ threadId, messageId, testId }: { threadId: string; messageId: string; testId?: string }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], messageId))
@@ -28,10 +29,11 @@ export function PinAction({ threadId, messageId, testId }: { threadId: string; m
   }
   if (readOnly) return null
   return (
-    <IconButton
+    <MessageAction
       testId={testId}
       label={pinned ? 'Unpin message' : 'Pin message'}
-      icon={pinned ? N.pinFilled : N.pin}
+      icon={pinned ? A.pinMessageFilled : A.pinMessage}
+      motion="pinMessage"
       glyph={13.5}
       size="sm"
       active={pinned}

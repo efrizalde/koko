@@ -9,7 +9,7 @@ export function contextUsage(context?: ProviderUsage["context"]) {
   return { used: context.used_tokens, window: context.window_tokens, percent: reportedPercent(context.used_tokens / context.window_tokens * 100)! }
 }
 
-// Plain limit labels are shared with mobile: Session/Weekly for the primary
+// Plain limit labels are shared with mobile: 5h/Weekly for the primary
 // allowances, the model alone for a model weekly allowance, plan first for
 // plan-specific ones, custom labels untouched.
 export { compareLimits, limitFamily, limitIdentityKey, limitLabel, limitSortKey, windowLabel } from "../../../../../packages/koko-client/src/limitLabel.ts"
@@ -101,6 +101,14 @@ export function resetIn(seconds: number | null | undefined, now: number): string
   return `Resets ${date.toLocaleString(undefined, options)}`
 }
 
+/**
+ * A limit's reset line: `resetIn` when the agent gave a time, otherwise its own
+ * words ("Resets Dec 19, 3:10am (Asia/Jakarta)") when Koko could not read them.
+ */
+export function resetLabel(limit: Pick<Limit, "resets_at" | "resets_text">, now: number): string | null {
+  return resetIn(limit.resets_at, now) ?? (limit.resets_text?.trim() ? `Resets ${limit.resets_text.trim()}` : null)
+}
+
 /** Age of a provider's values: "just now", "4 min ago", "3 h ago". */
 export function updatedAgo(updatedAt: string | undefined, now: number): string | null {
   if (!updatedAt) return null
@@ -143,6 +151,8 @@ export function staleReason(entry: Pick<ProviderLimits, "provider" | "stale" | "
       return `Sign in to ${name} to update limits.`
     case "from_last_run":
       return "From the last time Koko ran."
+    case "network_edge":
+      return "Temporarily blocked by the network. Your login is fine; showing the last limits."
     default:
       return null
   }

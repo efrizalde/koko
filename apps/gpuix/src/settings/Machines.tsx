@@ -37,7 +37,8 @@ import { setBalancingEnabled, setMachineWeight, useBalancePrefs } from '../machi
 import { setBackgroundSyncMode, useBackgroundSyncMode, type BackgroundSyncMode } from '../machines/backgroundSync.ts'
 import { S } from './glyphs.ts'
 import { Row, Section } from './controls.tsx'
-import { buildCards, doctorRows, doctorSummary, outboxRows, reachableRow, unnamedMachines, type MachineCardModel } from './machinesModel.ts'
+import { buildCards, doctorRows, doctorSummary, machinesReserve, outboxRows, reachableRow, unnamedMachines, type MachineCardModel, type MachinesShape } from './machinesModel.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import { dismissNamesHint, namesHintDismissed } from '../machines/notice.ts'
 import { configDir } from '../environments/registry.ts'
 import { machineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
@@ -45,6 +46,12 @@ import { openIntro, tailscaleGuide, tailscaleNote } from '../machines/intro.ts'
 import { TAILSCALE_DOWNLOAD } from '../machines/NetworkIntro.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { MachineSetupSection } from '../machines/MachineSetup.tsx'
+import { A } from '../motion/actionGlyphs.ts'
+
+/** The shape this page last loaded, per environment, within the session (#786): while the member list is on
+ * its way again the gated sections reserve that space, so the controls below them stay put. A context switch
+ * has no shape of its own yet and keeps the existing placeholder. */
+const lastShape = new Map<string, MachinesShape>()
 
 export function Machines() {
   const t = useTheme()
@@ -75,6 +82,11 @@ export function Machines() {
   const found = (status?.found ?? []).filter((item) => !item.machine_id || !machines.some((machine) => machine.machineId === item.machine_id))
   const setup = <TailscaleSetup status={status} failed={!!net.statusFailed} hasOther={machines.length > 1 || found.length > 0} />
   const waiting = status?.outbox.queued ?? 0
+  const environmentId = activeEnvironment().id
+  useEffect(() => {
+    if (status && !net.unavailable) lastShape.set(environmentId, { machines: machines.length, found: found.length, enabled: status.enabled })
+  }, [status, net.unavailable, environmentId, machines.length, found.length])
+  const reserve = !status && !net.unavailable && !net.statusFailed ? machinesReserve(lastShape.get(environmentId)) : null
   // Off (the default): say what it is and offer to turn it on, instead of an empty list. Saved machines still show.
   if (status && !status.enabled && !net.unavailable) return <>
     <Section id="your-network" title="Your network">
@@ -82,7 +94,7 @@ export function Machines() {
       <NetworkOff busy={net.busy === 'enabled'} />
     </Section>
     {cards.length > 1 && <Section id="saved-machines" title="Saved machines">
-      {cards.filter((card) => !card.row.isLocal).map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
+      {cards.filter((card) => !card.row.isLocal).map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} infoPending={net.infos[card.machineId] === undefined && !card.row.offline} onRemove={() => setRemoving(card)} />)}
     </Section>}
     {cards.length > 1 && <BackgroundSync />}
     {net.error && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
@@ -91,7 +103,7 @@ export function Machines() {
   return <>
     <NameYourMachines cards={cards} />
     <Section id="machines-list" title="Machines" accessory={machines.length > 1 ? <Label color={t.textSecondary} size={13} lineHeight={19.5}>{footerText(cards.map((card) => card.row), waiting)}</Label> : undefined}>
-      {cards.map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
+      {cards.map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} infoPending={net.infos[card.machineId] === undefined && !card.row.offline} onRemove={() => setRemoving(card)} />)}
       {!net.unavailable && setup}
     </Section>
     {!net.unavailable && machines.length > 1 && <ClipboardAuto machineId={machines.find((machine) => machine.isLocal)?.machineId} />}
@@ -99,7 +111,9 @@ export function Machines() {
     {machines.length > 1 && <Balancing cards={cards} />}
     {net.unavailable && <Section id="your-network" title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
     {!net.unavailable && !net.statusFailed && status?.tailscale?.running && found.length > 0 && <TailnetSection found={found} busy={net.busy} />}
+    {reserve && reserve.found > 0 && <Reserve testId="machines-reserve-found" height={reserve.found} />}
     {!net.unavailable && status?.enabled && <MachineSetupSection />}
+    {reserve && <Reserve testId="machines-reserve-setup" height={reserve.setup} />}
     {!net.unavailable && <AddByCode busy={net.busy === 'join'} />}
     {!net.unavailable && <Outbox items={net.outbox} machines={cards} />}
     {!net.unavailable && <Updates busy={net.busy === 'update'} following={status ? !!status.follow_updates : undefined} machines={cards} />}
@@ -113,9 +127,16 @@ export function Machines() {
       <Row title="Check the network" description="Looks at Tailscale, the pairing and each machine, and says what to fix."><Button testId="machines-doctor" busy={net.busy === 'doctor'} onClick={() => void runDoctor()}>Run check</Button></Row>
       {net.doctor && <DoctorResults report={net.doctor} names={new Map(cards.map((card) => [card.machineId, card.name]))} />}
     </Section>}
+    {reserve && <Reserve testId="machines-reserve-network" height={reserve.network} />}
     {net.error && !net.unavailable && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
     {removing && <RemoveDialog card={removing} others={cards.filter((card) => card.machineId !== removing.machineId && card.member)} onClose={() => setRemoving(null)} />}
   </>
+}
+
+/** Space held for a section the member list gates, while it loads again: invisible, unfocusable, and gone
+ * the moment the list lands (or collapses, on a setup that turns out to have nothing to show). */
+function Reserve({ testId, height }: { testId: string; height: number }) {
+  return <div testId={testId} aria-hidden style={{ height, flexShrink: 0, pointerEvents: 'none' }} />
 }
 
 /** The network is off: the intro's one line, Turn on, and the way back to the intro. */
@@ -244,9 +265,10 @@ function NameYourMachines({ cards }: { cards: MachineCardModel[] }) {
   </Section>
 }
 
-export function MachineCardRow({ card, busy, onRemove }: { card: MachineCardModel; busy: boolean; onRemove: () => void }) {
+export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { card: MachineCardModel; busy: boolean; /** Its `machines.info` has not answered yet: the chip rows reserve their height (#786). */ infoPending?: boolean; onRemove: () => void }) {
   const t = useTheme()
   const [renaming, setRenaming] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [name, setName] = useState(card.name)
   const { row } = card
   const save = () => {
@@ -259,6 +281,7 @@ export function MachineCardRow({ card, busy, onRemove }: { card: MachineCardMode
   const osGlyph = card.os === 'macos' ? S.osMacos : card.os === 'windows' ? S.osWindows : S.osLinux
   const nameLabel = <Label color={t.text} size={14} lineHeight={21} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{card.name}</Label>
   const actions = <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+    {card.canRetry && <Button testId={`machine-retry-${card.machineId}`} size="sm" busy={retrying} onClick={() => { setRetrying(true); void machineHub().set.retry(card.machineId).catch((e) => toastProblem(e, { action: 'reach the machine' })).finally(() => setRetrying(false)) }}>Try again</Button>}
     {card.canPause && <Button testId={`machine-pause-${card.machineId}`} size="sm" busy={busy} onClick={() => void pauseMachine(card.machineId, !row.paused).catch((e) => toastProblem(e, { action: 'change the machine' }))}>{row.paused ? 'Resume' : 'Pause'}</Button>}
     {!row.isLocal && <Button testId={`machine-remove-${card.machineId}`} size="sm" variant="secondary" danger onClick={onRemove}>Remove</Button>}
   </div>
@@ -270,17 +293,18 @@ export function MachineCardRow({ card, busy, onRemove }: { card: MachineCardMode
           ? <TextField testId={`machine-name-${card.machineId}`} label="Machine name" size="md" width={240} autoFocus value={name} onChange={setName} onSubmit={save} onBlur={save} />
           : card.tsName ? <Tip label={card.tsName} side="bottom" size={Math.min(240, [...card.name].length * 8)}><div style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}>{nameLabel}</div></Tip> : nameLabel}
         {row.isLocal && <Label color={t.textSecondary} size={12} lineHeight={18} style={{ flexShrink: 0 }}>This computer</Label>}
-        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={N.pencil} size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
+        {card.canRename && !renaming && <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId={`machine-rename-${card.machineId}`} label={`Rename ${card.name}`} icon={A.renameMachine} motion="renameMachine" size="sm" onClick={() => { setName(card.name); setRenaming(true) }} /></div>}
       </div>
       {actions}
     </div>
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 6 }}><StatusDot tone={card.tone} /><Label color={t.textSecondary} size={13} lineHeight={20}>{[card.status, card.version].filter(Boolean).join(' · ')}</Label>{card.oftenOffline && <Label color={t.textSecondary} size={13} lineHeight={20}>· Often offline</Label>}{card.behind && <Label color={t.textSecondary} size={13} lineHeight={20}>· Needs an update</Label>}</div>
-    <div testId={`machine-specs-${card.machineId}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+    <div testId={`machine-specs-${card.machineId}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minHeight: 22 }}>
       {card.osLabel && <StatusChip icon={osGlyph}>{card.osLabel}</StatusChip>}
       {specs.cpu && <StatusChip icon={S.cpu}>{specs.cores ? `${specs.cpu} · ${specs.cores}` : specs.cpu}</StatusChip>}
       {specs.memory && <StatusChip icon={S.memory}>{specs.memory}</StatusChip>}
       {specs.gpus.length > 0 && <StatusChip icon={S.gpu}>{specs.gpus.join(', ')}</StatusChip>}
     </div>
+    {!card.harnessesKnown && infoPending && <div testId={`machine-harnesses-pending-${card.machineId}`} aria-hidden style={{ height: 22, flexShrink: 0 }} />}
     {card.harnessesKnown && (card.harnesses.length > 0
       ? <div testId={`machine-harnesses-${card.machineId}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
         {card.harnesses.map((harness) => <StatusChip key={harness.kind} tone={harness.signedOut ? 'warning' : 'neutral'} lead={<ProviderMark kind={harness.kind} size={14} />}>{harness.signedOut ? `${harness.label} · signed out` : harness.label}</StatusChip>)}
@@ -312,10 +336,10 @@ function TailscaleSetup({ status, failed, hasOther }: { status: NetworkStatus | 
     : !status?.enabled ? 'Turn on the Koko network to find your other computers.'
     : !hasOther ? 'On your other computer, sign in to Tailscale with the same account and turn on the Koko network.' : undefined
   return <Row key={note} testId={`machines-tailscale-${note}`} lead={<TailscaleMark />} title={guide.title} description={description}>
-    {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
+    {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} motion="getTailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
     {note === 'missing' || connected
-      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={S.refresh} size="sm" disabled={checking} onClick={() => void check()} />
-      : <Button testId="machines-tailscale-check" size="sm" icon={S.refresh} busy={checking} onClick={() => void check()}>Check status</Button>}
+      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={A.checkTailscale} motion="checkTailscale" size="sm" disabled={checking} onClick={() => void check()} />
+      : <Button testId="machines-tailscale-check" size="sm" icon={A.checkTailscale} motion="checkTailscale" busy={checking} onClick={() => void check()}>Check status</Button>}
   </Row>
 }
 

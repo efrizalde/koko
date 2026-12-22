@@ -9,8 +9,9 @@
 // manual path. Remind me tomorrow is persisted per version for one day and
 // a newer version still surfaces; dismissing the toast only hides it for
 // the session. The settings page always shows the pending update.
-// The packaged daemon is restarted by the shell on the next launch because its
-// version no longer matches (`shell/daemon.ts`).
+// Same-protocol releases can reuse a busy local daemon. Other releases wait for
+// idle and drain before the swap. The new desktop checks its bundled evidence
+// independently before attaching to the previous daemon.
 //
 // What Tauri's updater did natively is done here: fetch `latest.json`, pick
 // this build's platform entry, download it, verify the minisign signature
@@ -76,6 +77,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { useSyncExternalStore } from 'react'
 import updater from './updater.json'
+import { safeToRestart, canReuseDaemon, waitForIdle } from '../shell/compatibility.ts'
 import { desktopVersion, relaunchEnv } from '../shell/daemon.ts'
 import { compareVersions } from '../shell/platform.ts'
 import { readPref, writePref } from './prefs.ts'
@@ -85,13 +87,14 @@ import { quitOtherWindows } from '../windows/registry.ts'
 import { appImageName, imageDirWritable, linuxInstall, packageCommand } from './linuxPackage.ts'
 import { installedWindowsFolder } from './windowsInstall.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
-import { APP_UPDATE_REQUESTED_NOTIFICATION, type AppUpdateRequestedNotification, type AppUpdaterReportParams, type DaemonActivity } from '../../../../packages/koko-client/src/types.ts'
+import { APP_UPDATE_REQUESTED_NOTIFICATION, type AppUpdateRequestedNotification, type AppUpdaterReportParams, type DaemonActivity, type DaemonDrainBlocker, type DaemonDrainCategory } from '../../../../packages/koko-client/src/types.ts'
 import { sinceUserInput } from './userInput.ts'
 
 const run = promisify(execFile)
 
 export type AppUpdatePhase = 'idle' | 'checking' | 'current' | 'available' | 'installing' | 'error'
 export interface AppUpdateState {
+  waitingForIdle?: boolean
   phase: AppUpdatePhase
   appVersion: string | null
   version: string | null
@@ -133,7 +136,7 @@ export const platformKey = (platform: NodeJS.Platform, arch: string) =>
 export const PLATFORM_KEY = platformKey(process.platform, process.arch)
 
 interface FeedEntry { url: string; signature: string }
-interface Pending { version: string; notes: string | null; entry: FeedEntry }
+interface Pending { compatibility?: unknown; version: string; notes: string | null; entry: FeedEntry }
 let pending: Pending | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let checkInFlight: Promise<void> | null = null
@@ -143,6 +146,8 @@ let dismissedInSession: string | null = null
 /** The verified download kept for the offered version; `apply` swaps it in and restarts. */
 let cached: { version: string; url: string; signature: string; apply: () => Promise<void> } | null = null
 const cacheMatches = (update: Pending) => cached?.version === update.version && cached.url === update.entry.url && cached.signature === update.entry.signature ? cached : null
+/** This window's connection to this machine's daemon, told on every (re)connect (`takeUpdateRequests`); an install drains it before the swap. */
+let localDaemon: Pick<KokoClient, 'call'> | null = null
 
 /** The `.app` this process runs from, or null outside a packaged build. */
 export function appBundle(execPath = process.execPath): string | null {
@@ -228,7 +233,7 @@ export function checkForAppUpdate(options: { manual?: boolean } = {}): Promise<v
   return checkInFlight
 }
 
-type FeedRelease = { version: string; notes: string | null; entry: FeedEntry | null }
+type FeedRelease = { compatibility?: unknown; version: string; notes: string | null; entry: FeedEntry | null }
 
 /** The release one feed announces, from the first endpoint that answers; null when it answers 204. */
 async function readManifest(endpoints: string[], fetcher: typeof fetch): Promise<FeedRelease | null> {
@@ -238,12 +243,12 @@ async function readManifest(endpoints: string[], fetcher: typeof fetch): Promise
       const response = await fetcher(endpoint, { signal: AbortSignal.timeout(30_000), headers: { Accept: 'application/json' } })
       if (response.status === 204) return null
       if (!response.ok) throw Error(`release JSON request failed (${response.status})`)
-      const data = await response.json() as { version?: unknown; notes?: unknown; platforms?: Record<string, Partial<FeedEntry>> }
+      const data = await response.json() as { daemon_compatibility?: unknown; version?: unknown; notes?: unknown; platforms?: Record<string, Partial<FeedEntry>> }
       if (typeof data.version !== 'string') throw Error('The update manifest is incomplete. Try again later.')
       const version = data.version.replace(/^v/, '')
       const raw = data.platforms?.[PLATFORM_KEY]
       const entry = raw && typeof raw.url === 'string' && typeof raw.signature === 'string' ? { url: raw.url, signature: raw.signature } : null
-      return { version, notes: typeof data.notes === 'string' ? data.notes : null, entry }
+      return { ...(data.daemon_compatibility ? { compatibility: data.daemon_compatibility } : {}), version, notes: typeof data.notes === 'string' ? data.notes : null, entry }
     } catch (error) { lastError = error }
   }
   throw lastError
@@ -321,7 +326,7 @@ async function runUpdateCheck(options: { manual?: boolean }) {
       set({ phase: 'current', version: null, notes: null, checkedAt: Date.now(), announcementOpen: false, detailsOpen: false, unpublished: result?.version ?? null, manual: null, downloading: false, downloaded: false, progress: null })
       return
     }
-    pending = { version: result.version, notes: result.notes, entry: result.entry }
+    pending = { version: result.version, notes: result.notes, entry: result.entry, compatibility: result.compatibility }
     const manual = manualUpdate(result.entry)
     if (!cacheMatches(pending)) cached = null
     set({ phase: 'available', version: result.version, notes: result.notes, checkedAt: Date.now(), unpublished: null, manual, downloaded: !!cacheMatches(pending), announcementOpen: dismissedInSession !== result.version && !reminderSuppresses(storedReminder(), result.version, Date.now()) })
@@ -522,13 +527,77 @@ async function prepareInstall(update: Pending, onProgress: (progress: number | n
   }
 }
 
+const DRAIN_LABELS: Record<DaemonDrainCategory, [string, string]> = {
+  turns: ['turn', 'turns'],
+  queue_writes: ['queued follow-up', 'queued follow-ups'],
+  interactions: ['request waiting for you', 'requests waiting for you'],
+  scheduler: ['schedule run starting', 'schedule runs starting'],
+  terminals: ['terminal', 'terminals'],
+  background: ['background task', 'background tasks'],
+  remote: ['delivery to another machine in flight', 'deliveries to other machines in flight'],
+}
+
+/** What still holds a restart back, in words: `2 turns, 1 terminal`. A category the daemon could not read is unknown, never zero. */
+export function drainBlockersText(blockers: DaemonDrainBlocker[]): string {
+  const parts = blockers
+    .filter(blocker => blocker.count !== 0)
+    .map(blocker => {
+      const [one, many] = DRAIN_LABELS[blocker.category]
+      const devices = blocker.devices?.length ? ` (${blocker.devices.join(', ')})` : ''
+      return blocker.count == null ? `${many} (unknown)` : `${blocker.count} ${blocker.count === 1 ? one : many}${devices}`
+    })
+  return parts.length ? parts.join(', ') : 'work that could not be read'
+}
+
+/**
+ * Drain this machine's daemon before the swap (issue #305), waiting the daemon's own bounded default.
+ * Resolves true when admission stays closed for the restart, false when there is nothing to drain
+ * (no local connection yet, or a daemon too old to know the method). A deferred or cancelled drain,
+ * and a drain that could not be checked at all, refuse the install with the blocker report: the
+ * verified download stays cached and the same Install control retries once the work finishes.
+ */
+export async function drainBeforeUpdate(client: Pick<KokoClient, 'call'> | null = localDaemon): Promise<boolean> {
+  if (!client) return false
+  let report
+  try {
+    report = await client.call('daemon.drain', { reason: 'an update' })
+  } catch (error) {
+    if (/method not found|-32601|unknown method/i.test(errorMessage(error))) return false
+    throw Error('Koko could not check the work running on this machine, so the update waited. Try again in a moment.')
+  }
+  if (report.settled) return true
+  const blockers = drainBlockersText(report.blockers)
+  throw Error(report.cancelled
+    ? `Someone is using Koko on this machine (${blockers}), so the update waited. Try again when that work finishes.`
+    : `Work is still running on this machine (${blockers}), so the update waited. Try again when it finishes.`)
+}
+
+export async function applyWithDaemon(update: Pending, client: Pick<KokoClient, 'call'> | null, apply: () => Promise<void>) {
+  if (!client) throw Error('Reconnect to this machine before installing the update.')
+  const info = await client.call('daemon.info', {})
+  if (canReuseDaemon(update.version, info, update.compatibility ?? null)) return apply()
+
+  const activity = () => client.call('daemon.activity', {})
+  if (!safeToRestart(await activity())) {
+    set({ waitingForIdle: true })
+    try {
+      await waitForIdle(activity, ms => new Promise(resolve => setTimeout(resolve, ms)))
+    } finally { set({ waitingForIdle: false }) }
+  }
+  const drained = await drainBeforeUpdate(client)
+  try { await apply() } catch (error) {
+    if (drained) await client.call('daemon.drain_cancel', {}).catch(() => {})
+    throw error
+  }
+}
+
 async function runUpdateInstall(update: Pending) {
   set({ phase: 'installing', error: null, errorKind: null, ...(cacheMatches(update) ? { progress: null } : {}) })
   try {
     const apply = await ensurePrepared(update, { silentFailure: true })
     if (!apply) throw Error('The update could not be downloaded. Try again.')
     set({ progress: null })
-    await apply()
+    await applyWithDaemon(update, localDaemon, apply)
   } catch (error) {
     set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' })
     void import('../shell/toasts.tsx').then(({ toast }) => toast.error('Unable to install the update', { description: describe(error) }))
@@ -750,7 +819,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
       // A cached verified download for the offered version needs no feed read.
       if (pending && cacheMatches(pending)) return pending
       const result = await readTrack(desktopVersion(), await currentTrack(), feed())
-      return result?.entry ? { version: result.version, notes: result.notes, entry: result.entry } : null
+      return result?.entry ? { version: result.version, notes: result.notes, entry: result.entry, compatibility: result.compatibility } : null
     },
     prepare: async (update) => {
       pending = update
@@ -769,7 +838,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
         if (!apply) throw Error('The update could not be downloaded. Try again.')
         await reports
         await report({ phase: 'installing', version: update.version })
-        return apply
+        return () => applyWithDaemon(update, client, apply)
       }
       catch (error) { await reports; set({ phase: 'available', progress: null, downloading: false, downloaded: !!cacheMatches(update), error: describe(error), errorKind: 'install' }); throw error }
     },
@@ -777,7 +846,7 @@ export function applyRequestedUpdate(client: UpdaterClient, automatic = false): 
     report: (params) => client.call('app_updater.report', params).then(() => {}, () => {}),
     notice: async (version) => {
       const { toast } = await import('../shell/toasts.tsx')
-      toast.info(`Updating Koko to ${version} — restarting…`, { id: RESTART_TOAST, duration: Infinity })
+      toast.info(`Updating Koko to ${version}, restarting…`, { id: RESTART_TOAST, duration: Infinity })
       return () => toast.dismiss(RESTART_TOAST)
     },
     sinceInput: () => sinceUserInput(),
@@ -817,6 +886,7 @@ function askToRestart(version: string): RestartPrompt {
  * (re)connect: the daemon forgets a window when its connection closes. An older daemon has no such method.
  */
 export function takeUpdateRequests(client: UpdaterClient) {
+  localDaemon = client
   if (!listening.has(client)) {
     listening.add(client)
     client.onNotification(APP_UPDATE_REQUESTED_NOTIFICATION, (params) => {

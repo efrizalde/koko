@@ -133,6 +133,9 @@ impl Orchestrator {
                 _ => (false, None),
             },
         };
+        // The chat's worktrees of its additional folders count too (#997).
+        let (roots_clean, roots_merged) = self.root_worktrees_state(&thread).await?;
+        let (clean, merged) = (clean && roots_clean, merged && roots_merged);
         let eligible = exists && clean && merged && ignored_files == 0 && blockers.is_empty();
         Ok(WorktreeInspectResult {
             path: wt.path.clone(),
@@ -180,6 +183,7 @@ impl Orchestrator {
             let saved = self.save_container_recovery(&thread, &project).await?;
             let current = self.worktree_inspect(thread.id).await?;
             ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+            self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
             let commit = self.remove_container(&mut thread, &project, &saved, p.force).await?;
             self.update_thread(thread.clone())?;
             self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
@@ -200,6 +204,7 @@ impl Orchestrator {
         // become permission to discard content, even when force is explicitly set.
         let current = self.worktree_inspect(thread.id).await?;
         ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+        self.remove_root_worktrees(&thread, p.force, p.delete_branch).await?;
         source.worktree_remove(Path::new(&state.path), p.force).await?;
         self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
         if p.delete_branch {

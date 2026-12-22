@@ -6,7 +6,7 @@ import { router } from "expo-router";
 import { View } from "react-native";
 import { setMachineFilter, useMachineFilter } from "../state/machineFilter";
 import { connect, machineHub, useApp, useMachineView } from "../state/runtime";
-import { displayConnectionStatus, sameNameAddresses } from "../machines/labels";
+import { displayConnectionStatus, machineMenuLine, sameNameAddresses } from "../machines/labels";
 import { MenuButton } from "../ui/ActionMenu";
 import { Brand } from "../ui/Brand";
 import type { MenuItem } from "../ui/menuModel";
@@ -42,13 +42,7 @@ export function useMachineMenuItems(): MenuItem[] {
         { title: "All machines", checked: chosen === null, onPress: () => setMachineFilter(null) },
         ...view.machines.map<MenuItem>((machine) => ({
           title: machine.name,
-          subtitle: withAddress(
-            machine.machineId,
-            machine.status === "online" || machine.status === "needs-update"
-              ? machine.isLocal ? "Online · Paired with this phone" : "Online"
-              : machine.phase === "reconnecting" || machine.status === "reconnecting" ? "Reconnecting…"
-              : machine.status === "relaying" ? "Relaying" : machine.status === "paused" ? "Paused" : "Offline",
-          ),
+          subtitle: withAddress(machine.machineId, machineMenuLine(machine)),
           checked: chosen === machine.machineId,
           onPress: () => setMachineFilter(machine.machineId),
         })),
@@ -58,14 +52,14 @@ export function useMachineMenuItems(): MenuItem[] {
       title: "Machine actions",
       inline: true,
       children: [
-        ...(offline && app.activeId ? [{ title: "Reconnect", icon: "arrow.clockwise" as const, onPress: () => connect(app.activeId) }] : []),
+        ...(offline && app.activeId ? [{ title: "Reconnect", icon: "wifi" as const, onPress: () => connect(app.activeId) }] : []),
         ...switchTo.map((c) => ({
           title: `Connect through ${c.record.name}`,
           ...(addresses.has(c.record.machineId) ? { subtitle: addresses.get(c.record.machineId) } : {}),
           icon: "arrow.triangle.swap" as const,
           onPress: () => connect(c.record.machineId),
         })),
-        { title: "Add a machine…", icon: "plus", onPress: () => router.push("/machines") },
+        { title: "Add a machine…", icon: "laptopcomputer.and.iphone", onPress: () => router.push("/machines") },
         { title: "Manage machines…", icon: "laptopcomputer", onPress: () => router.push("/machines") },
       ],
     },
@@ -123,7 +117,7 @@ export function MachineTitle() {
   const name = picked ? picked.name : "All machines";
   return (
     <MenuButton items={items} label={`${name}. Filter threads by machine`} radius={radius.full} style={{ flexShrink: 1 }}>
-      {row(name, picked ? <StatusDot status={picked.status} /> : <ConnectionDot status={shownStatus} />, true)}
+      {row(name, picked ? <StatusDot status={picked.status} phase={picked.phase} /> : <ConnectionDot status={shownStatus} />, true)}
     </MenuButton>
   );
 }

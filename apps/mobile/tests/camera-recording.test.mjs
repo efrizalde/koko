@@ -114,7 +114,7 @@ test("the composer camera holds to record and the draft admits the clip", () => 
   assert.match(composer, /onAttachVideo=\{landVideo\}/);
   assert.match(composer, /maxVideoBytes=\{/);
   // The clip joins through the same budget admission as a photo.
-  assert.equal(composer.match(/admitFiles\(/g).length, 3);
+  assert.equal(composer.match(/admitFiles\(/g).length, 4);
 });
 
 test("the app declares microphone access for recorded sound", () => {

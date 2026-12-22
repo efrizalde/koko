@@ -196,6 +196,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   const preview = ready && !diff ? toolPreview(block.call, result.output, result.stream, block.isError, block.complete) : null;
   const command = preview?.kind === "command" ? unwrapShellCommand(preview.command) : activity.kind === "command" ? unwrapShellCommand(commandOf(block.call.input)) : "";
   const output = preview?.kind === "text" ? preview.text : "";
+  const showDiff = !raw && (!!diff || (preview?.kind === "text" && preview.format === "diff"));
   const rawText = ready && raw ? rawToolOutput(result.output, result.stream) : "";
   const displayed = () => raw ? rawText : diff ?? (preview ? previewText(preview) : output);
   const detail = full ? displayed() : "";
@@ -206,9 +207,9 @@ export const ToolWorkRow = memo(function ToolWorkRow({
       <WorkLine
         glyph={
           block.isError ? (
-            <Icon name="xmark" size={13} color={colors.negative} />
+            <Icon name="xmark.circle.fill" size={13} color={colors.negative} />
           ) : block.complete ? (
-            <Icon name="checkmark" size={13} color={colors.muted} />
+            <Icon name="checkmark.circle.fill" size={13} color={colors.muted} />
           ) : (
             <StatusGlyph phase="working" size={14} animated />
           )
@@ -279,7 +280,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
             <View style={{ paddingVertical: space.md, paddingHorizontal: diff && !raw ? 0 : space.md, gap: space.sm }}>
               {!!command && !raw && !full && command !== target && <CodeBody embedded text={command} />}
               {ready && full ? <>
-                <CodeBody embedded text={detail.slice((page - 1) * pageSize, page * pageSize)} diff={!!diff && !raw} />
+                <CodeBody embedded text={detail.slice((page - 1) * pageSize, page * pageSize)} diff={showDiff} />
                 {page > 1 && <Tap label="Previous detail page" onPress={() => setPage(page - 1)}><T tone="accent">Previous</T></Tap>}
                 {detail.length > page * pageSize && <Tap label="Next detail page" onPress={() => setPage(page + 1)}><T tone="accent">Next</T></Tap>}
               </> : ready && raw ? <CodeBody embedded text={head(rawText.slice(0, pageSize)).text} /> : diff ? (
@@ -294,11 +295,13 @@ export const ToolWorkRow = memo(function ToolWorkRow({
                 })()
               ) : preview && preview.kind !== "text" ? <ToolPreview preview={preview} threadId={threadId} /> : output.trim() ? (
                 (() => {
-                  const shown = tail(output.slice(-12000));
+                  const fromStart = preview?.kind === "text" && preview.title && preview.format !== "terminal";
+                  const shown = fromStart ? head(output.slice(0, 12000)) : tail(output.slice(-12000));
                   return (
                     <>
-                      <CutNote cut={shown.cut} where="start" />
-                      <CodeBody embedded text={shown.text} />
+                      {!fromStart && <CutNote cut={shown.cut} where="start" />}
+                      <CodeBody embedded text={shown.text} diff={showDiff} />
+                      {!!fromStart && <CutNote cut={shown.cut} where="end" />}
                     </>
                   );
                 })()

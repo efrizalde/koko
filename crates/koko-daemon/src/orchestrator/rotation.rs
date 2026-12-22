@@ -550,6 +550,9 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
+                tool_loop: Default::default(),
+                progress_watch: Default::default(),
             });
         }
         live.touch();
@@ -641,7 +644,6 @@ impl Orchestrator {
     async fn release_for_rotation(&self, thread_id: ThreadId, switch: Option<HarnessSwitch>) -> Result<Thread> {
         let (thread, released) = {
             let mut sessions = self.inner.sessions.lock().await;
-            let mut releasing = self.inner.releasing.lock().await;
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("The Coordinator thread was not found."))?;
             let released = sessions.remove(&thread_id);
@@ -664,13 +666,14 @@ impl Orchestrator {
                     return Err(error);
                 }
             };
-            let released = released.map(|live| {
-                live.mark_released();
-                self.revoke_native_session(&live);
-                let (done, waiting) = tokio::sync::watch::channel(());
-                releasing.insert(thread_id, waiting);
-                (live, done)
-            });
+            let released = match released {
+                Some(live) => {
+                    live.mark_released();
+                    self.revoke_native_session(&live);
+                    Some((live, self.begin_release(thread_id)))
+                }
+                None => None,
+            };
             if let Some(mut previous) = previous {
                 // Switching back later must not resume the replaced conversation.
                 previous.provider_session_id = None;
@@ -697,9 +700,9 @@ impl Orchestrator {
         if let Err(error) = self.save_account_binding(&thread) {
             tracing::warn!(%thread_id, %error, "could not clear the replaced session's binding");
         }
-        if let Some((live, done)) = released {
+        if let Some((live, (done, waiting))) = released {
             let close = live.session.close().await;
-            self.inner.releasing.lock().await.remove(&thread_id);
+            self.finish_release(thread_id, &waiting);
             drop(done);
             if let Err(error) = close {
                 tracing::warn!(%thread_id, %error, "the replaced agent process did not close cleanly");
@@ -716,11 +719,18 @@ impl Orchestrator {
         }
         let target = self.thread_target(thread.id)?.target;
         let mode = self.pending_permission_for(thread, &target.provider)?.unwrap_or(thread.permission_mode);
+        // The retargeted rows are created for the new harness now, so
+        // their revocation stamp is the new target's current one (#720).
+        let stamp = Self::encode_stamp(self.revocation_stamp(&target.provider));
         let (target, mode) = (serde_json::to_string(&target)?, serde_json::to_string(&mode)?);
         let keys: Vec<(String, String)> = queued
             .iter()
             .flat_map(|message| {
-                [(format!("queue_target:{}", message.id), target.clone()), (format!("queue_permission:{}", message.id), mode.clone())]
+                [
+                    (format!("queue_target:{}", message.id), target.clone()),
+                    (format!("queue_permission:{}", message.id), mode.clone()),
+                    (format!("queue_revoked:{}", message.id), stamp.clone()),
+                ]
             })
             .collect();
         let rows: Vec<(&str, &str)> = keys.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();

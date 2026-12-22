@@ -1,4 +1,3 @@
-import { HierarchySquare03Icon } from '@hugeicons/core-free-icons'
 import { useEffect, useState } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -9,7 +8,7 @@ import { N } from '../nav/glyphs.ts'
 import { projectClientOrNull, useProjectLive } from '../state.ts'
 import { ink, useTheme } from '../ui.tsx'
 
-export const coordinatorIcon = { source: glyph(HierarchySquare03Icon, 2), size: 14 } as const
+export const coordinatorIcon = { source: glyph('network',2), size: 14 } as const
 export const markSlot = { display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 } as const
 export const iconGap = 4
 export const rowIndent = (level: number) => 8 + level * 20
@@ -58,7 +57,7 @@ export function ProjectMark({ project, open, sticky = false }: { project: Projec
   }, [owner, id])
   const data = owner && icons.get(owner)?.get(id)?.value
   const icon = data && replyFavicon(data, t.surface, [opaqueColor(t.textSecondary, t.surface), t.text])
-  if (!icon?.src.startsWith('data:image/png;base64,')) return <Icon source={isGroupProject(project) ? N.folders : open ? N.folderOpen : N.folder} size={16} color={ink(t, 0.95)} />
+  if (!icon?.src.startsWith('data:image/png;base64,')) return <Icon source={isGroupProject(project) ? N.groupMark : open ? N.folderOpen : N.folder} size={16} color={ink(t, 0.95)} />
   const size = icon.plate ? 12 : 16
   return (
     <div testId={sticky ? undefined : `project-icon-${id}`} style={{ ...markSlot, backgroundColor: icon.plate, borderRadius: 4, pointerEvents: 'none' }}>

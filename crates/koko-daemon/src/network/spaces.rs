@@ -981,6 +981,8 @@ mod tests {
                 kind: ProjectKind::Single,
                 members: vec![],
                 worktree_copy: vec![],
+                roots: Vec::new(),
+                roots_revision: 0,
                 worktree_seed: true,
                 instructions_offer_dismissed: false,
                 worktrees_default: None,

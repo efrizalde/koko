@@ -612,7 +612,8 @@ async fn terminal_claude(state: &AppState) -> AccountSummary {
 }
 
 /// A terminal login identity comes from Claude Code's native auth status and `.claude.json`.
-/// A stale credential file alone is not treated as a signed-in account.
+/// A login due for refresh is answered from the stored plan and config file instead: running
+/// auth status could redeem the single-use refresh token under the probe timeout (#858).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_login_uses_native_status_and_ignores_stale_credential_file() {
     if !python3() {
@@ -624,8 +625,11 @@ async fn a_claude_terminal_login_uses_native_status_and_ignores_stale_credential
         claude_json(&fakes.home(), "Me@Example.com");
         let terminal = terminal_claude(&state).await;
         if label == "refresh" {
-            assert_eq!(terminal.status, AccountStatus::SignedOut, "{label}: {terminal:?}");
-            assert_eq!(terminal.identity, None, "{label}: {terminal:?}");
+            assert_eq!(terminal.status, AccountStatus::SignedIn, "{label}: {terminal:?}");
+            let identity = terminal.identity.clone().unwrap_or_default();
+            assert_eq!(identity.email.as_deref(), Some("Me@Example.com"), "{label}: {terminal:?}");
+            assert_eq!(identity.plan.as_deref(), Some("Max"), "{label}: {terminal:?}");
+            assert_eq!(terminal.key.as_deref(), Some("claude-code:me@example.com"), "{label}: {terminal:?}");
             continue;
         }
         let identity = terminal.identity.clone().unwrap_or_default();
@@ -990,6 +994,7 @@ async fn a_following_machine_updates_despite_a_stuck_queue_and_auto_update_off()
     let thread = desktop(&b)
         .await
         .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(project.id),
             provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
@@ -1010,7 +1015,7 @@ async fn a_following_machine_updates_despite_a_stuck_queue_and_auto_update_off()
         })
         .await
         .unwrap();
-    let message = QueuedMessage { id: uuid::Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("hello") };
+    let message = QueuedMessage { id: uuid::Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("hello"), paused: false };
     b.state.orchestrator.emit(thread.id, None, EventPayload::MessageQueued { message }).unwrap();
     let moved: MoveInfo =
         serde_json::from_value(json!({"state": "departed", "peer": a.id(), "operation_id": uuid::Uuid::now_v7()})).unwrap();

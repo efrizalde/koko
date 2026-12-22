@@ -1,5 +1,6 @@
 // The mobile prompt stash (#40): drafts set aside on purpose from the
-// composer menu, with their attachments and mention chips, to restore later
+// composer menu, with their attachments, mention chips and folded large
+// pastes (#41), to restore later
 // from any composer on this phone. Pure, so the rules are testable; the
 // document-file side lives in `promptStash.ts`. Bounded at a hundred entries
 // and never silently pruned: a full stash refuses the next draft until the
@@ -8,6 +9,8 @@
 // elsewhere transfers them there instead of sending another machine's
 // uploads (`Composer.tsx`, `machineRequests.ts`).
 import { isAttachmentLabel, type DraftAttachment } from "./attachmentMentions.ts";
+import type { FoldedPaste } from "./largePaste.ts";
+import { quoteChipPreview, readQuoteChips, type QuoteChip } from "./quoteChipsModel.ts";
 import type { ContentPart } from "./protocol";
 
 /** Who a stashed draft's attachments belong to: a thread's machine, an explicit machine, or the computer the phone was at. */
@@ -25,6 +28,17 @@ export interface PromptStashEntry {
   attachments: DraftAttachment[];
   /** Inline mention chips the text's tokens stand for. */
   selectedParts: ContentPart[];
+  /**
+   * Very large pastes folded out of the draft (#41), anchored in `text`.
+   * Absent on entries stashed before folded pastes rode the stash.
+   */
+  foldedPastes?: FoldedPaste[];
+  /**
+   * Citation chips held above the composer, comments included, in draft
+   * order. Absent on entries stashed before chips rode the stash; stashing
+   * clears them from the draft (and its persisted copy) like the rest.
+   */
+  quoteChips?: QuoteChip[];
   owner: StashOwner;
   /** The machine its attachments were uploaded to, when it could be named. */
   machineId?: string;
@@ -56,14 +70,19 @@ export function removeStashEntry(
   return entries.filter((entry) => entry.id !== id);
 }
 
-/** One line for the stash list: the prompt's first words, or its attachments. */
+/** One line for the stash list: the prompt's first words, or what it carries. */
 export function stashPreview(entry: PromptStashEntry): string {
   const text = entry.text.replace(/\s+/g, " ").trim();
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
-  const names = entry.attachments.flatMap((held) =>
-    held.part.type === "attachment" ? [held.part.name] : [],
-  );
-  return names.length ? names.join(", ") : "Empty prompt";
+  const names = [
+    ...entry.attachments.flatMap((held) =>
+      held.part.type === "attachment" ? [held.part.name] : [],
+    ),
+    ...(entry.foldedPastes ?? []).map((paste) => paste.name),
+  ];
+  if (names.length) return names.join(", ");
+  const chip = entry.quoteChips?.[0];
+  return chip ? quoteChipPreview(chip.text, 80) : "Empty prompt";
 }
 
 /**
@@ -157,6 +176,29 @@ function readAttachment(value: unknown): DraftAttachment | null {
   return value.label ? { part, label: value.label } : { part };
 }
 
+const encoder = new TextEncoder();
+
+/**
+ * A stored folded paste, checked field by field; anything else drops its
+ * entry. Size and line count are derived from the text itself, and the
+ * anchor is clamped into the draft it was folded out of, so a hand-edited
+ * or half-written entry cannot restore a chip that misstates its paste or
+ * points past the end of the prompt.
+ */
+function readFoldedPaste(value: unknown, draftLength: number): FoldedPaste | null {
+  if (!isRecord(value)) return null;
+  if (!isNonEmptyString(value.id) || !isNonEmptyString(value.name)) return null;
+  if (!isNonEmptyString(value.text) || !isFiniteNumber(value.at)) return null;
+  return {
+    id: value.id,
+    name: value.name,
+    text: value.text,
+    bytes: encoder.encode(value.text).length,
+    lines: value.text.split("\n").length,
+    at: Math.min(Math.max(Math.trunc(value.at), 0), draftLength),
+  };
+}
+
 function readOwner(value: unknown): StashOwner | null {
   if (value === undefined) return {};
   if (!isRecord(value)) return null;
@@ -184,18 +226,44 @@ function readEntry(value: unknown): PromptStashEntry | null {
     if (!part) return null;
     selectedParts.push(part);
   }
+  const foldedPastes: FoldedPaste[] = [];
+  if (value.foldedPastes !== undefined) {
+    if (!Array.isArray(value.foldedPastes)) return null;
+    const seen = new Set<string>();
+    for (const held of value.foldedPastes) {
+      const paste = readFoldedPaste(held, value.text.length);
+      // Two chips sharing an id would expand as one on send, so the entry
+      // is broken rather than restored short a paste.
+      if (!paste || seen.has(paste.id)) return null;
+      seen.add(paste.id);
+      foldedPastes.push(paste);
+    }
+  }
+  // Chips are checked like the persisted draft chips; a broken one drops
+  // alone, and an entry holding only chips is still a stashed prompt.
+  const quoteChips = value.quoteChips === undefined ? [] : readQuoteChips(value.quoteChips);
+  if (value.quoteChips !== undefined && !Array.isArray(value.quoteChips)) return null;
   const owner = readOwner(value.owner);
   if (!owner) return null;
   if (value.machineId !== undefined && !isNonEmptyString(value.machineId)) return null;
   if (value.threadId !== undefined && !isNonEmptyString(value.threadId)) return null;
   // An entry with nothing in it is not a stashed prompt.
-  if (!value.text.trim() && !attachments.length && !selectedParts.length) return null;
+  if (
+    !value.text.trim() &&
+    !attachments.length &&
+    !selectedParts.length &&
+    !foldedPastes.length &&
+    !quoteChips.length
+  )
+    return null;
   return {
     id: value.id,
     at: value.at,
     text: value.text,
     attachments,
     selectedParts,
+    ...(foldedPastes.length ? { foldedPastes } : {}),
+    ...(quoteChips.length ? { quoteChips } : {}),
     owner,
     ...(isNonEmptyString(value.machineId) ? { machineId: value.machineId } : {}),
     ...(isNonEmptyString(value.threadId) ? { threadId: value.threadId } : {}),

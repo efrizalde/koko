@@ -24,6 +24,7 @@ import { clearStartupIndex, disposeSyncing, forgetWarm, isCapable, learnCapable,
 import { createThreadPrefetch, keepsRunningInBackground, sessionsToDrop } from './transcript/warmPolicy.ts'
 import { createLinger } from '../../../packages/koko-client/src/threadWarmth.ts'
 import { applyThreadList, hasListCursor, moreParams, refreshParams, FIRST_LIST_SETTLED_LIMIT, type ThreadListState } from '../../../packages/koko-client/src/threadListCursor.ts'
+import { replayProjectPositions, replayThreadPositions, threadListChanged } from '../../../packages/koko-client/src/listReplay.ts'
 // App state: one daemon connection, the project and thread lists, and the open
 // thread's transcript. Transport and transcript folding come from the shared
 // `packages/koko-client` sources, the same ones desktop and mobile use.
@@ -181,6 +182,7 @@ export function setPane(id: string, patch: Partial<PaneState>) {
   const pane = panes.get(id)
   if (!pane) return
   const next = { ...pane, ...patch }
+  const left = pane.selectedId && (pane.selectedId !== next.selectedId || pane.machineId !== next.machineId) ? pane : undefined
   panes.set(id, next)
   if (patch.open && next.selectedId) {
     const session = sessions.get(paneSessionKey(next))
@@ -188,6 +190,7 @@ export function setPane(id: string, patch: Partial<PaneState>) {
     for (const [otherId, other] of panes) if (otherId !== id && samePaneThread(other, next)) panes.set(otherId, { ...other, open: patch.open })
   }
   mirrorFocus(); emit()
+  noteThreadMaybeClosed(left)
 }
 /** Legacy callers continue addressing the focused pane. */
 export function set(patch: Partial<AppState>) {
@@ -331,25 +334,37 @@ const samePaneThread = (a: Pick<PaneState, 'selectedId' | 'machineId'>, b: Pick<
 function sessionOf(id: ThreadId, machineId?: MachineId): Session | undefined {
   return sessions.get(sessionKey(id, machineId ?? machineOfThreadId(id)))
 }
+const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
+/** Speculative older pages belong to what is on screen: a hidden session drops them until it is shown again. */
+function clearHistory(session: Session, hidden = false) {
+  clearTimeout(session.historyTimer)
+  session.historyTimer = undefined
+  if (hidden) session.history.hide()
+  else session.history.clear()
+}
 /** Prepare one immutable older page after the newest content has painted.
  * No transcript rows are mounted until the reader reaches its existing gate. */
-export function primeThreadHistory(id: ThreadId) {
+export function primeThreadHistory(id: ThreadId, machineId?: MachineId) {
   if (process.env.KOKO_HISTORY_PREFETCH === '0') return
-  const session = sessionOf(id), owner = sessionClient(session)
+  const session = historySession(id, machineId), owner = sessionClient(session)
   if (!session?.open.loaded || session.open.nextBeforeSeq == null || session.open.loadingEarlier || !owner) return
+  const key = sessionKey(id, session.machineId)
+  if (!isShown(key)) return
+  session.history.show()
   clearTimeout(session.historyTimer)
   session.historyTimer = setTimeout(() => {
     session.historyTimer = undefined
-    if (owner !== sessionClient(session) || sessionOf(id, session.machineId) !== session) return
+    if (!isShown(key) || owner !== sessionClient(session) || historySession(id, session.machineId) !== session) return
     session.history.prime(session.open, (cursor, through) => owner.call('threads.get', {
       thread_id: id, include_tool_output: false, defer_tool_stream: true,
       ...EARLIER_HISTORY_PAGE, before_seq: cursor, through_seq: through,
     }))
   }, 250)
 }
-export const takeThreadHistory = (id: ThreadId, base: ThreadState) => sessionOf(id)?.history.take(base)
+/** A pane without a machine id is explicitly local, even if a remote id matches. */
+export const historySession = (id: ThreadId, machineId?: MachineId) => sessions.get(sessionKey(id, machineId))
 /** The client a session reads and subscribes through: the app's own for the machine the user is at, else that machine's. */
-function sessionClient(session: Session | undefined): KokoClient | null {
+export function sessionClient(session: Session | undefined): KokoClient | null {
   if (!session) return null
   if (!session.machineId) return client
   try { return machineHub().clientFor(session.machineId) } catch { return null }
@@ -376,10 +391,22 @@ const linger = createLinger({
     if (!isShown(key)) dropSession(key)
   },
 })
-const isShown = (key: string) => [...panes.values()].some(p => p.selectedId && paneSessionKey(p) === key)
+/** Whether any pane still shows this thread (the same thread in two panes closes only when the last pane leaves it). */
+export const threadShownInPane = (id: ThreadId, machineId?: MachineId) => isShown(sessionKey(id, machineId))
+const threadClosedListeners = new Set<(id: ThreadId, machineId?: MachineId) => void>()
+/** Observe a thread leaving its last pane without sending (#218): selecting another thread, going home, or closing its pane. */
+export function onThreadClosed(listener: (id: ThreadId, machineId?: MachineId) => void): () => void {
+  threadClosedListeners.add(listener)
+  return () => { threadClosedListeners.delete(listener) }
+}
+function noteThreadMaybeClosed(before: Pick<PaneState, 'selectedId' | 'machineId'> | undefined) {
+  if (!before?.selectedId || threadShownInPane(before.selectedId, before.machineId)) return
+  for (const listener of threadClosedListeners) listener(before.selectedId, before.machineId)
+}
 function releaseUnused() {
   const hidden: string[] = []
   for (const [key, session] of [...sessions]) if (!isShown(key)) {
+    clearHistory(session, true)
     // One that never drew the daemon's content (left before it loaded) is not worth keeping.
     if (!session.stream?.fresh) { linger.hold(key); dropSession(key); continue }
     hidden.push(key)
@@ -456,9 +483,11 @@ export function prefetchVisible(threads: readonly StateThread[]) {
 }
 export function closePaneState(id: string) {
   if (panes.size <= 1 || !panes.has(id)) return
+  const left = panes.get(id)
   panes.delete(id); releaseUnused()
   if (focusedPaneId === id) focusedPaneId = panes.keys().next().value!
   mirrorFocus(); emit()
+  noteThreadMaybeClosed(left)
 }
 /** Identity token for asynchronous paging/tool hydration across close/reopen. */
 export const getThreadSession = (id: string) => sessionOf(id)
@@ -482,13 +511,25 @@ addMemoryContext('panes', () => [...panes].map(([id, pane]) => ({
 })))
 addMemoryContext('sessions', () => sessions.size)
 export function getThreadOpen(id: string) { return sessionOf(id)?.open ?? [...panes.values()].find(p => p.selectedId === id)?.open }
-export function setThreadOpen(id: string, open: ThreadState, textOnly = false, machineId?: MachineId) {
-  const session = sessionOf(id, machineId)
-  const owner = machineId ?? machineOfThreadId(id)
-  if (session) { session.open = open; scheduleCacheWrite(sessionKey(id, owner), session) }
-  for (const [paneId, pane] of panes) if (pane.selectedId === id && pane.machineId === owner) panes.set(paneId, { ...pane, open })
-  mirrorFocus()
-  if (textOnly && isWindowVisible() && process.env.KOKO_STREAM_EVENT_FRAME !== '0') publication.next()
+export function setThreadOpen(id: string, open: ThreadState, paced = false, machineId?: MachineId) {
+  setSessionOpen(id, machineId ?? machineOfThreadId(id), open, paced)
+}
+export function setSessionOpen(id: string, owner: MachineId | undefined, open: ThreadState, paced = false) {
+  const key = sessionKey(id, owner)
+  const session = sessions.get(key)
+  if (session) { session.open = open; scheduleCacheWrite(key, session) }
+  let shown = false
+  let focused = false
+  for (const [paneId, pane] of panes) {
+    if (pane.selectedId !== id || pane.machineId !== owner) continue
+    panes.set(paneId, { ...pane, open })
+    shown = true
+    if (paneId === focusedPaneId) focused = true
+  }
+  // A hidden lingering session keeps its state and cache current without waking pages that cannot draw it.
+  if (!shown) return
+  if (focused) mirrorFocus()
+  if (paced && isWindowVisible() && process.env.KOKO_STREAM_EVENT_FRAME !== '0') publication.next()
   else emit()
 }
 
@@ -504,7 +545,7 @@ export function resetClient() {
   if (previous) clearStartupIndex(previous)
   client = null
   machineHub().releasePrimary()
-  clearTimeout(retryTimer); refreshing = null; refreshAgain = false
+  clearTimeout(retryTimer); refreshing = null; refreshAgain = false; listReadConfirmed = null
   lastActivity = undefined
   previous?.close()
 }
@@ -565,6 +606,36 @@ export async function connect() {
 
 let refreshing: Promise<void> | null = null
 let refreshAgain = false
+/**
+ * Rows confirmed while a list read is in flight (`listReplay.ts`): their
+ * position replays over the read's snapshot instead of being put back, and
+ * the change schedules one follow-up read rather than joining this one.
+ * Callers note a row before putting it in the list, so the change is judged
+ * against the row on screen. Unset when no read is in flight.
+ */
+let listReadConfirmed: { threads: Map<string, Thread>; archived: Set<string>; projects: Map<string, Project> } | null = null
+export function noteConfirmedThread(thread: Thread) {
+  if (!listReadConfirmed || isChildThread(thread) || isInboundThread(thread)) return
+  if (thread.status === 'archived') return noteConfirmedArchive(thread.id)
+  const before = state.threads.find((t) => t.id === thread.id && !t.machineId)
+  if (!threadListChanged(before, thread)) return
+  listReadConfirmed.threads.set(thread.id, thread)
+  listReadConfirmed.archived.delete(thread.id)
+  refreshAgain = true
+}
+export function noteConfirmedArchive(threadId: ThreadId) {
+  if (!listReadConfirmed) return
+  listReadConfirmed.archived.add(threadId)
+  listReadConfirmed.threads.delete(threadId)
+  refreshAgain = true
+}
+export function noteConfirmedProject(project: Project, was?: Project) {
+  if (!listReadConfirmed) return
+  const before = was ?? state.projects.find((p) => p.id === project.id)
+  if (before && before.name === project.name && (before.space_id ?? null) === (project.space_id ?? null)) return
+  listReadConfirmed.projects.set(project.id, project)
+  refreshAgain = true
+}
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 const activityListeners = new Set<(activity: ThreadActivitySummary[]) => void>()
 let lastActivity: { owner: KokoClient; activity: ThreadActivitySummary[] } | undefined
@@ -599,6 +670,7 @@ export function refreshLists(): Promise<void> {
       if (!state.listsLoaded && client?.status === 'open') retryTimer = setTimeout(() => void refreshLists(), 3000)
     } finally {
       if (owner !== client) return
+      listReadConfirmed = null
       refreshing = null
       // A request that arrived while a failing load was in flight (say, from a
       // reconnect) still runs once the connection is open.
@@ -772,6 +844,8 @@ let listOwner: KokoClient | undefined
 async function loadLists() {
   if (!client) return
   const owner = client
+  const confirmed = { threads: new Map<string, Thread>(), archived: new Set<string>(), projects: new Map<string, Project>() }
+  listReadConfirmed = confirmed
   const initial = !state.listsLoaded
   const previous = listOwner === owner ? listState : undefined
   // The first read of a connection is bounded (active and pinned threads plus the newest 25 settled per project);
@@ -797,13 +871,16 @@ async function loadLists() {
   ]).catch(error => { settleStartupIndex(owner, null); throw error })
   if (owner !== client) return
   startupMark('lists-ready', { projects: p.projects.length, threads: t.threads.length })
-  listedThreads = t.threads
-    .filter((th) => !isChildThread(th) && !isInboundThread(th) && th.status !== 'archived')
-    .sort(byPinnedThenNewest)
+  listedThreads = replayThreadPositions(
+    t.threads.filter((th) => !isChildThread(th) && !isInboundThread(th) && th.status !== 'archived'),
+    confirmed.threads.values(),
+    confirmed.archived,
+  ).sort(byPinnedThenNewest)
+  const projects = replayProjectPositions(p.projects, confirmed.projects.values())
   originChildren.replace(t.threads)
   // The set learns this machine's lists first, so a project the user has here is not listed again for another machine's checkout.
-  machineHub().ingestPrimary(owner, p.projects, t.threads, t.activity)
-  const composed = composeLists(p.projects, listedThreads)
+  machineHub().ingestPrimary(owner, projects, replayThreadPositions(t.threads, confirmed.threads.values(), confirmed.archived), t.activity)
+  const composed = composeLists(projects, listedThreads)
   const omitted = listState?.omitted ?? {}
   set({ projects: composed.projects, threads: withNewChats(composed.threads), listsLoaded: true, ...(JSON.stringify(omitted) !== JSON.stringify(state.omitted) ? { omitted } : {}) })
   // At launch the restored threads and the sidebar go first; the rows on screen are fetched ahead once they had their turn.
@@ -813,12 +890,12 @@ async function loadLists() {
     // project on the first sidebar paint's critical path. Notifications may
     // arrive while this runs; a fresh explicit list read remains authoritative.
     void owner.call('projects.list', {}).then(result => {
-      if (owner !== client || !sameProjects(state.projects, p.projects)) return
+      if (owner !== client || !sameProjects(state.projects, projects)) return
       const changed = result.projects.length !== p.projects.length || result.projects.some((project, index) => {
         const before = p.projects[index]!
         return project.id !== before.id || project.updated_at !== before.updated_at || project.is_git !== before.is_git
       })
-      if (changed) { machineHub().ingestPrimary(owner, result.projects, t.threads, t.activity); set({ projects: composeLists(result.projects, state.threads.filter(th => !th.machineId)).projects }) }
+      if (changed) { const fresh = replayProjectPositions(result.projects, confirmed.projects.values()); machineHub().ingestPrimary(owner, fresh, t.threads, t.activity); set({ projects: composeLists(fresh, state.threads.filter(th => !th.machineId)).projects }) }
     }, () => {})
   }
   for (const [paneId, pane] of panes) if (pane.selectedId && !pane.open.loaded && !sessions.has(paneSessionKey(pane))) void selectPaneThread(paneId, pane.selectedId, false, pane.machineId).catch(error => console.error('[pane] Unable to load thread:', error))
@@ -890,7 +967,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   if (id) traceThreadContent(id, panes.get(paneId)!.open, existing ? 'session' : 'pane', afterFrame)
   releaseUnused()
   if (!id || !client) return
-  if (existing) { await existing.ready; return }
+  if (existing) { await existing.ready; primeThreadHistory(id, machine); return }
   // Another machine that is not connected is dialed now and the open waits for it (ADE-124); its cached copy shows
   // meanwhile, and stays (with a notice) when it cannot be reached.
   const cached = () => state.threads.find(t => t.id === id && t.machineId === machine)
@@ -914,8 +991,7 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   // Another selection may have opened this thread while it waited.
   if (pending instanceof Promise && sessions.has(key)) { await sessions.get(key)!.ready; return }
   const session: Session = { threadId: id, ...(machine ? { machineId: machine } : {}), open: emptyThreadState(), history: new HistoryPrefetch() }
-  const discardHistory = () => { clearTimeout(session.historyTimer); session.history.clear() }
-  session.stop = discardHistory
+  session.stop = () => clearHistory(session)
   sessions.set(key, session)
   noteViewed(key)
   const valid = () => (machine ? true : owner === client) && sessions.get(key) === session
@@ -924,12 +1000,14 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
     // A first page fetched ahead of the click, else the disk copy: either is drawn before any round trip.
     const prefetched = refresh ? undefined : takePrefetched(key)
     const warm = prefetched ?? (refresh ? undefined : await cache().load(cacheMachine(machine), id))
+    const diskSeq = !prefetched && warm ? warm.lastSeq : undefined
     // A cold restore verifies its disk copy against the in-flight index; a prefetched page, a warm restore,
     // a manual selection and another machine's chat all open at once (#530).
     const startupIndex = startupRestore && !prefetched && !machine ? startupIndexFor(owner) : undefined
     if (!valid()) return
     if (warm) noteCachedSeq(key, warm.lastSeq)
     else startSyncing(key)
+    let refreshed = false
     const stream = openThreadStream(owner, { threadId: id, ...(warm ? { cached: warm } : {}), capable: isCapable(owner), ...(startupIndex ? { startupIndex: { index: startupIndex } } : {}) }, {
       get: () => session.open,
       learned: value => learnCapable(owner, value),
@@ -938,14 +1016,12 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
         if (source === 'event') {
           // A snapshot from before this event cannot repair newly exposed older
           // rows. Demand loading keeps its existing in-flight event replay.
-          session.history.clear()
-          setThreadOpen(id, next, event!.kind === 'assistant_text_delta' || event!.kind === 'assistant_thinking_delta', machine)
-          for (const listener of threadEventListeners) listener(id, event!)
-          if (state.selectedId === id && state.selectedMachineId === machine) for (const listener of openEventListeners) listener(event!)
+          applyThreadEvent(id, machine, next, event!)
           return
         }
         if (source !== 'cache') { session.history.clear(); stopSyncing(key) }
-        setThreadOpen(id, next, false, machine)
+        if (source === 'daemon' || source === 'snapshot') refreshed = true
+        setSessionOpen(id, machine, next)
         traceThreadContent(id, next, source, afterFrame)
         if (source !== 'cache') {
           startupMark('thread-ready', { id, from: source, blocks: next.blocks.length })
@@ -954,12 +1030,13 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
       },
     })
     session.stream = stream
-    session.stop = () => { discardHistory(); stream.stop() }
+    session.stop = () => { clearHistory(session); stream.stop() }
     if (!valid()) { stream.stop(); return }
     try { await stream.ready } finally { stopSyncing(key) }
     if (!valid()) return
-    scheduleCacheWrite(key, session)
-    primeThreadHistory(id)
+    // A warm disk copy that matched the daemon cursor is already on disk: no write needed.
+    if (diskSeq === undefined || refreshed || session.open.lastSeq !== diskSeq) scheduleCacheWrite(key, session)
+    primeThreadHistory(id, machine)
   })()
   try { await session.ready } catch (error) {
     if (valid()) { dropSession(key); throw error }
@@ -981,10 +1058,19 @@ export function releaseOpenTranscripts() {
 export function reloadOpenTranscripts(startupRestore = false) {
   for (const [id, pane] of panes) if (pane.selectedId && !pane.open.loaded) void selectPaneThread(id, pane.selectedId, true, pane.machineId, startupRestore).catch(error => console.error('[pane] Unable to reload thread:', error))
 }
-const threadEventListeners = new Set<(id: string, event: ThreadEvent) => void>()
-export function onThreadEvent(listener: (id: string, event: ThreadEvent) => void) {
+const threadEventListeners = new Set<(id: string, event: ThreadEvent, machineId?: MachineId) => void>()
+export function onThreadEvent(listener: (id: string, event: ThreadEvent, machineId?: MachineId) => void) {
   threadEventListeners.add(listener)
   return () => { threadEventListeners.delete(listener) }
+}
+/** Fold one live event into its session, publish the state and notify observers in event order. */
+export function applyThreadEvent(id: ThreadId, owner: MachineId | undefined, next: ThreadState, event: ThreadEvent) {
+  historySession(id, owner)?.history.clear()
+  // Text, thinking and tool-output deltas arrive in bursts; join only their UI publication at the next display frame.
+  const paced = event.kind === 'assistant_text_delta' || event.kind === 'assistant_thinking_delta' || event.kind === 'tool_call_output_delta'
+  setSessionOpen(id, owner, next, paced)
+  for (const listener of threadEventListeners) listener(id, event, owner)
+  if (state.selectedId === id && state.selectedMachineId === owner) for (const listener of openEventListeners) listener(event)
 }
 
 export async function send(text: string) { return sendFromPane(focusedPaneId, text) }
@@ -1012,9 +1098,9 @@ export async function sendFromPane(paneId: string, text: string) {
 }
 
 /** Show the home screen for a project's new thread (or a free chat without one). */
-export function selectDraft(projectId?: string, purpose?: 'thread' | 'coordinator') {
+export function selectDraft(projectId?: string, purpose?: 'thread' | 'coordinator'): Promise<void> {
   set({ draft: { ...(projectId ? { projectId } : {}), ...(purpose ? { purpose } : {}) } })
-  void selectThread(null)
+  return selectThread(null)
 }
 
 export function toggleProject(id: string) {

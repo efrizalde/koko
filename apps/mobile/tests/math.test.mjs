@@ -6,6 +6,7 @@ import {
   splitMath,
   texToUnicode,
 } from "../../../packages/koko-client/src/mathText.ts";
+import { MATHJAX_SCRIPT, MATH_SOURCE_LIMIT, mathPage } from "../src/ui/mathPage.ts";
 
 // The mobile Markdown view draws these pieces (#75): display formulas split
 // out before paragraphs, inline formulas rewritten in place, copy reading the
@@ -29,4 +30,53 @@ test("math fences typeset; other fences and prices stay literal", () => {
 
 test("an unclosed display formula stays prose while it streams", () => {
   assert.deepEqual(splitMath("Result: \\[a +"), [{ kind: "markdown", text: "Result: \\[a +" }]);
+});
+
+test("display math nested in a blockquote or list item splits out; an alert keeps its formula", () => {
+  assert.deepEqual(splitMath("> $$\n> x^2\n> $$\n> after").map((s) => s.kind), ["math", "markdown"]);
+  assert.deepEqual(splitMath("- $$\n  x^2\n  $$\n- next").map((s) => s.kind), ["math", "markdown"]);
+  assert.deepEqual(splitMath("> ```math\n> x^2\n> ```"), [
+    { kind: "math", tex: "x^2", source: "x^2", fence: true },
+  ]);
+  const alert = "> [!NOTE]\n> $$\n> x\n> $$";
+  assert.deepEqual(splitMath(alert), [{ kind: "markdown", text: alert }]);
+  // Same-line alert math also stays with the alert; the callout splits its stripped body.
+  const sameLineAlert = "> [!NOTE]\n> $$x$$";
+  assert.deepEqual(splitMath(sameLineAlert), [{ kind: "markdown", text: sameLineAlert }]);
+  assert.deepEqual(splitMath("$$x$$").map((s) => s.kind), ["math"]);
+});
+
+test("a same-line nested formula leaves no empty quote or bullet row", () => {
+  assert.deepEqual(splitMath("> $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
+  assert.deepEqual(splitMath("- $$x$$"), [{ kind: "math", tex: "x", source: "$$x$$", fence: false }]);
+  assert.deepEqual(
+    splitMath("> - $$x$$ tail").map((s) => (s.kind === "math" ? `math:${s.tex}` : `md:${s.text}`)),
+    ["math:x", "md:>   tail"],
+  );
+});
+
+test("accent and argument commands keep their argument in inline math", () => {
+  assert.equal(rewriteInlineMath("so $\\hat{x} + \\binom{n}{k}$ holds"), "so `x̂ + (n choose k)` holds");
+});
+
+test("indented code is not a formula, as inline math already reads it", () => {
+  const source = "text\n\n    $$x$$\n\nafter";
+  assert.deepEqual(splitMath(source), [{ kind: "markdown", text: source }]);
+  assert.deepEqual(splitMath("   $$x$$").map((s) => s.kind), ["math"]);
+});
+
+test("the typeset page carries the TeX as script data it cannot close", () => {
+  const page = mathPage("x </script><script>alert(1)</script> \\frac{a}{b}", "#ededf0", 17);
+  assert.equal(page.match(/<\/script>/g).length, 2);
+  assert.ok(page.includes("\\u003c/script>\\u003cscript>alert(1)"));
+  assert.ok(page.includes(JSON.stringify("\\frac{a}{b}").slice(1, -1)));
+});
+
+test("the typeset page uses the desktop's MathJax, the theme ink and the reader's size", () => {
+  const page = mathPage("x^2", "rgb(30, 30, 30)", 19.6);
+  assert.equal(MATHJAX_SCRIPT, "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js");
+  assert.ok(page.includes(`<script src="${MATHJAX_SCRIPT}" onerror="kokoFail('offline')">`));
+  assert.ok(page.includes("color:rgb(30, 30, 30);font-size:19.6px"));
+  assert.ok(page.includes(`maxBuffer:${MATH_SOURCE_LIMIT}`));
+  assert.ok(page.includes("MathJax.svgStylesheet()"), "hides the assistive copy of each formula");
 });

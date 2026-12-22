@@ -16,10 +16,13 @@ fn seq(entry: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::Notice { seq, .. }
         | TranscriptEntry::Reverted { seq, .. }
         | TranscriptEntry::OutsideRepoChanged { seq, .. }
+        | TranscriptEntry::OutsideEditsDetected { seq, .. }
         | TranscriptEntry::PullRequestLinked { seq, .. }
         | TranscriptEntry::Rotation { seq, .. }
         | TranscriptEntry::SessionCleared { seq, .. }
         | TranscriptEntry::SettingsChanged { seq, .. }
+        | TranscriptEntry::ContextChanged { seq, .. }
+        | TranscriptEntry::AgentUpdated { seq, .. }
         | TranscriptEntry::History { seq, .. }
         | TranscriptEntry::Forked { seq, .. } => *seq,
     }
@@ -217,10 +220,13 @@ fn turn(entry: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::Notice { turn_id, .. }
         | TranscriptEntry::Reverted { turn_id, .. }
         | TranscriptEntry::OutsideRepoChanged { turn_id, .. }
+        | TranscriptEntry::OutsideEditsDetected { turn_id, .. }
         | TranscriptEntry::PullRequestLinked { turn_id, .. }
         | TranscriptEntry::Rotation { turn_id, .. }
         | TranscriptEntry::SessionCleared { turn_id, .. }
         | TranscriptEntry::SettingsChanged { turn_id, .. }
+        | TranscriptEntry::ContextChanged { turn_id, .. }
+        | TranscriptEntry::AgentUpdated { turn_id, .. }
         | TranscriptEntry::History { turn_id, .. }
         | TranscriptEntry::Forked { turn_id, .. } => *turn_id,
     }

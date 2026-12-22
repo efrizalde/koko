@@ -10,7 +10,11 @@
 //! and kept when a snapshot is restored.
 
 pub mod generated;
+pub mod history;
 mod legacy_encoding;
+
+/// Legacy text decoding shared by diffs and the file pane (#167).
+pub use legacy_encoding::{decode_text, detected_encoding, encode_text};
 pub mod seed;
 
 use koko_protocol::process::{NoWindow, SpawnError};
@@ -19,6 +23,38 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, anyhow};
 use tokio::process::Command;
+
+/// Environment variables that point git at a repository other than the one
+/// its working folder names. A daemon started from a git hook, wrapper, or
+/// IDE task can inherit them, so every git command clears them first.
+/// Variables a caller then sets for one command still apply and win.
+pub const REPO_LOCATION_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+/// Clear inherited repository-location variables from a git command.
+/// Call before setting any deliberate per-command environment.
+pub fn scrub_git_env(cmd: &mut Command) {
+    koko_protocol::process::strip_spawn_env(cmd);
+    for name in REPO_LOCATION_ENV {
+        cmd.env_remove(name);
+    }
+}
+
+/// [`scrub_git_env`] for a blocking command.
+pub fn scrub_git_env_std(cmd: &mut std::process::Command) {
+    koko_protocol::process::strip_spawn_env_std(cmd);
+    for name in REPO_LOCATION_ENV {
+        cmd.env_remove(name);
+    }
+}
 
 pub const AUTHOR_NAME: &str = "Koko";
 pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
@@ -73,6 +109,23 @@ const PLUMBING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 /// How long a stopped checkout's process tree gets to exit on its own
 /// before it is killed outright.
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The low-speed window for a worktree checkout's first attempt, applied
+/// through environment-scoped `http.lowSpeedLimit`/`http.lowSpeedTime`
+/// config: a transfer under this many bytes per second for this many
+/// seconds is a dead socket, not a slow one, so git gives up in about
+/// half a minute instead of sitting until [`CHECKOUT_TIMEOUT`]. The one
+/// retry runs with the limit disabled, so a slow-but-alive remote still
+/// finishes; the retry shares the checkout's total time budget.
+const STALL_LOW_SPEED_LIMIT: &str = "1000";
+const STALL_LOW_SPEED_TIME: &str = "30";
+
+/// Whether git's stderr is the low-speed abort: curl's wording for a
+/// transfer that stayed under `http.lowSpeedLimit` for the whole
+/// `http.lowSpeedTime` window.
+fn is_stall_abort(stderr: &str) -> bool {
+    stderr.contains("Operation too slow")
+}
 
 /// A git command that ran past its limit and was stopped, tree and all.
 /// Typed so checkout callers can turn it into a clear, retryable failure
@@ -135,13 +188,61 @@ fn taskkill_tree(pid: u32) {
         .status();
 }
 
+/// A snapshot's temporary index and its lock file, removed when dropped.
+struct TemporaryIndex(PathBuf);
+
+impl Drop for TemporaryIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.as_os_str().to_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(PathBuf::from(lock));
+    }
+}
+
 /// Owns a spawned git command's process tree until it is proven finished.
 /// Dropping it armed (the caller cancelled, or the future was dropped)
 /// stops the tree the same way a timeout does, so no git, hook, or fetch
 /// helper is left running behind a creation that already gave up.
 struct TreeGuard {
     pid: u32,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     armed: bool,
+}
+
+// Git for Windows can leave a filter running behind an exited shell. A job
+// retains these descendants even after their parent PID disappears. On normal
+// completion close the handle without killing any long-lived credential helpers.
+#[cfg(windows)]
+fn git_job(child: &tokio::process::Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    let process = child.raw_handle()?;
+    // SAFETY: child owns the live process handle. The unnamed job is owned
+    // exactly once, including when a parent job disallows nested jobs.
+    unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(handle);
+        (AssignProcessToJobObject(handle, process) != 0).then_some(job)
+    }
+}
+
+impl TreeGuard {
+    fn terminate(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: the guard holds the job handle for the duration of this call.
+            if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1) } != 0 {
+                return;
+            }
+        }
+        terminate_tree(self.pid);
+    }
 }
 
 impl Drop for TreeGuard {
@@ -149,7 +250,7 @@ impl Drop for TreeGuard {
         if !self.armed {
             return;
         }
-        terminate_tree(self.pid);
+        self.terminate();
         // Drop cannot wait, so a detached thread finishes the job on Unix.
         // It stops polling as soon as the group is gone, so it never
         // signals a recycled id. On Windows `terminate_tree` is already a
@@ -171,6 +272,70 @@ impl Drop for TreeGuard {
     }
 }
 
+/// Progress git itself reports during a checkout or the fetch a partial
+/// clone needs first (`Updating files: 42% (123/456)`, `Receiving objects:
+/// 42% (123/456), 1.23 MiB | ...`). `phase` is `"checking-out"` for file
+/// updates and `"fetching"` for object transfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckoutProgress {
+    pub phase: &'static str,
+    pub percent: u8,
+    pub items_done: u64,
+    pub items_total: u64,
+    pub bytes_done: Option<u64>,
+    /// Transfer rate git reports after the byte count, when it reports one.
+    pub bytes_per_sec: Option<u64>,
+}
+
+/// Receives [`CheckoutProgress`] as git reports it, from the pipe task.
+pub type CheckoutProgressCallback = std::sync::Arc<dyn Fn(CheckoutProgress) + Send + Sync>;
+
+/// Parse one git progress segment (stderr split on carriage returns), or
+/// `None` for ordinary output. A `remote:` prefix is git relaying the
+/// server's counting and compressing lines during a fetch.
+fn parse_checkout_progress(segment: &str) -> Option<CheckoutProgress> {
+    let text = segment.trim().strip_prefix("remote:").map(str::trim).unwrap_or(segment.trim());
+    let (label, rest) = text.split_once(':')?;
+    let phase = match label.trim() {
+        "Updating files" | "Checking out files" => "checking-out",
+        "Receiving objects" | "Resolving deltas" | "Counting objects" | "Compressing objects" => "fetching",
+        _ => return None,
+    };
+    let rest = rest.trim();
+    let (percent, rest) = rest.split_once('%')?;
+    let percent: u8 = percent.trim().parse().ok()?;
+    let counts = rest.trim().strip_prefix('(')?;
+    let (counts, after) = counts.split_once(')')?;
+    let (done, total) = counts.split_once('/')?;
+    let size = |value: &str, unit: &str| -> Option<u64> {
+        let scale = match unit.trim_end_matches("/s") {
+            "B" => 1.0,
+            "KiB" | "KB" => 1024.0,
+            "MiB" | "MB" => 1024.0 * 1024.0,
+            "GiB" | "GB" => 1024.0 * 1024.0 * 1024.0,
+            _ => return None,
+        };
+        Some((value.parse::<f64>().ok()? * scale) as u64)
+    };
+    let tail = after.trim().strip_prefix(',').map(str::trim);
+    let bytes_done = tail.and_then(|tail| {
+        let mut parts = tail.split_whitespace();
+        size(parts.next()?, parts.next()?)
+    });
+    let bytes_per_sec = tail.and_then(|tail| tail.split_once('|')).and_then(|(_, rate)| {
+        let mut parts = rate.split_whitespace();
+        size(parts.next()?, parts.next()?)
+    });
+    Some(CheckoutProgress {
+        phase,
+        percent: percent.min(100),
+        items_done: done.trim().parse().ok()?,
+        items_total: total.trim().parse().ok()?,
+        bytes_done,
+        bytes_per_sec,
+    })
+}
+
 /// Why a bounded git command produced no output.
 enum RunFailure {
     Spawn(std::io::Error),
@@ -184,14 +349,23 @@ enum RunFailure {
 /// reason to wait past the limit. On timeout the tree is asked to exit,
 /// killed after [`TERMINATE_GRACE`] if it has not, and the root is reaped
 /// before this returns, so the caller can clean up and retry at once.
-async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Result<std::process::Output, RunFailure> {
+async fn run_tree(
+    mut cmd: Command,
+    limit: Option<std::time::Duration>,
+    progress: Option<CheckoutProgressCallback>,
+) -> Result<std::process::Output, RunFailure> {
     use tokio::io::AsyncReadExt;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn().map_err(RunFailure::Spawn)?;
     let pid = child.id().expect("spawned git command");
-    let mut guard = TreeGuard { pid, armed: true };
+    let mut guard = TreeGuard {
+        pid,
+        armed: true,
+        #[cfg(windows)]
+        job: git_job(&child),
+    };
     fn pump<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         pipe: Option<R>,
     ) -> (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
@@ -210,7 +384,44 @@ async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Resul
         (buffer, task)
     }
     let (stdout, mut stdout_task) = pump(child.stdout.take());
-    let (stderr, mut stderr_task) = pump(child.stderr.take());
+    // With a progress callback, stderr is read segment by segment (git
+    // rewrites its progress line with carriage returns): progress segments
+    // go to the callback and stay out of the collected output, so a failure
+    // message keeps git's words without hundreds of progress rewrites.
+    let (stderr, mut stderr_task) = match progress {
+        None => pump(child.stderr.take()),
+        Some(callback) => {
+            let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let into = buffer.clone();
+            let mut pipe = child.stderr.take();
+            let task = tokio::spawn(async move {
+                let Some(pipe) = pipe.as_mut() else { return };
+                let mut pending: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let handle = |segment: &[u8], into: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+                    let text = String::from_utf8_lossy(segment);
+                    match parse_checkout_progress(&text) {
+                        Some(progress) => callback(progress),
+                        None => into.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(segment),
+                    }
+                };
+                while let Ok(read) = pipe.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&chunk[..read]);
+                    while let Some(end) = pending.iter().position(|byte| *byte == b'\r' || *byte == b'\n') {
+                        let segment: Vec<u8> = pending.drain(..=end).collect();
+                        handle(&segment, &into);
+                    }
+                }
+                if !pending.is_empty() {
+                    handle(&pending, &into);
+                }
+            });
+            (buffer, task)
+        }
+    };
     let work = async {
         let status = child.wait().await;
         let _ = tokio::join!(&mut stdout_task, &mut stderr_task);
@@ -220,7 +431,7 @@ async fn run_tree(mut cmd: Command, limit: Option<std::time::Duration>) -> Resul
         Some(limit) => match tokio::time::timeout(limit, work).await {
             Ok(status) => status,
             Err(_) => {
-                terminate_tree(pid);
+                guard.terminate();
                 if tokio::time::timeout(TERMINATE_GRACE, child.wait()).await.is_err() {
                     force_kill_tree(pid);
                     let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
@@ -418,13 +629,19 @@ pub struct WorkingDiffFile {
 }
 
 /// One commit of `git log`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogEntry {
     pub hash: String,
     pub author: String,
     /// Author date, strict ISO 8601.
     pub date: String,
     pub subject: String,
+    /// Parent hashes, first parent first; empty for a root commit.
+    pub parents: Vec<String>,
+    /// Branch, remote, and tag labels pointing at this commit (`tag: v1` keeps its prefix).
+    pub refs: Vec<String>,
+    /// The full commit message; empty when the caller only asked for the subject.
+    pub message: String,
 }
 
 /// One path of a `--name-status -M` listing.
@@ -442,6 +659,59 @@ pub struct PathChange {
 pub struct LogEntryWithFiles {
     pub entry: LogEntry,
     pub files: Vec<PathChange>,
+}
+
+/// One blob inspected from a git revision without loading oversized payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobInfo {
+    pub oid: String,
+    pub size: u64,
+    pub header: Vec<u8>,
+}
+
+/// Full bytes of a blob read from a git revision within a caller-supplied cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobData {
+    pub oid: String,
+    pub size: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a blob read from git returned no bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobReadError {
+    InvalidArg,
+    TooLarge { size: u64 },
+    Failed(String),
+}
+
+/// Validates a full git object id (SHA-1 or SHA-256 hex) so revision arguments
+/// cannot inject flags or ref expressions.
+pub fn is_valid_oid(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_blob_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|part| part == "..")
+}
+
+/// The destination path of a `git diff --numstat` path field.
+/// Only expands rename syntax (`" => "`) so literal braces in filenames
+/// (such as Windows `{GUID}.db` cache files) are preserved intact.
+fn numstat_new_path(rest: &str) -> String {
+    let Some(arrow) = rest.find(" => ") else {
+        return rest.to_string();
+    };
+    if let Some(open) = rest[..arrow].rfind('{')
+        && let Some(rel_close) = rest[arrow + 4..].find('}')
+    {
+        let close = arrow + 4 + rel_close;
+        let prefix = &rest[..open];
+        let new_part = &rest[arrow + 4..close];
+        let suffix = &rest[close + 1..];
+        return format!("{prefix}{new_part}{suffix}").replace("//", "/");
+    }
+    rest[arrow + 4..].to_string()
 }
 
 pub use koko_protocol::{Diff, DiffStat, FileChange, FileStatus, WorktreeHead};
@@ -476,6 +746,7 @@ impl Repo {
     /// `legacy_encoding` decodes for display.
     async fn git_env_bytes(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         for (k, v) in env {
@@ -492,6 +763,7 @@ impl Repo {
     /// than a transport failure (for example `update-index --really-refresh`).
     async fn git_env_allow_nonzero(&self, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         for (k, v) in env {
@@ -513,9 +785,10 @@ impl Repo {
             Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
         }
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
-        match run_tree(cmd, Some(PROBE_TIMEOUT)).await {
+        match run_tree(cmd, Some(PROBE_TIMEOUT), None).await {
             Ok(out) => probe_state(Ok(out), path),
             Err(RunFailure::Spawn(error)) => probe_state(Err(error), path),
             Err(RunFailure::TimedOut) => RepoState::Failed(format!("git did not answer within {} seconds", PROBE_TIMEOUT.as_secs())),
@@ -548,8 +821,9 @@ impl Repo {
     /// Whether git ignores `path` (relative to the workdir). A tracked file is
     /// not ignored: its changes would still be committed.
     pub async fn is_ignored(&self, path: &str) -> Result<bool> {
-        let out = Command::new("git")
-            .no_window()
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        let out = cmd
             .arg("-C")
             .arg(&self.workdir)
             .args(["check-ignore", "-q", "--"])
@@ -570,8 +844,9 @@ impl Repo {
 
     /// Whether git tracks `path` (in the index), so writing a secret to it would put the secret in commits.
     pub async fn is_tracked(&self, path: &str) -> Result<bool> {
-        let out = Command::new("git")
-            .no_window()
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        let out = cmd
             .arg("-C")
             .arg(&self.workdir)
             .args(["ls-files", "--error-unmatch", "--"])
@@ -820,9 +1095,13 @@ impl Repo {
     ) -> Result<String> {
         let (working_index, head) = tokio::join!(self.index_path(), self.head());
         let index = git_dir.join(format!("koko-index-{}", uuid::Uuid::new_v4().simple()));
+        // Removed however this ends, a snapshot cut short by its caller's
+        // time budget included: git's tree is stopped by `TreeGuard`, and
+        // its temporary index must not stay behind in the git directory.
+        let _index_files = TemporaryIndex(index.clone());
         let index_str = index.to_string_lossy().to_string();
         let env = [("GIT_INDEX_FILE", index_str.as_str())];
-        let result = async {
+        async {
             let mut from_snapshot_index = false;
             let mut seed_metadata = None;
             let kept = reuse.then(|| persistent.to_path_buf());
@@ -923,12 +1202,7 @@ impl Repo {
             tokio::fs::rename(&index, persistent).await.with_context(|| format!("keep snapshot index {}", persistent.display()))?;
             Ok(commit)
         }
-        .await;
-        let _ = tokio::fs::remove_file(&index).await;
-        let mut lock = index.as_os_str().to_os_string();
-        lock.push(".lock");
-        let _ = tokio::fs::remove_file(PathBuf::from(lock)).await;
-        result
+        .await
     }
 
     /// Whether sparse checkout can explain a failed staging step: the
@@ -1019,6 +1293,7 @@ impl Repo {
             return Ok(());
         }
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(["update-index", "-z", "--index-info"]);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.envs(env.iter().copied());
@@ -1215,7 +1490,7 @@ impl Repo {
             let del = parts.next().unwrap_or("-");
             let rest = parts.next().unwrap_or("");
             // Renames appear as "old => new" or "{a => b}/x" in numstat; match on the new path.
-            let path = rest.split(" => ").last().unwrap_or(rest).replace(['{', '}'], "");
+            let path = numstat_new_path(rest);
             if let Some(f) = files.iter_mut().find(|f| f.path == path || f.path.ends_with(&path)) {
                 if add == "-" {
                     f.binary = true;
@@ -1238,6 +1513,112 @@ impl Repo {
             }
         }
         Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None, head: Some(head) })
+    }
+
+    /// Inspect a blob at `rev:path`: OID, exact byte size, and up to `header_bytes`
+    /// leading bytes. Returns `Ok(None)` when the path does not exist at `rev` or
+    /// is not a blob.
+    pub async fn blob_info(&self, rev: &str, path: &str, header_bytes: usize) -> Result<Option<BlobInfo>, BlobReadError> {
+        let Some((oid, size)) = self.resolve_blob(rev, path).await? else {
+            return Ok(None);
+        };
+        let header = if header_bytes > 0 && size > 0 {
+            let mut bytes = self.read_blob_bounded(&oid, header_bytes.min(size as usize)).await?;
+            bytes.truncate(header_bytes);
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok(Some(BlobInfo { oid, size, header }))
+    }
+
+    /// Read a blob at `rev:path` in full when its size is at most `max_bytes`.
+    /// Returns `Ok(None)` when the path does not exist at `rev` or is not a blob.
+    pub async fn blob_bytes(&self, rev: &str, path: &str, max_bytes: usize) -> Result<Option<BlobData>, BlobReadError> {
+        let Some((oid, size)) = self.resolve_blob(rev, path).await? else {
+            return Ok(None);
+        };
+        if size > max_bytes as u64 {
+            return Err(BlobReadError::TooLarge { size });
+        }
+        let bytes = self.read_blob_bounded(&oid, max_bytes).await?;
+        if bytes.len() as u64 > max_bytes as u64 {
+            return Err(BlobReadError::TooLarge { size: bytes.len() as u64 });
+        }
+        Ok(Some(BlobData { oid, size, bytes }))
+    }
+
+    async fn resolve_blob(&self, rev: &str, path: &str) -> Result<Option<(String, u64)>, BlobReadError> {
+        if !is_valid_oid(rev) || !is_safe_blob_path(path) {
+            return Err(BlobReadError::InvalidArg);
+        }
+        let spec = format!("{rev}:{path}");
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        cmd.arg("-C")
+            .arg(&self.workdir)
+            .args(["cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)"])
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| BlobReadError::Failed(e.to_string()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(spec.as_bytes()).await;
+            let _ = stdin.write_all(b"\n").await;
+            let _ = stdin.shutdown().await;
+        }
+        let output = match tokio::time::timeout(PLUMBING_TIMEOUT, child.wait_with_output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => return Err(BlobReadError::Failed(e.to_string())),
+            Err(_) => return Err(BlobReadError::Failed("git cat-file timed out".into())),
+        };
+        if !output.status.success() {
+            return Err(BlobReadError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        }
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if line.ends_with(" missing") || line.is_empty() {
+            return Ok(None);
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(kind), Some(oid), Some(size_str)) = (parts.next(), parts.next(), parts.next()) else {
+            return Ok(None);
+        };
+        if kind != "blob" || !is_valid_oid(oid) {
+            return Ok(None);
+        }
+        let size = size_str.parse::<u64>().map_err(|_| BlobReadError::Failed("invalid blob size".into()))?;
+        Ok(Some((oid.to_string(), size)))
+    }
+
+    async fn read_blob_bounded(&self, oid: &str, limit: usize) -> Result<Vec<u8>, BlobReadError> {
+        use tokio::io::AsyncReadExt;
+        let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
+        cmd.arg("-C")
+            .arg(&self.workdir)
+            .args(["cat-file", "blob", oid])
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| BlobReadError::Failed(e.to_string()))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| BlobReadError::Failed("missing stdout".into()))?;
+        let mut buf = Vec::new();
+        let read_fut = async {
+            let mut limited = (&mut stdout).take((limit.saturating_add(1)) as u64);
+            limited.read_to_end(&mut buf).await
+        };
+        let read_res = tokio::time::timeout(PLUMBING_TIMEOUT, read_fut).await;
+        drop(stdout);
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        match read_res {
+            Ok(Ok(_)) => Ok(buf),
+            Ok(Err(e)) => Err(BlobReadError::Failed(e.to_string())),
+            Err(_) => Err(BlobReadError::Failed("git cat-file timed out".into())),
+        }
     }
 
     /// Flag files whose head carries a generated-code marker: one
@@ -1301,11 +1682,15 @@ impl Repo {
     // ---- state queries used by delegated-worktree cleanup ----
 
     /// Whether the working tree has no changes, counting untracked files
-    /// (ignored files do not count). Bounded like the other probes around
-    /// creation: a hung status (a stuck file-system monitor, say) must not
-    /// hold a checkout failure path, or the queue behind it, forever.
+    /// (ignored files do not count). Display settings that hide untracked
+    /// files or submodule changes never make a dirty tree read as clean:
+    /// this decides whether a checkout may move, so it looks at the real
+    /// state. Bounded like the other probes around creation: a hung status
+    /// (a stuck file-system monitor, say) must not hold a checkout failure
+    /// path, or the queue behind it, forever.
     pub async fn is_clean(&self) -> Result<bool> {
-        Ok(self.git_checked(&["status", "--porcelain"], std::time::Duration::from_secs(120)).await?.stdout.is_empty())
+        let args = ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"];
+        Ok(self.git_checked(&args, std::time::Duration::from_secs(120)).await?.stdout.is_empty())
     }
 
     /// Branch tips, the current branch and `origin/HEAD` in one git call that
@@ -1353,10 +1738,12 @@ impl Repo {
     }
 
     /// `git status --porcelain` lines, leaving out `exclude` (paths relative to
-    /// the workdir, such as the nested repositories of a group folder).
+    /// the workdir, such as the nested repositories of a group folder). Like
+    /// `is_clean`, settings that hide untracked files or submodule changes
+    /// do not apply: callers decide whether a checkout is clean or changed.
     pub async fn status_porcelain(&self, exclude: &[String]) -> Result<Vec<String>> {
         let excludes = exclude_pathspecs(exclude);
-        let mut args = vec!["status", "--porcelain", "--", "."];
+        let mut args = vec!["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", "."];
         args.extend(excludes.iter().map(String::as_str));
         Ok(self.git(&args).await?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
     }
@@ -1501,6 +1888,34 @@ impl Repo {
         self.git_checked(&["branch", if force { "-D" } else { "-d" }, "--", branch], PLUMBING_TIMEOUT).await.map(|_| ())
     }
 
+    /// Undo a branch this call created for a worktree checkout that failed
+    /// or was cancelled (#597). Deletes only when every check confirms it
+    /// is still exactly that branch: the checkout folder is gone, the ref
+    /// is not symbolic, no worktree has it checked out, and it still points
+    /// at `expected`, the source commit it was created from. The delete
+    /// itself is an expected-old-value ref update, so a branch moved in
+    /// the race window survives. Any check that cannot confirm safety
+    /// keeps the branch and returns `false`.
+    pub async fn delete_created_branch(&self, branch: &str, expected: &str, dir: Option<&Path>) -> bool {
+        if dir.is_some_and(Path::exists) {
+            return false;
+        }
+        let reference = format!("refs/heads/{branch}");
+        if self.git_checked(&["symbolic-ref", "-q", &reference], PLUMBING_TIMEOUT).await.is_ok() {
+            return false;
+        }
+        if self.rev_parse(&reference).await.ok().as_deref() != Some(expected) {
+            return false;
+        }
+        let Ok(worktrees) = self.git_checked(&["worktree", "list", "--porcelain"], PLUMBING_TIMEOUT).await else {
+            return false;
+        };
+        if worktrees.stdout.lines().any(|line| line == format!("branch {reference}")) {
+            return false;
+        }
+        self.git_checked(&["update-ref", "-d", &reference, expected], PLUMBING_TIMEOUT).await.is_ok()
+    }
+
     /// Files and lines changed from `base` to `head` (binary files count as a file).
     pub async fn diffstat(&self, base: &str, head: &str) -> Result<DiffStat> {
         let numstat = self.git(&["diff", "--numstat", "-M", base, head]).await?;
@@ -1527,8 +1942,25 @@ impl Repo {
         self.output_with(args, env, timeout).await
     }
 
+    /// Like [`Repo::output_env`], forwarding git progress lines to `progress` as they arrive.
+    /// Dropping this future stops the whole git process tree.
+    pub async fn output_env_progress(&self, args: &[&str], env: &[(&str, &str)], progress: CheckoutProgressCallback) -> Result<GitOutput> {
+        self.output_with_progress(args, env, None, Some(progress)).await
+    }
+
     async fn output_with(&self, args: &[&str], env: &[(&str, &str)], timeout: Option<std::time::Duration>) -> Result<GitOutput> {
+        self.output_with_progress(args, env, timeout, None).await
+    }
+
+    async fn output_with_progress(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        timeout: Option<std::time::Duration>,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<GitOutput> {
         let mut cmd = Command::new("git").no_window();
+        scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         // Never wait for a person at a prompt or an editor.
@@ -1536,10 +1968,16 @@ impl Repo {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        if progress.is_some() {
+            // Git only reports checkout and fetch progress on a terminal, or
+            // once this delay passes; zero makes it report from the start
+            // even with stderr piped, which the callback parses.
+            cmd.env("GIT_PROGRESS_DELAY", "0");
+        }
         // The tree runner, not `cmd.output()`: past `timeout` (or on
         // cancellation) git's hooks and helpers are stopped with it, so a
         // timed-out command leaves no orphan processes behind.
-        let out = match run_tree(cmd, timeout).await {
+        let out = match run_tree(cmd, timeout, progress).await {
             Ok(out) => out,
             Err(RunFailure::Spawn(error)) => return Err(spawn_error(error).into()),
             Err(RunFailure::TimedOut) => {
@@ -1570,25 +2008,110 @@ impl Repo {
     /// existing cleanup (branch and folder removal) runs after this
     /// returns, with the whole process tree already stopped.
     async fn checkout(&self, args: &[&str], limit: std::time::Duration) -> Result<()> {
-        match self.git_checked(args, limit).await {
-            Ok(_) => Ok(()),
+        self.checkout_env(args, limit, &[], None).await.map(|_| ())
+    }
+
+    /// One checkout attempt with extra environment. The error keeps git's
+    /// own words (the stall-retry caller reads them for the low-speed
+    /// abort); a timeout becomes the same clear failure as [`Repo::checkout`].
+    async fn checkout_env(
+        &self,
+        args: &[&str],
+        limit: std::time::Duration,
+        env: &[(&str, &str)],
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
+        let out = match self.output_with_progress(args, env, Some(limit), progress).await {
+            Ok(out) => out,
             Err(error) if error.downcast_ref::<GitTimedOut>().is_some() => {
                 let waited = if limit.as_secs() >= 60 {
                     format!("{} minutes", limit.as_secs() / 60)
                 } else {
                     format!("{} seconds", limit.as_secs())
                 };
-                Err(anyhow!(
-                    "The checkout timed out after {waited} and was stopped, so other chats can start.                      Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
-                ))
+                return Err(error.context(format!(
+                    "The checkout timed out after {waited} and was stopped, so other chats can start. Try again; a very large repository on a slow connection may need a faster link or a smaller checkout."
+                )));
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        if out.success { Ok(()) } else { Err(anyhow!("git {} failed: {}", args.join(" "), out.stderr)) }
+    }
+
+    /// Environment-scoped git config for one command: `pairs` appended
+    /// after any `GIT_CONFIG_*` entries already in effect (this repo's
+    /// extra environment first, then the process environment), so an
+    /// existing entry is never clobbered and the appended value wins for
+    /// a single-valued key. The user's config files and the command's
+    /// arguments stay untouched.
+    fn config_env(&self, pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        let lookup = |name: &str| {
+            self.env.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone()).or_else(|| std::env::var(name).ok())
+        };
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if let Some(count) = lookup("GIT_CONFIG_COUNT").and_then(|count| count.parse::<usize>().ok()) {
+            for index in 0..count {
+                if let (Some(key), Some(value)) = (lookup(&format!("GIT_CONFIG_KEY_{index}")), lookup(&format!("GIT_CONFIG_VALUE_{index}")))
+                {
+                    entries.push((key, value));
+                }
+            }
         }
+        entries.extend(pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+        let mut env = vec![("GIT_CONFIG_COUNT".to_string(), entries.len().to_string())];
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{index}"), key));
+            env.push((format!("GIT_CONFIG_VALUE_{index}"), value));
+        }
+        env
+    }
+
+    /// A worktree checkout whose first attempt gives up on a stalled
+    /// transfer (see [`STALL_LOW_SPEED_LIMIT`]) and retries once without
+    /// the low-speed limit, inside the same total `limit`: a dead socket
+    /// fails in about half a minute and the retry either finishes on a
+    /// slow-but-alive remote or surfaces git's error for creation to
+    /// show, instead of one attempt sitting on the socket until the
+    /// whole checkout timeout. `created_branch` names a branch the
+    /// attempt itself creates (`worktree add -b`): git removes the
+    /// folder when a checkout fails but leaves that branch, so it is
+    /// deleted before the retry recreates it. A stall can only happen
+    /// once checkout is running, so a pre-existing branch of that name
+    /// (which fails before any transfer) is never deleted here.
+    async fn checkout_stall_retry(
+        &self,
+        args: &[&str],
+        limit: std::time::Duration,
+        created_branch: Option<(&str, &str, &Path)>,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
+        let limited = self.config_env(&[("http.lowSpeedLimit", STALL_LOW_SPEED_LIMIT), ("http.lowSpeedTime", STALL_LOW_SPEED_TIME)]);
+        let limited: Vec<(&str, &str)> = limited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        let error = match self.checkout_env(args, limit, &limited, progress.clone()).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if !is_stall_abort(&format!("{error:#}")) {
+            return Err(error);
+        }
+        if let Some((branch, expected, dir)) = created_branch {
+            // Git removed the folder when the checkout failed; the branch
+            // goes only if it is still the one this attempt created.
+            self.delete_created_branch(branch, expected, Some(dir)).await;
+        }
+        let remaining = limit.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(error);
+        }
+        let unlimited = self.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
+        let unlimited: Vec<(&str, &str)> = unlimited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        self.checkout_env(args, remaining, &unlimited, progress).await
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
     pub async fn status_entries(&self) -> Result<Vec<StatusEntry>> {
-        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+        let out = self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]).await?;
         let mut entries = Vec::new();
         let mut parts = out.split('\0').filter(|part| !part.is_empty());
         while let Some(part) = parts.next() {
@@ -1621,6 +2144,7 @@ impl Repo {
                     author: fields.next()?.to_string(),
                     date: fields.next()?.to_string(),
                     subject: fields.next().unwrap_or("").to_string(),
+                    ..Default::default()
                 })
             })
             .collect())
@@ -1649,6 +2173,7 @@ impl Repo {
                 author: author.to_string(),
                 date: date.to_string(),
                 subject: fields.next().unwrap_or("").to_string(),
+                ..Default::default()
             };
             entries.push(LogEntryWithFiles { entry, files: parse_name_status(files) });
         }
@@ -1846,25 +2371,113 @@ impl Repo {
     /// sparse, fetching missing files in a partial clone): bounded by
     /// [`CHECKOUT_TIMEOUT`], with the whole process tree stopped past it,
     /// so one hung checkout fails visibly and frees creation for the chats
-    /// queued behind it instead of holding them forever.
+    /// queued behind it instead of holding them forever. A transfer that
+    /// stalls on a dead socket gives up far sooner and retries once
+    /// without the low-speed limit (see [`Repo::checkout_stall_retry`]).
     pub async fn worktree_add(&self, path: &Path, branch: &str, start: Option<&str>) -> Result<()> {
         self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
     }
 
+    /// [`Repo::worktree_add`], forwarding git's own checkout and fetch
+    /// progress to `progress` as it is reported.
+    pub async fn worktree_add_with_progress(
+        &self,
+        path: &Path,
+        branch: &str,
+        start: Option<&str>,
+        progress: CheckoutProgressCallback,
+    ) -> Result<()> {
+        self.worktree_add_within_progress(path, branch, start, CHECKOUT_TIMEOUT, Some(progress)).await
+    }
+
     async fn worktree_add_within(&self, path: &Path, branch: &str, start: Option<&str>, limit: std::time::Duration) -> Result<()> {
+        self.worktree_add_within_progress(path, branch, start, limit, None).await
+    }
+
+    async fn worktree_add_within_progress(
+        &self,
+        path: &Path,
+        branch: &str,
+        start: Option<&str>,
+        limit: std::time::Duration,
+        progress: Option<CheckoutProgressCallback>,
+    ) -> Result<()> {
         let p = path.to_string_lossy().to_string();
-        // A remote-tracking start (`origin/feature`) must not become the new branch's upstream.
-        let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
-        if let Some(start) = start {
-            args.push(start);
+        // The source commit the new branch will point at, so a stall retry
+        // can tell its own branch from one somebody else moved. Unresolvable
+        // here means the add fails plainly and no branch is touched, unless
+        // git confirms HEAD is unborn: a fresh repository with no commit
+        // yet has no paths to check out, so the worktree starts orphaned
+        // on the new branch instead of bouncing the first message. The
+        // ordinary form cannot say that: `--no-track` conflicts with the
+        // orphan git would infer. A HEAD ref that exists but does not
+        // resolve to a commit is corruption, not an empty repository, and
+        // keeps the ordinary form and its real git error.
+        let source = self.rev_parse(start.unwrap_or("HEAD")).await.ok();
+        let orphan = start.is_none() && source.is_none() && self.head_is_unborn().await;
+        let args = if orphan {
+            vec!["worktree", "add", "--orphan", "-b", branch, &p]
+        } else {
+            // A remote-tracking start must not become the new branch's tracked branch.
+            let mut args = vec!["worktree", "add", "--no-track", "-b", branch, &p];
+            if let Some(start) = start {
+                args.push(start);
+            }
+            args
+        };
+        let created = source.as_deref().map(|expected| (branch, expected, path));
+        let target = self.workdir.join(path);
+        let new_path = matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let result = self.checkout_stall_retry(&args, limit, created, progress).await;
+        if new_path && result.as_ref().is_err_and(|e| e.is::<GitTimedOut>()) {
+            self.unlock_interrupted_add(&target, branch).await;
         }
-        self.checkout(&args, limit).await
+        result
+    }
+
+    // A killed git can leave its temporary "initializing" lock behind.
+    // Ordinary cleanup cannot remove or prune that registration. Only release
+    // the exact new checkout's initialization lock, never force-remove a tree.
+    async fn unlock_interrupted_add(&self, path: &Path, branch: &str) {
+        let Ok(target) = path.canonicalize() else { return };
+        let Ok(list) = self.git_checked(&["worktree", "list", "--porcelain", "-z"], PROBE_TIMEOUT).await else { return };
+        let expected = format!("branch refs/heads/{branch}");
+        for entry in list.stdout.split("\0\0") {
+            let mut fields = entry.split('\0');
+            let Some(dir) = fields.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
+            if fields.clone().any(|line| line == expected)
+                && fields.any(|line| line == "locked initializing")
+                && Path::new(dir).canonicalize().is_ok_and(|p| p == target)
+            {
+                let _ = self.git_checked(&["worktree", "unlock", dir], PROBE_TIMEOUT).await;
+                break;
+            }
+        }
+    }
+
+    /// Whether HEAD names a branch that does not exist yet, as in a fresh
+    /// `git init`: git confirms the symbolic target, and the target ref
+    /// itself does not resolve. A ref that resolves to a missing or
+    /// non-commit object answers `false`, so corruption is never treated
+    /// as an empty repository.
+    async fn head_is_unborn(&self) -> bool {
+        let Ok(head_ref) = self.git_checked(&["symbolic-ref", "-q", "HEAD"], PLUMBING_TIMEOUT).await else {
+            return false;
+        };
+        let head_ref = head_ref.stdout.trim();
+        !head_ref.is_empty() && self.git_checked(&["rev-parse", "--verify", "-q", head_ref], PLUMBING_TIMEOUT).await.is_err()
     }
 
     /// Restore a managed worktree on its retained branch. A checkout like
-    /// [`Repo::worktree_add`], with the same time bound.
+    /// [`Repo::worktree_add`], with the same time bound and stall retry;
+    /// the branch already exists, so the retry needs no cleanup.
     pub async fn worktree_add_existing(&self, path: &Path, branch: &str) -> Result<()> {
-        self.checkout(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT).await
+        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, None).await
+    }
+
+    /// [`Repo::worktree_add_existing`], forwarding git's progress.
+    pub async fn worktree_add_existing_with_progress(&self, path: &Path, branch: &str, progress: CheckoutProgressCallback) -> Result<()> {
+        self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, Some(progress)).await
     }
 
     /// Forget worktrees whose directory no longer exists (`git worktree prune`).
@@ -2052,6 +2665,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inherited_repository_location_variables_do_not_redirect_git() {
+        let (dir_a, repo_a) = init_repo().await;
+        let (dir_b, repo_b) = init_repo().await;
+        repo_a.git(&["symbolic-ref", "HEAD", "refs/heads/alpha"]).await.unwrap();
+        repo_b.git(&["symbolic-ref", "HEAD", "refs/heads/beta"]).await.unwrap();
+        // Simulate a daemon environment inherited from a hook or wrapper
+        // pointing at repository B, then clear it as every spawn does.
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C").arg(dir_a.path()).args(["symbolic-ref", "--short", "HEAD"]);
+        cmd.env("GIT_DIR", dir_b.path().join(".git")).env("GIT_WORK_TREE", dir_b.path());
+        cmd.env("GIT_INDEX_FILE", dir_b.path().join(".git/index"));
+        scrub_git_env(&mut cmd);
+        let out = cmd.output().await.unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "alpha");
+        // A variable set deliberately after the scrub still wins, as the
+        // snapshot index does.
+        let index = dir_a.path().join("snapshot-index");
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C").arg(dir_a.path()).args(["rev-parse", "--git-path", "index"]);
+        cmd.env("GIT_DIR", dir_b.path().join(".git"));
+        scrub_git_env(&mut cmd);
+        cmd.env("GIT_INDEX_FILE", &index);
+        let out = cmd.output().await.unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), index.to_string_lossy());
+    }
+
+    #[tokio::test]
     async fn a_repository_checks_out_without_an_error() {
         let (repo_dir, _repo) = init_repo().await;
         assert!(Repo::check(repo_dir.path()).await.unwrap());
@@ -2175,6 +2817,47 @@ mod tests {
         assert!(flag("src/api.ts"), "generated-code header");
         assert!(!flag("src/main.rs"), "hand-written source");
         assert!(!flag("src/locking.ts"), "name similarity alone never classifies");
+    }
+
+    #[test]
+    fn numstat_new_path_preserves_literal_braces_and_expands_renames() {
+        assert_eq!(
+            numstat_new_path("cache/{6AF0698E-D558-4F6E-9B3C-3716689AF493}.2.db"),
+            "cache/{6AF0698E-D558-4F6E-9B3C-3716689AF493}.2.db"
+        );
+        assert_eq!(numstat_new_path("old.png => new.png"), "new.png");
+        assert_eq!(numstat_new_path("assets/{old => new}/icon.png"), "assets/new/icon.png");
+        assert_eq!(numstat_new_path("dir/{old => }/file.bin"), "dir/file.bin");
+    }
+
+    #[tokio::test]
+    async fn blob_info_and_bytes_read_binary_and_reject_bad_args() {
+        let (dir, repo) = init_repo().await;
+        let payload: Vec<u8> = b"\x89PNG\r\n\x1a\nhello-binary".to_vec();
+        let guid_name = "{6AF0698E-D558-4F6E-9B3C-3716689AF493}.db";
+        std::fs::write(dir.path().join("shot.png"), &payload).unwrap();
+        std::fs::write(dir.path().join(guid_name), b"SQLite format 3\0data").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let before = repo.head().await.unwrap();
+
+        std::fs::remove_file(dir.path().join(guid_name)).unwrap();
+        let after = repo.snapshot("after").await.unwrap();
+        let diff = repo.diff_with_options(&before, &after, false, None).await.unwrap();
+        let deleted = diff.files.iter().find(|f| f.path == guid_name).unwrap();
+        assert!(deleted.binary, "deleted brace-named .db file must be marked binary");
+
+        let info = repo.blob_info(&before, "shot.png", 8).await.unwrap().unwrap();
+        assert_eq!(info.size, payload.len() as u64);
+        assert_eq!(info.header, &payload[..8]);
+        assert!(is_valid_oid(&info.oid));
+
+        let data = repo.blob_bytes(&before, "shot.png", 1024).await.unwrap().unwrap();
+        assert_eq!(data.bytes, payload);
+        assert!(matches!(repo.blob_bytes(&before, "shot.png", 4).await, Err(BlobReadError::TooLarge { .. })));
+        assert!(repo.blob_info(&after, guid_name, 8).await.unwrap().is_none());
+        assert!(matches!(repo.blob_info("HEAD", "shot.png", 8).await, Err(BlobReadError::InvalidArg)));
+        assert!(matches!(repo.blob_info(&before, "../secret", 8).await, Err(BlobReadError::InvalidArg)));
     }
 
     #[tokio::test]
@@ -2427,6 +3110,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clean_checks_ignore_settings_that_hide_changes() {
+        let (sub_dir, sub) = init_repo().await;
+        std::fs::write(sub_dir.path().join("f.txt"), "one\n").unwrap();
+        sub.git(&["add", "."]).await.unwrap();
+        sub.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitignore"), "ignored.log\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let sub_path = sub_dir.path().to_str().unwrap().to_owned();
+        repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &sub_path, "sub"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "add sub"]).await.unwrap();
+        // Hide untracked files and submodule changes, as a person may for a
+        // readable status. Guards must still see the real state.
+        repo.git(&["config", "status.showUntrackedFiles", "no"]).await.unwrap();
+        repo.git(&["config", "diff.ignoreSubmodules", "all"]).await.unwrap();
+        repo.git(&["config", "submodule.sub.ignore", "all"]).await.unwrap();
+
+        std::fs::write(dir.path().join("ignored.log"), "x\n").unwrap();
+        assert!(repo.is_clean().await.unwrap(), "ignored files do not block a clean checkout");
+        assert!(repo.status_porcelain(&[]).await.unwrap().is_empty());
+
+        std::fs::write(dir.path().join("new.txt"), "hi\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "hidden untracked file is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), ["?? new.txt"]);
+        std::fs::remove_file(dir.path().join("new.txt")).unwrap();
+
+        std::fs::write(dir.path().join("sub/f.txt"), "edited\n").unwrap();
+        assert!(!repo.is_clean().await.unwrap(), "ignored submodule edit is still a change");
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), [" M sub"]);
+        let entries = repo.status_entries().await.unwrap();
+        assert!(entries.iter().any(|entry| entry.path == "sub"), "{entries:?}");
+    }
+
+    #[tokio::test]
     async fn fetch_lists_new_remote_branches_and_switch_tracks_them() {
         let (upstream_dir, upstream) = init_repo().await;
         std::fs::write(upstream_dir.path().join("a.txt"), "one\n").unwrap();
@@ -2574,6 +3294,35 @@ mod tests {
 
         repo.git(&["branch", "scratch"]).await.unwrap();
         repo.delete_branch("scratch", true).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_created_branch_only_undoes_the_branch_it_made() {
+        let (dir, repo) = init_repo().await;
+        let source = commit_file(&dir, &repo, "a.txt", "one\n", "init").await;
+        let gone = dir.path().join("gone");
+
+        // The plain case: still at the source commit, folder gone.
+        repo.git(&["branch", "koko/made", &source]).await.unwrap();
+        assert!(repo.delete_created_branch("koko/made", &source, Some(&gone)).await);
+        assert!(repo.rev_parse("refs/heads/koko/made").await.is_err());
+
+        // Moved since creation: somebody else's work now, it survives.
+        repo.git(&["branch", "koko/moved", &source]).await.unwrap();
+        let moved = commit_file(&dir, &repo, "b.txt", "two\n", "later").await;
+        repo.git(&["update-ref", "refs/heads/koko/moved", &moved]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/moved", &source, Some(&gone)).await);
+        assert_eq!(repo.rev_parse("refs/heads/koko/moved").await.unwrap(), moved);
+
+        // Folder still there, symbolic ref, and checked out elsewhere: kept.
+        repo.git(&["branch", "koko/kept", &source]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/kept", &source, Some(dir.path())).await);
+        repo.git(&["symbolic-ref", "refs/heads/koko/alias", "refs/heads/koko/kept"]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/alias", &source, Some(&gone)).await);
+        let tree = dir.path().join("tree");
+        repo.git(&["worktree", "add", &tree.to_string_lossy(), "koko/kept"]).await.unwrap();
+        assert!(!repo.delete_created_branch("koko/kept", &source, Some(&gone)).await);
+        assert!(repo.rev_parse("refs/heads/koko/kept").await.is_ok());
     }
 
     async fn commit_file(dir: &tempfile::TempDir, repo: &Repo, name: &str, content: &str, message: &str) -> String {
@@ -3087,6 +3836,32 @@ mod group_tests {
         assert!(!wt.join("a.txt").exists());
     }
 
+    /// A fresh repository with no commit yet is the emptiest starting
+    /// point: its worktree is created orphaned on the new branch, the
+    /// first checkpoint snapshot succeeds, and restoring that snapshot
+    /// through pathspecs completes. Cancelling creation leaves no branch
+    /// behind, because an orphan branch has no ref until its first commit.
+    #[tokio::test]
+    async fn unborn_head_worktree_snapshots_and_restores() {
+        let (dir, repo) = init_repo().await;
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/unborn", None).await.unwrap();
+        let tree = Repo::new(&wt);
+        assert_eq!(tree.current_branch().await.as_deref(), Some("koko/unborn"));
+        let snapshot = tree.snapshot("first").await.unwrap();
+        std::fs::create_dir(wt.join("api")).unwrap();
+        std::fs::write(wt.join("api/x.rs"), "fn x() {}\n").unwrap();
+        std::fs::write(wt.join("notes.txt"), "new\n").unwrap();
+        tree.restore_excluding(&snapshot, &["api".to_string()]).await.unwrap();
+        assert!(!wt.join("notes.txt").exists(), "untracked files outside the member are cleaned");
+        assert_eq!(std::fs::read_to_string(wt.join("api/x.rs")).unwrap(), "fn x() {}\n", "the member is left alone");
+
+        let cancelled = dir.path().join("cancelled");
+        repo.worktree_add(&cancelled, "koko/cancelled", None).await.unwrap();
+        repo.worktree_remove(&cancelled, true).await.unwrap();
+        assert!(repo.rev_parse("refs/heads/koko/cancelled").await.is_err(), "no branch ref survives a cancelled creation");
+    }
+
     /// Partial sparse checkout: an untracked file outside the sparse scope
     /// still snapshots, alongside in-scope changes and the excluded file.
     #[tokio::test]
@@ -3105,6 +3880,22 @@ mod group_tests {
         let snapshot = repo.snapshot("first").await.unwrap();
         let paths = repo.git(&["ls-tree", "-r", "--name-only", &snapshot]).await.unwrap();
         assert_eq!(paths.lines().collect::<Vec<_>>(), ["a.txt", "root-new.txt", "sub/in.txt"]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_add_preserves_user_locks_and_other_branches() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["commit", "--allow-empty", "-qm", "init"]).await.unwrap();
+        let wt = dir.path().join("locked tree");
+        let path = wt.to_str().unwrap();
+        repo.worktree_add(&wt, "keep", None).await.unwrap();
+        for (reason, branch) in [("user lock", "keep"), ("initializing", "different")] {
+            repo.git(&["worktree", "lock", "--reason", reason, path]).await.unwrap();
+            repo.unlock_interrupted_add(&wt, branch).await;
+            let list = repo.git(&["worktree", "list", "--porcelain", "-z"]).await.unwrap();
+            assert!(list.split('\0').any(|field| field == format!("locked {reason}")));
+            repo.git(&["worktree", "unlock", path]).await.unwrap();
+        }
     }
 
     /// A checkout that hangs (here a smudge filter that sleeps, with a
@@ -3169,6 +3960,121 @@ mod group_tests {
         let _ = repo.delete_branch("koko/hung", true).await;
         repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+    }
+
+    /// A checkout whose transfer stalls (here a smudge filter reporting
+    /// curl's low-speed abort on its first run, the way a dead socket
+    /// surfaces during a partial-clone fetch) retries once and succeeds,
+    /// recreating the branch git left behind; the environment-scoped
+    /// low-speed config must not clobber the filter config already in
+    /// effect, or the first attempt would never stall. A checkout that
+    /// stalls again on the retry surfaces git's error after exactly two
+    /// attempts, so creation fails visibly and frees its queue.
+    #[tokio::test]
+    async fn stalled_worktree_checkout_retries_once_without_the_low_speed_limit() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join(".gitattributes"), "a.txt filter=stall\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let marker = dir.path().join("stall-attempts");
+        let stalling = |script: &str| {
+            Repo::new(dir.path()).with_env([
+                ("KOKO_STALL_MARKER".to_string(), marker.to_string_lossy().replace('\\', "/")),
+                ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "filter.stall.smudge".to_string()),
+                ("GIT_CONFIG_VALUE_0".to_string(), script.to_string()),
+                ("GIT_CONFIG_KEY_1".to_string(), "filter.stall.required".to_string()),
+                ("GIT_CONFIG_VALUE_1".to_string(), "true".to_string()),
+            ])
+        };
+        let stall_once = "echo attempt >> \"$KOKO_STALL_MARKER\"; \
+            if [ \"$(wc -l < \"$KOKO_STALL_MARKER\")\" -lt 2 ]; then \
+            echo 'fatal: Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds' >&2; exit 1; fi; cat";
+        let wt = dir.path().join("wt");
+        stalling(stall_once).worktree_add(&wt, "koko/stall", None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "one stalled attempt, one retry");
+
+        std::fs::remove_file(&marker).unwrap();
+        let stall_always = "echo attempt >> \"$KOKO_STALL_MARKER\"; \
+            echo 'fatal: Operation too slow. Less than 1000 bytes/sec transferred the last 30 seconds' >&2; exit 1";
+        let error = stalling(stall_always).worktree_add(&dir.path().join("wt2"), "koko/stall-again", None).await.unwrap_err();
+        assert!(error.to_string().contains("Operation too slow"), "{error}");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "the retry is capped at one");
+    }
+
+    /// The low-speed config is appended after config already in effect,
+    /// never replacing it, and the retry's zero values come last so they
+    /// win over a limit the user configured themselves.
+    #[test]
+    fn config_env_appends_without_clobbering_existing_entries() {
+        let repo = Repo::new("/tmp").with_env([
+            ("GIT_CONFIG_COUNT".to_string(), "1".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "http.lowSpeedLimit".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "5".to_string()),
+        ]);
+        let env = repo.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
+        assert_eq!(
+            env,
+            [
+                ("GIT_CONFIG_COUNT".to_string(), "3".to_string()),
+                ("GIT_CONFIG_KEY_0".to_string(), "http.lowSpeedLimit".to_string()),
+                ("GIT_CONFIG_VALUE_0".to_string(), "5".to_string()),
+                ("GIT_CONFIG_KEY_1".to_string(), "http.lowSpeedLimit".to_string()),
+                ("GIT_CONFIG_VALUE_1".to_string(), "0".to_string()),
+                ("GIT_CONFIG_KEY_2".to_string(), "http.lowSpeedTime".to_string()),
+                ("GIT_CONFIG_VALUE_2".to_string(), "0".to_string()),
+            ]
+        );
+        assert!(is_stall_abort("fatal: unable to access 'https://example.invalid/x': Operation too slow. Less than 1000 bytes/sec"));
+        assert!(!is_stall_abort("fatal: could not read from remote repository"));
+    }
+
+    #[test]
+    fn checkout_progress_parses_git_report_lines() {
+        let files = parse_checkout_progress("Updating files:  42% (123/456)\r").unwrap();
+        assert_eq!(
+            files,
+            CheckoutProgress {
+                phase: "checking-out",
+                percent: 42,
+                items_done: 123,
+                items_total: 456,
+                bytes_done: None,
+                bytes_per_sec: None
+            }
+        );
+        let done = parse_checkout_progress("Updating files: 100% (456/456), done.\n").unwrap();
+        assert_eq!(done.percent, 100);
+        let receiving = parse_checkout_progress("Receiving objects:  42% (123/456), 1.50 MiB | 4.00 MiB/s\r").unwrap();
+        assert_eq!(receiving.phase, "fetching");
+        assert_eq!(receiving.bytes_done, Some(1_572_864));
+        assert_eq!(receiving.bytes_per_sec, Some(4_194_304));
+        let remote = parse_checkout_progress("remote: Compressing objects:  10% (5/50)   \r").unwrap();
+        assert_eq!((remote.phase, remote.percent, remote.items_done), ("fetching", 10, 5));
+        assert!(parse_checkout_progress("Preparing worktree (new branch 'koko/x')\n").is_none());
+        assert!(parse_checkout_progress("fatal: could not read from remote repository\n").is_none());
+    }
+
+    #[tokio::test]
+    async fn worktree_add_forwards_checkout_progress() {
+        let (dir, repo) = init_repo().await;
+        for index in 0..40 {
+            std::fs::write(dir.path().join(format!("file-{index}.txt")), "x".repeat(4096)).unwrap();
+        }
+        repo.git(&["add", "-A"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "many files"]).await.unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = seen.clone();
+        let callback: CheckoutProgressCallback = std::sync::Arc::new(move |progress| into.lock().unwrap().push(progress));
+        repo.worktree_add_with_progress(&dir.path().join("wt"), "koko/progress", None, callback).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().any(|progress| progress.phase == "checking-out" && progress.items_total == 40),
+            "git reported the checkout: {seen:?}"
+        );
+        assert_eq!(seen.last().map(|progress| progress.percent), Some(100));
     }
 
     /// Genuine git failures are not masked as an empty scope: a commit git

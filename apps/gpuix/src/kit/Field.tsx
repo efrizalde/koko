@@ -10,6 +10,7 @@ import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { isRightToLeftText } from '../../../../packages/koko-client/src/textDirection.ts'
 import { CONTROL, HEIGHT, RADIUS, useControls } from './controls.ts'
+import { useEditMenu } from './EditMenu.tsx'
 
 /** `sm` is the toolbar height (24, the radius of a `sm` button): a filter row's search sits level with its segmented control and chips. */
 export type FieldSize = 'sm' | 'md' | 'lg'
@@ -31,9 +32,11 @@ export interface FieldShellProps {
   style?: StyleDesc
   /** A click anywhere on the box (its glyph, padding, gaps); `TextField` focuses its input with it. */
   onClick?: () => void
+  /** Right-click on the box; `TextField` opens its edit menu with it. */
+  onAuxClick?: (e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => void
 }
 
-export function FieldShell({ size = 'md', focused = false, invalid = false, disabled = false, bare = false, multiline = false, width, leading, trailing, children, testId, style, onClick }: FieldShellProps) {
+export function FieldShell({ size = 'md', focused = false, invalid = false, disabled = false, bare = false, multiline = false, width, leading, trailing, children, testId, style, onClick, onAuxClick }: FieldShellProps) {
   const c = useControls()
   const edge = (color: string, spread: number) => ({ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: spread, color, inset: true })
   const shadow = invalid
@@ -43,6 +46,7 @@ export function FieldShell({ size = 'md', focused = false, invalid = false, disa
     <div
       testId={testId}
       onClick={onClick}
+      onAuxClick={onAuxClick}
       style={{
         display: 'flex', alignItems: multiline ? 'flex-start' : 'center', gap: 6, minWidth: 0, flexShrink: 1,
         ...(width ? { width } : {}),
@@ -103,10 +107,12 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
     else if (ref) (ref as { current: PublicInstance | null }).current = el
   }
   const focusInput = () => { if (!disabled && input.current) renderer?.focusElement?.(input.current.id) }
+  const editMenu = useEditMenu({ value, disabled, secure: !!(props as { secure?: boolean }).secure, testId, elementId: () => input.current?.id ?? null, focus: focusInput })
   const font = mono ? FONT_MONO : FONT_UI
   const fontSize = typeof style?.fontSize === 'number' ? style.fontSize : size === 'lg' ? 14 : size === 'sm' ? CONTROL.sm.font : 13
   return (
-    <FieldShell size={size} focused={focused} invalid={invalid} disabled={disabled} bare={bare} width={width} leading={leading} trailing={trailing} style={shell} onClick={focusInput}>
+    <>
+    <FieldShell size={size} focused={focused} invalid={invalid} disabled={disabled} bare={bare} width={width} leading={leading} trailing={trailing} style={shell} onClick={focusInput} onAuxClick={editMenu.onAuxClick}>
       <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
         {/* GPUIX paints its own placeholder in a fixed #8f8f8f (2.6:1 on frost, 3.2:1 on white); this one follows the theme. */}
         {placeholder && !value && (
@@ -130,5 +136,7 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
         />
       </div>
     </FieldShell>
+    {editMenu.menu}
+    </>
   )
 }

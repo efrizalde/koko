@@ -25,6 +25,8 @@ import {
   memberParity,
   networkStatus,
   olderMembers,
+  deleteDeviceTokens,
+  restoreDeviceTokens,
   revokeDeviceTokens,
   setFollowUpdates,
   setNetworkEnabled,
@@ -140,12 +142,29 @@ export function MachinesSettings() {
       { text: MACHINES_COPY.cancelSend, style: "destructive", onPress: () => run(async () => { await cancelOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) },
     ]);
   };
+  const markGroup = (group: DeviceGroup, revoked: boolean) =>
+    setDevices((list) =>
+      list.map((item) =>
+        item === group
+          ? { ...item, revoked, tokens: item.tokens.map((t) => ({ ...t, token: { ...t.token, revoked } })) }
+          : item,
+      ),
+    );
   const revokeGroup = (group: DeviceGroup) =>
     confirm({
       title: `Revoke “${group.label}”?`,
       message: "This device loses access to these machines until it pairs again.",
       confirm: "Revoke access",
-      onConfirm: () => run(async () => { await revokeDeviceTokens(group.tokens); setDevices((list) => list.filter((item) => item !== group)); }),
+      onConfirm: () => run(async () => { await revokeDeviceTokens(group.tokens); markGroup(group, true); }),
+    });
+  const restoreGroup = (group: DeviceGroup) =>
+    run(async () => { await restoreDeviceTokens(group.tokens); markGroup(group, false); });
+  const deleteGroup = (group: DeviceGroup) =>
+    confirm({
+      title: `Delete “${group.label}”?`,
+      message: "This revoked device is removed from the list for good.",
+      confirm: "Delete device",
+      onConfirm: () => run(async () => { await deleteDeviceTokens(group.tokens); setDevices((list) => list.filter((item) => item !== group)); }),
     });
 
   return (
@@ -198,8 +217,8 @@ export function MachinesSettings() {
               subtitle={updates[id]?.phase === "restarting" ? "Restarting…" : here ? `${line} · Paired with this phone` : line}
               subtitleLines={2}
               leading={summary ? <MachineGlyph glyph={summary.glyph} size={24} /> : "laptopcomputer"}
-              trailing={<StatusDot status={connection.status} connecting={connection.connecting} />}
-              dimmed={updates[id]?.phase !== "restarting" && ((connection.status === "offline" && connection.phase !== "settling") || paused)}
+              trailing={<StatusDot status={connection.status} connecting={connection.connecting} phase={connection.phase} />}
+              dimmed={updates[id]?.phase !== "restarting" && ((connection.status === "offline" && connection.phase !== "settling" && connection.phase !== "reconnecting") || paused)}
               label={`${connection.record.name}, ${line}`}
               chevron
               onPress={() => router.push({ pathname: "/machine/[id]", params: { id } })}
@@ -266,20 +285,20 @@ export function MachinesSettings() {
               title={MACHINES_COPY.follow}
               subtitle={MACHINES_COPY.followFooter}
               value={network?.follow_updates ?? false}
-              leading="arrow.clockwise"
+              leading="square.and.arrow.down"
               onChange={(value) => run(async () => { await setFollowUpdates(value); await reloadFound(); })}
             />
           ) : null}
-          {gated ? <ListRow title={MACHINES_COPY.check} leading="checkmark.circle" chevron onPress={() => router.push("/network-check")} /> : null}
+          {gated ? <ListRow title={MACHINES_COPY.check} leading="wifi" chevron onPress={() => router.push("/network-check")} /> : null}
         </Section>
       ) : null}
       {adminGated ? <Section title="Updates">
-        <ListRow title={MACHINES_COPY.updateAll} subtitle={Object.keys(updates).length ? updateRunSummary(updates, now) : "Check for updates on your machines."} leading="arrow.up" trailing={updating ? <Busy /> : undefined} disabled={updating || active} onPress={updateAll} />
+        <ListRow title={MACHINES_COPY.updateAll} subtitle={Object.keys(updates).length ? updateRunSummary(updates, now) : "Check for updates on your machines."} leading="square.and.arrow.down" trailing={updating ? <Busy /> : undefined} disabled={updating || active} onPress={updateAll} />
         {(network?.members ?? []).map(machine => {
           const row = updates[machine.machine_id] ?? { machineId: machine.machine_id, name: machine.name, phase: "skipped" as const, currentVersion: machine.version ?? "", startedAt: 0, text: "Check for updates", targetVersion: undefined, progress: undefined };
           return <View key={row.machineId}>
             <ListRow title={row.name} subtitle={row.phase === "failed" ? `Failed: ${row.text}` : row.text} subtitleLines={3}
-              leading={row.phase === "updated" ? <Icon name="checkmark" size={18} /> : <UpdateDot busy={isUpdating(row)} failed={row.phase === "failed"} />}
+              leading={row.phase === "updated" ? <Icon name="checkmark.circle.fill" size={18} /> : <UpdateDot busy={isUpdating(row)} failed={row.phase === "failed"} />}
               trailing={<View style={{ alignItems: "flex-end", gap: space.xs }}><T variant="footnote" tone="muted">{isUpdating(row) && row.targetVersion ? `${row.currentVersion} → ${row.targetVersion}` : row.currentVersion}</T>{row.phase === "failed" && canAdminMachine(machine.machine_id) ? <Button size="small" role="plain" onPress={() => run(() => retryMachineUpdate(machine))}>Retry</Button> : null}</View>} />
             {row.phase === "downloading" && row.progress !== undefined ? <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: row.progress }} style={{ marginHorizontal: space.lg, marginBottom: space.sm, height: 3, backgroundColor: colors.line }}><View style={{ height: 3, width: `${row.progress}%`, backgroundColor: colors.accent }} /></View> : null}
           </View>;
@@ -300,7 +319,7 @@ export function MachinesSettings() {
                     label={`${entry.title}. Actions`}
                     items={[
                       ...(entry.editText !== undefined ? [{ title: "Copy edit", icon: "doc.on.doc" as const, onPress: () => run(async () => { await setStringAsync(entry.editText!); }) }] : []),
-                      ...(entry.canRetry ? [{ title: MACHINES_COPY.retry, icon: "arrow.clockwise" as const, onPress: () => run(async () => { await retryOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) }] : []),
+                      ...(entry.canRetry ? [{ title: MACHINES_COPY.retry, icon: "arrow.counterclockwise" as const, onPress: () => run(async () => { await retryOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) }] : []),
                       ...(entry.canCancel ? [{ title: MACHINES_COPY.cancel, icon: "xmark.circle" as const, destructive: true, onPress: () => cancelItem(entry) }] : []),
                     ]}
                   />
@@ -308,7 +327,7 @@ export function MachinesSettings() {
               }
               menu={[
                 ...(entry.editText !== undefined ? [{ title: "Copy edit", icon: "doc.on.doc" as const, onPress: () => run(async () => { await setStringAsync(entry.editText!); }) }] : []),
-                ...(entry.canRetry ? [{ title: MACHINES_COPY.retry, icon: "arrow.clockwise" as const, onPress: () => run(async () => { await retryOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) }] : []),
+                ...(entry.canRetry ? [{ title: MACHINES_COPY.retry, icon: "arrow.counterclockwise" as const, onPress: () => run(async () => { await retryOutboxItem(entry.holder, entry.id); await reloadOutbox(); }) }] : []),
                 ...(entry.canCancel ? [{ title: MACHINES_COPY.cancel, icon: "xmark.circle" as const, destructive: true, onPress: () => cancelItem(entry) }] : []),
               ]}
             />
@@ -359,13 +378,13 @@ export function MachinesSettings() {
       ) : null}
       <Section title="Add a machine">
         {admin ? (
-          <ListRow title="Add by code" subtitle="Enter the code shown on the other machine" leading="plus" chevron onPress={() => setAdding((open) => !open)} />
+          <ListRow title="Add by code" subtitle="Enter the code shown on the other machine" leading="qrcode.viewfinder" chevron onPress={() => setAdding((open) => !open)} />
         ) : null}
         {admin && adding ? <AddByCode onDone={() => { setAdding(false); void reloadFound(); }} onError={setError} /> : null}
         <ListRow title="Pair another computer" subtitle="With a pairing code, QR code or access token" leading="qrcode.viewfinder" chevron onPress={() => router.push("/connect")} />
       </Section>
       {gated && devices.length ? (
-        <Section title={MACHINES_COPY.devices} footer="Swipe or touch and hold a device to revoke it on every machine it reaches.">
+        <Section title={MACHINES_COPY.devices} footer={devices.some((group) => group.writes) ? "Swipe or touch and hold a device to revoke, restore or delete it on every machine it reaches." : null}>
           {devices.map((group) => (
             <ListRow
               key={group.label}
@@ -373,8 +392,28 @@ export function MachinesSettings() {
               subtitle={deviceSubtitle(group)}
               subtitleLines={2}
               leading="lock.shield"
-              menu={[{ title: "Revoke access", icon: "trash", destructive: true, onPress: () => revokeGroup(group) }]}
-              swipe={{ trailing: [{ title: "Revoke", icon: "trash", tone: "negative", onPress: () => revokeGroup(group) }] }}
+              menu={
+                !group.writes
+                  ? undefined
+                  : group.revoked
+                    ? [
+                        { title: "Restore access", icon: "arrow.uturn.left.circle", onPress: () => restoreGroup(group) },
+                        { title: "Delete device", icon: "trash", destructive: true, onPress: () => deleteGroup(group) },
+                      ]
+                    : [{ title: "Revoke access", icon: "key.slash", destructive: true, onPress: () => revokeGroup(group) }]
+              }
+              swipe={
+                !group.writes
+                  ? undefined
+                  : {
+                      trailing: group.revoked
+                        ? [
+                            { title: "Restore", icon: "arrow.uturn.left.circle", tone: "accent" as const, onPress: () => restoreGroup(group) },
+                            { title: "Delete", icon: "trash", tone: "negative" as const, onPress: () => deleteGroup(group) },
+                          ]
+                        : [{ title: "Revoke", icon: "key.slash", tone: "negative" as const, onPress: () => revokeGroup(group) }],
+                    }
+              }
             />
           ))}
         </Section>

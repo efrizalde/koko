@@ -45,22 +45,25 @@ const gpuixAssets = [
   ["windows-x86_64-gpuix", `koko-gpuix_${version}_x64-setup.exe`],
   ["linux-x86_64-gpuix", `koko-gpuix_${version}_x86_64.AppImage`],
 ]
+const missing = gpuixAssets.flatMap(([, gpuixAsset]) =>
+  [gpuixAsset, `${gpuixAsset}.sig`].filter(name => !existsSync(join(dist, name))))
+if (missing.length) {
+  console.error(`refusing to publish a partial release: missing ${missing.join(", ")} in ${dist}`)
+  process.exit(1)
+}
 for (const [platform, gpuixAsset] of gpuixAssets) {
-  if (existsSync(join(dist, gpuixAsset)) && existsSync(join(dist, `${gpuixAsset}.sig`))) {
-    platforms[platform] = {
-      signature: readFileSync(join(dist, `${gpuixAsset}.sig`), "utf8").trim(),
-      url: `https://github.com/${repo}/releases/download/${tag}/${gpuixAsset}`,
-    }
+  platforms[platform] = {
+    signature: readFileSync(join(dist, `${gpuixAsset}.sig`), "utf8").trim(),
+    url: `https://github.com/${repo}/releases/download/${tag}/${gpuixAsset}`,
   }
 }
 
-if (Object.keys(platforms).length === 0) {
-  console.error(`no signed koko-gpuix_${version}_* assets in ${dist}; run the scripts/bundle-gpuix*.sh scripts first`)
-  process.exit(1)
-}
-
 const feed = release?.channel === 'release' ? 'latest.json' : 'latest-nightly.json'
+const compatibilityPath = join(dist, 'daemon-compatibility.json')
+const compatibility = existsSync(compatibilityPath) ? JSON.parse(readFileSync(compatibilityPath, 'utf8')) : null
+if (compatibility && compatibility.version !== version) throw Error('Daemon compatibility belongs to another release')
 const manifest = {
+  ...(compatibility && { daemon_compatibility: compatibility }),
   version,
   notes: releaseNotes ? `<!-- koko-release-tag: ${tag} -->\n${releaseNotes}` : `Release notes: https://github.com/${repo}/releases/tag/${tag}`,
   pub_date: new Date().toISOString(),

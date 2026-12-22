@@ -68,6 +68,15 @@ export const QUEUE_MERGE_EDITING_SUBJECT = "queue_merge_editing"
 /** `Problem.subject` of a steer that named its turn (`expected_turn_id`) and was refused because that turn is no longer running. Nothing was recorded; the client queues the message behind its follow-ups, keeping its sent order, instead of retrying the steer. */
 export const STEER_TURN_ENDED_SUBJECT = "steer_turn_ended"
 
+/** `Problem.subject` of an archive refused because the thread gained message or turn activity after the row archived from was drawn (`seen_last_seq`). Nothing was archived; the client refreshes its list, marks the thread unread, and the person archives again only after seeing what arrived. */
+export const ARCHIVE_NEW_ACTIVITY_SUBJECT = "archive_new_activity"
+
+/** Whether an archive was refused for activity newer than the row archived from: a validation outcome, distinct from a transport failure. Nothing was archived. */
+export function isArchiveNewActivity(error: unknown): boolean {
+  const problem = problemOf(error)
+  return problem?.kind === "conflict" && problem.subject === ARCHIVE_NEW_ACTIVITY_SUBJECT
+}
+
 /** `Problem.subject` of a send stopped before persisting because its model is known not to accept image input. The draft survives; switching model or declaring image support in settings lets the same message send. */
 export const MODEL_IMAGE_INPUT_SUBJECT = "model_image_input"
 
@@ -76,6 +85,9 @@ export const MODEL_AUDIO_INPUT_SUBJECT = "model_audio_input"
 
 /** `Problem.subject` of a turn the provider refused because the request was too large; the next ordinary message continues without the oversized attachments. */
 export const REQUEST_TOO_LARGE_SUBJECT = "request_too_large"
+
+/** `Problem.subject` of a temporary network-edge block (a 403 challenge page): the login is fine and sending a message continues, so no sign-in is offered. */
+export const NETWORK_EDGE_SUBJECT = "network_edge"
 
 /** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
 export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
@@ -250,10 +262,29 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
         retryable: true,
       }
     case "permission":
+      // A GitHub rate limit: the daemon words it, since only it read the
+      // reset or retry time. Waiting is the fix, never signing in.
+      if (subject === "gh_rate_limit")
+        return {
+          title: problem.title ?? "GitHub rate limit reached",
+          body: plainSentence(problem.hint ?? "") ?? "Wait for the limit to reset, then check again.",
+          action: retry("Check again"),
+          retryable: true,
+        }
       if (subject === "gh")
         return { title: "GitHub refused access", body: "The signed-in GitHub account can’t see or change this repository. Check its access on GitHub, then try again.", secondary: retry(), retryable: true }
       return { title: `Koko isn't allowed to ${context.action}`, body: plain ?? `${capitalize(where)} refused access. Check the permissions, then try again.`, action: retry(), secondary: copyDetail, retryable: true }
     case "offline": {
+      // A temporary network-edge block: the daemon words it, and the fix is
+      // sending again once it clears, never signing in or machine settings.
+      if (subject === NETWORK_EDGE_SUBJECT)
+        return {
+          title: problem.title ?? "Temporarily blocked by the network",
+          body: plainSentence(problem.hint ?? "") ?? "This is a temporary network block, not a login problem. Send a message to continue.",
+          action: retry(),
+          secondary: copyDetail,
+          retryable: true,
+        }
       const machine = subject ?? context.machine
       return {
         title: machine ? `${machine} is offline` : `Can't reach Koko to ${context.action}`,
@@ -270,6 +301,10 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A refused queue merge: the daemon names the boundary it hit; the client has already re-read the queue.
       if (subject === QUEUE_MERGE_GONE_SUBJECT || subject === QUEUE_MERGE_STALE_SUBJECT || subject === QUEUE_MERGE_BOUNDARY_SUBJECT || subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT || subject === QUEUE_MERGE_EDITING_SUBJECT)
         return { title: problem.title ?? "Couldn't merge those follow-ups", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Merge from there.", retryable: true }
+      // A stale archive: the thread has activity the row never showed and
+      // was not archived; the client has already refreshed its list.
+      if (subject === ARCHIVE_NEW_ACTIVITY_SUBJECT)
+        return { title: problem.title ?? "This thread has new activity", body: plainSentence(problem.hint ?? "") ?? "It was not archived. Open it to see what arrived.", retryable: false }
       // A named steer whose turn ended: the client queues it in line, so this copy only
       // shows when that requeue could not land either.
       if (subject === STEER_TURN_ENDED_SUBJECT)
@@ -390,7 +425,7 @@ export function plainSentence(text: string): string | null {
 /** The problem an error from an older daemon, or from the client itself, most likely is. */
 function legacyProblem(error: unknown, message: string): Problem {
   const name = error && typeof error === "object" ? (error as { name?: unknown }).name : undefined
-  if (name === "OfflineError" || name === "ConnectionClosedError") {
+  if (name === "OfflineError" || name === "ConnectionClosedError" || name === "OutcomeUnknownError") {
     // An `OfflineError` from the machine set says whose it is: "SatyaMas is offline. Try again when it reconnects."
     const machine = name === "OfflineError" ? /^(.+?) is offline\b/i.exec(message)?.[1] : undefined;
     return { kind: "offline", ...(machine && machine.length <= 64 && machine !== "This machine" ? { subject: machine } : {}), detail: message, retryable: true };
@@ -419,6 +454,10 @@ function machineProblem(code: string, detail: string): Problem | null {
       return { kind: "permission", subject: "machine", detail, retryable: false }
     case "identity_unproven":
       return { kind: "permission", subject: "machine", detail, retryable: true }
+    case "version_mismatch":
+      return { kind: "update_needed", subject: "machine", detail, retryable: false }
+    case "channel_refused":
+      return { kind: "permission", subject: "machine", detail, retryable: false }
     case "unpaired":
       return { kind: "signed_out", subject: "machine", detail, retryable: true }
     case "clock":
@@ -434,6 +473,8 @@ function textProblem(text: string): Problem | null {
   const prClass = classifyPrError(text)
   if (/(^|\b)gh\b|GitHub CLI/.test(text) && prClass === "gh-missing") return { kind: "tool_missing", subject: "gh", detail, retryable: true }
   if (prClass === "gh-auth") return { kind: "signed_out", subject: "gh", detail, retryable: true }
+  if (prClass === "gh-rate-limit")
+    return { kind: "permission", subject: "gh_rate_limit", title: "GitHub rate limit reached", hint: "Wait for the limit to reset, then check again.", detail, retryable: true }
   const spawn = /(?:^|: )run ([\w.-]+)(?:: (?:program not found|No such file or directory)|$)/im.exec(text) ?? /([\w.-]+): (?:program not found|command not found)/i.exec(text)
   if (spawn) return { kind: "tool_missing", subject: shortTool(spawn[1]), detail, retryable: true }
   if (/isn['’]t installed or isn['’]t on PATH/i.test(text)) {
@@ -582,6 +623,13 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
       retryable: false,
     })
   }
+  if (problem.kind === "offline" && problem.subject === NETWORK_EDGE_SUBJECT) {
+    return view({
+      title: `${label} was temporarily blocked by the network${where}`,
+      body: "This is a temporary network block, not a login problem: your login is fine. Send a message to continue.",
+      action: retry(),
+    })
+  }
   if (problem.kind === "offline" && problem.subject === "network") {
     return view({
       title: `Couldn't reach ${label}${where}`,
@@ -590,9 +638,11 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
     })
   }
   if (problem.kind === "update_needed" && problem.subject === tool) {
+    // A daemon that named the missing piece (a command this build lacks) keeps
+    // its words: they say what to do after updating, which the generic line cannot.
     return view({
-      title: `Update ${label}`,
-      body: `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
+      title: problem.title ?? `Update ${label}`,
+      body: plainSentence(problem.hint ?? "") ?? `The installed ${label} is older than Koko needs. Update it${phone ? ` on ${there}` : ""}, then send your message again.`,
       action: { id: "update_agent", label: `Update ${label}`, params: { provider: tool } },
       secondary: retry("Check again"),
     })

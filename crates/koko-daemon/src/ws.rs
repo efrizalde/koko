@@ -73,7 +73,7 @@ pub async fn upgrade(
     if let Some(grant) = grant {
         let from_origin = peer.is_some_and(|peer| peer.ip() == grant.origin_ip);
         let member = state.network.membership().is_some_and(|membership| membership.is_member(&grant.machine_id));
-        if !from_origin || !member || !state.network.is_enabled() {
+        if !from_origin || !member || !state.network.is_enabled() || state.shutdown.is_cancelled() {
             tracing::warn!(target: "koko::network::session", machine = %grant.machine_id, from_origin, member, "refused a session socket");
             return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
         }
@@ -136,19 +136,16 @@ enum ClientUpgrade {
 }
 
 /// The client socket `run` serves, from axum's WebSocket or from tungstenite over `ws_deflate`. Writes
-/// are always text; reads arrive as axum messages.
+/// are text frames plus keepalive pings; reads arrive as axum messages.
 struct ClientSocket {
-    sink: std::pin::Pin<Box<dyn futures::Sink<String, Error = axum::Error> + Send>>,
+    sink: std::pin::Pin<Box<dyn futures::Sink<Message, Error = axum::Error> + Send>>,
     stream: std::pin::Pin<Box<dyn futures::Stream<Item = Result<Message, axum::Error>> + Send>>,
 }
 
 impl ClientSocket {
     fn plain(socket: WebSocket) -> Self {
         let (sink, stream) = socket.split();
-        Self {
-            sink: Box::pin(sink.with(|text: String| std::future::ready(Ok::<_, axum::Error>(Message::Text(text.into()))))),
-            stream: Box::pin(stream),
-        }
+        Self { sink: Box::pin(sink), stream: Box::pin(stream) }
     }
 
     fn tungstenite<S>(socket: tokio_tungstenite::WebSocketStream<S>) -> Self
@@ -158,7 +155,18 @@ impl ClientSocket {
         use tokio_tungstenite::tungstenite::Message as Frame;
         let (sink, stream) = socket.split();
         let sink = sink
-            .with(|text: String| std::future::ready(Ok::<_, tokio_tungstenite::tungstenite::Error>(Frame::Text(text.into()))))
+            .with(|message: Message| {
+                std::future::ready(Ok::<_, tokio_tungstenite::tungstenite::Error>(match message {
+                    Message::Text(text) => Frame::Text(text.as_str().into()),
+                    Message::Binary(bytes) => Frame::Binary(bytes),
+                    Message::Ping(bytes) => Frame::Ping(bytes),
+                    Message::Pong(bytes) => Frame::Pong(bytes),
+                    Message::Close(frame) => Frame::Close(frame.map(|frame| tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                        code: frame.code.into(),
+                        reason: frame.reason.as_str().into(),
+                    })),
+                }))
+            })
             .sink_map_err(axum::Error::new);
         let stream = stream.filter_map(|frame| {
             std::future::ready(match frame {
@@ -223,6 +231,8 @@ struct TypedNotification<P> {
 struct BorrowedEventNotification<'a> {
     subscription_id: SubscriptionId,
     event: &'a ThreadEvent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    additional_subscription_ids: Option<&'a [SubscriptionId]>,
 }
 
 /// Build the small event sent to clients that opt into lazy tool outputs.
@@ -310,12 +320,198 @@ impl Outbox {
     }
 }
 
+/// Keepalive and silence ceilings for one client connection. The ping pace
+/// and the normal ceiling match the machine links (`network::Timing`): a ping
+/// every 30 s, dead after three missed answers. A client that has signalled
+/// it is backgrounded gets a longer ceiling, because a backgrounded phone's
+/// timers (including its own 20 s heartbeat probe) are throttled or suspended
+/// by the OS; 15 minutes absorbs app-switching without holding a vanished
+/// phone's subscriptions forever, and its reconnect-and-resume path takes
+/// over when it returns.
+#[derive(Clone, Copy)]
+struct LivenessTiming {
+    ping_every: std::time::Duration,
+    silence: std::time::Duration,
+    background_silence: std::time::Duration,
+}
+
+impl LivenessTiming {
+    const DEFAULT: Self = Self {
+        ping_every: std::time::Duration::from_secs(30),
+        silence: std::time::Duration::from_secs(95),
+        background_silence: std::time::Duration::from_secs(15 * 60),
+    };
+}
+
+/// What one inbound frame says about the client's foreground state. The
+/// background signal is the visibility vote clients already send
+/// (`terminals.visibility` with `visible: false` on mobile background and
+/// desktop hide); no second signal is introduced for the watchdog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InboundSignal {
+    /// Any ordinary frame, pongs and heartbeat probes included. It proves
+    /// the socket is alive, not that the client is in the foreground: a
+    /// hidden web tab still answers keepalives while its timers throttle.
+    Normal,
+    /// The client signalled it is backgrounded.
+    Backgrounded,
+    /// The client signalled it is in the foreground again.
+    Foregrounded,
+}
+
+/// Classify a text frame's signal. Cheap substring test first; the parse only
+/// runs for candidates, as with the subscribe peek.
+fn inbound_signal(text: &str) -> InboundSignal {
+    if !text.contains("\"terminals.visibility\"") {
+        return InboundSignal::Normal;
+    }
+    #[derive(serde::Deserialize)]
+    struct Peek {
+        #[serde(default)]
+        method: Option<String>,
+        #[serde(default)]
+        params: Option<Params>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Params {
+        #[serde(default)]
+        visible: Option<bool>,
+    }
+    match serde_json::from_str::<Peek>(text) {
+        Ok(Peek { method: Some(method), params: Some(Params { visible: Some(visible) }) }) if method == "terminals.visibility" => {
+            if visible { InboundSignal::Foregrounded } else { InboundSignal::Backgrounded }
+        }
+        _ => InboundSignal::Normal,
+    }
+}
+
+/// One connection's liveness: when the client last sent a frame of any kind,
+/// and whether it has since signalled it is backgrounded. Stamped by the
+/// reader, read by the watchdog, so neither the writer nor queued event
+/// traffic can stall the decision.
+struct Liveness {
+    /// Whether a background signal from this connection is honored. Only an
+    /// authenticated client holding the scope the visibility vote itself
+    /// requires may claim the longer ceiling; `run` only serves authenticated
+    /// connections, so an unauthenticated signal never reaches here, and a
+    /// principal without the scope is treated as an ordinary frame.
+    background_honored: bool,
+    state: std::sync::Mutex<LivenessState>,
+}
+
+struct LivenessState {
+    last_inbound: tokio::time::Instant,
+    backgrounded: bool,
+}
+
+impl Liveness {
+    fn new(background_honored: bool) -> Self {
+        Self {
+            background_honored,
+            state: std::sync::Mutex::new(LivenessState { last_inbound: tokio::time::Instant::now(), backgrounded: false }),
+        }
+    }
+
+    /// Stamp one inbound frame. A background signal claims the longer
+    /// ceiling and only the foreground signal gives it back: keepalive
+    /// pongs and heartbeat probes from a hidden tab move the silence
+    /// deadline without cancelling the grace, so the session survives
+    /// until the client has been silent for the full background ceiling.
+    fn stamp(&self, signal: InboundSignal) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.last_inbound = tokio::time::Instant::now();
+        match signal {
+            InboundSignal::Backgrounded => state.backgrounded = self.background_honored,
+            InboundSignal::Foregrounded => state.backgrounded = false,
+            InboundSignal::Normal => {}
+        }
+    }
+
+    /// When this connection is reaped if nothing more arrives.
+    fn deadline(&self, timing: LivenessTiming) -> tokio::time::Instant {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.last_inbound + if state.backgrounded { timing.background_silence } else { timing.silence }
+    }
+}
+
+/// The connection watchdog, independent of the writer: it asks the writer for
+/// a keepalive ping every interval and cancels `closed` once the silence
+/// ceiling passes, even while event traffic is queued for a peer that stopped
+/// reading. Cancelling `closed` runs the connection's one teardown path, so
+/// subscriptions and queued frames are released exactly once and the client's
+/// reconnect-and-resume takes over. A ping the writer cannot take yet (it is
+/// blocked inside a send) is dropped, never queued behind event traffic; the
+/// next interval asks again, and expiry does not wait for either.
+fn spawn_watchdog(
+    liveness: Arc<Liveness>,
+    timing: LivenessTiming,
+    ping: mpsc::Sender<()>,
+    closed: tokio_util::sync::CancellationToken,
+    conn: Uuid,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut next_ping = tokio::time::Instant::now() + timing.ping_every;
+        loop {
+            let deadline = liveness.deadline(timing);
+            tokio::select! {
+                _ = closed.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => {
+                    // A frame stamped after this deadline was computed moves
+                    // it; only a deadline still in the past on re-read reaps.
+                    if tokio::time::Instant::now() >= liveness.deadline(timing) {
+                        tracing::info!(conn = %conn, "closing a client connection that went silent");
+                        closed.cancel();
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep_until(next_ping) => {
+                    next_ping = tokio::time::Instant::now() + timing.ping_every;
+                    let _ = ping.try_send(());
+                }
+            }
+        }
+    })
+}
+
+/// The connection writer. Keepalive pings go ahead of queued event traffic,
+/// so a busy connection never starves its own keepalive behind a replay; a
+/// send already in flight to a peer that stopped reading is the watchdog's
+/// to reap, not something a ping can jump.
+async fn run_writer<S, E>(
+    mut sink: S,
+    mut out_rx: mpsc::Receiver<QueuedFrame>,
+    mut ping_rx: mpsc::Receiver<()>,
+    closed: tokio_util::sync::CancellationToken,
+) where
+    S: futures::Sink<Message, Error = E> + Unpin,
+{
+    loop {
+        tokio::select! {
+            biased;
+            _ = closed.cancelled() => break,
+            ping = ping_rx.recv() => match ping {
+                Some(()) => if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                None => break,
+            },
+            frame = out_rx.recv() => match frame {
+                Some(frame) => if sink.send(Message::Text(frame.text.into())).await.is_err() { break },
+                None => break,
+            },
+        }
+    }
+    closed.cancel();
+    // A peer that stopped reading must not hold the close open either.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.close()).await;
+}
+
 struct Subscription {
     thread_id: Option<ThreadId>,
     /// Live events at or below this seq were covered by replay and are skipped.
     floor_seq: EventSeq,
     /// Whether completed tool outputs should be included in the wire event.
     include_tool_output: bool,
+    /// Opt in to receiving live tool output deltas grouped with sibling subscriptions on this socket.
+    shared_live_tool_output_deltas: bool,
 }
 
 /// A subscription whose thread has more than this many events after its `after_seq` answers a `gap_snapshot`
@@ -427,13 +623,19 @@ impl ConnectionCtx {
     /// Register a subscription, or `None` when this connection already holds the budget
     /// ([`MAX_SUBSCRIPTIONS_PER_CONNECTION`]); the caller refuses the request and the
     /// subscriptions already held are untouched.
-    pub async fn subscribe(&self, thread_id: Option<ThreadId>, head_seq: EventSeq, include_tool_output: bool) -> Option<SubscriptionId> {
+    pub async fn subscribe(
+        &self,
+        thread_id: Option<ThreadId>,
+        head_seq: EventSeq,
+        include_tool_output: bool,
+        shared_live_tool_output_deltas: bool,
+    ) -> Option<SubscriptionId> {
         let mut subs = self.subs.lock().await;
         if subs.len() >= MAX_SUBSCRIPTIONS_PER_CONNECTION {
             return None;
         }
         let id = Uuid::now_v7();
-        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output });
+        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output, shared_live_tool_output_deltas });
         Some(id)
     }
 
@@ -493,7 +695,9 @@ impl ConnectionCtx {
         // The head is fixed: a `threads.get` sent after this subscribe may read now.
         drop(ticket);
         let include_tool_output = params.include_tool_output.unwrap_or(true);
-        let Some(subscription_id) = self.subscribe(params.thread_id, head_seq, include_tool_output).await else {
+        let shared_live_tool_output_deltas = params.shared_live_tool_output_deltas.unwrap_or(false);
+        let Some(subscription_id) = self.subscribe(params.thread_id, head_seq, include_tool_output, shared_live_tool_output_deltas).await
+        else {
             let _ = self
                 .out
                 .send(ServerFrame::Response(RpcResponse::err(
@@ -651,16 +855,22 @@ impl ConnectionCtx {
 
     async fn send_event(&self, subscription_id: SubscriptionId, event: &ThreadEvent, include_tool_output: bool) {
         if !include_tool_output && let Some(compact) = compact_tool_completion(event) {
-            let params = BorrowedEventNotification { subscription_id, event: &compact };
+            let params = BorrowedEventNotification { subscription_id, event: &compact, additional_subscription_ids: None };
             let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
             return;
         }
         if !include_tool_output && let Some(marked) = mark_stream_recoverable(event) {
-            let params = BorrowedEventNotification { subscription_id, event: &marked };
+            let params = BorrowedEventNotification { subscription_id, event: &marked, additional_subscription_ids: None };
             let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
             return;
         }
-        let params = BorrowedEventNotification { subscription_id, event };
+        let params = BorrowedEventNotification { subscription_id, event, additional_subscription_ids: None };
+        let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
+    }
+
+    /// One live delta frame for several opted-in subscriptions on this socket.
+    async fn send_shared_event(&self, subscription_id: SubscriptionId, additional: &[SubscriptionId], event: &ThreadEvent) {
+        let params = BorrowedEventNotification { subscription_id, event, additional_subscription_ids: Some(additional) };
         let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
     }
 
@@ -669,15 +879,48 @@ impl ConnectionCtx {
             return;
         }
         let _delivery = self.delivery.lock().await;
-        let targets: Vec<(SubscriptionId, bool)> = {
+        let targets: Vec<(SubscriptionId, bool, bool)> = {
             let subs = self.subs.lock().await;
             subs.iter()
                 .filter(|(_, s)| s.thread_id.is_none_or(|t| t == ev.thread_id) && ev.seq > s.floor_seq)
-                .map(|(id, s)| (*id, s.include_tool_output))
+                .map(|(id, s)| (*id, s.include_tool_output, s.shared_live_tool_output_deltas))
                 .collect()
         };
-        for (id, include_tool_output) in targets {
-            self.send_event(id, ev, include_tool_output).await;
+        // Zero or one target needs no grouping allocation at all.
+        if targets.len() < 2 {
+            if let Some((id, include_tool_output, _)) = targets.into_iter().next() {
+                self.send_event(id, ev, include_tool_output).await;
+            }
+            return;
+        }
+        // Only live tool output deltas share a frame, and only among opted-in
+        // subscriptions that would receive the exact same payload. Replay,
+        // completions and every other event keep one notification per subscription.
+        if !matches!(ev.payload, EventPayload::ToolCallOutputDelta { .. }) {
+            for (id, include_tool_output, _) in targets {
+                self.send_event(id, ev, include_tool_output).await;
+            }
+            return;
+        }
+        let mut groups: Vec<(bool, Vec<SubscriptionId>)> = Vec::new();
+        for (id, include_tool_output, shared) in targets {
+            if !shared {
+                self.send_event(id, ev, include_tool_output).await;
+                continue;
+            }
+            if let Some((_, ids)) = groups.iter_mut().find(|(include, _)| *include == include_tool_output) {
+                ids.push(id);
+            } else {
+                groups.push((include_tool_output, vec![id]));
+            }
+        }
+        for (include_tool_output, ids) in groups {
+            let Some((&primary, additional)) = ids.split_first() else { continue };
+            if additional.is_empty() {
+                self.send_event(primary, ev, include_tool_output).await;
+            } else {
+                self.send_shared_event(primary, additional, ev).await;
+            }
         }
     }
 }
@@ -765,8 +1008,8 @@ impl Drop for VisibilitySlot {
 
 async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let _slot = ConnectionSlot::claim(&state);
-    let ClientSocket { mut sink, mut stream } = socket;
-    let (out_tx, mut out_rx) = mpsc::channel::<QueuedFrame>(64);
+    let ClientSocket { sink, mut stream } = socket;
+    let (out_tx, out_rx) = mpsc::channel::<QueuedFrame>(64);
     let closed = tokio_util::sync::CancellationToken::new();
     let id = Uuid::now_v7();
     let _visibility = VisibilitySlot::claim(&state, id);
@@ -834,16 +1077,14 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
         }
     });
 
-    let writer_closed = closed.clone();
-    let writer = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
-            if sink.send(frame.text).await.is_err() {
-                break;
-            }
-        }
-        writer_closed.cancel();
-        let _ = sink.close().await;
-    });
+    // Liveness: the reader stamps every inbound frame, the watchdog (never
+    // the writer) reaps a silent connection, and pings jump queued traffic.
+    // The longer background ceiling is honored only for a principal holding
+    // the scope the visibility vote itself requires.
+    let liveness = Arc::new(Liveness::new(ctx.principal.has(Scope::OrchestrationRead)));
+    let (ping_tx, ping_rx) = mpsc::channel::<()>(1);
+    let watchdog = spawn_watchdog(liveness.clone(), LivenessTiming::DEFAULT, ping_tx, closed.clone(), id);
+    let writer = tokio::spawn(run_writer(sink, out_rx, ping_rx, closed.clone()));
 
     loop {
         tokio::select! {
@@ -868,6 +1109,14 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                 }
             }
             msg = stream.next() => {
+                // Every inbound frame of any kind stamps liveness before any
+                // handling that could wait; only the visibility vote's hidden
+                // form claims the background ceiling.
+                match &msg {
+                    Some(Ok(Message::Text(text))) => liveness.stamp(inbound_signal(text.as_str())),
+                    Some(Ok(_)) => liveness.stamp(InboundSignal::Normal),
+                    _ => {}
+                }
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         if is_terminal_input(text.as_str()) {
@@ -1335,6 +1584,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     state.app_updates.detach(ctx.id);
     closed.cancel();
     drop(ctx);
+    watchdog.abort();
     writer.abort();
     input_lane.abort();
     tracing::info!("client disconnected");
@@ -1501,6 +1751,14 @@ fn is_terminal_input(text: &str) -> bool {
 }
 
 async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, order: RequestOrder) {
+    // Invalid Unicode (a lone surrogate from a JS client string) is refused
+    // before dispatch, answered to the request that sent it: as a parse
+    // error it would go to id 0 and the sender would wait out its timeout.
+    if let Some((id, error)) = crate::invalid_unicode::reject(text) {
+        let resp = RpcResponse::err(id.unwrap_or(RpcId::Number(0)), error);
+        let _ = ctx.out.send(ServerFrame::Response(resp)).await;
+        return;
+    }
     let frame: ClientFrame = match serde_json::from_str(text) {
         Ok(f) => f,
         Err(e) => {
@@ -1539,7 +1797,7 @@ async fn handle_text(state: &AppState, ctx: &Arc<ConnectionCtx>, text: &str, ord
     drop(ticket);
     let result = match crate::policy::authorize(state, &ctx.principal, &req.method) {
         Err(error) => Err(error),
-        Ok(()) => crate::rpc::dispatch(state, ctx, &req.method, req.params).await,
+        Ok(()) => crate::rpc::dispatch_with_command(state, ctx, req.command_id.as_deref(), &req.method, req.params).await,
     };
     let resp = match result {
         Ok(v) => RpcResponse::ok(req.id, v),
@@ -1683,10 +1941,16 @@ mod typed_notification_memory_tests {
             let event = event(output);
             for turn_id in [None, Some(TurnId::nil())] {
                 let event = ThreadEvent { turn_id, ..event.clone() };
-                let params = BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event };
+                let params =
+                    BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event, additional_subscription_ids: None };
                 let old = ServerFrame::Notification(RpcNotification::new(
                     EVENT_NOTIFICATION,
-                    serde_json::to_value(EventNotification { subscription_id: SubscriptionId::nil(), event: event.clone() }).unwrap(),
+                    serde_json::to_value(EventNotification {
+                        subscription_id: SubscriptionId::nil(),
+                        event: event.clone(),
+                        additional_subscription_ids: Vec::new(),
+                    })
+                    .unwrap(),
                 ));
                 let new = TypedNotification { jsonrpc: JsonRpcVersion, method: EVENT_NOTIFICATION, params };
                 let wire = serde_json::to_string(&new).unwrap();
@@ -1741,9 +2005,12 @@ mod typed_notification_memory_tests {
         };
         {
             let event = event(serde_json::json!({ "preserved": "😀\n" }));
-            out.notify(EVENT_NOTIFICATION, BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event })
-                .await
-                .unwrap();
+            out.notify(
+                EVENT_NOTIFICATION,
+                BorrowedEventNotification { subscription_id: SubscriptionId::nil(), event: &event, additional_subscription_ids: None },
+            )
+            .await
+            .unwrap();
         }
         let queued = receiver.recv().await.unwrap();
         let wire: Value = serde_json::from_str(&queued.text).unwrap();
@@ -1832,17 +2099,170 @@ mod resource_budget_tests {
         assert!(ctx.terminal_activity_enabled());
     }
 
+    #[test]
+    fn only_the_visibility_vote_signals_foreground_state() {
+        assert_eq!(
+            inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"terminals.visibility","params":{"visible":false}}"#),
+            InboundSignal::Backgrounded
+        );
+        assert_eq!(
+            inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"terminals.visibility","params":{"visible":true}}"#),
+            InboundSignal::Foregrounded,
+            "only the visible vote signals foreground"
+        );
+        assert_eq!(inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"daemon.info","params":{}}"#), InboundSignal::Normal);
+        assert_eq!(
+            inbound_signal(r#"{"jsonrpc":"2.0","id":1,"method":"threads.send","params":{"text":"terminals.visibility"}}"#),
+            InboundSignal::Normal,
+            "the method name inside another frame's params is not a signal"
+        );
+        assert_eq!(inbound_signal("not json terminals.visibility"), InboundSignal::Normal);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_claims_the_longer_ceiling_until_the_foreground_signal() {
+        let timing = LivenessTiming::DEFAULT;
+        let start = tokio::time::Instant::now();
+        let liveness = Liveness::new(true);
+        assert_eq!(liveness.deadline(timing), start + timing.silence);
+        liveness.stamp(InboundSignal::Backgrounded);
+        assert_eq!(liveness.deadline(timing), start + timing.background_silence);
+        tokio::time::advance(std::time::Duration::from_secs(10)).await;
+        // A keepalive pong or heartbeat probe from the hidden tab moves the
+        // silence deadline but does not cancel the background grace.
+        liveness.stamp(InboundSignal::Normal);
+        assert_eq!(
+            liveness.deadline(timing),
+            start + std::time::Duration::from_secs(10) + timing.background_silence,
+            "a keepalive frame after backgrounding keeps the longer ceiling"
+        );
+        liveness.stamp(InboundSignal::Foregrounded);
+        assert_eq!(
+            liveness.deadline(timing),
+            start + std::time::Duration::from_secs(10) + timing.silence,
+            "the foreground signal restores the normal ceiling from that frame"
+        );
+        // A connection that may not claim the ceiling (unauthenticated, or
+        // without the visibility vote's scope) gains nothing by signalling.
+        let unhonored = Liveness::new(false);
+        unhonored.stamp(InboundSignal::Backgrounded);
+        assert_eq!(unhonored.deadline(timing), start + std::time::Duration::from_secs(10) + timing.silence);
+    }
+
+    fn fast_timing() -> LivenessTiming {
+        LivenessTiming {
+            ping_every: std::time::Duration::from_millis(10),
+            silence: std::time::Duration::from_millis(60),
+            background_silence: std::time::Duration::from_millis(300),
+        }
+    }
+
+    #[tokio::test]
+    async fn watchdog_reaps_a_silent_client_even_while_the_writer_never_takes_a_ping() {
+        // The ping receiver is held but never drained, as when the writer is
+        // blocked inside a send to a peer that stopped reading with event
+        // traffic queued behind it: expiry must not wait for the writer.
+        let liveness = Arc::new(Liveness::new(true));
+        let (ping_tx, _ping_rx) = mpsc::channel::<()>(1);
+        let closed = tokio_util::sync::CancellationToken::new();
+        let watchdog = spawn_watchdog(liveness, fast_timing(), ping_tx, closed.clone(), Uuid::now_v7());
+        tokio::time::timeout(std::time::Duration::from_secs(2), closed.cancelled())
+            .await
+            .expect("a silent client is closed within the bounded silence");
+        watchdog.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn watchdog_never_reaps_a_client_that_keeps_answering() {
+        let liveness = Arc::new(Liveness::new(true));
+        let (ping_tx, mut ping_rx) = mpsc::channel::<()>(1);
+        let closed = tokio_util::sync::CancellationToken::new();
+        let watchdog = spawn_watchdog(liveness.clone(), fast_timing(), ping_tx, closed.clone(), Uuid::now_v7());
+        // Answer well past several silence ceilings, as a client receiving a
+        // heavy replay answers keepalives between event frames.
+        for _ in 0..12 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            liveness.stamp(InboundSignal::Normal);
+            assert!(!closed.is_cancelled(), "an answering client is never closed for silence");
+        }
+        assert!(ping_rx.try_recv().is_ok(), "keepalive pings were asked for while it answered");
+        // Once it does go silent, the same watchdog reaps it.
+        tokio::time::timeout(std::time::Duration::from_secs(2), closed.cancelled()).await.expect("silence after answering still reaps");
+        watchdog.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backgrounded_client_survives_the_normal_ceiling_and_is_reaped_after_the_longer_one() {
+        let liveness = Arc::new(Liveness::new(true));
+        liveness.stamp(InboundSignal::Backgrounded);
+        let (ping_tx, _ping_rx) = mpsc::channel::<()>(1);
+        let closed = tokio_util::sync::CancellationToken::new();
+        let watchdog = spawn_watchdog(liveness, fast_timing(), ping_tx, closed.clone(), Uuid::now_v7());
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!closed.is_cancelled(), "past the normal ceiling, inside the background one");
+        tokio::time::timeout(std::time::Duration::from_secs(2), closed.cancelled()).await.expect("reaped after the background ceiling");
+        watchdog.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_stamped_just_before_the_deadline_moves_it() {
+        // No ping ticks to mask the deadline branch: the watchdog wakes at
+        // the deadline it computed before the stamp and must re-read it.
+        let timing = LivenessTiming {
+            ping_every: std::time::Duration::from_secs(3600),
+            silence: std::time::Duration::from_secs(60),
+            background_silence: std::time::Duration::from_secs(300),
+        };
+        let liveness = Arc::new(Liveness::new(true));
+        let (ping_tx, _ping_rx) = mpsc::channel::<()>(1);
+        let closed = tokio_util::sync::CancellationToken::new();
+        let watchdog = spawn_watchdog(liveness.clone(), timing, ping_tx, closed.clone(), Uuid::now_v7());
+        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        liveness.stamp(InboundSignal::Normal);
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!closed.is_cancelled(), "the stamp at 59 s moved the deadline past 89 s");
+        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(closed.is_cancelled(), "silence past the moved deadline still reaps");
+        watchdog.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn writer_sends_keepalive_pings_ahead_of_queued_event_traffic() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(OUTBOX_BYTES));
+        let (out_tx, out_rx) = mpsc::channel::<QueuedFrame>(64);
+        for text in ["first", "second"] {
+            let permit = budget.clone().acquire_many_owned(1).await.unwrap();
+            out_tx.send(QueuedFrame { text: text.into(), _permit: permit }).await.unwrap();
+        }
+        let (ping_tx, ping_rx) = mpsc::channel::<()>(1);
+        ping_tx.send(()).await.unwrap();
+        let (sink, mut sent) = futures::channel::mpsc::channel::<Message>(16);
+        let closed = tokio_util::sync::CancellationToken::new();
+        let writer = tokio::spawn(run_writer(sink, out_rx, ping_rx, closed.clone()));
+        assert!(matches!(sent.next().await, Some(Message::Ping(_))), "the ping jumps the queued frames");
+        assert!(matches!(sent.next().await, Some(Message::Text(text)) if text.as_str() == "first"));
+        assert!(matches!(sent.next().await, Some(Message::Text(text)) if text.as_str() == "second"));
+        closed.cancel();
+        writer.await.unwrap();
+    }
+
     #[tokio::test]
     async fn subscriptions_stop_at_the_per_connection_budget_and_unsubscribe_frees_a_slot() {
         let ctx = ctx();
         let mut held = Vec::new();
         for _ in 0..MAX_SUBSCRIPTIONS_PER_CONNECTION {
-            held.push(ctx.subscribe(None, 0, true).await.expect("within budget"));
+            held.push(ctx.subscribe(None, 0, true, false).await.expect("within budget"));
         }
-        assert!(ctx.subscribe(None, 0, true).await.is_none(), "past the budget is refused, not queued");
+        assert!(ctx.subscribe(None, 0, true, false).await.is_none(), "past the budget is refused, not queued");
         assert_eq!(ctx.subs.lock().await.len(), MAX_SUBSCRIPTIONS_PER_CONNECTION);
         ctx.unsubscribe(held.pop().unwrap()).await;
-        assert!(ctx.subscribe(None, 0, true).await.is_some(), "a freed slot can be taken again");
+        assert!(ctx.subscribe(None, 0, true, false).await.is_some(), "a freed slot can be taken again");
     }
 
     /// Deterministic mutation stress over the exact parsers a client frame meets before

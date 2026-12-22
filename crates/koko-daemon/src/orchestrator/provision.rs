@@ -31,8 +31,9 @@ use crate::network::git_transfer;
 
 /// How long a card waits for the user; the tool call that raised it waits as long.
 pub(crate) const CARD_WAIT: Duration = Duration::from_secs(30 * 60);
-/// How long a clone from the remote may take.
-const CLONE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long a clone may go without git reporting progress before it is stopped as stalled.
+/// A clone that keeps reporting progress is never cut off by a total time limit.
+const CLONE_STALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Env files larger than this are left out (they are not env files).
 pub(crate) const MAX_ENV_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_ENV_FILES: usize = 50;
@@ -395,25 +396,153 @@ pub(crate) fn strip_credentials(url: &str) -> String {
     }
 }
 
-/// Remove anything that looks like a credential from git's own words.
+/// Why a clone failed, in terms a person can act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloneFailureKind {
+    Network,
+    Authentication,
+    NotFound,
+    Disk,
+    Cancelled,
+    Other,
+}
+
+/// A failed clone: its class plus git's words without credentials.
+#[derive(Debug, Clone)]
+pub(crate) struct CloneFailure {
+    pub kind: CloneFailureKind,
+    pub detail: String,
+}
+
+/// Classify git's clone failure text. Order matters: hosts often answer
+/// "repository not found" for a private repository, but an explicit auth
+/// refusal is the more useful word, so auth needles run first.
+pub(crate) fn classify_clone_failure(text: &str) -> CloneFailureKind {
+    let text = text.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+    if has(&["no space left", "disk quota", "cannot create directory", "permission denied (os error 13)", "read-only file system"]) {
+        CloneFailureKind::Disk
+    } else if has(&[
+        "authentication failed",
+        "permission denied (publickey",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "access denied",
+        "invalid username or password",
+    ]) {
+        CloneFailureKind::Authentication
+    } else if has(&["repository not found", "not found", "does not exist", "404"]) {
+        CloneFailureKind::NotFound
+    } else if has(&[
+        "could not resolve host",
+        "unable to access",
+        "network is unreachable",
+        "timed out",
+        "connection refused",
+        "connection reset",
+        "operation too slow",
+        "early eof",
+        "rpc failed",
+    ]) {
+        CloneFailureKind::Network
+    } else {
+        CloneFailureKind::Other
+    }
+}
+
+/// How one clone runs. Defaults are a full clone with no progress listener and no cancel handle.
+#[derive(Default)]
+pub(crate) struct CloneOptions {
+    /// Fetch only the newest commit (`--depth 1`) for a fast first look.
+    pub shallow: bool,
+    pub progress: Option<koko_git::CheckoutProgressCallback>,
+    /// Set to `true` to stop the clone; its partial folder is removed.
+    pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Test seam for [`CLONE_STALL_TIMEOUT`].
+    pub stall_timeout: Option<Duration>,
+}
+
 /// Clone `url` into `dir`, whose parent exists and which does not, with this machine's own git credentials and
-/// no prompt (ssh in batch mode unless the user set their own ssh command). A failed clone leaves no folder;
-/// the error is git's text without credentials.
-pub(crate) async fn clone_remote(dir: &Path, url: &str) -> Result<(), String> {
-    let parent = dir.parent().ok_or_else(|| "That folder has no parent.".to_string())?;
+/// no prompt (ssh in batch mode unless the user set their own ssh command). Progress streams to the listener,
+/// cancellation stops git and removes the partial folder, and only a folder this clone created is ever removed.
+/// A progressing clone has no total time limit; one silent for the stall timeout is stopped as network.
+pub(crate) async fn clone_remote_with(dir: &Path, url: &str, options: CloneOptions) -> Result<(), CloneFailure> {
+    let fail = |kind, detail: String| CloneFailure { kind, detail };
+    let parent = dir.parent().ok_or_else(|| fail(CloneFailureKind::Other, "That folder has no parent.".into()))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let existed = dir.exists();
     let ssh_set = std::env::var_os("GIT_SSH_COMMAND").is_some() || Repo::new(parent).config_get("core.sshCommand").await.is_some();
     let env: Vec<(&str, &str)> = if ssh_set { Vec::new() } else { vec![("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")] };
-    let out = Repo::new(parent).output_env(&["clone", "--quiet", "--", url, &name], &env, Some(CLONE_TIMEOUT)).await;
-    let result = match out {
-        Ok(out) if out.success => Ok(()),
-        Ok(out) => Err(redact(out.stderr.trim())),
-        Err(error) => Err(redact(&format!("{error:#}"))),
+    let mut args: Vec<&str> = vec!["clone", "--progress"];
+    if options.shallow {
+        args.extend(["--depth", "1"]);
+    }
+    args.extend(["--", url, &name]);
+    let last_progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let listener = options.progress.clone();
+    let seen = last_progress.clone();
+    let progress: koko_git::CheckoutProgressCallback = Arc::new(move |report| {
+        *seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = std::time::Instant::now();
+        if let Some(listener) = &listener {
+            listener(report);
+        }
+    });
+    let stall = options.stall_timeout.unwrap_or(CLONE_STALL_TIMEOUT);
+    let repo = Repo::new(parent);
+    let run = repo.output_env_progress(&args, &env, progress);
+    tokio::pin!(run);
+    let mut cancel = options.cancel;
+    let result = loop {
+        let tick = tokio::time::sleep(Duration::from_millis(250));
+        tokio::pin!(tick);
+        tokio::select! {
+            out = &mut run => {
+                break match out {
+                    Ok(out) if out.success => Ok(()),
+                    Ok(out) => {
+                        let detail = redact(out.stderr.trim());
+                        Err(fail(classify_clone_failure(&detail), detail))
+                    }
+                    Err(error) => {
+                        let detail = redact(&format!("{error:#}"));
+                        Err(fail(classify_clone_failure(&detail), detail))
+                    }
+                };
+            }
+            _ = async {
+                match cancel.as_mut() {
+                    Some(cancel) => { let _ = cancel.wait_for(|stop| *stop).await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => break Err(fail(CloneFailureKind::Cancelled, "Clone cancelled.".into())),
+            _ = &mut tick => {
+                let silent = last_progress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed();
+                if silent >= stall {
+                    break Err(fail(
+                        CloneFailureKind::Network,
+                        format!("The clone made no progress for {} seconds and was stopped.", stall.as_secs()),
+                    ));
+                }
+            }
+        }
     };
-    if result.is_err() && dir.exists() {
-        let _ = std::fs::remove_dir_all(dir);
+    // Dropping `run` above stops git's whole tree; give it a moment to let go
+    // of the partial folder before removing only what this clone created.
+    if result.is_err() && !existed && dir.exists() {
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
     result
+}
+
+/// Clone with default options; the error is git's text without credentials.
+pub(crate) async fn clone_remote(dir: &Path, url: &str) -> Result<(), String> {
+    clone_remote_with(dir, url, CloneOptions::default()).await.map_err(|failure| failure.detail)
 }
 
 fn redact(text: &str) -> String {
@@ -1258,6 +1387,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clone_failures_are_classified_for_the_person() {
+        assert_eq!(classify_clone_failure("fatal: could not resolve host: example.invalid"), CloneFailureKind::Network);
+        assert_eq!(classify_clone_failure("fatal: Authentication failed for 'https://host/repo'"), CloneFailureKind::Authentication);
+        assert_eq!(classify_clone_failure("remote: Repository not found."), CloneFailureKind::NotFound);
+        assert_eq!(classify_clone_failure("fatal: write error: No space left on device"), CloneFailureKind::Disk);
+        assert_eq!(classify_clone_failure("fatal: something else"), CloneFailureKind::Other);
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[tokio::test]
+    async fn shallow_clone_reports_progress_and_cancel_cleans_up() {
+        let root = std::env::temp_dir().join(format!("koko-clone-test-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        let origin = root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        git_ok(&origin, &["init", "-q", "-b", "main"]);
+        git_ok(&origin, &["config", "user.email", "t@example.com"]);
+        git_ok(&origin, &["config", "user.name", "T"]);
+        for index in 0..30 {
+            std::fs::write(origin.join(format!("file-{index}.txt")), "x".repeat(2048)).unwrap();
+        }
+        git_ok(&origin, &["add", "-A"]);
+        git_ok(&origin, &["commit", "-q", "-m", "one"]);
+        std::fs::write(origin.join("later.txt"), "later").unwrap();
+        git_ok(&origin, &["add", "-A"]);
+        git_ok(&origin, &["commit", "-q", "-m", "two"]);
+        let url = format!("file://{}", origin.display());
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = seen.clone();
+        let progress: koko_git::CheckoutProgressCallback = Arc::new(move |report| into.lock().unwrap().push(report));
+        let shallow_dir = root.join("shallow");
+        clone_remote_with(&shallow_dir, &url, CloneOptions { shallow: true, progress: Some(progress), ..Default::default() })
+            .await
+            .unwrap();
+        assert!(shallow_dir.join(".git/shallow").exists(), "shallow clone is shallow");
+        assert!(shallow_dir.join("later.txt").exists(), "shallow clone is usable");
+        assert!(!seen.lock().unwrap().is_empty(), "progress streamed: {:?}", seen.lock().unwrap());
+
+        // Cancelled before it starts: no partial folder, classed cancelled.
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(true);
+        let cancelled_dir = root.join("cancelled");
+        let failure =
+            clone_remote_with(&cancelled_dir, &url, CloneOptions { cancel: Some(cancel_rx), ..Default::default() }).await.unwrap_err();
+        assert_eq!(failure.kind, CloneFailureKind::Cancelled);
+        assert!(!cancelled_dir.exists(), "cancel removes the partial folder");
+        drop(cancel_tx);
+
+        // A folder the clone did not create is never removed on failure.
+        let kept = root.join("kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("mine.txt"), "mine").unwrap();
+        assert!(clone_remote_with(&kept, &url, CloneOptions::default()).await.is_err());
+        assert!(kept.join("mine.txt").exists(), "pre-existing folder kept");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn windows_paths_compare_without_case_or_the_verbatim_prefix() {
         let simple = |text: &str| koko_git::simplify_path(Path::new(text));
         // What `canonicalize` gives for the data folder must match the way people spell a project path.
@@ -1394,6 +1585,8 @@ mod tests {
                 kind: ProjectKind::Single,
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                roots: Vec::new(),
+                roots_revision: 0,
                 worktree_seed: true,
                 instructions_offer_dismissed: false,
             }

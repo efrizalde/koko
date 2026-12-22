@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { parseTable, previewKind, sanitizeSvgFile, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
+import { HTML_BLOCK_CAP, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
 
 const table = (source: string, path = 'data.csv') => {
   const result = parseTable(source, path)
@@ -7,11 +7,14 @@ const table = (source: string, path = 'data.csv') => {
   return result.table
 }
 
-test('preview kinds cover Markdown, tables and SVG only', () => {
+test('preview kinds cover Markdown, tables, SVG, HTML and RTF only', () => {
   expect(previewKind('README.md')).toBe('markdown')
   expect(previewKind('report.CSV')).toBe('table')
   expect(previewKind('report.tsv')).toBe('table')
   expect(previewKind('logo.svg')).toBe('svg')
+  expect(previewKind('report.html')).toBe('html')
+  expect(previewKind('report.htm')).toBe('html')
+  expect(previewKind('notes.RTF')).toBe('rtf')
   expect(previewKind('report.pdf')).toBeNull()
   expect(previewKind('data.csv.bak')).toBeNull()
 })
@@ -51,6 +54,19 @@ test('sorting is numeric where it can be, stable, and keeps empties last', () =>
   expect(sortTableRows([['item10'], ['item2']], 0, 'asc')).toEqual([['item2'], ['item10']])
 })
 
+test('a cell selection copies as tab-separated text, whichever corner it started in', () => {
+  const rows = [['Ada', '3', 'x'], ['Bo', '10', 'y'], ['Cy', '2', 'z']]
+  expect(selectedCellsTsv(rows, { anchorRow: 0, anchorColumn: 0, focusRow: 1, focusColumn: 1 })).toBe('Ada\t3\nBo\t10')
+  expect(selectedCellsTsv(rows, { anchorRow: 2, anchorColumn: 2, focusRow: 1, focusColumn: 1 })).toBe('10\ty\n2\tz')
+  expect(selectedCellsTsv(rows, { anchorRow: 1, anchorColumn: 0, focusRow: 1, focusColumn: 0 })).toBe('Bo')
+})
+
+test('copied cells keep their spelling, flatten tabs and breaks, and guard formulas', () => {
+  const rows = [['**bold**', 'a\tb\nc'], ['=SUM(A1:A2)', '-5'], ['-2+3', ' @handle']]
+  expect(selectedCellsTsv(rows, { anchorRow: 0, anchorColumn: 0, focusRow: 2, focusColumn: 1 }))
+    .toBe("**bold**\ta b c\n'=SUM(A1:A2)\t-5\n'-2+3\t' @handle")
+})
+
 test('hostile SVG previews as an inert picture: no script, handler or external reference survives', () => {
   const hostile = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" onload="alert(1)">
     <script>alert('x')</script>
@@ -76,4 +92,156 @@ test('invalid and oversized SVG stay source with a reason', () => {
   expect(sanitizeSvgFile('<svg><rect></svg>', false, '#111')).toEqual({ kind: 'source', reason: 'invalid' })
   const big = `<svg viewBox="0 0 9 9"><!--${'x'.repeat(200_000)}--><rect width="9" height="9"/></svg>`
   expect(sanitizeSvgFile(big, false, '#111')).toEqual({ kind: 'source', reason: 'oversized' })
+})
+
+const html = (source: string) => {
+  const result = parseHtmlPreview(source)
+  if (!result.ok) throw new Error(result.error)
+  return result
+}
+
+test('HTML reports preview as readable blocks with a title, lists and a table', () => {
+  const parsed = html(`<!doctype html><html><head><title>Weekly report</title><style>body{color:red}</style></head>
+    <body><p>Sales &amp; costs rose 5%.</p><h2>Notes</h2>
+    <ul><li>First<li>Second <strong>point</strong></ul>
+    <ol><li>Alpha</li><li>Beta</li></ol>
+    <blockquote><p>Quoted words</p></blockquote>
+    <pre>line one\n  indented</pre>
+    <table><caption>Totals</caption><tr><th>Month</th><th>Total</th></tr><tr><td>May</td><td>10</td></tr></table>
+    </body></html>`)
+  expect(parsed.truncated).toBe(false)
+  expect(parsed.blocks).toEqual([
+    { kind: 'heading', level: 1, text: 'Weekly report' },
+    { kind: 'paragraph', text: 'Sales & costs rose 5%.' },
+    { kind: 'heading', level: 2, text: 'Notes' },
+    { kind: 'item', text: 'First', marker: '•', depth: 0 },
+    { kind: 'item', text: 'Second point', marker: '•', depth: 0 },
+    { kind: 'item', text: 'Alpha', marker: '1.', depth: 0 },
+    { kind: 'item', text: 'Beta', marker: '2.', depth: 0 },
+    { kind: 'quote', text: 'Quoted words' },
+    { kind: 'pre', text: 'line one\n  indented' },
+    { kind: 'paragraph', text: 'Totals' },
+    { kind: 'table', rows: [
+      { cells: ['Month', 'Total'], header: true },
+      { cells: ['May', '10'], header: false },
+    ] },
+  ])
+})
+
+test('hostile HTML previews inert: no script, handler, embed or external reference survives', () => {
+  const hostile = `<html><head><title>Report</title>
+    <meta http-equiv="refresh" content="0;url=https://example.invalid/">
+    <base href="https://example.invalid/">
+    <link rel="stylesheet" href="https://example.invalid/x.css">
+    <style>@import "https://example.invalid/x.css";</style>
+    <script>alert('head')</script></head><body onload="alert(1)">
+    <h1>Safe heading</h1>
+    <p onclick="alert(2)">Read <a href="javascript:alert(3)">this link</a> and
+    <a href="https://example.invalid/track">that one</a>.</p>
+    <img src="https://example.invalid/track.png" onerror="alert(4)" alt="sales chart">
+    <iframe src="https://example.invalid/frame"></iframe>
+    <object data="https://example.invalid/x.swf"></object>
+    <form action="https://example.invalid/post"><input name="secret" value="hunter2"></form>
+    <svg><script>alert(5)</script><text>vector words</text></svg>
+    <script>alert('body')</script>
+    <p>Last words.</p></body></html>`
+  const parsed = html(hostile)
+  const text = JSON.stringify(parsed.blocks)
+  expect(text).toContain('Safe heading')
+  expect(text).toContain('Read this link and that one.')
+  expect(text).toContain('[Image: sales chart]')
+  expect(text).toContain('Last words.')
+  expect(text).not.toContain('alert')
+  expect(text).not.toContain('example.invalid')
+  expect(text).not.toContain('javascript:')
+  expect(text).not.toContain('onerror')
+  expect(text).not.toContain('hunter2')
+  expect(text).not.toContain('vector words')
+})
+
+test('malformed and empty HTML fail or degrade with a named reason, never a blank pane', () => {
+  expect(parseHtmlPreview('<script>alert(1)</script>')).toEqual({
+    ok: false,
+    error: 'No readable text was found in this HTML. Switch to Source to read it.',
+  })
+  expect(parseHtmlPreview('')).toEqual({
+    ok: false,
+    error: 'No readable text was found in this HTML. Switch to Source to read it.',
+  })
+  // Unclosed tags still yield their words; an unclosed script yields nothing after it.
+  expect(html('<h1>Open heading<p>Open paragraph').blocks).toEqual([
+    { kind: 'heading', level: 1, text: 'Open heading' },
+    { kind: 'paragraph', text: 'Open paragraph' },
+  ])
+  expect(html('<p>Before</p><script>alert(1)<p>After</p>').blocks).toEqual([
+    { kind: 'paragraph', text: 'Before' },
+  ])
+})
+
+test('HTML entities decode once and unknown names stay literal', () => {
+  expect(html('<p>Fish &amp;lt; Chips &#8212; 5 &lt; 6 &unknown;</p>').blocks).toEqual([
+    { kind: 'paragraph', text: 'Fish &lt; Chips — 5 < 6 &unknown;' },
+  ])
+})
+
+test('huge HTML previews a bounded block set and says it truncated', () => {
+  const parsed = html('<p>row</p>'.repeat(HTML_BLOCK_CAP + 5))
+  expect(parsed.blocks).toHaveLength(HTML_BLOCK_CAP)
+  expect(parsed.truncated).toBe(true)
+})
+
+test('RTF previews as paragraphs with basic character styling', () => {
+  const parsed = parseRtfPreview('{\\rtf1\\ansi   Hello \\b bold\\b0 plain.\\par   Second \\i line\\i0.}')
+  expect(parsed).toEqual({
+    ok: true,
+    truncated: false,
+    paragraphs: [
+      [{ text: 'Hello ' }, { text: 'bold', bold: true }, { text: 'plain.' }],
+      [{ text: 'Second ' }, { text: 'line', italic: true }, { text: '.' }],
+    ],
+  })
+})
+
+test('hostile RTF previews inert: pictures, objects, field instructions and hidden text never survive', () => {
+  const parsed = parseRtfPreview(
+    '{\\rtf1 {\\*\\generator Evil} {\\pict\\pngblip 89504e47} {\\object\\objemb{\\*\\objdata 0102}}'
+    + ' {\\field{\\*\\fldinst HYPERLINK "https://example.com"}{\\fldrslt Link text}} \\v hidden\\v0 shown.\\par}',
+  )
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const text = parsed.paragraphs.flat().map((run) => run.text).join('')
+  expect(text).toContain('Link text')
+  expect(text).toContain('shown.')
+  expect(text).not.toContain('Evil')
+  expect(text).not.toContain('89504e47')
+  expect(text).not.toContain('example.com')
+  expect(text).not.toContain('hidden')
+})
+
+test('RTF keeps zero-width breaks, unicode escapes and the document code page', () => {
+  const parsed = parseRtfPreview("{\\rtf1\\ansi\\ansicpg1251 \\'cf\\'f0\\'e8\\'e2\\'e5\\'f2 \\u8212? a\\zwbo b\\zwnbo c\\par}")
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  const text = parsed.paragraphs.flat().map((run) => run.text).join('')
+  expect(text).toContain('\u041f\u0440\u0438\u0432\u0435\u0442')
+  expect(text).toContain('\u2014')
+  expect(text).toContain('a\u200bb\u2060c')
+})
+
+test('malformed RTF fails or degrades with a named reason, never a blank pane', () => {
+  expect(parseRtfPreview('plain text')).toEqual({ ok: false, error: 'This file is not RTF. Switch to Source to read it.' })
+  const empty = parseRtfPreview('{\\rtf1\\ansi}')
+  expect(empty.ok).toBe(false)
+  if (!empty.ok) expect(empty.error).toContain('No readable text')
+  const unbalanced = parseRtfPreview('{\\rtf1 Hello \\b bold')
+  expect(unbalanced.ok).toBe(true)
+  if (unbalanced.ok) expect(unbalanced.paragraphs.flat().map((run) => run.text).join('')).toBe('Hello bold')
+})
+
+test('huge RTF previews a bounded paragraph set and says it truncated', () => {
+  const parsed = parseRtfPreview(`{\\rtf1 ${'word\\par '.repeat(RTF_PARAGRAPH_CAP + 5)}}`)
+  expect(parsed.ok).toBe(true)
+  if (!parsed.ok) return
+  expect(parsed.paragraphs).toHaveLength(RTF_PARAGRAPH_CAP)
+  expect(parsed.truncated).toBe(true)
 })

@@ -7,12 +7,13 @@ import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import type { PermissionMode, PickerRefusals, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { NO_REFUSALS, isRefusedMode, modeOffered } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import { onlyFullAccess, permissionLockNote } from '../../../../packages/koko-client/src/permissionModes.ts'
+import { onlyFullAccess, permissionLockNote, permissionModeFor } from '../../../../packages/koko-client/src/permissionModes.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { useFooterFit } from './footerWidth.tsx'
 import { usePaneCompact } from '../state.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface ModeInfo {
   mode: PermissionMode
@@ -46,6 +47,7 @@ export function PermissionPicker({
   status,
   legacyCursor = false,
   locked,
+  allowReselect = false,
   refusals = NO_REFUSALS,
   onOpenChange,
   onChange,
@@ -57,6 +59,8 @@ export function PermissionPicker({
   status: ProviderStatus | undefined
   legacyCursor?: boolean
   locked?: boolean
+  /** Allow picking the already-current mode (cancels a pending mid-turn mode change). */
+  allowReselect?: boolean
   /** Modes this agent definitively refused (#337): hidden, or disabled while current. */
   refusals?: PickerRefusals
   onOpenChange?: (open: boolean) => void
@@ -68,12 +72,16 @@ export function PermissionPicker({
   // reason below it. On ACP its status reports every mode and the menu is free.
   const fullAccessOnly = status ? onlyFullAccess(status) : kind === 'antigravity'
   const note = permissionLockNote(status ?? (kind as ProviderStatus['kind'] | undefined))
-  const modes = (fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)).filter((m) =>
-    modeOffered(refusals, m.mode, modeProp),
+  const supported = (m: PermissionMode) =>
+    legacyCursor || !status || !status.supported_permission_modes.length || status.supported_permission_modes.includes(m)
+  // Modes the agent does not report are hidden, not dead rows: managed
+  // requirements forbidding Full access leave no Full access row to pick.
+  const modes = (fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)).filter(
+    (m) => supported(m.mode) && modeOffered(refusals, m.mode, modeProp),
   )
-  const supported = (m: PermissionMode) => legacyCursor || !status || status.supported_permission_modes.includes(m)
   if (fullAccessOnly) mode = 'full-access'
-  const current = modes.find((m) => m.mode === mode && supported(m.mode))
+  else if (!legacyCursor && status) mode = permissionModeFor(status, mode)
+  const current = modes.find((m) => m.mode === mode)
   const effective = MODES.find((m) => m.mode === mode)!
   const info = current ?? { ...effective, label: 'Choose permissions', description: `${effective.label} is not supported by the selected agent` }
   const accent = mode === 'full-access' ? t.fullAccess : mode === 'auto' ? t.link : undefined
@@ -98,12 +106,13 @@ export function PermissionPicker({
         <PickerChip
           bare
           truncate
+          motion="permissionPicker"
           open={open}
           chevron={showLabel}
           label={info.label}
           lead={<Icon source={info.icon} size={16} color={accent ?? t.iconSecondary} />}
         >
-          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{info.label}</Label> : null}
+          {showLabel ? <Label color={accent ?? t.text} size={13} lineHeight={18} weight={500} truncate>{!trigger && info.mode === 'supervised' && current ? 'Ask' : info.label}</Label> : null}
         </PickerChip>
       )}
     >
@@ -118,7 +127,7 @@ export function PermissionPicker({
             testId={`mode-${m.mode}`}
             disabled={!supported(m.mode) || refused}
             onSelect={() => {
-              if (!checked) onChange(m.mode)
+              if (!checked || allowReselect) onChange(m.mode)
             }}
             style={{ minHeight: 44, paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}
           >

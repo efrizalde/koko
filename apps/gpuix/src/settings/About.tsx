@@ -37,11 +37,12 @@ function AppUpdateRow() {
   const update = useAppUpdate(s => s)
   const busy = update.phase === 'checking' || update.phase === 'installing'
   const label = update.phase === 'checking' ? 'Checking…'
+    : update.waitingForIdle ? 'Waiting for work to finish…'
     : update.phase === 'installing' ? (update.progress === null ? 'Installing…' : `Installing… ${Math.round(update.progress * 100)}%`)
     : update.downloading ? (update.progress === null ? 'Downloading…' : `Downloading… ${Math.round(update.progress * 100)}%`)
     : update.phase === 'available' ? (update.manual ? `Download ${update.version}` : update.downloaded ? `Install ${update.version} and restart` : `Update to ${update.version}`)
     : 'Check for updates'
-  const status = update.phase === 'available' ? (update.manual ? `${update.version} is out. ${manualUpdateText(update.manual)}` : update.downloaded ? `${update.version} is downloaded and verified. Installing restarts the app and the agents running on this machine.` : `${update.version} is ready. Installing restarts the app and the agents running on this machine.`)
+  const status = update.phase === 'available' ? (update.manual ? `${update.version} is out. ${manualUpdateText(update.manual)}` : update.downloaded ? `${update.version} is downloaded and verified. Installing restarts the app. Running tasks continue.` : `${update.version} is ready. Installing restarts the app. Running tasks continue.`)
     : update.phase === 'error' ? update.error
     : update.phase === 'current' && update.unpublished ? `Koko ${update.unpublished} is out. This preview updates once its build is published.`
     : update.phase === 'current' && update.checkedAt ? `Up to date · checked ${new Date(update.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
@@ -75,7 +76,7 @@ function UpdateTrackRow() {
     // Look again only once the daemon saved it; a failed save shows its error and leaves the track as it was.
     void updateSettings({ update_track: next }).then(() => { if (latestSettings()?.update_track === next) updateTrackChanged(next) })
   }
-  return <Row title="Update track" description="Dev gets new features first and may have rough edges. Stable gets them once they have settled." status={status} shared="update_track">
+  return <Row searchId="update-track" title="Update track" description="Dev gets new features first and may have rough edges. Stable gets them once they have settled." status={status} shared="update_track">
     <Segmented testId="about-update-track" aria-label="Update track" options={TRACK_OPTIONS} value={track} onChange={choose} />
   </Row>
 }

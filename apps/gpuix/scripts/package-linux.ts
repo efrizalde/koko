@@ -16,7 +16,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { resourceUrlPlugin } from './resource-urls.ts'
+import { appEntrypoints, copyMathJax, resourceUrlPlugin } from './resource-urls.ts'
 import { writePackagedReleaseTag } from '../packaging/release-tag.ts'
 const root = path.resolve(import.meta.dir, '..')
 if (process.platform !== 'linux') throw Error('Linux packaging runs on Linux')
@@ -97,7 +97,8 @@ if (webView) {
 }
 // Mermaid ships for parity with macOS; off macOS it needs the web view that WP4/WP10 brings (diagrams show as text).
 cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(resources, 'mermaid.min.js'))
-cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(resources, 'mathjax-tex-svg.js'))
+// MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker).
+copyMathJax(root, resources)
 copyTree(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'))
 copyTree(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'))
 cpSync(path.join(root, 'src/assets/release-artwork.jpg'), path.join(resources, 'src/assets/release-artwork.jpg'))
@@ -116,7 +117,7 @@ process.chdir(root)
 let result: Awaited<ReturnType<typeof Bun.build>>
 try {
   result = await Bun.build({
-    entrypoints: [path.join(root, 'packaging/entry-linux.ts')], target: 'bun',
+    entrypoints: appEntrypoints(root, 'packaging/entry-linux.ts'), target: 'bun',
     // Production React: the development build records a performance entry per component render and never clears them.
     define: { 'process.env.NODE_ENV': JSON.stringify('production') },
     compile: { target: bunTarget, outfile: executable, autoloadDotenv: false, autoloadBunfig: false, autoloadTsconfig: false, autoloadPackageJson: false },

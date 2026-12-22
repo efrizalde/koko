@@ -127,9 +127,7 @@ async fn discover_once(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     #[cfg(unix)]
     command.process_group(0);
 
@@ -309,6 +307,7 @@ fn parse_model(model: &Value, default_model: Option<&str>, configured_effort: Op
         description: None,
         provider,
         efforts,
+        efforts_reported: model.get("reasoning").and_then(Value::as_bool).is_some(),
         default_effort,
     })
 }

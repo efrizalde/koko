@@ -20,6 +20,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
         .into_iter()
         .filter(|t| t.subagent.is_none() && t.inbound.is_none())
         .map(|t| Thread {
+            roots: Vec::new(),
             id: t.id,
             project_id: t.project_id,
             title: t.title,
@@ -49,6 +50,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -82,6 +84,8 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             kind: p.kind,
             members: p.members,
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: p.instructions_offer_dismissed,
             repo: p.repo,

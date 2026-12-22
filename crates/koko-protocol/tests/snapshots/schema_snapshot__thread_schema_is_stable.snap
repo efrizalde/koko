@@ -125,6 +125,13 @@ expression: schema_for!(Thread)
         "$ref": "#/$defs/ThreadMember"
       }
     },
+    "roots": {
+      "description": "The project's additional folders this thread may use (#997), fixed when it starts and never\nwidened afterwards: a later project edit can only narrow what a resumed session gets. Empty\nfor threads of projects without additions and for threads from before them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ThreadRoot"
+      }
+    },
     "origin": {
       "description": "Set when another machine started this thread (a remote delegation, a forwarded call). Only a\ndaemon sets it, from the live session, and it never changes. Absent for work the user started here.",
       "anyOf": [
@@ -200,6 +207,17 @@ expression: schema_for!(Thread)
         "null"
       ],
       "format": "date-time"
+    },
+    "last_turn_attention": {
+      "description": "The last finished turn's attention policy (#990), persisted on the\nthread so cached lists group the same as live ones. Only the turn\nlifecycle writes it (a turn starting clears it, a turn ending sets\nit, a failure clears it); a thread upsert never touches it, so a\nstale copy cannot resurrect a silent turn as needing attention.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TurnAttentionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "latest_reply_preview": {
       "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
@@ -515,6 +533,33 @@ expression: schema_for!(Thread)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -958,6 +1003,68 @@ expression: schema_for!(Thread)
         "source_path"
       ]
     },
+    "ThreadRoot": {
+      "description": "A thread's record of one additional folder, fixed when the thread starts (#997).",
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "alias": {
+          "description": "The alias when the thread started; history keeps it after a rename or removal.",
+          "type": "string"
+        },
+        "source_path": {
+          "description": "The folder the project named when the thread started.",
+          "type": "string"
+        },
+        "effective_path": {
+          "description": "Where this thread works in it: `source_path` in local mode, the thread's worktree of it in\nworktree mode.",
+          "type": "string"
+        },
+        "access": {
+          "description": "The access this thread was given: never wider than the project's at start.",
+          "$ref": "#/$defs/RootAccess"
+        },
+        "is_git": {
+          "type": "boolean"
+        },
+        "worktree": {
+          "description": "This thread's worktree of the folder's checkout (worktree mode, Git, read and write).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_branch": {
+          "description": "Branch the worktree forked from, or the branch checked out at start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "root_id",
+        "alias",
+        "source_path",
+        "effective_path",
+        "access"
+      ]
+    },
+    "RootAccess": {
+      "description": "What an agent may do in an additional folder. New folders default to read-only.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
+      ]
+    },
     "Origin": {
       "description": "Where work that another machine started came from. Only a daemon sets it, and it never changes.",
       "type": "object",
@@ -1224,6 +1331,14 @@ expression: schema_for!(Thread)
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "TurnAttentionPolicy": {
+      "description": "How the last finished turn asks for the reader (#990). `silent` turns\n(a quiet scheduled check, an idle compaction) never enter the\nneeds-attention list, even after a disconnect or a cold start from a\ncached list; `notify` turns follow the ordinary unread rules. Absent\nmeans no policy: no turn has finished, a new turn is running, or the\nlast turn failed or was interrupted, and ordinary rules apply.",
+      "type": "string",
+      "enum": [
+        "silent",
+        "notify"
       ]
     },
     "QuotedFrom": {

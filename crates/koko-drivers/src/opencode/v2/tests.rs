@@ -134,6 +134,30 @@ async fn a_root_turn_maps_v2_events_and_anchors_the_user_message() {
 }
 
 #[tokio::test]
+async fn a_refusal_streams_and_ends_as_text() {
+    let (session, mut rx) = session("http://127.0.0.1:9");
+    for frame in [
+        event("session.execution.started", json!({"sessionID":"ses_root"})),
+        event("session.refusal.delta", json!({"sessionID":"ses_root","assistantMessageID":"msg_r","ordinal":0,"delta":"I can't help. "})),
+        event(
+            "session.refusal.ended",
+            json!({"sessionID":"ses_root","assistantMessageID":"msg_r","ordinal":0,"refusal":"I can't help. Try rephrasing."}),
+        ),
+    ] {
+        session.handle_event(&frame).await;
+    }
+    let mut shape = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+            DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(shape, ["delta:I can't help. ", "done:I can't help. Try rephrasing."]);
+}
+
+#[tokio::test]
 async fn interrupted_and_failed_executions_end_the_turn() {
     let (session, mut rx) = session("http://127.0.0.1:9");
     session.handle_event(&event("session.execution.started", json!({"sessionID":"ses_root"}))).await;
@@ -658,6 +682,49 @@ async fn a_missed_end_of_turn_is_settled_with_the_reply_it_was_missing() {
     // An execution that left no idle message was lost: the turn is interrupted.
     let events = settle(json!({}), vec![reply("Partial"), user()], None).await;
     assert!(matches!(events.last(), Some(DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. })), "{events:?}");
+}
+
+#[tokio::test]
+async fn repeated_disconnects_post_one_warning_and_delivered_events_reset_the_count() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        // Fail once, deliver a heartbeat, then keep failing. The heartbeat
+        // resets the count, so the warning waits for the second failure
+        // after it and carries that failure, not the silent stream.
+        ("GET", "/api/event", 1) => Reply::Stream(vec![frame(event("server.heartbeat", json!({})))]),
+        ("GET", "/api/event", _) => Reply::Json(500, json!({})),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = session(&mock.base);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_millis(150)));
+    let notice = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a warning is posted").expect("the loop is running");
+    // More failures in the same outage do not stack more warnings.
+    while mock.requests("GET", "/api/event").len() < 6 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "one warning per outage");
+    let DriverEvent::Notice { level, text, .. } = notice else { panic!("{notice:?}") };
+    assert_eq!(level, NoticeLevel::Warning);
+    assert!(text.contains("disconnected") && text.contains("Reconnecting") && text.contains("500"), "{text}");
+}
+
+#[tokio::test]
+async fn a_single_disconnect_that_recovers_posts_no_warning() {
+    let mock = Mock::start(|method, path, nth| match (method, path, nth) {
+        ("GET", "/api/event", 0) => Reply::Json(500, json!({})),
+        ("GET", "/api/event", _) => Reply::Stream(vec![frame(event("server.heartbeat", json!({})))]),
+        _ => Reply::Json(200, json!({})),
+    })
+    .await;
+    let (session, mut rx) = session(&mock.base);
+    let looping = tokio::spawn(session.clone().event_loop_with(None, Duration::from_secs(5)));
+    while mock.requests("GET", "/api/event").len() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    looping.abort();
+    assert!(drain(&mut rx).is_empty(), "a recovered blip stays silent");
 }
 
 #[tokio::test]

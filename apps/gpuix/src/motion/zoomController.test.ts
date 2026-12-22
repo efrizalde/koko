@@ -149,19 +149,17 @@ test('a keyboard zoom anchors at the pointer when it is over the viewport, else 
   expect((500 - centre.x) / centre.z).toBeCloseTo((500 - d.snapshot().stage.x) / d.snapshot().limits!.fit)
 })
 
-test('Reduce Motion never animates, and a tall image opens at its top fitted to its width', () => {
+test('Reduce Motion never animates, and a tall image opens whole, centred', () => {
   const c = make({ reduced: true })
   c.click(400, 250, 2)
   expect(c.snapshot().duration).toBe(0)
   const tall = make({ image: { width: 1620, height: 3240 } })
-  expect(tall.snapshot()).toMatchObject({ fitted: true, view: { x: 0, y: 0 } })
-  expect(tall.snapshot().limits!.axis).toBe('width')
-  expect(tall.snapshot().stage.width).toBe(1000)
-  // It scrolls along the long axis with the two-finger scroll even at fit.
+  expect(tall.snapshot()).toMatchObject({ fitted: true, view: { y: 0 } })
+  expect(tall.snapshot().stage.height).toBeCloseTo(700)
+  expect(tall.snapshot().stage.x).toBeCloseTo((1000 - (1620 * 700) / 3240) / 2)
+  // Fitted, all of it is on screen: a scroll has nothing to pan, and it stays fitted.
   tall.wheel({ x: 500, y: 300, deltaX: 0, deltaY: -200, precise: true })
-  expect(tall.snapshot().view.y).toBe(-200)
-  // Still at the fit zoom, so the HUD says Fit and nothing is zoomed.
-  expect(tall.snapshot()).toMatchObject({ fitted: true, zoomed: false })
+  expect(tall.snapshot()).toMatchObject({ fitted: true, zoomed: false, view: { y: 0 } })
 })
 
 test('a tall image pans all the way to its bottom edge at fit and at 100%', () => {
@@ -256,4 +254,19 @@ test('a pinch zooms about its centre in direct steps, within the range', () => {
   expect(c.snapshot().view.z).toBe(c.snapshot().limits!.max)
   for (let i = 0; i < 60; i++) c.pinch(-0.5, 600, 300)
   expect(c.snapshot().fitted).toBe(true)
+})
+
+test('a fit-range picture clamps at 50% and 300%, and only overflows (pannable) past the viewport', () => {
+  const c = make({ image: { width: 2400, height: 1600 }, pad: 24, fitRange: { min: 0.5, max: 3 } })
+  expect(c.snapshot()).toMatchObject({ fitted: true, percent: 100, pannable: false })
+  for (let i = 0; i < 12; i++) c.step(1)
+  expect(c.snapshot().percent).toBe(300)
+  expect(c.snapshot().pannable).toBe(true)
+  // The laid-out box grows with zoom, so a vector surface re-renders at this size.
+  expect(c.snapshot().box.width).toBeCloseTo(c.snapshot().stage.width * 3)
+  c.fit()
+  expect(c.snapshot()).toMatchObject({ fitted: true, percent: 100, pannable: false })
+  for (let i = 0; i < 12; i++) c.step(-1)
+  expect(c.snapshot().percent).toBe(50)
+  expect(c.snapshot().pannable).toBe(false)
 })

@@ -79,8 +79,10 @@ test("two saved machines: the phone's computer keeps its one socket, the set ope
   assert.deepEqual(hub.connections().map(c => [c.record.machineId, c.status === "offline" ? "offline" : "live"]), [["host", "live"], ["other", "live"]]);
   assert.equal(hub.localMachineId, "host");
   assert.equal(hub.primaryMachineId, "host");
-  // The computer the phone is at is asked what a single-computer app asks, each once.
-  assert.deepEqual([...new Set(methods(host))].sort(), ["approvals.list", "daemon.info", "events.subscribe", "notes.list", "projects.list", "providers.list", "queue.list", "requests.progress", "settings.get", "tasks.items.list", "threads.list"]);
+  // The computer the phone is at is asked what a single-computer app asks, each once,
+  // plus the other machine's cached lists while that machine is still connecting.
+  assert.deepEqual([...new Set(methods(host))].sort(), ["approvals.list", "daemon.info", "events.subscribe", "network.cached_lists", "notes.list", "projects.list", "providers.list", "queue.list", "requests.progress", "settings.get", "tasks.items.list", "threads.list"]);
+  for (const request of host.sent.filter(r => r.method === "network.cached_lists")) assert.equal(request.params.machine_id, "other");
   for (const method of ["threads.list", "projects.list", "daemon.info"]) assert.equal(host.sent.filter(r => r.method === method).length, 1, method);
   // The other machine's lists are read by the set (on connect, and once more by `ensureAll`'s refresh), never by the app.
   for (const method of ["projects.list", "threads.list"]) {

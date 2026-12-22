@@ -67,10 +67,9 @@ impl Orchestrator {
             })
             .await;
         self.enrich_local_limits(&mut limits);
-        let excluded = self.inner.settings.get().usage.untracked_providers;
-        let mut detailed = self.inner.store.usage_detail(params.since)?;
-        detailed.retain(|row| !excluded.contains(&row.provider) && !params.untracked_providers.contains(&row.provider));
-        Ok(PeerUsageSnapshot { machine_id, machine_name, limits, detailed })
+        let (mut detailed, unreadable_turns) = self.inner.store.usage_detail_counted(params.since)?;
+        detailed.retain(|row| !params.untracked_providers.contains(&row.provider));
+        Ok(PeerUsageSnapshot { machine_id, machine_name, limits, detailed, unreadable_turns })
     }
 
     /// Fetch one peer's snapshot, or fall back to its kept snapshot.
@@ -98,6 +97,7 @@ impl Orchestrator {
                     reachable: true,
                     updated_at: Some(Utc::now()),
                     stale: false,
+                    unreadable_turns: snapshot.unreadable_turns,
                 };
                 return Some((status, snapshot));
             }
@@ -112,6 +112,7 @@ impl Orchestrator {
             reachable: false,
             updated_at: Some(cached.at),
             stale: true,
+            unreadable_turns: cached.snapshot.unreadable_turns,
         };
         Some((status, cached.snapshot))
     }
@@ -133,6 +134,7 @@ impl Orchestrator {
                     reachable: true,
                     updated_at: Some(Utc::now()),
                     stale: false,
+                    unreadable_turns: snapshot.unreadable_turns,
                 },
                 snapshot,
             ));
@@ -182,19 +184,21 @@ impl Orchestrator {
     pub async fn usage_summary(&self, params: UsageSummaryParams) -> Result<UsageSummaryResult> {
         let pricing = self.inner.settings.get().usage;
         if !params.pooled {
-            let detail = self.inner.store.usage_detail(params.since)?;
+            let (detail, unreadable_turns) = self.inner.store.usage_detail_counted(params.since)?;
             let (rows, total) = summarize_in(&detail, &pricing, &params);
-            return Ok(UsageSummaryResult { rows, total, machines: Vec::new() });
+            return Ok(UsageSummaryResult { rows, total, unreadable_turns, machines: Vec::new() });
         }
-        let snapshots = self.all_snapshots(&pricing.untracked_providers, params.since).await;
+        let snapshots = self.all_snapshots(&Default::default(), params.since).await;
         let mut detail = Vec::new();
         let mut machines = Vec::new();
+        let mut unreadable_turns = 0u64;
         for (status, snapshot) in snapshots {
+            unreadable_turns = unreadable_turns.saturating_add(snapshot.unreadable_turns);
             detail.extend(snapshot.detailed);
             machines.push(status);
         }
         let (rows, total) = summarize_in(&detail, &pricing, &params);
-        Ok(UsageSummaryResult { rows, total, machines })
+        Ok(UsageSummaryResult { rows, total, unreadable_turns, machines })
     }
 
     // ---- HTTP quota sources ----

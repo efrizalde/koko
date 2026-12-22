@@ -14,9 +14,9 @@ import { goPage } from '../nav/history.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { getFocusedPaneId } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
-import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
+import { DOCK_ICONS } from './icons.ts'
 import { glyph } from '../icons.tsx'
-const ARROW_UP_RIGHT = glyph(ArrowUpRight01Icon)
+const ARROW_UP_RIGHT = glyph('arrow-up-right-01')
 import { useApp } from '../state.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -58,8 +58,8 @@ export function NotesPane({ thread }: { thread: Thread }) {
   }
   entries.push({ key: 'footer', height: 40, render: () => <DockFooter testId="dock-all-notes" onClick={all}>Show all in Notes</DockFooter> })
   return <div testId="dock-notes" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-    <ScopeHeader thread={thread} action={<IconButton icon={N.plus} size="sm" label="New note" testId="dock-new-note" onClick={quick} />} />
-    <DockSection label="This thread">{own && !isEmptyThreadNote(own) && <Tip label="Open in Notes" side="top" size={24}><IconButton icon={ARROW_UP_RIGHT} size="sm" glyph={14} label="Open in Notes" onClick={() => openNote(own.id)} /></Tip>}</DockSection>
+    <ScopeHeader thread={thread} action={<IconButton icon={DOCK_ICONS.noteAdd} motion="newNote" size="sm" label="New note" testId="dock-new-note" onClick={quick} />} />
+    <DockSection label="This thread">{own && !isEmptyThreadNote(own) && <Tip label="Open in Notes" side="top" size={24}><IconButton icon={ARROW_UP_RIGHT} motion="openNotes" size="sm" glyph={14} label="Open in Notes" onClick={() => openNote(own.id)} /></Tip>}</DockSection>
     <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 16 }}><ThreadNote key={thread.id} threadId={thread.id} noteId={own?.id} /></div>
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshNotes()} />
     {!loaded ? <Section label="Loading notes…" /> : entries.length ? <TaskWindow entries={entries} testId="dock-notes-list" /> : <Section label={`Other notes for ${project ? projectName ?? 'this project' : 'Global'} appear here.`} />}

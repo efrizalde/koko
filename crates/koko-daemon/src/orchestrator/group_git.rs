@@ -297,11 +297,122 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
     out
 }
 
-/// Where a seeding worktree sits in its thread's workspace progress.
-pub(super) struct SeedProgress {
-    pub done: u32,
-    pub total: u32,
-    pub current: Option<String>,
+/// How often git's checkout and fetch reports may reach clients. Git
+/// rewrites its progress line far more often than a label can usefully
+/// change; explicit phase changes and the final update are never throttled.
+const WORKSPACE_PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The one throttled forwarder every worktree creation path reports through
+/// (single repository, group members, delegated and forked children alike),
+/// so progress looks the same whatever started the thread. State is written
+/// before creation starts and updated in place per thread. Dropping it
+/// without [`WorkspaceProgress::finish`] (failure returns and cancellation
+/// alike) still sends the terminal update that clears the client's label.
+pub(super) struct WorkspaceProgress {
+    sender: tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+    state: std::sync::Mutex<WorkspaceProgressState>,
+}
+
+struct WorkspaceProgressState {
+    thread_id: ThreadId,
+    done: u32,
+    total: u32,
+    current: Option<String>,
+    name: Option<String>,
+    finished: bool,
+    last_sent: std::time::Instant,
+    last_report: Option<(&'static str, u8)>,
+}
+
+impl WorkspaceProgress {
+    fn send(
+        sender: &tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+        state: &WorkspaceProgressState,
+        phase: Option<&str>,
+        report: Option<&koko_git::CheckoutProgress>,
+    ) {
+        // No receivers just means no client is connected.
+        let _ = sender.send(methods::ThreadsWorkspaceProgress {
+            thread_id: state.thread_id,
+            done: state.done,
+            total: state.total,
+            current: state.current.clone(),
+            step: (phase == Some("seeding")).then(|| "seeding".to_string()),
+            name: state.name.clone(),
+            phase: phase.map(str::to_string),
+            percent: report.map(|report| report.percent),
+            items_done: report.map(|report| report.items_done),
+            items_total: report.map(|report| report.items_total),
+            bytes_done: report.and_then(|report| report.bytes_done),
+            finished: state.finished,
+        });
+    }
+
+    /// An explicit step (creation starting, the next repository, seeding):
+    /// sent at once, with any percent from the previous step cleared.
+    pub(super) fn announce(&self, done: u32, current: Option<String>, name: Option<String>, phase: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state.finished {
+            return;
+        }
+        state.done = done;
+        state.current = current;
+        state.name = name;
+        state.last_sent = std::time::Instant::now();
+        state.last_report = None;
+        Self::send(&self.sender, &state, Some(phase), None);
+    }
+
+    /// The same repository moving to a new phase (seeding after checkout).
+    pub(super) fn phase(&self, phase: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state.finished {
+            return;
+        }
+        state.last_sent = std::time::Instant::now();
+        state.last_report = None;
+        Self::send(&self.sender, &state, Some(phase), None);
+    }
+
+    /// Git's own checkout or fetch report, throttled and de-duplicated.
+    fn git_report(&self, report: koko_git::CheckoutProgress) {
+        let mut state = self.state.lock().unwrap();
+        if state.finished
+            || state.last_sent.elapsed() < WORKSPACE_PROGRESS_INTERVAL
+            || state.last_report == Some((report.phase, report.percent))
+        {
+            return;
+        }
+        state.last_sent = std::time::Instant::now();
+        state.last_report = Some((report.phase, report.percent));
+        Self::send(&self.sender, &state, Some(report.phase), Some(&report));
+    }
+
+    /// The terminal update: clients clear this thread's progress.
+    pub(super) fn finish(&self, done: u32) {
+        let mut state = self.state.lock().unwrap();
+        if state.finished {
+            return;
+        }
+        state.done = done;
+        state.current = None;
+        state.name = None;
+        state.finished = true;
+        Self::send(&self.sender, &state, None, None);
+    }
+}
+
+impl Drop for WorkspaceProgress {
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.finished {
+            state.current = None;
+            state.name = None;
+            state.finished = true;
+            let sender = self.sender.clone();
+            Self::send(&sender, state, None, None);
+        }
+    }
 }
 
 impl Orchestrator {
@@ -498,13 +609,50 @@ impl Orchestrator {
         }
     }
 
-    pub(super) fn send_workspace_progress(&self, thread_id: ThreadId, done: u32, total: u32, current: Option<String>) {
-        self.send_workspace_step(thread_id, done, total, current, None);
+    /// Start reporting one thread's worktree preparation. The caller
+    /// announces the first step before any creation work begins.
+    pub(super) fn workspace_progress(&self, thread_id: ThreadId, total: u32) -> Arc<WorkspaceProgress> {
+        Arc::new(WorkspaceProgress {
+            sender: self.inner.workspace_progress.clone(),
+            state: std::sync::Mutex::new(WorkspaceProgressState {
+                thread_id,
+                done: 0,
+                total,
+                current: None,
+                name: None,
+                finished: false,
+                last_sent: std::time::Instant::now(),
+                last_report: None,
+            }),
+        })
     }
 
-    pub(super) fn send_workspace_step(&self, thread_id: ThreadId, done: u32, total: u32, current: Option<String>, step: Option<String>) {
-        // No receivers just means no client is connected.
-        let _ = self.inner.workspace_progress.send(methods::ThreadsWorkspaceProgress { thread_id, done, total, current, step });
+    /// `git worktree add` on a new branch, forwarding git's checkout and
+    /// fetch progress through `progress`.
+    pub(super) async fn worktree_add_reported(
+        &self,
+        progress: &Arc<WorkspaceProgress>,
+        repo: &Repo,
+        dir: &Path,
+        branch: &str,
+        start: Option<&str>,
+    ) -> Result<()> {
+        let progress = progress.clone();
+        let callback: koko_git::CheckoutProgressCallback = Arc::new(move |report| progress.git_report(report));
+        repo.worktree_add_with_progress(dir, branch, start, callback).await
+    }
+
+    /// `git worktree add` on an existing branch, forwarding git's progress.
+    pub(super) async fn worktree_add_existing_reported(
+        &self,
+        progress: &Arc<WorkspaceProgress>,
+        repo: &Repo,
+        dir: &Path,
+        branch: &str,
+    ) -> Result<()> {
+        let progress = progress.clone();
+        let callback: koko_git::CheckoutProgressCallback = Arc::new(move |report| progress.git_report(report));
+        repo.worktree_add_existing_with_progress(dir, branch, callback).await
     }
 
     /// `threads.workspace_skip`: stop this thread's in-flight dependency
@@ -525,8 +673,14 @@ impl Orchestrator {
     /// a failure, or a skip leaves the worktree untouched and the thread
     /// proceeds to its normal setup. The repository counts as done only
     /// after its seeding, so `done`/`total` keep meaning repositories.
-    pub(super) async fn seed_worktree(&self, project: &Project, thread_id: ThreadId, source: &Path, dest: &Path, progress: SeedProgress) {
-        let SeedProgress { done, total, current } = progress;
+    pub(super) async fn seed_worktree(
+        &self,
+        project: &Project,
+        thread_id: ThreadId,
+        source: &Path,
+        dest: &Path,
+        progress: &Arc<WorkspaceProgress>,
+    ) {
         if !project.worktree_seed {
             return;
         }
@@ -539,7 +693,7 @@ impl Orchestrator {
         }
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.inner.workspace_skips.lock().unwrap().insert(thread_id, cancel.clone());
-        self.send_workspace_step(thread_id, done, total, current, Some("seeding".to_string()));
+        progress.phase("seeding");
         let (source, dest) = (source.to_path_buf(), dest.to_path_buf());
         let seeded = tokio::task::spawn_blocking(move || koko_git::seed::seed_dependencies(&source, &dest, &plan, &cancel)).await;
         self.inner.workspace_skips.lock().unwrap().remove(&thread_id);
@@ -627,6 +781,11 @@ impl Orchestrator {
         fresh: Option<bool>,
     ) -> Result<(WorktreeInfo, Vec<ThreadMember>)> {
         ensure!(members.iter().any(|m| m.included), "Choose at least one available repository for this chat.");
+        let total = members.iter().filter(|m| m.included).count() as u32;
+        // Progress is written before the fresh fetches or any checkout, and
+        // the forwarder's drop clears it on every early return below.
+        let progress = self.workspace_progress(thread_id, total);
+        progress.announce(0, None, None, if fresh == Some(true) { "fetching" } else { "preparing" });
         // Resolve fresh starts before any worktree exists, so the bounded
         // fetches overlap instead of adding up member by member.
         let (resolved, base_names): (BTreeMap<String, String>, BTreeMap<String, String>) = match fresh {
@@ -665,11 +824,13 @@ impl Orchestrator {
         // container a committed thread owns is never touched (#597).
         self.wait_worktree_settling(thread_id).await;
         if container.exists() && !self.thread_owns_worktrees(thread_id, &[], Some(&container)) {
-            let trees = members
-                .iter()
-                .filter(|m| m.included)
-                .map(|m| (PathBuf::from(&m.source_path), Some(member_dir(&container, &m.path)), Some(branch.clone())))
-                .collect::<Vec<_>>();
+            let mut trees = Vec::new();
+            for member in members.iter().filter(|m| m.included) {
+                // This identity's own uncommitted leftover, as in
+                // `reclaim_unreferenced_worktree`: current tip is expected.
+                let tip = Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{branch}")).await.ok();
+                trees.push((PathBuf::from(&member.source_path), Some(member_dir(&container, &member.path)), Some(branch.clone()), tip));
+            }
             self.discard_uncommitted_worktrees(thread_id, &trees, Some(&container)).await;
         }
         ensure!(!container.exists(), "{} already exists. Remove it, or start the chat again.", container.display());
@@ -690,16 +851,24 @@ impl Orchestrator {
         // Dropping this future from here on removes what it made.
         let mut guard_trees = Vec::new();
         for member in members.iter().filter(|m| m.included) {
-            let had_branch = Repo::new(&member.source_path).rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
+            let repo = Repo::new(&member.source_path);
+            let had_branch = repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
+            // The source commit this member's branch will point at.
+            let source = repo.rev_parse(starts.get(&member.path).map(String::as_str).unwrap_or("HEAD")).await.ok();
             guard_trees.push((
                 PathBuf::from(&member.source_path),
                 Some(member_dir(&container, &member.path)),
                 (!had_branch).then(|| branch.clone()),
+                (!had_branch).then_some(source).flatten(),
             ));
         }
+        // Rollback below needs the same proof per member folder.
+        let rollback: std::collections::BTreeMap<PathBuf, (Option<String>, Option<String>)> = guard_trees
+            .iter()
+            .filter_map(|(_, dir, branch, source)| dir.clone().map(|dir| (dir, (branch.clone(), source.clone()))))
+            .collect();
         let mut guard = worktree_create::WorktreeCreateGuard::arm(self, thread_id, guard_trees, Some(container.clone()));
         let source = PathBuf::from(&project.path);
-        let total = members.iter().filter(|m| m.included).count() as u32;
         let mut created: Vec<(PathBuf, PathBuf)> = Vec::new();
         let result = async {
             let mut done = 0;
@@ -714,7 +883,14 @@ impl Orchestrator {
             }
             for index in ordered {
                 let member = &mut members[index];
-                self.send_workspace_progress(thread_id, done, total, Some(member.path.clone()));
+                let display_name = if !member.name.is_empty() {
+                    member.name.clone()
+                } else if member.path == "." {
+                    project.name.clone()
+                } else {
+                    member.path.clone()
+                };
+                progress.announce(done, Some(member.path.clone()), Some(display_name), "preparing");
                 let repo_dir = PathBuf::from(&member.source_path);
                 let target = member_dir(&container, &member.path);
                 if let Some(parent) = target.parent() {
@@ -722,7 +898,7 @@ impl Orchestrator {
                 }
                 let git = Repo::new(&repo_dir);
                 let start = starts.get(&member.path).cloned();
-                git.worktree_add(&target, &branch, start.as_deref())
+                self.worktree_add_reported(&progress, &git, &target, &branch, start.as_deref())
                     .await
                     .map_err(|e| anyhow!("Couldn't create a worktree for {}: {e}", member.name))?;
                 created.push((repo_dir.clone(), target.clone()));
@@ -737,14 +913,7 @@ impl Orchestrator {
                     },
                 };
                 member.worktree = Some(WorktreeInfo { path: target.to_string_lossy().into_owned(), branch: branch.clone() });
-                self.seed_worktree(
-                    project,
-                    thread_id,
-                    &repo_dir,
-                    &target,
-                    SeedProgress { done, total, current: Some(member.path.clone()) },
-                )
-                .await;
+                self.seed_worktree(project, thread_id, &repo_dir, &target, &progress).await;
                 done += 1;
             }
             let copy: Vec<&str> = project
@@ -755,9 +924,9 @@ impl Orchestrator {
                     is_copy_entry(entry) && !members.iter().any(|m| m.path == *entry || m.path.starts_with(&format!("{entry}/")))
                 })
                 .collect();
+            progress.announce(done, None, None, "preparing");
             copy_entries_blocking(&source, &container, &copy, COPY_CAP).await;
-            self.send_workspace_progress(thread_id, done, total, None);
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(done)
         }
         .await;
         if let Err(error) = result {
@@ -767,13 +936,20 @@ impl Orchestrator {
                 if let Err(e) = git.worktree_remove(tree, true).await {
                     tracing::warn!(tree = %tree.display(), %e, "rollback: could not remove a member worktree");
                 }
-                let _ = git.delete_branch(&branch, true).await;
+                let _ = std::fs::remove_dir_all(tree);
+                let _ = git.worktree_prune().await;
+                // Only a branch this call created, still at its source
+                // commit, is undone; a pre-existing or moved one stays.
+                if let Some((Some(branch), Some(source))) = rollback.get(tree) {
+                    git.delete_created_branch(branch, source, Some(tree)).await;
+                }
             }
             let _ = std::fs::remove_dir_all(&container);
-            self.send_workspace_progress(thread_id, 0, total, None);
+            progress.finish(0);
             guard.disarm();
             return Err(error);
         }
+        progress.finish(total);
         guard.disarm();
         Ok((WorktreeInfo { path: container.to_string_lossy().into_owned(), branch }, members))
     }

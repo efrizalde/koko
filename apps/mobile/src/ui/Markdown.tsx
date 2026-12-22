@@ -1,6 +1,6 @@
 import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
@@ -20,6 +20,7 @@ import {
   isRemoteImage,
   localImagePath,
   splitImages,
+  streamingTail,
   tableCells,
   tableColumnWidths,
   type MarkdownImage,
@@ -29,6 +30,7 @@ import { hasMath, rewriteInlineMath, splitMath, texToUnicode } from "../../../..
 import { Segmented } from "./Segmented";
 import { scaleFont, scaleLine } from "./textScale";
 import { MermaidBlock } from "./Mermaid";
+import { MathView } from "./MathView";
 import { SvgBlock } from "./Svg";
 import { isSvgLanguage } from "../../../../packages/koko-client/src/svgFence";
 import { taskLinkId } from "../state/tasksModel";
@@ -37,7 +39,8 @@ import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
 import { useDiffDisplay } from "../state/diffDisplay";
-import { diffPaletteColors, hideWhitespaceOnlyPatch } from "../state/diffDisplayModel";
+import { useForegroundNow } from "./useForegroundNow";
+import { diffPaletteColors, hideWhitespaceOnlyPatch, whitespaceHiddenLabel } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
 import {
@@ -52,6 +55,8 @@ import {
 import { useNotes } from "../state/notes";
 import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
+import { seedComposerText, setDraft } from "../state/draft";
+import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
 import { failedToast } from "./failedToast";
 
 export function openLink(url: string) {
@@ -157,6 +162,13 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                     pathname: "/file",
                     params: { threadId: fileContext.threadId, projectId: fileContext.projectId, path: target.path, scope: fileContext.scope ?? "thread", ...(target.line ? { line: String(target.line) } : {}) },
                   });
+                  else if (target.kind === "prompt") {
+                    if (target.provider && (NATIVE_PROVIDER_KINDS as readonly string[]).includes(target.provider))
+                      setDraft({ provider: target.provider as ProviderKind, ...(target.model ? { model: target.model } : {}) });
+                    seedComposerText("new", target.pullRequest ? `${target.text}\n\nPull request: ${target.pullRequest}` : target.text);
+                    if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
+                    router.push("/");
+                  }
                   else if (target.kind === "thread") router.push({ pathname: "/thread/[id]", params: { id: target.threadId } });
                   else if (target.kind !== "anchor") Alert.alert("Unable to open link", target.kind === "file" ? "Open this file from its conversation." : "This link cannot be opened.");
                 }}
@@ -219,10 +231,10 @@ function DiffLines({ text }: { text: string }) {
   const wash = dark ? "29" : "1F";
   const ink = { add: palette.add, del: palette.del, hunk: colors.secondary, plain: colors.ink };
   const fill = { add: palette.add + wash, del: palette.del + wash, hunk: undefined, plain: undefined };
-  const note = filtered && filtered.hiddenHunks > 0
+  const note = filtered
     ? filtered.whitespaceOnly
       ? "Whitespace-only changes hidden."
-      : `${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? "hunk" : "hunks"} hidden.`
+      : whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)
     : null;
   return (
     <View style={{ flexGrow: 1 }}>
@@ -348,7 +360,7 @@ export const Code = memo(function Code({
         </T>
         {runText && threadId ? (
           <IconButton
-            name="terminal"
+            name="play.fill"
             label="Run in terminal"
             disabled={running}
             onPress={run}
@@ -367,9 +379,10 @@ export const Code = memo(function Code({
 /**
  * A display formula (`$$...$$`, `\[...\]`, or a math fence, #75): the code
  * block's anatomy, a Preview/Source switch and a copy that reads the TeX
- * source as written. The preview is the formula as Unicode math, drawn
- * locally with no network fetch; a formula that does not read that way
- * (`\begin{...}` environments) stays source with the switch still offered.
+ * source as written. The preview is the formula typeset by MathJax
+ * (`MathView`); while it loads, and when offline or on a TeX error, the
+ * formula reads as Unicode math, or as source when it does not read that way
+ * (`\begin{...}` environments).
  */
 const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source: string }) {
   const { colors } = useTheme();
@@ -382,7 +395,17 @@ const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source
       .filter(Boolean)
       .join("\n");
   }, [tex]);
-  const showPreview = view === "preview" && !!preview;
+  const label = `Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`;
+  const frame = { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg };
+  const reading = preview ? (
+    <View accessible accessibilityLabel={label} style={frame}>
+      <T variant="prose" style={{ textAlign: "center" }}>
+        {preview}
+      </T>
+    </View>
+  ) : (
+    <CodeBody text={source} />
+  );
   return (
     <View
       style={{
@@ -416,16 +439,8 @@ const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source
           />
         </View>
       </View>
-      {showPreview ? (
-        <View
-          accessible
-          accessibilityLabel={`Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`}
-          style={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg }}
-        >
-          <T variant="prose" style={{ textAlign: "center" }}>
-            {preview}
-          </T>
-        </View>
+      {view === "preview" ? (
+        <MathView tex={tex} fallback={reading} frameStyle={frame} accessibilityLabel={label} />
       ) : (
         <CodeBody text={source} />
       )}
@@ -436,7 +451,7 @@ type MarkdownProps = {
   text: string;
   /** A message in a conversation: references read their title and notice deletions. */
   chat?: boolean;
-  /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
+  /** False while the reply still streams: its unfinished trailing line is held as plain text (#206) and its table offers no copy yet. */
   settled?: boolean;
 };
 
@@ -475,7 +490,12 @@ const ALERT_COLORS: Record<AlertKind, "secondary" | "positive" | "accent" | "war
 /** A GitHub-style alert as a labeled callout: the kind's text label, never color alone (#55). */
 function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; settled: boolean }) {
   const { colors } = useTheme();
+  const mathOn = useMathEnabled();
   const color = colors[ALERT_COLORS[kind]];
+  // Display formulas in the body typeset inside the callout, as on desktop (#75); the shared
+  // splitter keeps the formula with the alert at the document level, so it is split here, on
+  // the quote-stripped body. Off, the body reads exactly as before.
+  const segments = mathOn && hasMath(body) ? splitMath(body) : [{ kind: "markdown" as const, text: body }];
   return (
     <View
       accessible
@@ -483,9 +503,13 @@ function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; 
       style={{ borderStartWidth: 3, borderColor: color, paddingStart: 12, paddingVertical: 2, gap: 4 }}
     >
       <T variant="label" style={{ color }}>{ALERT_LABELS[kind]}</T>
-      {body.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
-        <MarkdownParagraph key={i} para={para} settled={settled} />
-      ))}
+      {segments.flatMap((segment, s) =>
+        segment.kind === "math"
+          ? [<MathBlock key={`math:${s}`} tex={segment.tex} source={segment.source} />]
+          : segment.text.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
+              <MarkdownParagraph key={`${s}:${i}`} para={para} settled={settled} />
+            )),
+      )}
     </View>
   );
 }
@@ -497,11 +521,16 @@ function MarkdownBody({
   resolveWiki,
 }: MarkdownProps & { resolveWiki: ((target: string) => string | null) | null }) {
   const mathOn = useMathEnabled();
+  // While the reply streams, its unfinished trailing line waits as plain text
+  // below the rich rendering (#206): completed blocks keep their layout, and
+  // the held line swaps in once when its newline lands. No badge or chrome
+  // marks it; the text itself is the progress.
+  const tail = streamingTail(text, settled);
   // Display formulas split out first (#75), before paragraphs, so a formula
   // spanning blank lines stays one block; off, the text reads exactly as before.
   const segments = useMemo(
-    () => (mathOn && hasMath(text) ? splitMath(text) : [{ kind: "markdown" as const, text }]),
-    [text, mathOn],
+    () => (mathOn && hasMath(tail.rich) ? splitMath(tail.rich) : [{ kind: "markdown" as const, text: tail.rich }]),
+    [tail.rich, mathOn],
   );
   const renderMarkdown = (source: string, keyPrefix: string, settledHere: boolean) => {
     const sections = source.split(/(```[\s\S]*?(?:```|$))/g);
@@ -566,6 +595,11 @@ function MarkdownBody({
             ? [<MathBlock key={`math:${i}`} tex={segment.tex} source={segment.source} />]
             : renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1),
         )}
+        {!!tail.held && (
+          <T key="held" variant="prose" selectable>
+            {tail.held}
+          </T>
+        )}
       </View>
     </ChatRefs>
   );
@@ -597,22 +631,17 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
   const [attempt, setAttempt] = useState(0);
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
-  const [waited, setWaited] = useState(0);
   const [aspect, setAspect] = useState(() => (source?.uri ? imageAspects.get(source.uri) : undefined));
   // The reply column's width, measured on layout: a tall image's frame is derived from it.
   const [columnWidth, setColumnWidth] = useState(0);
   const [open, setOpen] = useState(false);
   const label = imagePlaceholderText(image);
   const loading = !!source && !failure && !loaded;
-  useEffect(() => {
-    if (!loading) return;
-    const timer = setInterval(() => setWaited(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [loading, startedAt]);
+  const now = useForegroundNow(loading ? 1000 : null);
+  const waited = loading ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
   const retry = () => {
     setFailure(null);
     setLoaded(false);
-    setWaited(0);
     setStartedAt(Date.now());
     setAttempt((n) => n + 1);
   };

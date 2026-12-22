@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { QuoteRole } from '../composer/quotes.ts'
 import { getPane } from '../state.ts'
+import { cleanSelectionCopy, quotedSelectionCopy } from './selectionCopy.ts'
 
 interface SelectionScope {
   machineId?: string
@@ -32,6 +33,8 @@ export interface QuoteSelection extends SelectionScope {
   seq: number
   role: QuoteRole
   text: string
+  /** The copy form when it differs: quote markers restored (#717). Quoting keeps `text`. */
+  copyText?: string
   x: number
   y: number
 }
@@ -42,6 +45,8 @@ export interface SelectionSource {
   threadId: ThreadId
   seq: number
   role: QuoteRole
+  /** The message source, so a copy from inside a quote keeps its markers (#717). */
+  sourceText?: string
 }
 
 let current: QuoteSelection | null = null
@@ -77,9 +82,12 @@ export function noteQuoteMouseUp(
   source: SelectionSource,
 ) {
   if (event.button !== undefined && event.button !== 0) return
-  const text = renderer.getSelectedText?.() ?? null
+  const raw = renderer.getSelectedText?.() ?? null
+  const text = raw ? cleanSelectionCopy(raw) : null
   if (!text || !text.trim()) return
-  setQuoteSelection({ ...source, ...selectionScope(source), text, x: event.x ?? 0, y: event.y ?? 0 })
+  const { sourceText, ...where } = source
+  const copyText = sourceText ? quotedSelectionCopy(text, sourceText) ?? undefined : undefined
+  setQuoteSelection({ ...where, ...selectionScope(source), text, ...(copyText ? { copyText } : {}), x: event.x ?? 0, y: event.y ?? 0 })
 }
 
 // ---- the right-click message menu ----
@@ -93,13 +101,15 @@ export interface MessageMenuState extends SelectionScope {
   sourceText: string
   /** The selection as it stood on mouse-down, before the platform could replace it. */
   selection: string | null
+  /** The selection's copy form when quote markers were restored (#717). */
+  selectionCopy?: string | null
   x: number
   y: number
 }
 
 export function menuSelection(menu: MessageMenuState): QuoteSelection | null {
-  const { paneId, threadId, machineId, generation, seq, role, selection, x, y } = menu
-  return selection ? { paneId, threadId, machineId, generation, seq, role, text: selection, x, y } : null
+  const { paneId, threadId, machineId, generation, seq, role, selection, selectionCopy, x, y } = menu
+  return selection ? { paneId, threadId, machineId, generation, seq, role, text: selection, ...(selectionCopy ? { copyText: selectionCopy } : {}), x, y } : null
 }
 
 let menu: MessageMenuState | null = null
@@ -140,28 +150,41 @@ export function messageMenuHandlers(
   source: SelectionSource & { sourceText: string },
 ) {
   let captured: string | null = null
+  let capturedCopy: string | null = null
   let scope: SelectionScope | undefined
   return {
     onMouseDown: (event: { button?: number; isRightClick?: boolean }) => {
       if (event.isRightClick || event.button === 2) {
-        const text = renderer.getSelectedText?.() ?? null
+        const raw = renderer.getSelectedText?.() ?? null
+        const text = raw ? cleanSelectionCopy(raw) : null
         const scopeAtPress = selectionScope(source)
         const samePane = !current || (current.paneId === source.paneId && current.threadId === source.threadId
           && current.machineId === scopeAtPress.machineId && current.generation === scopeAtPress.generation)
         captured = samePane && text?.trim() ? text : null
+        capturedCopy = captured ? quotedSelectionCopy(captured, source.sourceText) : null
         scope = captured ? scopeAtPress : undefined
       }
     },
     onAuxClick: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => {
       if (!event.isRightClick && event.button !== 2) return
-      openMessageMenu({ ...source, ...scope, selection: captured, x: event.x ?? 0, y: event.y ?? 0 })
+      openMessageMenu({ ...source, ...scope, selection: captured, ...(capturedCopy ? { selectionCopy: capturedCopy } : {}), x: event.x ?? 0, y: event.y ?? 0 })
       scope = undefined
       captured = null
+      capturedCopy = null
     },
   }
 }
 
 let windowSelectionActive: boolean | null = null
+const windowSelectionListeners = new Set<(active: boolean | null) => void>()
 /** Whether the window currently has an active text selection (`null` before any native selection event). */
 export const hasWindowSelection = (): boolean | null => windowSelectionActive
-export const noteWindowSelectionChange = (active: boolean | null) => { windowSelectionActive = active }
+export const noteWindowSelectionChange = (active: boolean | null) => {
+  windowSelectionActive = active
+  windowSelectionListeners.forEach((listener) => listener(active))
+}
+/** Follow selection activity, for a surface that keeps its content painted while text is selected. */
+export function subscribeWindowSelection(listener: (active: boolean | null) => void): () => void {
+  windowSelectionListeners.add(listener)
+  return () => windowSelectionListeners.delete(listener)
+}

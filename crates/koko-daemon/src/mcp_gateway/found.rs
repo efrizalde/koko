@@ -65,7 +65,14 @@ pub(crate) fn masked(found: &Found, configured: &[McpGatewayServer]) -> McpGatew
     McpGatewayFoundServer {
         harness: found.harness,
         name: found.name.clone(),
-        server: McpGatewayServer { name, enabled: false, transport, scope: McpGatewayScope::default() },
+        server: McpGatewayServer {
+            name,
+            enabled: false,
+            transport,
+            scope: McpGatewayScope::default(),
+            process: McpGatewayProcess::Auto,
+            keep_running: false,
+        },
         added,
     }
 }

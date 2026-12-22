@@ -61,6 +61,7 @@ impl Host {
         let project = self.state.orchestrator.add_project(self.root.to_string_lossy().into_owned(), Some("Fixture".into()), None).unwrap();
         let now = chrono::Utc::now();
         let thread = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: project.id,
             title: "Test".into(),
@@ -86,6 +87,7 @@ impl Host {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -356,6 +358,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
     let client = host.client().await;
     let thread = client
         .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
             pin_account: false,
             project_id: Some(project.id),
             provider: ProviderInstance::default_for(ProviderKind::Codex),
@@ -401,7 +404,7 @@ async fn git_status_refreshes_a_project_registered_before_git_init() {
     let initialized =
         tokio::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&thread.cwd).output().await.unwrap();
     assert!(initialized.status.success());
-    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
     assert!(status.is_git, "the environment panel discovers the repository");
     assert_eq!(status.branch.as_deref(), Some("main"));
     assert!(
@@ -414,7 +417,7 @@ async fn git_status_refreshes_a_project_registered_before_git_init() {
     assert!(announced.projects.iter().find(|project| project.id == thread.project_id).unwrap().is_git);
     let projects = client.call::<ProjectsList>(ProjectsListParams::default()).await.unwrap();
     assert!(projects.projects.iter().find(|project| project.id == thread.project_id).unwrap().is_git);
-    client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap();
+    client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
     assert!(matches!(changes.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)), "unchanged Git reads stay quiet");
 }
 
@@ -463,7 +466,7 @@ async fn git_status_of_an_independent_thread_checkout_does_not_mark_the_project_
     thread.cwd = checkout.to_string_lossy().into_owned();
     host.state.store.thread_upsert(&thread).unwrap();
     let client = host.client().await;
-    assert!(client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id }).await.unwrap().is_git);
+    assert!(client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap().is_git);
     assert!(!host.state.store.project_get(thread.project_id).unwrap().unwrap().is_git, "probe the project path, not the thread's checkout");
 }
 
@@ -572,6 +575,356 @@ async fn subscription_ack_precedes_all_replayed_events() {
         assert_eq!(frame["params"]["subscription_id"], subscription);
         assert_eq!(frame["params"]["event"]["seq"], seq);
     }
+}
+
+/// Event notification params in arrival order, skipping `events.ready` and other traffic.
+async fn next_event_notifications(client: &Client, count: usize) -> Vec<(Value, EventNotification)> {
+    let mut notifications = client.notifications.lock().await;
+    let mut frames = Vec::with_capacity(count);
+    while frames.len() < count {
+        let notification = tokio::time::timeout(Duration::from_secs(10), notifications.next())
+            .await
+            .expect("event notification in time")
+            .expect("notification stream open");
+        if notification.method != EVENT_NOTIFICATION {
+            continue;
+        }
+        let raw = notification.params.clone();
+        let parsed: EventNotification = serde_json::from_value(notification.params).expect("event notification shape");
+        frames.push((raw, parsed));
+    }
+    frames
+}
+
+#[tokio::test]
+async fn live_tool_output_deltas_group_only_opted_in_tool_subscriptions() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let client = host.client().await;
+    let shared_global = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let shared_thread = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let legacy = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let event = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "chunk".into() })
+        .unwrap();
+    host.state.events.send(event.clone()).unwrap();
+    // One shared frame for the two opted-in subscriptions plus the legacy subscription's own frame.
+    let frames = next_event_notifications(&client, 2).await;
+    let (grouped_raw, grouped) =
+        frames.iter().find(|(raw, _)| raw.get("additional_subscription_ids").is_some()).expect("one grouped frame for the opted-in pair");
+    let (_, legacy_frame) =
+        frames.iter().find(|(raw, _)| raw.get("additional_subscription_ids").is_none()).expect("legacy frame without the extension");
+    assert_eq!(legacy_frame.subscription_id, legacy.subscription_id);
+    assert!(legacy_frame.additional_subscription_ids.is_empty());
+    let mut grouped_ids = vec![grouped.subscription_id];
+    grouped_ids.extend(grouped.additional_subscription_ids.iter().copied());
+    grouped_ids.sort();
+    let mut wanted = vec![shared_global.subscription_id, shared_thread.subscription_id];
+    wanted.sort();
+    assert_eq!(grouped_ids, wanted);
+    assert_eq!(grouped_raw["additional_subscription_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(grouped.event.seq, event.seq);
+    assert!(matches!(
+        &grouped.event.payload,
+        EventPayload::ToolCallOutputDelta { tool_call_id, delta } if tool_call_id == "call" && delta == "chunk"
+    ));
+
+    // Every non-delta event still travels one frame per subscription, without the extension.
+    let other = host
+        .state
+        .store
+        .event_append(
+            thread.id,
+            None,
+            EventPayload::AssistantTextDelta { message_id: Uuid::now_v7(), origin: Default::default(), delta: "text".into() },
+        )
+        .unwrap();
+    host.state.events.send(other.clone()).unwrap();
+    let frames = next_event_notifications(&client, 3).await;
+    let mut ids: Vec<_> = frames.iter().map(|(_, frame)| frame.subscription_id).collect();
+    ids.sort();
+    let mut wanted = vec![shared_global.subscription_id, shared_thread.subscription_id, legacy.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted, "one frame for each of the three subscriptions");
+    for (raw, frame) in frames {
+        assert!(frame.additional_subscription_ids.is_empty());
+        assert!(raw.get("additional_subscription_ids").is_none());
+        assert_eq!(frame.event.seq, other.seq);
+    }
+}
+
+#[tokio::test]
+async fn shared_live_deltas_respect_floor_mixed_opt_in_and_single_target_wire() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let client = host.client().await;
+    let a = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let one = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "one".into() })
+        .unwrap();
+    host.state.events.send(one.clone()).unwrap();
+    let frames = next_event_notifications(&client, 1).await;
+    assert_eq!(frames[0].1.subscription_id, a.subscription_id);
+    assert!(frames[0].1.additional_subscription_ids.is_empty(), "one target keeps the legacy single frame");
+    assert!(frames[0].0.get("additional_subscription_ids").is_none());
+
+    // B subscribes after `two` is persisted, so its floor covers `two`: broadcasting
+    // that earlier seq must reach only A, while the next seq groups A and B.
+    let two = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "two".into() })
+        .unwrap();
+    let b = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let three = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "three".into() })
+        .unwrap();
+    host.state.events.send(two.clone()).unwrap();
+    host.state.events.send(three.clone()).unwrap();
+    let frames = next_event_notifications(&client, 2).await;
+    assert_eq!(frames[0].1.event.seq, two.seq);
+    assert_eq!(frames[0].1.subscription_id, a.subscription_id);
+    assert!(frames[0].1.additional_subscription_ids.is_empty(), "B's floor excludes the earlier event");
+    assert_eq!(frames[1].1.event.seq, three.seq);
+    let mut ids = vec![frames[1].1.subscription_id];
+    ids.extend(frames[1].1.additional_subscription_ids.iter().copied());
+    ids.sort();
+    let mut wanted = vec![a.subscription_id, b.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted);
+
+    // A subscription that did not opt in keeps its own frame beside the shared pair.
+    let c = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let four = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "four".into() })
+        .unwrap();
+    host.state.events.send(four.clone()).unwrap();
+    let frames = next_event_notifications(&client, 2).await;
+    let (single_raw, single) = frames.iter().find(|(_, frame)| frame.additional_subscription_ids.is_empty()).expect("legacy single frame");
+    assert_eq!(single.subscription_id, c.subscription_id);
+    assert!(single_raw.get("additional_subscription_ids").is_none());
+    let (_, grouped) = frames.iter().find(|(_, frame)| !frame.additional_subscription_ids.is_empty()).expect("shared frame for A and B");
+    let mut ids = vec![grouped.subscription_id];
+    ids.extend(grouped.additional_subscription_ids.iter().copied());
+    ids.sort();
+    let mut wanted = vec![a.subscription_id, b.subscription_id];
+    wanted.sort();
+    assert_eq!(ids, wanted);
+    assert!(frames.iter().all(|(_, frame)| frame.event.seq == four.seq));
+}
+
+#[tokio::test]
+async fn shared_live_deltas_never_group_replayed_events() {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let first = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "one".into() })
+        .unwrap();
+    let second = host
+        .state
+        .store
+        .event_append(thread.id, None, EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "two".into() })
+        .unwrap();
+    let client = host.client().await;
+    let global = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            after_seq: Some(0),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let thread_sub = client
+        .call::<EventsSubscribe>(EventsSubscribeParams {
+            thread_id: Some(thread.id),
+            after_seq: Some(0),
+            include_tool_output: Some(false),
+            shared_live_tool_output_deltas: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    let mut ready = 0;
+    let mut notifications = client.notifications.lock().await;
+    while ready < 2 {
+        let notification = tokio::time::timeout(Duration::from_secs(10), notifications.next())
+            .await
+            .expect("replay in time")
+            .expect("notification stream open");
+        if notification.method == EVENT_NOTIFICATION {
+            let raw = notification.params.clone();
+            let parsed: EventNotification = serde_json::from_value(notification.params).expect("event notification shape");
+            events.push((raw, parsed));
+        } else if notification.method == EVENTS_READY_NOTIFICATION {
+            ready += 1;
+        }
+    }
+    assert_eq!(events.len(), 4, "each subscription replays both events separately");
+    for (raw, frame) in &events {
+        assert!(frame.additional_subscription_ids.is_empty());
+        assert!(raw.get("additional_subscription_ids").is_none());
+        assert!(frame.subscription_id == global.subscription_id || frame.subscription_id == thread_sub.subscription_id);
+    }
+    for (id, seqs) in [(global.subscription_id, vec![first.seq, second.seq]), (thread_sub.subscription_id, vec![first.seq, second.seq])] {
+        let seen: Vec<_> = events.iter().filter(|(_, frame)| frame.subscription_id == id).map(|(_, frame)| frame.event.seq).collect();
+        assert_eq!(seen, seqs);
+    }
+}
+
+type RawTestSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn raw_rpc(socket: &mut RawTestSocket, id: i64, method: &str, params: Value) -> Value {
+    socket.send(Message::Text(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string().into())).await.unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("RPC answer in time")
+            .expect("socket open")
+            .expect("frame");
+        let Message::Text(text) = message else { continue };
+        let value: Value = serde_json::from_str(text.as_str()).unwrap();
+        if value.get("id").and_then(Value::as_i64) == Some(id) {
+            return value;
+        }
+    }
+}
+
+async fn measure_3500_live_deltas(shared: bool) -> (usize, usize, Duration) {
+    let host = Host::start().await;
+    let thread = host.thread();
+    let principal = crate::auth::authenticate(&host.state.store, &host.state.bootstrap_token).unwrap().unwrap();
+    let ticket = host.state.tickets.create(principal).unwrap();
+    let (mut socket, _) = connect_async(format!("{}/ws?ticket={ticket}", host.url.replace("http:", "ws:"))).await.unwrap();
+    raw_rpc(&mut socket, 0, "daemon.info", json!({})).await;
+    let global =
+        raw_rpc(&mut socket, 1, "events.subscribe", json!({"include_tool_output": false, "shared_live_tool_output_deltas": shared})).await;
+    assert!(global["error"].is_null(), "{global}");
+    let thread_sub = raw_rpc(
+        &mut socket,
+        2,
+        "events.subscribe",
+        json!({"thread_id": thread.id, "include_tool_output": false, "shared_live_tool_output_deltas": shared}),
+    )
+    .await;
+    assert!(thread_sub["error"].is_null(), "{thread_sub}");
+    let at: chrono::DateTime<chrono::Utc> = "2026-12-20T00:00:00Z".parse().unwrap();
+    // Start above the store head so every live seq is above the subscriptions' floor,
+    // and keep the batch inside the broadcast queue's 8192-event / 8 MiB retention bounds.
+    let base = host.state.store.events_head_seq().unwrap();
+    let started = std::time::Instant::now();
+    for offset in 1..=3500i64 {
+        let event = ThreadEvent {
+            seq: base + offset,
+            thread_id: thread.id,
+            turn_id: None,
+            at,
+            payload: EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "0123456789abcdef0123456789abcdef".into() },
+        };
+        host.state.events.send(event).unwrap();
+    }
+    let expected_per_seq = if shared { 1u8 } else { 2u8 };
+    let mut counts = vec![0u8; 3501];
+    let mut frames = 0usize;
+    let mut bytes = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if counts[3500] >= expected_per_seq {
+            break;
+        }
+        let message =
+            tokio::time::timeout_at(deadline, socket.next()).await.expect("all live deltas in time").expect("socket open").expect("frame");
+        let Message::Text(text) = message else { continue };
+        let frame: Value = serde_json::from_str(text.as_str()).unwrap();
+        if frame.get("method").and_then(Value::as_str) != Some(EVENT_NOTIFICATION) {
+            continue;
+        }
+        frames += 1;
+        bytes += text.len();
+        let params = &frame["params"];
+        let offset = (params["event"]["seq"].as_i64().unwrap() - base) as usize;
+        counts[offset] += 1;
+        if shared {
+            let additional = params["additional_subscription_ids"].as_array().expect("grouped frame extension");
+            assert_eq!(additional.len(), 1);
+        } else {
+            assert!(params.get("additional_subscription_ids").is_none(), "legacy frames stay unchanged");
+        }
+        assert_eq!(params["event"]["kind"], "tool_call_output_delta");
+    }
+    let elapsed = started.elapsed();
+    assert!(counts[1..].iter().all(|&count| count == expected_per_seq), "every delta reached every subscription");
+    assert_eq!(frames, 3500 * expected_per_seq as usize);
+    (frames, bytes, elapsed)
+}
+
+#[tokio::test]
+async fn shared_live_deltas_halve_3500_frame_count_and_wire_bytes() {
+    let (legacy_frames, legacy_bytes, legacy_time) = measure_3500_live_deltas(false).await;
+    let (shared_frames, shared_bytes, shared_time) = measure_3500_live_deltas(true).await;
+    assert_eq!(legacy_frames, 7000);
+    assert_eq!(shared_frames, 3500);
+    assert!(shared_bytes < legacy_bytes, "grouped frames save wire bytes: {shared_bytes} vs {legacy_bytes}");
+    eprintln!(
+        "3500 live deltas: legacy {legacy_frames} frames / {legacy_bytes} bytes / {legacy_time:?}; shared {shared_frames} frames / {shared_bytes} bytes / {shared_time:?}"
+    );
 }
 
 #[tokio::test]
@@ -702,7 +1055,7 @@ async fn compact_event_subscription_defers_large_tool_output_to_exact_rpc() {
 async fn queue_survives_restart_and_consumption_is_atomic_with_turn_started() {
     let host = Host::start().await;
     let thread = host.thread();
-    let queued = QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("follow-up") };
+    let queued = QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("follow-up"), paused: false };
     host.state.orchestrator.enqueue(queued.clone()).unwrap();
     host.state.orchestrator.enqueue(queued.clone()).unwrap();
     let reopened = koko_store::Store::open(&host.state.paths.db).unwrap();
@@ -1385,7 +1738,12 @@ async fn interrupted_host_recovery_ends_the_turn_as_interrupted_and_drains_follo
     host.state.store.thread_upsert(&thread).unwrap();
     host.state
         .orchestrator
-        .enqueue(QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("wait for the interrupted turn") })
+        .enqueue(QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage::text("wait for the interrupted turn"),
+            paused: false,
+        })
         .unwrap();
     host.state.orchestrator.recover_after_restart().await.unwrap();
     // The cut-off turn is interrupted (not failed) and the thread is idle, so
@@ -2070,7 +2428,13 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
         worktree.join("2026-09-10-hermes-prompt.md").to_string_lossy().into_owned(),
     ] {
         let file = client
-            .call::<ThreadFileRead>(ThreadFileReadParams { thread_id: thread.id, path, max_bytes: 128000, if_version: None })
+            .call::<ThreadFileRead>(ThreadFileReadParams {
+                thread_id: thread.id,
+                path,
+                max_bytes: 128000,
+                if_version: None,
+                encoding: None,
+            })
             .await
             .unwrap();
         assert_eq!(file.content, content);
@@ -2082,6 +2446,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 5,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2093,7 +2458,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 thread_id: thread.id,
                 path: "binary.bin".into(),
                 max_bytes: 128000,
-                if_version: None
+                if_version: None,
+                encoding: None
             })
             .await
             .unwrap()
@@ -2106,7 +2472,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2121,7 +2488,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: "escape.md".into(),
                     max_bytes: 128000,
-                    if_version: None
+                    if_version: None,
+                    encoding: None
                 })
                 .await
                 .is_err()
@@ -2134,6 +2502,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: None,
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2143,6 +2512,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "const connected = false;\n".into(),
             expected_version: code.version.clone(),
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap();
@@ -2153,6 +2524,8 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             content: "lost".into(),
             expected_version: code.version,
+            encoding: None,
+            convert_to_utf8: false,
         })
         .await
         .unwrap_err()
@@ -2165,7 +2538,9 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                     thread_id: thread.id,
                     path: path.into(),
                     content: "x".into(),
-                    expected_version: None
+                    expected_version: None,
+                    encoding: None,
+                    convert_to_utf8: false
                 })
                 .await
                 .is_err()
@@ -2177,6 +2552,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
             path: "docs/My File.ts".into(),
             max_bytes: 128000,
             if_version: Some(saved.version),
+            encoding: None,
         })
         .await
         .unwrap();
@@ -2191,6 +2567,7 @@ async fn chat_file_links_read_the_connected_thread_workspace() {
                 path: "2026-09-10-hermes-prompt.md".into(),
                 max_bytes: 128000,
                 if_version: None,
+                encoding: None,
             })
             .await
             .is_err()
@@ -2478,7 +2855,7 @@ async fn the_coordinator_and_project_brief_work_over_rpc() {
     assert!(!client.call::<ProjectsUpdate>(update(Some(false))).await.unwrap().brief_in_all_threads);
 
     // Archiving the Coordinator frees the slot; the old collaboration methods are gone.
-    client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: opened.thread.id }).await.unwrap();
+    client.call::<ThreadsArchive>(ThreadsArchiveParams { thread_id: opened.thread.id, seen_last_seq: None }).await.unwrap();
     assert!(client.call::<CoordinatorGet>(CoordinatorGetParams { project_id }).await.unwrap().is_none());
     let gone =
         client.call_raw("collaboration.coordinator.get", serde_json::json!({"project_id": project_id})).await.unwrap_err().to_string();
@@ -2932,7 +3309,7 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
         client.call::<ThreadFileOutside>(ThreadFileOutsideParams { thread_id, path, allow }).await
     }
     async fn read(client: &Client, thread_id: ThreadId, path: String) -> anyhow::Result<FilesReadResult> {
-        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None }).await
+        client.call::<ThreadFileRead>(ThreadFileReadParams { thread_id, path, max_bytes: 4096, if_version: None, encoding: None }).await
     }
 
     // Nothing is allowed yet: the desktop is asked, everything else is refused, and reads keep today's refusal.
@@ -2968,6 +3345,8 @@ async fn files_outside_the_workspace_open_read_only_after_the_desktop_allows_the
                 path: path("plan.md"),
                 content: "changed".into(),
                 expected_version: None,
+                encoding: None,
+                convert_to_utf8: false,
             })
             .await;
         assert!(write.is_err());
@@ -3299,6 +3678,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
     let now = chrono::Utc::now();
     let mk_thread = |pid: ProjectId, cwd: String, title: &str| {
         let t = Thread {
+            roots: Vec::new(),
             id: Uuid::now_v7(),
             project_id: pid,
             title: title.into(),
@@ -3324,6 +3704,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -3425,6 +3806,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             after_seq: Some(0),
             include_tool_output: None,
             gap_snapshot: None,
+            shared_live_tool_output_deltas: None,
         })
         .await
         .unwrap();
@@ -4125,4 +4507,391 @@ async fn k11_thread_file_http_serves_worktree_project_nested_and_denies_remote_o
     let _ = std::fs::remove_dir_all(&project_dir);
     let _ = std::fs::remove_dir_all(&worktree_dir);
     let _ = std::fs::remove_dir_all(&outside_dir);
+}
+
+/// #997: one project, a main checkout plus a Git checkout and a plain folder elsewhere on the
+/// machine. Preview names conflicts, apply saves once against a revision, a stale editor and an
+/// old client's `projects.update` never lose folders, and removing every addition restores the
+/// original project.
+#[tokio::test]
+async fn a_project_gains_and_loses_folders_anywhere_without_changing_identity() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_V1));
+
+    let web = host.root.join("dev/web");
+    let api = host.root.join("services/api");
+    let specs = host.root.join("design/specs");
+    for dir in [&web, &api, &specs] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success(), "git {args:?}");
+    };
+    git(&api, &["init", "--quiet", "--initial-branch=main"]);
+    let project = client
+        .call::<ProjectsAdd>(ProjectsAddParams {
+            path: web.to_string_lossy().into_owned(),
+            name: Some("Checkout".into()),
+            space_id: None,
+            kind: None,
+            members: None,
+        })
+        .await
+        .unwrap();
+    assert!(project.roots.is_empty() && project.roots_revision == 0);
+
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams {
+            project_id: project.id,
+            paths: vec![text(&api), text(&specs), text(&web), text(&api), text(&host.root.join("nowhere"))],
+            draft: None,
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<_> = preview.candidates.iter().map(|c| c.problem.as_ref().map(|p| p.kind)).collect();
+    assert_eq!(kinds, [None, None, Some(RootProblemKind::IsMain), Some(RootProblemKind::Duplicate), Some(RootProblemKind::NotFound)]);
+    assert!(preview.candidates[0].is_git && !preview.candidates[1].is_git);
+    assert_eq!((preview.candidates[0].access, preview.candidates[1].access), (RootAccess::ReadWrite, RootAccess::ReadOnly));
+    assert_eq!(preview.candidates[0].branch.as_deref(), Some("main"));
+    assert_eq!(preview.revision, 0);
+
+    let draft = |id, path: &std::path::Path, access| RootDraft { id, path: text(path), alias: None, access };
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![draft(None, &api, RootAccess::ReadWrite), draft(None, &specs, RootAccess::ReadOnly)],
+        })
+        .await
+        .unwrap();
+    assert_eq!((saved.id, saved.path.as_str(), saved.roots_revision), (project.id, project.path.as_str(), 1));
+    assert_eq!(saved.roots.iter().map(|r| r.alias.as_str()).collect::<Vec<_>>(), ["api", "specs"]);
+    assert_eq!(saved.roots[1].access, RootAccess::ReadOnly);
+
+    // A second editor that loaded revision 0 saves nothing.
+    let stale = client
+        .call_raw(
+            ProjectsRootsApply::NAME,
+            serde_json::to_value(ProjectsRootsApplyParams { project_id: project.id, expected_revision: 0, roots: vec![] }).unwrap(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains(&format!("code {}", codes::CONFLICT)), "{stale}");
+
+    // A rejected list saves nothing, and names every bad row.
+    let rejected = client
+        .call_raw(
+            ProjectsRootsApply::NAME,
+            serde_json::to_value(ProjectsRootsApplyParams {
+                project_id: project.id,
+                expected_revision: 1,
+                roots: vec![
+                    draft(Some(saved.roots[0].id), &api, RootAccess::ReadWrite),
+                    draft(None, &web.join(".."), RootAccess::ReadOnly),
+                ],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(rejected.contains(&format!("code {}", codes::INVALID_PARAMS)), "{rejected}");
+
+    // An old client's edit carries no roots and must not clear them.
+    let renamed = client
+        .call_raw(ProjectsUpdate::NAME, json!({ "project_id": project.id, "name": "Checkout 2" }))
+        .await
+        .map(|value| serde_json::from_value::<Project>(value).unwrap())
+        .unwrap();
+    assert_eq!((renamed.name.as_str(), renamed.roots.len(), renamed.roots_revision), ("Checkout 2", 2, 1));
+
+    // Removing every addition leaves the project as it began; the folders stay on disk.
+    let restored = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams { project_id: project.id, expected_revision: 1, roots: vec![] })
+        .await
+        .unwrap();
+    assert!(restored.roots.is_empty());
+    assert_eq!((restored.id, restored.path.as_str()), (project.id, project.path.as_str()));
+    assert!(api.is_dir() && specs.is_dir());
+}
+
+#[tokio::test]
+async fn files_and_search_reach_a_projects_folders_and_read_only_ones_refuse_writes() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_FILES_V1));
+
+    let web = host.root.join("dev/web");
+    let api = host.root.join("services/api");
+    let specs = host.root.join("design/specs");
+    for dir in [&web, &api.join("src"), &specs] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(api.join("src/routes.rs"), "fn routes() {}\n").unwrap();
+    std::fs::write(specs.join("checkout.md"), "# Checkout\n").unwrap();
+    std::fs::write(host.root.join("design/secret.txt"), "outside\n").unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = client
+        .call::<ProjectsAdd>(ProjectsAddParams { path: text(&web), name: None, space_id: None, kind: None, members: None })
+        .await
+        .unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![
+                RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite },
+                RootDraft { id: None, path: text(&specs), alias: None, access: RootAccess::ReadOnly },
+            ],
+        })
+        .await
+        .unwrap();
+    let (api_id, specs_id) = (saved.roots[0].id, saved.roots[1].id);
+
+    let listing = client
+        .call::<FilesList>(FilesListParams { project_id: project.id, path: String::new(), thread_id: None, root_id: Some(api_id) })
+        .await
+        .unwrap();
+    assert_eq!(listing.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["src"]);
+    let found = client
+        .call::<FilesSearch>(FilesSearchParams {
+            project_id: project.id,
+            query: "routes".into(),
+            limit: 10,
+            thread_id: None,
+            root_id: Some(api_id),
+            panel: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.files, ["src/routes.rs"]);
+
+    // A path can't climb out of the folder it names.
+    let escape = client
+        .call_raw(FilesRead::NAME, json!({ "project_id": project.id, "root_id": specs_id, "path": "../secret.txt" }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!escape.contains("outside\n"), "{escape}");
+    let read = client
+        .call::<FilesRead>(FilesReadParams {
+            project_id: project.id,
+            path: "checkout.md".into(),
+            max_bytes: 1024,
+            if_version: None,
+            root_id: Some(specs_id),
+            encoding: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(read.content, "# Checkout\n");
+
+    // A read-only folder refuses writes; a writable one takes them.
+    let write = |root_id, path: &str| {
+        serde_json::to_value(FilesWriteParams {
+            project_id: project.id,
+            path: path.into(),
+            content: "changed\n".into(),
+            expected_version: None,
+            root_id: Some(root_id),
+            encoding: None,
+            convert_to_utf8: false,
+        })
+        .unwrap()
+    };
+    let refused = client.call_raw(FilesWrite::NAME, write(specs_id, "checkout.md")).await.unwrap_err().to_string();
+    assert!(refused.contains("read-only"), "{refused}");
+    assert_eq!(std::fs::read_to_string(specs.join("checkout.md")).unwrap(), "# Checkout\n");
+    client.call_raw(FilesWrite::NAME, write(api_id, "src/routes.rs")).await.unwrap();
+    assert_eq!(std::fs::read_to_string(api.join("src/routes.rs")).unwrap(), "changed\n");
+
+    // An id from no project's folders is not a path into anywhere.
+    let unknown = client
+        .call_raw(FilesList::NAME, json!({ "project_id": project.id, "root_id": uuid::Uuid::new_v4() }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains(&format!("code {}", codes::NOT_FOUND)), "{unknown}");
+}
+
+// Worktree removal requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_on_one_folder() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_V1));
+    let git = |repo: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let (web, api, notes) = (host.root.join("dev/web"), host.root.join("services/api"), host.root.join("design/notes"));
+    for repo in [&web, &api] {
+        std::fs::create_dir_all(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "Fixture"]);
+        git(repo, &["config", "user.email", "fixture@example.test"]);
+        git(repo, &["commit", "--allow-empty", "-qm", "initial"]);
+    }
+    std::fs::create_dir_all(&notes).unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Folders fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![
+                RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite },
+                RootDraft { id: None, path: text(&notes), alias: None, access: RootAccess::ReadWrite },
+            ],
+        })
+        .await
+        .unwrap();
+    let (api_id, notes_id) = (saved.roots[0].id, saved.roots[1].id);
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            title: Some("Folders in a worktree".into()),
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+        })
+        .await
+        .unwrap();
+
+    // The Git folder gets the chat's own worktree on the chat's branch; the plain folder is read only.
+    let branch = format!("koko/{}", thread.id);
+    let api_root = thread.roots.iter().find(|root| root.root_id == api_id).unwrap();
+    let tree = api_root.worktree.clone().expect("a worktree of the Git folder");
+    assert_eq!((api_root.access, tree.branch.as_str()), (RootAccess::ReadWrite, branch.as_str()));
+    assert_eq!(api_root.effective_path, tree.path);
+    assert_ne!(api_root.effective_path, text(&api));
+    assert_eq!(api_root.base_branch.as_deref(), Some("main"));
+    let notes_root = thread.roots.iter().find(|root| root.root_id == notes_id).unwrap();
+    assert_eq!((notes_root.access, notes_root.worktree.is_none()), (RootAccess::ReadOnly, true));
+
+    // Git acts on the chat's worktree of the folder, never on its shared checkout.
+    std::fs::write(std::path::Path::new(&tree.path).join("routes.rs"), "fn routes() {}\n").unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: Some(api_id) }).await.unwrap();
+    assert_eq!((status.is_git, status.branch.as_deref(), status.dirty_files), (true, Some(branch.as_str()), 1));
+    assert_eq!(git(&api, &["status", "--porcelain"]), "", "the shared checkout is untouched");
+    let main = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: None }).await.unwrap();
+    assert_eq!(main.dirty_files, 0, "without root_id the main worktree answers");
+
+    // A plain folder has no Git, and a folder outside the chat is not one of its folders.
+    let plain =
+        client.call_raw(GitStatusMethod::NAME, json!({ "thread_id": thread.id, "root_id": notes_id })).await.unwrap_err().to_string();
+    assert!(plain.contains("not a Git repository"), "{plain}");
+    let unknown =
+        client.call_raw(GitCommit::NAME, json!({ "thread_id": thread.id, "root_id": Uuid::new_v4(), "message": "x" })).await.unwrap_err();
+    assert!(unknown.to_string().contains("folder"), "{unknown}");
+
+    let committed = client
+        .call::<GitCommit>(GitCommitParams {
+            thread_id: thread.id,
+            root_id: Some(api_id),
+            message: Some("Add routes".into()),
+            include_unstaged: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit);
+    assert_eq!(git(&api, &["log", "-1", "--format=%s", "main"]), "initial");
+
+    // Removing the chat's worktree removes its folder worktrees too, keeping their work.
+    let inspected = client.call::<WorktreeInspect>(WorktreeInspectParams { thread_id: thread.id }).await.unwrap();
+    assert!(!inspected.eligible, "the folder's branch has not landed");
+    let refused = client.call_raw(WorktreeRemove::NAME, json!({ "thread_id": thread.id })).await.unwrap_err().to_string();
+    assert!(refused.contains("unmerged"), "{refused}");
+    client.call::<WorktreeRemove>(WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false }).await.unwrap();
+    assert!(!std::path::Path::new(&tree.path).exists());
+    let kept = git(&api, &["rev-parse", &format!("refs/koko/worktree-recovery/{}/folders/{api_id}/head", thread.id)]);
+    assert_eq!(kept, committed.commit);
+    assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit, "the branch is kept by default");
+}
+
+#[tokio::test]
+async fn git_refuses_a_read_only_folder_for_writes_but_reads_its_status() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let web = host.root.join("dev/web");
+    let docs = host.root.join("docs/site");
+    for repo in [&web, &docs] {
+        std::fs::create_dir_all(repo).unwrap();
+        let output = std::process::Command::new("git").arg("-C").arg(repo).args(["init", "-q", "-b", "main"]).output().unwrap();
+        assert!(output.status.success());
+    }
+    std::fs::write(docs.join("index.md"), "# Docs\n").unwrap();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let project = host.state.orchestrator.add_project(text(&web), Some("Read-only fixture".into()), None).unwrap();
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![RootDraft { id: None, path: text(&docs), alias: None, access: RootAccess::ReadOnly }],
+        })
+        .await
+        .unwrap();
+    let docs_id = saved.roots[0].id;
+    let thread = client
+        .call::<ThreadsCreate>(ThreadsCreateParams {
+            roots: None,
+            pin_account: false,
+            project_id: Some(project.id),
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            title: None,
+            message: None,
+            thread_id: None,
+            message_id: None,
+            members: None,
+            base_branches: None,
+            quoted_from: None,
+            comparison_group_id: None,
+            fresh_base: false,
+        })
+        .await
+        .unwrap();
+    let status = client.call::<GitStatusMethod>(GitStatusParams { thread_id: thread.id, root_id: Some(docs_id) }).await.unwrap();
+    assert_eq!(status.dirty_files, 1);
+    for (method, params) in [
+        (GitCommit::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "message": "Docs" })),
+        (GitStage::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
+        (GitDiscard::NAME, json!({ "thread_id": thread.id, "root_id": docs_id, "paths": ["index.md"] })),
+        (GitPush::NAME, json!({ "thread_id": thread.id, "root_id": docs_id })),
+    ] {
+        let refused = client.call_raw(method, params).await.unwrap_err().to_string();
+        assert!(refused.contains("read-only"), "{method}: {refused}");
+    }
+    assert!(docs.join("index.md").exists(), "a refused discard deletes nothing");
 }

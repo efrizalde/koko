@@ -108,7 +108,7 @@ fn agys_tool_names_and_prompt_usage_survive_acps_types() {
     rewrite(&mut answer, &hidden, &refused);
     let usage = prompt_usage(answer.pointer("/result/_meta").and_then(|meta| meta.get(USAGE)));
     // Recorded from agy 1.5.14: input leaves out cache reads, output already counts thinking (as on `-p`).
-    assert_eq!(usage, Usage { input_tokens: 2397, output_tokens: 56, cache_read_tokens: 6735, cache_write_tokens: 0 });
+    assert_eq!(usage, Usage { input_tokens: 2397, output_tokens: 56, cache_read_tokens: 6735, cache_write_tokens: 0, ..Usage::default() });
     assert!(!refused.load(Ordering::SeqCst));
     let mut quota = json!({"id": 6, "result": {"stopReason": "refusal"}});
     rewrite(&mut quota, &hidden, &refused);
@@ -120,9 +120,15 @@ fn agys_tool_names_and_prompt_usage_survive_acps_types() {
 fn cache_writes_are_capped_at_the_input_they_are_part_of() {
     // T3 Code's Gemini mapping: input is agy's count plus cache reads, and writes fit in what reads leave of it.
     let usage = json!({ "inputTokens": 100, "cachedReadTokens": 50, "cachedWriteTokens": 300, "outputTokens": 5 });
-    assert_eq!(prompt_usage(Some(&usage)), Usage { input_tokens: 0, output_tokens: 5, cache_read_tokens: 50, cache_write_tokens: 100 });
+    assert_eq!(
+        prompt_usage(Some(&usage)),
+        Usage { input_tokens: 0, output_tokens: 5, cache_read_tokens: 50, cache_write_tokens: 100, ..Usage::default() }
+    );
     let usage = json!({ "inputTokens": 100, "cachedReadTokens": 50, "cachedWriteTokens": 40, "outputTokens": 5 });
-    assert_eq!(prompt_usage(Some(&usage)), Usage { input_tokens: 60, output_tokens: 5, cache_read_tokens: 50, cache_write_tokens: 40 });
+    assert_eq!(
+        prompt_usage(Some(&usage)),
+        Usage { input_tokens: 60, output_tokens: 5, cache_read_tokens: 50, cache_write_tokens: 40, ..Usage::default() }
+    );
 }
 
 #[test]
@@ -489,6 +495,7 @@ mod session {
                 binary: Some(self.binary.clone()),
                 env: vars,
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             }
         }
 
@@ -785,7 +792,10 @@ mod session {
             )
         );
         let DriverEvent::TurnCompleted { usage, .. } = end(&events) else { panic!("{events:?}") };
-        assert_eq!(*usage, Usage { input_tokens: 100, output_tokens: 20, cache_read_tokens: 30, cache_write_tokens: 0 });
+        assert_eq!(
+            *usage,
+            Usage { input_tokens: 100, output_tokens: 20, cache_read_tokens: 30, cache_write_tokens: 0, ..Usage::default() }
+        );
         assert_eq!(fake.sent("session/set_mode")[0]["modeId"], "default");
         // A denial goes back as agy's own reject option.
         session.send_message("m", &UserMessage::text("tool")).await.unwrap();

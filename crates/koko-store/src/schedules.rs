@@ -39,6 +39,31 @@ pub struct ScheduleClaim {
     pub message_id: Uuid,
 }
 
+/// What finishing a run does to its schedule's blocked-run count (#460). The count lives in `meta`
+/// under a key the daemon owns; the store only needs the key and, for a block, when to pause.
+#[derive(Debug, Clone, Copy)]
+pub enum ScheduleRunBlockEffect<'a> {
+    /// Neither a success nor a permission block: the count stands.
+    Keep,
+    /// A successful run: the count starts over.
+    Clear { key: &'a str },
+    /// An unattended permission block: count it, and pause the schedule once the count reaches
+    /// `pause_after`, recording `paused_reason` on it.
+    Count { key: &'a str, pause_after: u32, paused_reason: &'a str, now: DateTime<Utc> },
+}
+
+/// How [`Store::schedule_run_finish`] landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleRunFinish {
+    /// The run result was written. `false` means a stale or repeated writer: the stored run had
+    /// already ended another way, and nothing in the transaction was kept.
+    pub written: bool,
+    /// The blocked-run count after this run (0 unless the effect counted a block).
+    pub blocks: u32,
+    /// This run paused the schedule.
+    pub paused: bool,
+}
+
 const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, \
      proposal, seen_at";
 
@@ -54,10 +79,20 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         .optional()?
         .map(|json| serde_json::from_str::<ScheduleRun>(&json).map_err(other))
         .transpose()?;
-    // Failed runs since a person last opened it (#106): all of them until it was opened once.
+    // Failed runs since a person last opened it (#106), counting only failures no later run has
+    // superseded: a run that started, succeeded, skipped, or is still starting after a failure means
+    // the schedule recovered (or is rerunning), so the older failure no longer counts as a current
+    // error. A failure with no such later run is unresolved and still counts, seen or not.
     let seen_at: Option<String> = r.get(12)?;
     let unseen_failed_runs: u32 = c.query_row(
-        "SELECT COUNT(*) FROM schedule_runs WHERE schedule_id = ?1 AND outcome = 'failed' AND (?2 IS NULL OR started_at > ?2)",
+        "SELECT COUNT(*) FROM schedule_runs f
+         WHERE f.schedule_id = ?1 AND f.outcome = 'failed' AND (?2 IS NULL OR f.started_at > ?2)
+           AND NOT EXISTS (
+             SELECT 1 FROM schedule_runs s
+             WHERE s.schedule_id = f.schedule_id AND s.id != f.id
+               AND s.outcome IN ('starting', 'started', 'succeeded', 'skipped')
+               AND (s.started_at > f.started_at OR (s.started_at = f.started_at AND s.id > f.id))
+           )",
         params![id.to_string(), seen_at],
         |r| r.get(0),
     )?;
@@ -151,9 +186,21 @@ impl Store {
 
     /// Write what a person changed: the settings, `enabled`, `next_run_at` and the kept thread.
     pub fn schedule_save(&self, schedule: &Schedule) -> Result<bool> {
+        self.schedule_save_clearing(schedule, None)
+    }
+
+    /// [`Store::schedule_save`], and clear a `meta` key in the same transaction: a manual resume
+    /// starts the permission-block count over (#460), and a restart between the save and the clear
+    /// must not leave the old count to pause the schedule again after one more block.
+    pub fn schedule_save_and_clear_meta(&self, schedule: &Schedule, key: &str) -> Result<bool> {
+        self.schedule_save_clearing(schedule, Some(key))
+    }
+
+    fn schedule_save_clearing(&self, schedule: &Schedule, clear_key: Option<&str>) -> Result<bool> {
         let (repo, repo_key, runnable, proposal) = gate_columns(schedule)?;
         self.with(|c| {
-            let changed = c.execute(
+            let tx = c.unchecked_transaction()?;
+            let changed = tx.execute(
                 "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
                         thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10, repo = ?11,
                         repo_key = ?12, runnable = ?13, proposal = ?14
@@ -175,7 +222,14 @@ impl Store {
                     proposal,
                 ],
             )?;
-            Ok(changed == 1)
+            if changed != 1 {
+                return Ok(false);
+            }
+            if let Some(key) = clear_key {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+            }
+            tx.commit()?;
+            Ok(true)
         })
     }
 
@@ -312,14 +366,72 @@ impl Store {
         })
     }
 
-    /// Write a run's outcome, machine and thread.
-    pub fn schedule_run_update(&self, run: &ScheduleRun) -> Result<()> {
+    /// Write a run's outcome, machine and thread. A run that has already ended keeps its result:
+    /// only a writer carrying that same end (the launch filling in what it learned) may still
+    /// write, so a stale copy cannot resurrect a finished run or overwrite its reason (#460).
+    /// Returns whether it was written.
+    pub fn schedule_run_update(&self, run: &ScheduleRun) -> Result<bool> {
         self.with(|c| {
-            c.execute(
-                "UPDATE schedule_runs SET outcome = ?2, run = ?3 WHERE id = ?1",
+            let changed = c.execute(
+                "UPDATE schedule_runs SET outcome = ?2, run = ?3 WHERE id = ?1
+                 AND (json_extract(run, '$.ended_at') IS NULL
+                      OR json_extract(run, '$.ended_at') = json_extract(?3, '$.ended_at'))",
                 params![run.id.to_string(), outcome_str(run.outcome), serde_json::to_string(run)?],
             )?;
-            Ok(())
+            Ok(changed == 1)
+        })
+    }
+
+    /// Finish a run and apply its permission-block effect in one transaction (#460): the run
+    /// result carrying its reason, the blocked-run count, and the pause itself commit together,
+    /// so a restart between counting and recording cannot lose the notice, double-count a block,
+    /// or leave a schedule running that should have paused. The count and pause are written
+    /// first and the result last, so a result write that is rejected rolls them back with it.
+    ///
+    /// The result write requires the expected run status: still `starting` or `started` with no
+    /// end recorded, or the same end already recorded (a writer filling in that end). Anything
+    /// else is a stale or repeated writer and the whole transaction is dropped.
+    pub fn schedule_run_finish(&self, run: &ScheduleRun, effect: ScheduleRunBlockEffect<'_>) -> Result<ScheduleRunFinish> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let (mut blocks, mut paused) = (0, false);
+            match effect {
+                ScheduleRunBlockEffect::Keep => {}
+                ScheduleRunBlockEffect::Clear { key } => {
+                    tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+                }
+                ScheduleRunBlockEffect::Count { key, pause_after, paused_reason, now } => {
+                    let current: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+                    blocks = current.and_then(|value| value.parse::<u32>().ok()).unwrap_or(0).saturating_add(1);
+                    tx.execute(
+                        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        params![key, blocks.to_string()],
+                    )?;
+                    if blocks >= pause_after {
+                        // Only while still enabled: a pause or edit a person made during the run
+                        // is not overwritten. The schedule and its run history stay.
+                        paused = tx.execute(
+                            "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2,
+                                    moved_thread = NULL, updated_at = ?3
+                             WHERE id = ?1 AND enabled = 1",
+                            params![run.schedule_id.to_string(), paused_reason, ts(now)],
+                        )? == 1;
+                    }
+                }
+            }
+            let changed = tx.execute(
+                "UPDATE schedule_runs SET outcome = ?2, run = ?3 WHERE id = ?1
+                 AND ((outcome IN ('starting', 'started') AND json_extract(run, '$.ended_at') IS NULL)
+                      OR json_extract(run, '$.ended_at') = json_extract(?3, '$.ended_at'))",
+                params![run.id.to_string(), outcome_str(run.outcome), serde_json::to_string(run)?],
+            )?;
+            if changed != 1 {
+                // Stale or repeated: dropping the transaction keeps the count and pause out too.
+                return Ok(ScheduleRunFinish { written: false, blocks: 0, paused: false });
+            }
+            tx.commit()?;
+            Ok(ScheduleRunFinish { written: true, blocks, paused })
         })
     }
 
@@ -358,20 +470,6 @@ impl Store {
                 "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = ?3, updated_at = ?5
                  WHERE id = ?1 AND updated_at = ?4",
                 params![id.to_string(), reason, moved_thread.map(serde_json::to_string).transpose()?, ts(read_at), ts(now),],
-            )? == 1)
-        })
-    }
-
-    /// Pause a schedule the daemon stopped on its own (#460: two runs in a row needed permission nobody
-    /// answered): `enabled` off, no next due time, the reason recorded. Writes only while it is still
-    /// enabled, so a pause or edit a person made during the run is not overwritten. The schedule and its
-    /// run history stay. Returns whether it was written.
-    pub fn schedule_pause(&self, id: ScheduleId, reason: &str, now: DateTime<Utc>) -> Result<bool> {
-        self.with(|c| {
-            Ok(c.execute(
-                "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = NULL, updated_at = ?3
-                 WHERE id = ?1 AND enabled = 1",
-                params![id.to_string(), reason, ts(now)],
             )? == 1)
         })
     }
@@ -431,27 +529,6 @@ impl Store {
                 "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
                 params![id.to_string(), ts(next)],
             )? == 1)
-        })
-    }
-
-    /// Undo a claim whose launch was never accepted (#299): drop the run and put its due time back, in one
-    /// transaction, only while the schedule is still enabled with no due time. Returns whether it did.
-    pub fn schedule_restore_due(&self, run_id: ScheduleRunId, schedule_id: ScheduleId, due: DateTime<Utc>) -> Result<bool> {
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let restored = tx.execute(
-                "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
-                params![schedule_id.to_string(), ts(due)],
-            )?;
-            if restored != 1 {
-                return Ok(false);
-            }
-            tx.execute(
-                "DELETE FROM schedule_runs WHERE id = ?1 AND schedule_id = ?2",
-                params![run_id.to_string(), schedule_id.to_string()],
-            )?;
-            tx.commit()?;
-            Ok(true)
         })
     }
 
@@ -594,18 +671,6 @@ mod tests {
         assert_eq!(repointed.thread_machine_id, "peer-1");
         assert!(repointed.paused_reason.is_none() && repointed.moved_thread.is_none());
         assert!(!repointed.enabled, "re-pointing alone does not resume");
-        // A daemon pause (#460) writes only while enabled, so a person's own pause is never overwritten,
-        // and it keeps the schedule row (and so its history).
-        assert!(!store.schedule_pause(schedule.id, "blocks", due).unwrap(), "already paused");
-        let mut resumed = repointed.clone();
-        resumed.enabled = true;
-        resumed.next_run_at = Some(due);
-        store.schedule_save(&resumed).unwrap();
-        assert!(store.schedule_pause(schedule.id, "blocks", due).unwrap());
-        let blocked = store.schedule_get(schedule.id).unwrap().unwrap();
-        assert!(!blocked.enabled && blocked.next_run_at.is_none());
-        assert_eq!(blocked.paused_reason.as_deref(), Some("blocks"));
-        assert!(!store.schedule_pause(schedule.id, "again", due).unwrap());
     }
 
     #[test]
@@ -791,5 +856,270 @@ mod tests {
         store.schedule_proposal_declined(thread_id, due).unwrap();
         store.schedule_proposal_declined(thread_id, due).unwrap();
         assert!(store.schedule_proposals_declined(thread_id).unwrap());
+    }
+
+    #[test]
+    fn a_later_run_supersedes_unseen_schedule_failures() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-superseded', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let base = at("2026-12-01T02:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Run the checks".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "02:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: Some(base),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: base,
+            updated_at: base,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let record = |minute: i64, outcome: ScheduleRunOutcome| {
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: None,
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: base + chrono::Duration::minutes(minute),
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Starting,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+            assert!(store.schedule_claim(&run, &claim).unwrap());
+            store.schedule_run_update(&ScheduleRun { outcome, ended_at: Some(run.started_at), ..run }).unwrap();
+        };
+        let unseen = || store.schedule_get(schedule.id).unwrap().unwrap().unseen_failed_runs;
+        // Unresolved failures count, however many pile up unseen.
+        record(0, ScheduleRunOutcome::Failed);
+        record(1, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 2);
+        // A later successful run supersedes both: the schedule recovered.
+        record(2, ScheduleRunOutcome::Succeeded);
+        assert_eq!(unseen(), 0);
+        // A new failure after that recovery is current again, and counts alone.
+        record(3, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 1);
+        // A later run that started (its turn completed) supersedes it too.
+        record(4, ScheduleRunOutcome::Started);
+        assert_eq!(unseen(), 0);
+        // Seen timing is unchanged: a failure after the mark counts until superseded or seen.
+        assert!(store.schedule_mark_seen(schedule.id, base + chrono::Duration::minutes(5)).unwrap());
+        record(6, ScheduleRunOutcome::Failed);
+        assert_eq!(unseen(), 1);
+        record(7, ScheduleRunOutcome::Skipped);
+        assert_eq!(unseen(), 0);
+    }
+
+    #[test]
+    fn a_blocked_run_result_count_and_pause_commit_together() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-atomic', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let base = at("2026-12-01T02:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Run the checks".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "02:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: Some(base),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: base,
+            updated_at: base,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let key = format!("schedule_permission_blocks:{}", schedule.id);
+        let claim_run = |minute: i64| {
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: None,
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Scheduled,
+                started_at: base + chrono::Duration::minutes(minute),
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Starting,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: None,
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+            assert!(store.schedule_claim(&run, &claim).unwrap());
+            run
+        };
+        let count = |now| ScheduleRunBlockEffect::Count { key: &key, pause_after: 2, paused_reason: "Paused after two blocks.", now };
+        let stored_schedule = || store.schedule_get(schedule.id).unwrap().unwrap();
+        let stored_count = || store.meta_get(&key).unwrap();
+
+        // The first block: result, reason, and count land together; no pause yet.
+        let first = claim_run(0);
+        let blocked = ScheduleRun {
+            outcome: ScheduleRunOutcome::Failed,
+            reason: Some("This scheduled run needed permission for Bash.".into()),
+            ended_at: Some(base + chrono::Duration::minutes(1)),
+            ..first.clone()
+        };
+        let finish = store.schedule_run_finish(&blocked, count(base)).unwrap();
+        assert_eq!(finish, ScheduleRunFinish { written: true, blocks: 1, paused: false });
+        assert_eq!(stored_count().as_deref(), Some("1"));
+        assert!(stored_schedule().enabled);
+        assert_eq!(store.schedule_run_get(first.id).unwrap().unwrap().reason, blocked.reason);
+
+        // A repeated or stale writer changes nothing: no second count, no overwritten result.
+        let stale =
+            ScheduleRun { reason: Some("a different end".into()), ended_at: Some(base + chrono::Duration::minutes(2)), ..blocked.clone() };
+        assert!(!store.schedule_run_finish(&stale, count(base)).unwrap().written);
+        assert_eq!(stored_count().as_deref(), Some("1"));
+        assert_eq!(store.schedule_run_get(first.id).unwrap().unwrap().reason, blocked.reason);
+        let resurrect = ScheduleRun { outcome: ScheduleRunOutcome::Started, reason: None, ended_at: None, ..first.clone() };
+        assert!(!store.schedule_run_update(&resurrect).unwrap(), "a stale copy cannot resurrect a finished run");
+        assert_eq!(store.schedule_run_get(first.id).unwrap().unwrap().outcome, ScheduleRunOutcome::Failed);
+
+        // Reading the schedule patches only its seen mark: the failure result and pause state stand.
+        assert!(store.schedule_mark_seen(schedule.id, base + chrono::Duration::minutes(3)).unwrap());
+        assert_eq!(stored_schedule().unseen_failed_runs, 0);
+        assert!(stored_schedule().enabled && stored_schedule().paused_reason.is_none());
+        assert_eq!(store.schedule_run_get(first.id).unwrap().unwrap().reason, blocked.reason);
+
+        // A trigger rejecting the result write rolls the count and the pause back with it: this
+        // second block would pause, so all three writes are in flight when the notice is refused.
+        let second = claim_run(4);
+        store
+            .with(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER reject_notice BEFORE UPDATE ON schedule_runs
+                     WHEN NEW.run LIKE '%reject-notice%'
+                     BEGIN SELECT RAISE(ABORT, 'notice rejected'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let refused = ScheduleRun {
+            outcome: ScheduleRunOutcome::Failed,
+            reason: Some("reject-notice".into()),
+            ended_at: Some(base + chrono::Duration::minutes(5)),
+            ..second.clone()
+        };
+        assert!(store.schedule_run_finish(&refused, count(base)).is_err());
+        assert_eq!(stored_count().as_deref(), Some("1"), "the count rolled back");
+        assert!(stored_schedule().enabled && stored_schedule().paused_reason.is_none(), "the pause rolled back");
+        let second_stored = store.schedule_run_get(second.id).unwrap().unwrap();
+        assert_eq!(second_stored.outcome, ScheduleRunOutcome::Starting);
+        assert!(second_stored.ended_at.is_none() && second_stored.reason.is_none());
+        store.with(|c| Ok(c.execute_batch("DROP TRIGGER reject_notice;")?)).unwrap();
+
+        // The same block without the trigger: count reaches two and the schedule pauses, history kept.
+        let blocked = ScheduleRun { reason: Some("This scheduled run needed permission for Bash.".into()), ..refused };
+        let finish = store.schedule_run_finish(&blocked, count(base)).unwrap();
+        assert_eq!(finish, ScheduleRunFinish { written: true, blocks: 2, paused: true });
+        let paused = stored_schedule();
+        assert!(!paused.enabled && paused.next_run_at.is_none());
+        assert_eq!(paused.paused_reason.as_deref(), Some("Paused after two blocks."));
+        assert_eq!(store.schedule_runs(schedule.id, 10).unwrap().len(), 2, "pausing keeps the history");
+
+        // A manual resume clears the count in the same transaction as the save; a rejected clear
+        // rolls the save back too, so the schedule cannot come back with the old count attached.
+        store
+            .with(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER reject_clear BEFORE DELETE ON meta
+                     BEGIN SELECT RAISE(ABORT, 'clear rejected'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let resumed = Schedule { enabled: true, next_run_at: Some(base), paused_reason: None, ..paused.clone() };
+        assert!(store.schedule_save_and_clear_meta(&resumed, &key).is_err());
+        assert!(!stored_schedule().enabled, "the resume rolled back with the clear");
+        assert_eq!(stored_count().as_deref(), Some("2"));
+        store.with(|c| Ok(c.execute_batch("DROP TRIGGER reject_clear;")?)).unwrap();
+        assert!(store.schedule_save_and_clear_meta(&resumed, &key).unwrap());
+        assert!(stored_schedule().enabled && stored_schedule().paused_reason.is_none());
+        assert_eq!(stored_count(), None);
+
+        // A successful run clears the count with its result.
+        store.meta_set(&key, "1").unwrap();
+        let third = claim_run(6);
+        let succeeded =
+            ScheduleRun { outcome: ScheduleRunOutcome::Succeeded, ended_at: Some(base + chrono::Duration::minutes(7)), ..third };
+        let finish = store.schedule_run_finish(&succeeded, ScheduleRunBlockEffect::Clear { key: &key }).unwrap();
+        assert!(finish.written);
+        assert_eq!(stored_count(), None);
     }
 }

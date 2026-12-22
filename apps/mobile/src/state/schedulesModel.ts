@@ -3,7 +3,7 @@
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
-import type { MachineId, Schedule, ScheduleTiming } from "../../../../packages/koko-client/src/types";
+import { proposalApproved, type MachineId, type Schedule, type ScheduleRun, type SchedulesChangedNotification, type ScheduleTiming } from "../../../../packages/koko-client/src/types";
 
 /** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
 export type ListedSchedule = Schedule & { holder: MachineId; unavailable?: boolean };
@@ -60,11 +60,44 @@ function weeklyShort(daySet: readonly number[], time: string): string {
   return `${joinWords(sorted.map((d) => DAY_NAMES[d]!.slice(0, 3)))} at ${at}`;
 }
 
+/**
+ * A time zone as a place and its offset now: "Berlin (GMT+2)", "Jakarta (GMT+7)", "UTC".
+ * Never the raw zone id, which reads like a setting instead of a place (#732). An unknown
+ * id is shown as written, so a bad stored value stays visible instead of being hidden.
+ */
+export function zoneLabel(zone: string, now = new Date()): string {
+  if (!zone) return "";
+  if (zone === "UTC") return "UTC";
+  const place = zone.split("/").pop()!.replace(/_/g, " ");
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(now);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+    const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+    const minutes = Math.round((asUtc - Math.floor(now.getTime() / 1000) * 1000) / 60_000);
+    if (minutes === 0) return `${place} (GMT)`;
+    const sign = minutes > 0 ? "+" : "-";
+    const abs = Math.abs(minutes);
+    const rest = abs % 60;
+    return `${place} (GMT${sign}${Math.floor(abs / 60)}${rest ? `:${String(rest).padStart(2, "0")}` : ""})`;
+  } catch {
+    return zone;
+  }
+}
+
 /** A clock time in the timing is read in the schedule's time zone; one that isn't the phone's is named after it. */
 export function timingLine(schedule: Pick<Schedule, "timing" | "time_zone">, phoneZone: string): string {
   const short = timingShort(schedule.timing);
   const clocked = schedule.timing.kind === "daily" || schedule.timing.kind === "weekly" || (schedule.timing.kind === "cron" && !!cronDayAndTime(schedule.timing.expr));
-  return clocked && schedule.time_zone && phoneZone && schedule.time_zone !== phoneZone ? `${short} (${schedule.time_zone})` : short;
+  return clocked && schedule.time_zone && phoneZone && schedule.time_zone !== phoneZone ? `${short} (${zoneLabel(schedule.time_zone)})` : short;
 }
 
 function sameDay(a: Date, b: Date) {
@@ -83,10 +116,27 @@ export function whenLabel(iso: string, now = new Date()): string {
   return dateFormat.format(at);
 }
 
-/** A shared schedule (#300) that waits for its approval on the computer that keeps it. */
-export function needsApproval(schedule: Pick<Schedule, "repo">): boolean {
+/**
+ * One past run's second line in the editor, as on the desktop: when it started, how late it was
+ * (with its due time and delay, #561), then why it ended as it did or where it ran. An on-time
+ * run has no late note, so its line is unchanged.
+ */
+export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note" | "reason" | "machine_name">, now = new Date()): string {
+  return [whenLabel(run.started_at, now), run.late_note, run.reason ?? run.machine_name].filter(Boolean).join(" · ");
+}
+
+/** An agent's proposal (#770) whose current content nobody approved yet. */
+export function waitingProposal(schedule: Pick<Schedule, "proposal">): boolean {
+  return !!schedule.proposal && !proposalApproved(schedule.proposal);
+}
+
+/**
+ * A schedule that waits for approval before it may run: a shared one (#300) on the computer
+ * that keeps it, or an agent's proposal (#770). Neither offers run actions until approved.
+ */
+export function needsApproval(schedule: Pick<Schedule, "repo" | "proposal">): boolean {
   const repo = schedule.repo;
-  return !!repo && !repo.retired_at && !!repo.content_hash && repo.approved_hash !== repo.content_hash;
+  return (!!repo && !repo.retired_at && !!repo.content_hash && repo.approved_hash !== repo.content_hash) || waitingProposal(schedule);
 }
 
 /**
@@ -115,6 +165,8 @@ export interface ScheduleRowModel {
   canEdit: boolean;
   /** Why the actions can't be taken now, said on the row's menu. */
   blocked?: string;
+  /** Failed runs nobody has opened yet; badged on the row until seen. */
+  unseenFailed: number;
 }
 
 /** What one row says and offers. `keeper` is the name of the machine that keeps it. */
@@ -122,6 +174,7 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
   const timing = timingLine(schedule, phoneZone);
   const awake = awakeLine(schedule, schedule.holder, keeper);
   const approval = needsApproval(schedule);
+  const proposal = waitingProposal(schedule);
   const retired = !!schedule.repo?.retired_at;
   const blocked = schedule.unavailable
     ? `${keeper} is offline. This is its last known copy; try again when it’s back.`
@@ -131,16 +184,27 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
         ? "It was removed from the repository, so it won’t run again."
         : undefined;
   const actionable = !blocked;
-  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, ...(blocked ? { blocked } : {}) };
-  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
+  const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, unseenFailed: schedule.unseen_failed_runs ?? 0, ...(blocked ? { blocked } : {}) };
+  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable && !approval ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
     if (schedule.unavailable) return { text: `${keeper} is offline · last known: ${timing}`, tone: "muted" };
+    if (proposal) return { text: "Needs your approval", tone: "danger" };
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };
     if (retired) return { text: "Removed from the repository", tone: "muted" };
     if (schedule.waiting_reason) return { text: schedule.waiting_reason.startsWith("Waiting for a slot") ? "Waiting for a slot" : `Waiting for ${keeper} to wake`, tone: "muted" };
-    if (schedule.last_run?.outcome === "failed") return { text: schedule.last_run.thread_id ? `Last run failed · ${timing}` : `Last run didn’t start · ${timing}`, tone: "danger" };
-    if (!schedule.enabled) return { text: schedule.paused_reason ? `Paused · its thread moved` : `Paused · ${timing}`, tone: "muted" };
+    // A daemon pause (#460) outranks the failed run that caused it, as on the desktop.
+    if (!schedule.enabled && schedule.paused_reason) {
+      return schedule.paused_reason.startsWith("Paused after")
+        ? { text: "Paused · needs permission", tone: "danger" }
+        : { text: "Paused · its thread moved", tone: "muted" };
+    }
+    if (schedule.last_run?.outcome === "failed") {
+      const reason = failedReason(schedule);
+      const what = schedule.last_run.thread_id ? "Last run failed" : "Last run didn’t start";
+      return { text: reason ? `${what}: ${reason}` : `${what} · ${timing}`, tone: "danger" };
+    }
+    if (!schedule.enabled) return { text: `Paused · ${timing}`, tone: "muted" };
     if (schedule.timing.kind === "once" && !schedule.next_run_at) return { text: "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
   })();
@@ -160,4 +224,58 @@ export function groupByMachine<M extends { machineId: MachineId }>(schedules: re
 /** Each machine's last list, merged: an away machine's rows are its saved copy, marked unavailable. */
 export function mergeLists(lists: Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>): ListedSchedule[] {
   return Object.entries(lists).flatMap(([holder, list]) => list.schedules.map((schedule) => ({ ...schedule, holder, ...(list.offline ? { unavailable: true } : {}) })));
+}
+
+/** Why the last run failed, one bounded line, or "" when the daemon recorded none. */
+export function failedReason(schedule: Pick<Schedule, "last_run">): string {
+  const reason = schedule.last_run?.outcome === "failed" ? (schedule.last_run.reason ?? "").replace(/\s+/g, " ").trim() : "";
+  return reason.length > 120 ? `${reason.slice(0, 119)}…` : reason;
+}
+
+export type ScheduleLists = Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>;
+
+/**
+ * One keeper's live change applied to its list: a created, edited, paused, or run schedule is
+ * upserted in place, a deleted one leaves. Other machines' lists are untouched, and a change
+ * from a machine that is back clears its last-known mark.
+ */
+export function applyScheduleChange(
+  lists: ScheduleLists,
+  holder: MachineId,
+  change: SchedulesChangedNotification,
+): Record<MachineId, { schedules: Schedule[]; offline: boolean }> {
+  const next: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
+  for (const [id, list] of Object.entries(lists)) next[id] = { schedules: [...list.schedules], offline: list.offline };
+  const list = next[holder] ?? { schedules: [], offline: false };
+  if (change.deleted_id) list.schedules = list.schedules.filter((s) => s.id !== change.deleted_id);
+  if (change.schedule) {
+    list.schedules = [...list.schedules.filter((s) => s.id !== change.schedule!.id), change.schedule];
+    list.offline = false;
+  }
+  next[holder] = list;
+  return next;
+}
+
+/**
+ * Undo an optimistic pause or resume after the keeper refused: only the enabled flag goes back,
+ * and only while the row still shows the optimistic value, so a live change that landed meanwhile
+ * keeps its other fields.
+ */
+export function rollbackEnabled(
+  lists: ScheduleLists,
+  holder: MachineId,
+  id: string,
+  optimistic: boolean,
+  previous: boolean,
+): Record<MachineId, { schedules: Schedule[]; offline: boolean }> {
+  const next: Record<MachineId, { schedules: Schedule[]; offline: boolean }> = {};
+  for (const [machine, list] of Object.entries(lists)) {
+    next[machine] = {
+      offline: list.offline,
+      schedules: list.schedules.map((s) =>
+        machine === holder && s.id === id && s.enabled === optimistic ? { ...s, enabled: previous } : s,
+      ),
+    };
+  }
+  return next;
 }

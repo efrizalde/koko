@@ -16,6 +16,12 @@ export interface WinClipboardCalls {
   isTextAvailable: () => boolean
   /** GetClipboardData(CF_UNICODETEXT). */
   getText: () => Pointer | null
+  /** RegisterClipboardFormatW("HTML Format"); 0 when registration fails. */
+  registerHtmlFormat?: () => number
+  /** IsClipboardFormatAvailable(format). */
+  isFormatAvailable?: (format: number) => boolean
+  /** GetClipboardData(format). */
+  getData?: (format: number) => Pointer | null
   /** SetClipboardData(CF_UNICODETEXT, memory). */
   setText: (memory: Pointer) => boolean
   /** GlobalAlloc(GMEM_MOVEABLE, size). */
@@ -95,6 +101,33 @@ export function readText(calls: WinClipboardCalls): string {
   }
 }
 
+/**
+ * The clipboard's HTML flavor (the registered "HTML Format", CF_HTML bytes),
+ * or null when it holds none. The fragment inside is `os.ts`'s to extract.
+ */
+export function readHtml(calls: WinClipboardCalls): string | null {
+  const format = calls.registerHtmlFormat?.() ?? 0
+  if (!format || !calls.isFormatAvailable || !calls.getData) return null
+  open(calls)
+  try {
+    if (!calls.isFormatAvailable(format)) return null
+    const memory = calls.getData(format)
+    if (!memory) return null
+    const source = calls.lock(memory)
+    if (!source) return null
+    try {
+      const bytes = calls.copyFrom(source, calls.size(memory))
+      const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+      const end = text.indexOf('\0')
+      return end === -1 ? text : text.slice(0, end)
+    } finally {
+      calls.unlock(memory)
+    }
+  } finally {
+    calls.closeClipboard()
+  }
+}
+
 const CF_UNICODETEXT = 13
 const GMEM_MOVEABLE = 0x0002
 
@@ -105,6 +138,7 @@ function bind(): WinClipboardCalls {
     EmptyClipboard: { args: [], returns: FFIType.i32 },
     IsClipboardFormatAvailable: { args: [FFIType.u32], returns: FFIType.i32 },
     GetClipboardData: { args: [FFIType.u32], returns: FFIType.ptr },
+    RegisterClipboardFormatW: { args: [FFIType.ptr], returns: FFIType.u32 },
     SetClipboardData: { args: [FFIType.u32, FFIType.ptr], returns: FFIType.ptr },
   })
   const kernel32 = dlopen('kernel32.dll', {
@@ -125,6 +159,9 @@ function bind(): WinClipboardCalls {
     emptyClipboard: () => u.EmptyClipboard() !== 0,
     isTextAvailable: () => u.IsClipboardFormatAvailable(CF_UNICODETEXT) !== 0,
     getText: () => pointer(u.GetClipboardData(CF_UNICODETEXT)),
+    registerHtmlFormat: () => u.RegisterClipboardFormatW(Buffer.from('HTML Format\0', 'utf16le')),
+    isFormatAvailable: (format) => u.IsClipboardFormatAvailable(format) !== 0,
+    getData: (format) => pointer(u.GetClipboardData(format)),
     setText: (memory) => u.SetClipboardData(CF_UNICODETEXT, memory) !== null,
     alloc: (size) => pointer(k.GlobalAlloc(GMEM_MOVEABLE, size)),
     free: (memory) => { k.GlobalFree(memory) },

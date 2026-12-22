@@ -203,6 +203,7 @@ impl Orchestrator {
             origin: origin.clone(),
             source_title: thread.title.clone(),
             tags: thread.tags.clone(),
+            goal: self.inner.store.thread_goal(thread.id).ok().flatten(),
             handoff_note: handoff_note.clone(),
             title: params.title.clone().filter(|title| !title.trim().is_empty()),
             repo: repo_identity,
@@ -712,6 +713,7 @@ impl Orchestrator {
         let permission_mode = narrower(params.permission_mode, origin.permission_cap);
         super::antigravity_rules::require_full_access_here(&self.inner.drivers, kind, permission_mode, &hub_name)?;
         let thread = Thread {
+            roots: Vec::new(),
             id: thread_id,
             project_id: project.id,
             title: params.title.clone().unwrap_or_else(|| params.source_title.clone()),
@@ -737,6 +739,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -754,6 +757,7 @@ impl Orchestrator {
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
+        self.adopt_thread_goal(thread.id, params.goal.clone()).map_err(internal)?;
         let thread = Thread { last_seq: event.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         if let Err(error) = self.fork_send_note(thread.id, message_id, message).await {
@@ -779,14 +783,17 @@ impl Orchestrator {
             if let Some(parent_dir) = dir.parent() {
                 std::fs::create_dir_all(parent_dir).map_err(internal)?;
             }
-            if let Err(error) = repo.worktree_add(&dir, branch, Some(commit)).await {
+            let progress = self.workspace_progress(thread_id, 1);
+            progress.announce(0, None, Some(project.name.clone()), "preparing");
+            if let Err(error) = self.worktree_add_reported(&progress, repo, &dir, branch, Some(commit)).await {
                 // The branch is already here (pushed to origin and fetched, or left by a try that died): use it if it is the fork.
                 let known = repo.rev_parse(&format!("refs/heads/{branch}")).await.ok();
                 if known.as_deref() != Some(commit) {
                     return Err(conflict(format!("Could not create the worktree on {branch}: {error:#}")));
                 }
-                repo.worktree_add_existing(&dir, branch).await.map_err(internal)?;
+                self.worktree_add_existing_reported(&progress, repo, &dir, branch).await.map_err(internal)?;
             }
+            progress.finish(1);
         }
         Ok(dir.to_string_lossy().into_owned())
     }

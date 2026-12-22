@@ -6,6 +6,7 @@ import type {
   ProviderKind,
   SkillCopyInfo,
   SkillCopyTarget,
+  SkillOccupied,
   SkillHome,
   SkillNetworkEntry,
   SkillsCopyParams,
@@ -62,6 +63,8 @@ export interface SkillMachineCell {
   machine: SkillsMachineView;
   state: SkillMachineState;
   copies: SkillCopyInfo[];
+  /** Homes where an ordinary folder (no SKILL.md) holds this skill's name. */
+  occupied: SkillOccupied[];
   /** The version this machine holds (its first copy with a hash). */
   hash: string | null;
   /** A copy for this machine still waits in the outbox. */
@@ -93,27 +96,32 @@ export function cellsOf(view: SkillsNetworkView, entry: SkillNetworkEntry): Skil
   return view.machines.map((machine) => {
     const on = entry.machines.find((item) => item.machine_id === machine.id);
     const copies = on?.copies ?? [];
+    const occupied = on?.occupied ?? [];
     const hash = hashOf(copies);
     const pending = (entry.pending ?? []).some((item) => item.machine_id === machine.id);
-    const state: SkillMachineState = !reported(machine) ? "unknown" : !on ? "missing" : main && copies.some((copy) => copy.hash === main) ? "same" : main ? "different" : "same";
-    return { machine, state, copies, hash, pending };
+    // An ordinary folder with this name is not missing and not the skill: a copy there replaces
+    // that folder, so it reads as different and is never copied to without asking.
+    const state: SkillMachineState = !reported(machine) ? "unknown" : !on ? "missing" : occupied.length ? "different" : main && copies.some((copy) => copy.hash === main) ? "same" : main ? "different" : "same";
+    return { machine, state, copies, occupied, hash, pending };
   });
 }
 
 export function rowOf(view: SkillsNetworkView, entry: SkillNetworkEntry): SkillRowModel {
   const cells = cellsOf(view, entry);
   const names = (state: SkillMachineState) => cells.filter((cell) => cell.state === state && !cell.pending).map((cell) => cell.machine.name);
-  const different = names("different");
+  const folder = cells.filter((cell) => cell.state === "different" && cell.occupied.length && !cell.copies.some((copy) => copy.hash && copy.hash !== entry.versions[0]) && !cell.pending).map((cell) => cell.machine.name);
+  const different = names("different").filter((name) => !folder.includes(name));
   const missing = names("missing");
   const waiting = cells.filter((cell) => cell.pending).map((cell) => cell.machine.name);
   const parts: string[] = [];
   if (different.length) parts.push(`Different on ${list(different)}`);
+  if (folder.length) parts.push(`A folder with this name on ${list(folder)}`);
   if (missing.length) parts.push(`Not on ${list(missing)}`);
   if (waiting.length) parts.push(`Waiting for ${list(waiting)}`);
   const have = cells.filter((cell) => cell.state === "same" || cell.state === "different").length;
   const reporting = view.machines.filter(reported).length;
   if (!parts.length) parts.push(reporting <= 1 ? "On this machine" : have === reporting ? `On all ${reporting} machines` : `On ${have} of ${reporting} machines`);
-  const status: SkillSyncStatus = different.length ? "different" : missing.length ? "missing" : "in_sync";
+  const status: SkillSyncStatus = different.length || folder.length ? "different" : missing.length ? "missing" : "in_sync";
   return {
     name: entry.name,
     title: entry.display_name || entry.name,
@@ -161,7 +169,7 @@ export function machineSummaries(view: SkillsNetworkView): SkillMachineSummary[]
   const rows = skillRows(view);
   return view.machines.map((machine) => {
     const cell = (row: SkillRowModel) => row.cells.find((item) => item.machine.id === machine.id);
-    const total = rows.filter((row) => ["same", "different"].includes(cell(row)?.state ?? "")).length;
+    const total = rows.filter((row) => (cell(row)?.copies.length ?? 0) > 0).length;
     const missing = rows.filter((row) => cell(row)?.state === "missing" && !cell(row)?.pending && !row.entry.differs).map((row) => row.name);
     const different = rows.filter((row) => cell(row)?.state === "different").map((row) => row.name);
     let detail: string;
@@ -187,6 +195,8 @@ export interface CopyTargetModel {
   state: CopyTargetState;
   /** The versions there that differ from the one sent: what "Replace" agrees to. */
   replaces: string[];
+  /** Ordinary folders there with this name: what "Replace" also agrees to set aside. */
+  occupied: SkillOccupied[];
   /** "Not on it", "Has a different version", "Offline · gets it when it returns". */
   detail: string;
   /** Checked when the sheet opens. */
@@ -230,17 +240,19 @@ export function copyTargets(view: SkillsNetworkView, entry: SkillNetworkEntry, s
   return view.machines
     .filter((machine) => machine.id !== source)
     .map((machine) => {
-      const copies = entry.machines.find((on) => on.machine_id === machine.id)?.copies ?? [];
+      const on = entry.machines.find((item) => item.machine_id === machine.id);
+      const copies = on?.copies ?? [];
+      const occupied = on?.occupied ?? [];
       const hashes = [...new Set(copies.map((copy) => copy.hash).filter((hash): hash is string => !!hash))];
       const replaces = hashes.filter((hash) => hash !== sent);
       let state: CopyTargetState;
       if (machine.state === "offline") state = "offline";
       else if (machine.state === "unsupported") state = "unsupported";
       else if (machine.state === "unreachable") state = "unreachable";
-      else if (!copies.length) state = "missing";
-      else if (replaces.length) state = "different";
+      else if (!copies.length && !occupied.length) state = "missing";
+      else if (replaces.length || occupied.length) state = "different";
       else state = "same";
-      const detail = {
+      const detail = state === "different" && occupied.length && !replaces.length ? "Has a folder with this name" : {
         missing: "Doesn't have it",
         same: "Has this version",
         different: "Has a different version",
@@ -249,17 +261,21 @@ export function copyTargets(view: SkillsNetworkView, entry: SkillNetworkEntry, s
         unreachable: machine.detail ?? "Didn't answer",
         source: "Sends it",
       }[state];
-      return { machine, state, replaces, detail, preselected: state === "missing", selectable: state !== "unsupported" && state !== "unreachable" };
+      return { machine, state, replaces, occupied, detail, preselected: state === "missing", selectable: state !== "unsupported" && state !== "unreachable" };
     });
 }
 
 /** The `skills.copy` request for the chosen machines and homes. A different version is replaced only when `replace` is on. */
 export function copyRequest(entry: SkillNetworkEntry, source: SkillsMachineView, targets: readonly CopyTargetModel[], homes: readonly SkillHome[], replace: boolean): SkillsCopyParams {
-  const to: SkillCopyTarget[] = targets.map((target) => ({
-    machine: target.machine.id,
-    homes: [...homes],
-    ...(replace && target.replaces.length ? { replaces: [...target.replaces] } : {}),
-  }));
+  const to: SkillCopyTarget[] = targets.map((target) => {
+    const ordinary = replace ? target.occupied.filter((item) => homes.includes(item.home)).map((item) => ({ home: item.home, fingerprint: item.fingerprint })) : [];
+    return {
+      machine: target.machine.id,
+      homes: [...homes],
+      ...(replace && target.replaces.length ? { replaces: [...target.replaces] } : {}),
+      ...(ordinary.length ? { replaces_ordinary: ordinary } : {}),
+    };
+  });
   return { name: entry.name, ...(source.is_self ? {} : { from: source.id }), to };
 }
 

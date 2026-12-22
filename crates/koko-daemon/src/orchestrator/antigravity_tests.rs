@@ -5,6 +5,7 @@ const ONLY_FULL_ACCESS: &str = "Antigravity only runs in Full access. Choose Ful
 
 fn antigravity_create(project: &Project, mode: Option<PermissionMode>) -> methods::ThreadsCreateParams {
     methods::ThreadsCreateParams {
+        roots: None,
         pin_account: false,
         project_id: Some(project.id),
         provider: ProviderInstance::default_for(ProviderKind::Antigravity),
@@ -78,7 +79,7 @@ async fn a_thread_in_its_mode_finishes_its_turns_and_archives_whatever_agy_was_l
     renamed.title = Some("Tidy".into());
     fixture.orchestrator.update_thread_fields(renamed).unwrap();
     // Its next message is admitted to the queue as well.
-    let later = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("and the docs") };
+    let later = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("and the docs"), paused: false };
     fixture.orchestrator.enqueue(later).unwrap();
 
     // A changed mode is still checked, and refused with the problem agy's state names.
@@ -247,7 +248,7 @@ async fn antigravity_sessions_get_a_tool_free_guide_and_no_gateway_session() {
     assert_eq!(bridge.provider_instructions().as_deref(), Some(guide.as_str()));
     assert!(bridge.validate().is_ok());
 
-    // With "Tell agents about Koko" off, nothing is sent.
+    // With "Tell agents about Koko" off, only the model and effort line is sent.
     let mut settings = fixture.orchestrator.inner.settings.get();
     settings.tell_agents_about_koko = false;
     fixture.orchestrator.inner.settings.set(settings).unwrap();
@@ -256,7 +257,11 @@ async fn antigravity_sessions_get_a_tool_free_guide_and_no_gateway_session() {
     second.provider_session_id = None;
     fixture.store.thread_upsert(&second).unwrap();
     fixture.orchestrator.spawn_session(&second, None).await.unwrap();
-    assert!(bridges.lock().unwrap().last().unwrap().is_none());
+    let off = bridges.lock().unwrap().last().cloned().flatten().expect("the line still rides");
+    let off_guide = off.guide.clone().expect("the line");
+    assert!(!off_guide.contains("# Working in Koko"), "{off_guide}");
+    assert!(off_guide.contains("Selected model for this turn:"), "{off_guide}");
+    assert!(off.tools.is_empty() && off.endpoint.is_none());
 }
 
 #[test]

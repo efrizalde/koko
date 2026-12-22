@@ -90,13 +90,13 @@ export function MachineFilter() {
       <div aria-label="Filter threads by machine" style={machineTrigger(t)}>
         <MachineMark machine={chosen} tone={tone} />
         <Label color={t.text} truncate style={{ flexGrow: 1, pointerEvents: 'none' }}>{chosen ? chosen.name : 'All machines'}</Label>
-        <Icon source={N.chevronDown} size={12} color={muted(t, 1)} />
+        <Icon source={N.chevronRight} size={12} color={muted(t, 1)} />
       </div>}>
       <MenuLabel>Machines</MenuLabel>
-      <MenuItem id="all" testId="machine-filter-all" iconNode={<Icon source={N.laptop} size={16} color={t.text} />} label="All machines" checked={!chosen} onSelect={() => choose(null)} />
+      <MenuItem id="all" testId="machine-filter-all" motion="machineFilter" iconNode={<Icon source={N.laptop} size={16} color={t.text} />} label="All machines" checked={!chosen} onSelect={() => choose(null)} />
       <MenuSeparator />
       {machines.map((machine) => <MenuItem key={machine.machineId} id={machine.machineId} testId={`machine-filter-${machine.machineId}`}
-        iconNode={<MachineBadge glyph={machine.glyph} size={16} />} label={machine.isLocal ? `${machine.name} (this computer)` : machine.name}
+        motion="machineFilter" iconNode={<MachineBadge glyph={machine.glyph} size={16} />} label={machine.isLocal ? `${machine.name} (this computer)` : machine.name}
         detail={pickerDetail(machine)}
         checked={chosen?.machineId === machine.machineId} onSelect={() => choose(machine.machineId)} />)}
     </Menu>
@@ -112,7 +112,7 @@ function SingleMachine() {
       style={machineTrigger(t)}>
       <MachineMark tone={status === 'open' ? 'good' : status === 'failed' ? 'bad' : 'idle'} />
       <Label color={t.text} truncate style={{ flexGrow: 1, pointerEvents: 'none' }}>{localProfile.name}</Label>
-      <Icon source={N.chevronDown} size={12} color={muted(t, 1)} />
+      <Icon source={N.chevronRight} size={12} color={muted(t, 1)} />
     </div>
   )
 }

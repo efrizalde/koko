@@ -119,6 +119,19 @@ expression: schema_for!(ProjectsChangedNotification)
             "$ref": "#/$defs/RepoIdentity"
           }
         },
+        "roots": {
+          "description": "Additional folders anywhere on this machine, in display order (#997). The main folder\n(`path`) is never listed here and stays the project's identity, icon and default working\ndirectory. Empty for a project without additions. Only `projects.roots.apply` changes it;\n`projects.update` and an omitted field never do.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectRoot"
+          }
+        },
+        "roots_revision": {
+          "description": "Bumped by every `projects.roots.apply`; an edit must name the revision it started from.\nAbsent means 0 (never edited).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "created_at": {
           "type": "string",
           "format": "date-time"
@@ -388,6 +401,59 @@ expression: schema_for!(ProjectsChangedNotification)
           ]
         }
       }
+    },
+    "ProjectRoot": {
+      "description": "One additional folder of a project (#997): a Git checkout or a plain folder anywhere on the\ndaemon's machine, attached to the main project by logical membership, never by moving files.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable and opaque. A folder removed and added again gets a fresh id.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "alias": {
+          "description": "Unique within the project, ignoring case; presentation only, never used to resolve a path.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The canonical absolute folder the user selected. A subfolder of a checkout keeps its own\nscope: it is never widened to the checkout's top level.",
+          "type": "string"
+        },
+        "is_git": {
+          "description": "The folder is inside a Git work tree.",
+          "type": "boolean"
+        },
+        "git_top_level": {
+          "description": "The Git top level when it differs from `path` (the folder is a subfolder of a checkout).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "access": {
+          "description": "Default access for new threads.",
+          "$ref": "#/$defs/RootAccess",
+          "default": "read_only"
+        },
+        "status": {
+          "description": "`ok` or `missing` from the last probe; additional folders are never `not_git`.",
+          "$ref": "#/$defs/MemberStatus"
+        }
+      },
+      "required": [
+        "id",
+        "alias",
+        "path",
+        "status"
+      ]
+    },
+    "RootAccess": {
+      "description": "What an agent may do in an additional folder. New folders default to read-only.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
+      ]
     }
   }
 }

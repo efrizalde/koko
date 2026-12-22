@@ -1,13 +1,13 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
-  expect(parseChord('mod+shift+q')).toEqual({ key: 'q', mod: true, alt: false, shift: true })
-  expect(parseChord('alt+q')).toEqual({ key: 'q', mod: false, alt: true, shift: false })
-  expect(parseChord('q')).toEqual({ key: 'q', mod: false, alt: false, shift: false })
-  expect(parseChord('cmd+shift+Q')).toEqual({ key: 'q', mod: true, alt: false, shift: true })
+  expect(parseChord('mod+shift+q')).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: true })
+  expect(parseChord('alt+q')).toEqual({ key: 'q', mod: false, ctrl: false, alt: true, shift: false })
+  expect(parseChord('q')).toEqual({ key: 'q', mod: false, ctrl: false, alt: false, shift: false })
+  expect(parseChord('cmd+shift+Q')).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: true })
   expect(formatChord(parseChord('shift+mod+q')!)).toBe('mod+shift+q')
   expect(parseChord('')).toBeNull()
   expect(parseChord(null)).toBeNull()
@@ -41,6 +41,7 @@ test('matching is exact about modifiers, on both platforms', () => {
 test('caps read as macOS glyphs for Kbd to convert', () => {
   expect(chordCaps(parseChord('mod+shift+q')!)).toEqual(['⌘', '⇧', 'Q'])
   expect(chordCaps(parseChord('q')!)).toEqual(['Q'])
+  expect(chordCaps(parseChord('shift+f6')!)).toEqual(['⇧', 'F6'])
 })
 
 test('built-in collisions are named, free chords are not', () => {
@@ -48,6 +49,27 @@ test('built-in collisions are named, free chords are not', () => {
   expect(builtinCollision(parseChord('mod+shift+s')!)).toBe('Stash draft')
   expect(builtinCollision(parseChord('mod+shift+q')!)).toBeNull()
   expect(builtinCollision(parseChord('q')!)).toBeNull()
+})
+
+test('the reference names the window chords the recorder used to miss', () => {
+  expect(builtinCollision(parseChord('mod+z')!)).toBe('Undo')
+  expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
+  expect(builtinCollision(parseChord('f2')!)).toBe('Rename thread')
+  expect(builtinCollision(parseChord('f6')!)).toBe('Next area')
+  expect(builtinCollision(parseChord('shift+f6')!)).toBe('Previous area')
+  expect(chordOwners(parseChord('f6')!).builtins).toEqual(['Next area'])
+  const restore = setKeyPlatform('darwin')
+  try {
+    expect(builtinCollision(parseChord('ctrl+tab')!)).toBe('Next tab')
+    expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBe('Previous tab')
+    expect(builtinCollision(parseChord('mod+tab')!)).toBeNull()
+  } finally { restore() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // Control is the primary key there, so the recorded spelling matches too.
+    expect(builtinCollision(parseChord('mod+tab')!)).toBe('Next tab')
+    expect(builtinCollision(parseChord('mod+shift+tab')!)).toBe('Previous tab')
+  } finally { restoreWin() }
 })
 
 test('the side chat chord requires Shift and leaves the dock shortcut alone', () => {
@@ -64,7 +86,7 @@ test('quote and save ship unbound and take a binding', () => {
   expect(commandChord('save-selection-to-note')).toBeNull()
   expect(commandChord('cite-selection')).toBeNull()
   setCommandBinding('cite-selection', 'mod+shift+q')
-  expect(commandChord('cite-selection')).toEqual({ key: 'q', mod: true, alt: false, shift: true })
+  expect(commandChord('cite-selection')).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: true })
   setCommandBinding('cite-selection', null)
   expect(commandChord('cite-selection')).toBeNull()
 })
@@ -73,7 +95,7 @@ test('the recent-thread switcher ships on mod+o, clear of tab cycling, and rebin
   const restore = setKeyPlatform('darwin')
   try {
     const chord = parseChord(NAV_COMMANDS.find(command => command.id === 'recent-thread-switcher')?.defaultChord)!
-    expect(chord).toEqual({ key: 'o', mod: true, alt: false, shift: false })
+    expect(chord).toEqual({ key: 'o', mod: true, ctrl: false, alt: false, shift: false })
     expect(chordMatches(chord, { key: 'o', modifiers: { cmd: true } })).toBe(true)
     // ⌃Tab cycles the open thread's tabs; the switcher never takes it.
     expect(chordMatches(chord, { key: 'tab', modifiers: { ctrl: true } })).toBe(false)
@@ -82,7 +104,7 @@ test('the recent-thread switcher ships on mod+o, clear of tab cycling, and rebin
     expect(builtinCollision(chord)).toBeNull()
     expect(searchCommands('recent thread').map((command) => command.id)).toEqual(['recent-thread-switcher'])
     setCommandBinding('recent-thread-switcher', 'alt+o')
-    expect(commandChord('recent-thread-switcher')).toEqual({ key: 'o', mod: false, alt: true, shift: false })
+    expect(commandChord('recent-thread-switcher')).toEqual({ key: 'o', mod: false, ctrl: false, alt: true, shift: false })
     setCommandBinding('recent-thread-switcher', 'mod+o')
   } finally { restore() }
 })
@@ -101,14 +123,39 @@ test('recording requires a modifier except for function keys, and warns about la
 test('a recorded event becomes a chord on both platforms, modifiers alone do not', () => {
   const restore = setKeyPlatform('darwin')
   try {
-    expect(chordFromEvent({ key: 'Q', modifiers: { cmd: true, shift: true } })).toEqual({ key: 'q', mod: true, alt: false, shift: true })
+    expect(chordFromEvent({ key: 'Q', modifiers: { cmd: true, shift: true } })).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: true })
     expect(chordFromEvent({ key: 'shift', modifiers: { shift: true } })).toBeNull()
-    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toBeNull()
+    // Literal Control records as itself on macOS, distinct from ⌘.
+    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toEqual({ key: 'q', mod: false, ctrl: true, alt: false, shift: false })
   } finally { restore() }
   const restoreWin = setKeyPlatform('win32')
   try {
-    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toEqual({ key: 'q', mod: true, alt: false, shift: false })
+    expect(chordFromEvent({ key: 'q', modifiers: { ctrl: true } })).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: false })
   } finally { restoreWin() }
+})
+
+test('AltGr text off macOS never matches and never records, plain Ctrl+Alt still does', () => {
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // German AltGr+Q types `@`: Windows reports it as Ctrl+Alt with the
+    // composed character, so it is text, not the mod+alt+q chord.
+    const altGr = { key: 'q', keyChar: '@', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('mod+alt+q')!, altGr)).toBe(false)
+    expect(chordFromEvent(altGr)).toBeNull()
+    // The same modifiers with no composed character are a real chord.
+    const plain = { key: 'q', keyChar: 'q', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('mod+alt+q')!, plain)).toBe(true)
+    expect(chordFromEvent(plain)).toEqual({ key: 'q', mod: true, ctrl: false, alt: true, shift: false })
+    // The Windows key is kept by the shell; recording skips it too.
+    expect(chordFromEvent({ key: 'q', modifiers: { cmd: true } })).toBeNull()
+  } finally { restoreWin() }
+  const restore = setKeyPlatform('darwin')
+  try {
+    // On macOS ⌃⌥ is a real chord; nothing composes through it.
+    const mac = { key: 'q', keyChar: '@', modifiers: { ctrl: true, alt: true } }
+    expect(chordMatches(parseChord('ctrl+alt+q')!, mac)).toBe(true)
+    expect(chordFromEvent(mac)).toEqual({ key: 'q', mod: false, ctrl: true, alt: true, shift: false })
+  } finally { restore() }
 })
 
 test('when clauses combine with !, &&, || and parentheses; unknown keys are false', () => {
@@ -137,6 +184,21 @@ test('malformed saved bindings are dropped, valid and future ones kept', () => {
   })
 })
 
+test('dropped saved bindings are named for the warning, valid ones are not', () => {
+  expect(droppedBindingIds({})).toEqual([])
+  expect(droppedBindingIds({
+    'cite-selection': 'mod+shift+q',
+    'save-selection-to-note': null,
+    'future-command': 'alt+f9',
+    'start-side-chat-from-selection': 'hyper+q',
+    broken: 42,
+    alsoBroken: ['mod+q'],
+  })).toEqual(['start-side-chat-from-selection', 'broken', 'alsoBroken'])
+  expect(droppedBindingIds('nope')).toEqual(['koko.keybindings'])
+  expect(droppedBindingIds(null)).toEqual(['koko.keybindings'])
+  expect(droppedBindingIds(['mod+q'])).toEqual(['koko.keybindings'])
+})
+
 test('conflicts are named, a replace moves the chord, and reset restores defaults', () => {
   resetAllBindings()
   setCommandBinding('cite-selection', 'mod+shift+q')
@@ -156,8 +218,187 @@ test('conflicts are named, a replace moves the chord, and reset restores default
 
 test('search finds unassigned commands, not only bound ones', () => {
   resetAllBindings()
-  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note'])
+  expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(4)
+  expect(searchCommands('')).toHaveLength(10)
+})
+
+test('search matches modifiers and keys in any order, names and symbols alike', () => {
+  resetAllBindings()
+  const restore = setKeyPlatform('darwin')
+  try {
+    setCommandBinding('cite-selection', 'mod+shift+l')
+    // The issue example: a reordered query finds Shift+Command+L.
+    expect(searchCommands('l+shift+cmd').map((command) => command.id)).toEqual(['cite-selection'])
+    expect(searchCommands('shift command l').map((command) => command.id)).toEqual(['cite-selection'])
+    expect(searchCommands('⌘⇧L').map((command) => command.id)).toEqual(['cite-selection'])
+    // cmd, command and the symbol all find Command shortcuts, and only those.
+    for (const query of ['cmd', 'command', '⌘']) {
+      const ids = searchCommands(query).map((command) => command.id)
+      expect(ids).toContain('cite-selection')
+      expect(ids).toContain('recent-thread-switcher')
+      expect(ids).not.toContain('lower-reasoning-effort')
+    }
+    // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
+    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['lower-reasoning-effort', 'raise-reasoning-effort'])
+    expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
+    expect(searchCommands('comma').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
+  } finally {
+    restore()
+    resetAllBindings()
+  }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // Off macOS the platform label reads Ctrl, so ctrl finds the primary chords too.
+    expect(searchCommands('ctrl+o').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+    expect(searchCommands('o+control').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+    expect(searchCommands('cmd+o').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+  } finally {
+    restoreWin()
+  }
+})
+
+test('previous and next turn ship unbound and are searchable in settings', () => {
+  expect(TURN_COMMANDS.map(command => command.id)).toEqual(['previous-turn', 'next-turn'])
+  for (const command of TURN_COMMANDS) {
+    expect(command.defaultChord).toBeNull()
+    expect(commandChord(command.id)).toBeNull()
+  }
+  expect(searchCommands('previous turn').map(command => command.id)).toContain('previous-turn')
+  expect(searchCommands('next turn').map(command => command.id)).toContain('next-turn')
+})
+
+test('press-to-find names the owner, custom or default, built-in, or nobody', () => {
+  resetAllBindings()
+  expect(chordOwners(parseChord('mod+o')!)).toEqual({
+    commands: [{ command: expect.objectContaining({ id: 'recent-thread-switcher' }), custom: false }],
+    builtins: [],
+  })
+  expect(chordOwners(parseChord('mod+k')!)).toEqual({ commands: [], builtins: ['Search'] })
+  expect(chordOwners(parseChord('mod+shift+q')!)).toEqual({ commands: [], builtins: [] })
+  setCommandBinding('cite-selection', 'mod+k')
+  const shadow = chordOwners(parseChord('mod+k')!)
+  expect(shadow.commands).toEqual([{ command: expect.objectContaining({ id: 'cite-selection' }), custom: true }])
+  expect(shadow.builtins).toEqual(['Search'])
+  resetAllBindings()
+})
+
+test('toggle thread read/unread ships unbound beside the thread commands', () => {
+  resetAllBindings()
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS[0]!.defaultChord).toBeNull()
+  expect(THREAD_COMMANDS[0]!.context).toBe('Thread')
+  expect(commandChord('toggle-thread-read')).toBeNull()
+  expect(searchCommands('toggle unread').map(command => command.id)).toContain('toggle-thread-read')
+  setCommandBinding('toggle-thread-read', 'mod+shift+r')
+  expect(formatChord(commandChord('toggle-thread-read')!)).toBe('mod+shift+r')
+  resetAllBindings()
+  expect(commandChord('toggle-thread-read')).toBeNull()
+})
+
+test('settle or reopen thread ships unbound, so no shipped chord can clash', () => {
+  resetAllBindings()
+  const settle = THREAD_COMMANDS.find(command => command.id === 'settle-thread')!
+  expect(settle.label).toBe('Settle or reopen thread')
+  expect(settle.defaultChord).toBeNull()
+  expect(settle.context).toBe('Thread')
+  expect(commandChord('settle-thread')).toBeNull()
+  expect(searchCommands('settle').map(command => command.id)).toContain('settle-thread')
+  setCommandBinding('settle-thread', 'mod+shift+d')
+  expect(formatChord(commandChord('settle-thread')!)).toBe('mod+shift+d')
+  resetAllBindings()
+  expect(commandChord('settle-thread')).toBeNull()
+})
+
+test('the effort pair ships on literal Control+Shift+comma and period, listed and rebindable', () => {
+  resetAllBindings()
+  expect(EFFORT_COMMANDS.map(command => [command.id, command.defaultChord, command.context])).toEqual([
+    ['lower-reasoning-effort', 'ctrl+shift+,', 'Composer'],
+    ['raise-reasoning-effort', 'ctrl+shift+.', 'Composer'],
+  ])
+  expect(commandChord('lower-reasoning-effort')).toEqual({ key: ',', mod: false, ctrl: true, alt: false, shift: true })
+  expect(commandChord('raise-reasoning-effort')).toEqual({ key: '.', mod: false, ctrl: true, alt: false, shift: true })
+  expect(chordCaps(commandChord('lower-reasoning-effort')!)).toEqual(['⌃', '⇧', ','])
+  expect(searchCommands('reasoning effort').map(command => command.id)).toEqual(['lower-reasoning-effort', 'raise-reasoning-effort'])
+  expect(searchCommands('ctrl+shift+,').map(command => command.id)).toEqual(['lower-reasoning-effort'])
+  expect(searchCommands('mod+shift+.').map(command => command.id)).toEqual(['raise-reasoning-effort'])
+  expect(validateChord(commandChord('lower-reasoning-effort')!)).toEqual({ ok: true })
+  setCommandBinding('lower-reasoning-effort', 'mod+shift+,')
+  expect(formatChord(commandChord('lower-reasoning-effort')!)).toBe('mod+shift+,')
+  setCommandBinding('lower-reasoning-effort', null)
+  expect(commandChord('lower-reasoning-effort')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('lower-reasoning-effort')!)).toBe('ctrl+shift+,')
+})
+
+test('the effort pair matches Control on every platform, shifted characters included', () => {
+  const lower = parseChord('ctrl+shift+,')!
+  const raise = parseChord('ctrl+shift+.')!
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const restore = setKeyPlatform(platform)
+    try {
+      // Shift turns the comma key into `<` and the period key into `>` on
+      // many layouts; both spellings name the key, and the two stay apart.
+      expect(chordMatches(lower, { key: '<', modifiers: { ctrl: true, shift: true } })).toBe(true)
+      expect(chordMatches(lower, { key: ',', keyChar: '<', modifiers: { ctrl: true, shift: true } })).toBe(true)
+      expect(chordMatches(raise, { key: '>', modifiers: { ctrl: true, shift: true } })).toBe(true)
+      expect(chordMatches(raise, { key: '.', keyChar: '>', modifiers: { ctrl: true, shift: true } })).toBe(true)
+      expect(chordMatches(lower, { key: '>', modifiers: { ctrl: true, shift: true } })).toBe(false)
+      expect(chordMatches(raise, { key: '<', modifiers: { ctrl: true, shift: true } })).toBe(false)
+      // No Shift, no Alt, and no extra command key.
+      expect(chordMatches(lower, { key: ',', modifiers: { ctrl: true } })).toBe(false)
+      expect(chordMatches(lower, { key: '<', modifiers: { ctrl: true, shift: true, alt: true } })).toBe(false)
+      if (platform === 'darwin') {
+        // ⌘⇧, is not the pair: Settings and zoom stay free.
+        expect(chordMatches(lower, { key: '<', modifiers: { cmd: true, shift: true } })).toBe(false)
+        expect(chordMatches(lower, { key: '<', modifiers: { cmd: true, ctrl: true, shift: true } })).toBe(false)
+      } else {
+        // The Windows / Super key is not Control.
+        expect(chordMatches(lower, { key: '<', modifiers: { cmd: true, ctrl: true, shift: true } })).toBe(false)
+      }
+    } finally { restore() }
+  }
+})
+
+test('recording the effort pair round-trips, and press-to-find names it', () => {
+  resetAllBindings()
+  const restoreMac = setKeyPlatform('darwin')
+  try {
+    const recorded = chordFromEvent({ key: '<', modifiers: { ctrl: true, shift: true } })!
+    expect(formatChord(recorded)).toBe('ctrl+shift+,')
+    expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['lower-reasoning-effort'])
+    // On macOS ⌃K is no built-in; ⌘K is Search.
+    expect(builtinCollision(parseChord('ctrl+k')!)).toBeNull()
+    expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(false)
+  } finally { restoreMac() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    // Off macOS Control records as the primary; it is still the shipped chord.
+    const recorded = chordFromEvent({ key: '>', modifiers: { ctrl: true, shift: true } })!
+    expect(formatChord(recorded)).toBe('mod+shift+.')
+    expect(chordOwners(recorded).commands.map(owner => owner.command.id)).toEqual(['raise-reasoning-effort'])
+    expect(conflictingCommand('cite-selection', recorded)?.id).toBe('raise-reasoning-effort')
+    expect(builtinCollision(parseChord('ctrl+k')!)).toBe('Search')
+    expect(sameChord(parseChord('ctrl+shift+,')!, parseChord('mod+shift+,')!)).toBe(true)
+  } finally { restoreWin() }
+})
+
+test('a shipped effort default yields to an explicit binding on the same chord', () => {
+  resetAllBindings()
+  const restore = setKeyPlatform('win32')
+  try {
+    const press = { key: '<', modifiers: { ctrl: true, shift: true } }
+    // The default alone claims nothing through the explicit-binding check.
+    expect(customChordClaim(press, ['lower-reasoning-effort', 'raise-reasoning-effort'])).toBeNull()
+    // A binding the person made before the default existed keeps its chord.
+    setCommandBinding('cite-selection', 'mod+shift+,')
+    expect(customChordClaim(press, ['lower-reasoning-effort', 'raise-reasoning-effort'])?.id).toBe('cite-selection')
+    // The effort commands themselves are excepted: their own explicit
+    // binding is theirs to run.
+    expect(customChordClaim(press, ['cite-selection'])).toBeNull()
+  } finally {
+    restore()
+    resetAllBindings()
+  }
 })

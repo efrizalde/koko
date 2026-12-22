@@ -29,6 +29,8 @@ fn project(store: &Store) -> Project {
         kind: Default::default(),
         members: Vec::new(),
         worktree_copy: Vec::new(),
+        roots: Vec::new(),
+        roots_revision: 0,
         worktree_seed: true,
         instructions_offer_dismissed: false,
     };
@@ -39,6 +41,7 @@ fn project(store: &Store) -> Project {
 fn thread(p: &Project) -> Thread {
     let now = Utc::now();
     Thread {
+        roots: Vec::new(),
         id: Uuid::now_v7(),
         project_id: p.id,
         title: "t".into(),
@@ -75,6 +78,7 @@ fn thread(p: &Project) -> Thread {
         snoozed_until: None,
         snoozed_indefinitely: false,
         snooze_woke_at: None,
+        last_turn_attention: None,
         comparison_group_id: None,
         archived_with: None,
     }
@@ -176,6 +180,15 @@ fn main() {
             std::hint::black_box(koko_store::project_thread_activity(th.id, &tasks));
         }
     });
+    let measure_activity = || {
+        for th in &listed {
+            std::hint::black_box(store.thread_activity(th.id).unwrap());
+        }
+    };
+    let cold = Instant::now();
+    measure_activity();
+    println!("threads.list activity cold: {:?}", cold.elapsed());
+    time("threads.list activity warm", 20, measure_activity);
     time("fill_reply_previews", 5, || {
         let mut l = listed.clone();
         store.fill_reply_previews(&mut l).unwrap();

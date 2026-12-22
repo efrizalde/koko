@@ -1,72 +1,124 @@
 // The per-thread queue of diff line comments (#105), local to the client
 // until sent to the composer. Anchoring and serialization live in
 // `diffComments.ts`; this is only the shared store the diff surfaces and
-// the queue bar read.
+// the queue bar read. The queue is kept in the saved UI state
+// (`shell/persist.ts`, like composer drafts) so queued comments survive a
+// restart; they still go nowhere until the user sends them to the composer.
 import { useSyncExternalStore } from 'react'
-import { MAX_DIFF_COMMENTS, reanchorComment, type DiffComment } from './diffComments.ts'
+import { load as loadPreference, save as savePreference } from '../shell/persist.ts'
+import {
+  MAX_DIFF_COMMENT_THREADS,
+  MAX_DIFF_COMMENTS,
+  parseStoredDiffComments,
+  reanchorComment,
+  type DiffComment,
+} from './diffComments.ts'
 
-const queues = new Map<string, DiffComment[]>()
-const listeners = new Set<() => void>()
-const emit = () => listeners.forEach((listener) => listener())
 const EMPTY: DiffComment[] = []
 
+export function createDiffCommentQueue(
+  load: () => unknown,
+  save: (queues: Record<string, DiffComment[]> | undefined) => void,
+) {
+  const queues = new Map<string, DiffComment[]>(Object.entries(parseStoredDiffComments(load())))
+  const listeners = new Set<() => void>()
+  const emit = () => listeners.forEach((listener) => listener())
+  const commentsFor = (threadId: string): DiffComment[] => queues.get(threadId) ?? EMPTY
+
+  function setQueue(threadId: string, next: DiffComment[]) {
+    // Delete first so the thread moves to the newest end of the saved order.
+    queues.delete(threadId)
+    if (next.length) queues.set(threadId, next)
+    const kept = [...queues].slice(-MAX_DIFF_COMMENT_THREADS)
+    save(kept.length ? Object.fromEntries(kept) : undefined)
+    emit()
+  }
+
+  return {
+    commentsFor,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    /** Queue a comment; false when the queue is full and nothing was added. */
+    queue(threadId: string, comment: DiffComment): boolean {
+      const queue = commentsFor(threadId)
+      if (queue.length >= MAX_DIFF_COMMENTS) return false
+      setQueue(threadId, [...queue, comment])
+      return true
+    },
+    update(threadId: string, id: string, patch: Partial<DiffComment>) {
+      setQueue(threadId, commentsFor(threadId).map((comment) => (comment.id === id ? { ...comment, ...patch, id } : comment)))
+    },
+    remove(threadId: string, id: string) {
+      setQueue(threadId, commentsFor(threadId).filter((comment) => comment.id !== id))
+    },
+    clear(threadId: string) {
+      setQueue(threadId, [])
+    },
+    /**
+     * Revalidate one file's comments from one source against its refreshed
+     * patch. Comments anchored in another source keep their state: a turn's
+     * historical patch must not un-stale a comment the workspace moved past.
+     */
+    revalidate(threadId: string, path: string, source: string, patch: string) {
+      const queue = commentsFor(threadId)
+      let changed = false
+      const next = queue.map((comment) => {
+        if (comment.path !== path || comment.source !== source) return comment
+        const reanchored = reanchorComment(comment, patch)
+        if (reanchored !== comment) changed = true
+        return reanchored
+      })
+      if (changed) setQueue(threadId, next)
+    },
+    /** Mark a source's comments stale (its turn was reverted). */
+    stale(threadId: string, source: string) {
+      const queue = commentsFor(threadId)
+      if (!queue.some((comment) => comment.source === source && !comment.stale)) return
+      setQueue(threadId, queue.map((comment) => (comment.source === source ? { ...comment, stale: true } : comment)))
+    },
+  }
+}
+
+const store = createDiffCommentQueue(
+  () => loadPreference('koko.diff.comments', undefined),
+  (queues) => savePreference('koko.diff.comments', queues),
+)
+
 export function diffCommentsFor(threadId: string): DiffComment[] {
-  return queues.get(threadId) ?? EMPTY
+  return store.commentsFor(threadId)
 }
 
 export function useDiffComments(threadId: string): DiffComment[] {
   return useSyncExternalStore(
-    (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    () => diffCommentsFor(threadId),
+    store.subscribe,
+    () => store.commentsFor(threadId),
   )
-}
-
-function setQueue(threadId: string, next: DiffComment[]) {
-  if (next.length) queues.set(threadId, next)
-  else queues.delete(threadId)
-  emit()
 }
 
 /** Queue a comment; false when the queue is full and nothing was added. */
 export function queueDiffComment(threadId: string, comment: DiffComment): boolean {
-  const queue = diffCommentsFor(threadId)
-  if (queue.length >= MAX_DIFF_COMMENTS) return false
-  setQueue(threadId, [...queue, comment])
-  return true
+  return store.queue(threadId, comment)
 }
 
 export function updateDiffComment(threadId: string, id: string, patch: Partial<DiffComment>) {
-  setQueue(threadId, diffCommentsFor(threadId).map((comment) => (comment.id === id ? { ...comment, ...patch, id } : comment)))
+  store.update(threadId, id, patch)
 }
 
 export function removeDiffComment(threadId: string, id: string) {
-  setQueue(threadId, diffCommentsFor(threadId).filter((comment) => comment.id !== id))
+  store.remove(threadId, id)
 }
 
 export function clearDiffComments(threadId: string) {
-  setQueue(threadId, [])
+  store.clear(threadId)
 }
 
-/**
- * Revalidate one file's comments from one source against its refreshed
- * patch. Comments anchored in another source keep their state: a turn's
- * historical patch must not un-stale a comment the workspace moved past.
- */
 export function revalidateDiffComments(threadId: string, path: string, source: string, patch: string) {
-  const queue = diffCommentsFor(threadId)
-  let changed = false
-  const next = queue.map((comment) => {
-    if (comment.path !== path || comment.source !== source) return comment
-    const reanchored = reanchorComment(comment, patch)
-    if (reanchored !== comment) changed = true
-    return reanchored
-  })
-  if (changed) setQueue(threadId, next)
+  store.revalidate(threadId, path, source, patch)
 }
 
 /** Mark a source's comments stale (its turn was reverted). */
 export function staleDiffComments(threadId: string, source: string) {
-  const queue = diffCommentsFor(threadId)
-  if (!queue.some((comment) => comment.source === source && !comment.stale)) return
-  setQueue(threadId, queue.map((comment) => (comment.source === source ? { ...comment, stale: true } : comment)))
+  store.stale(threadId, source)
 }

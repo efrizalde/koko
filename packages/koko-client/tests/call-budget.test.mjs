@@ -3,8 +3,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { KokoClient, RpcCallError } from "../src/client.ts";
-import { CONTROL_METHODS, FEDERATED_LISTS, SLOW_METHODS, SLOW_PREFIXES, busyDelay, laneFor } from "../src/callLanes.ts";
+import { isOutcomeUnknown, KokoClient, RpcCallError } from "../src/client.ts";
+import {
+  CONTROL_METHODS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  FEDERATED_LISTS,
+  SLOW_METHODS,
+  SLOW_PREFIXES,
+  TURN_START_TIMEOUT_MS,
+  busyDelay,
+  isTaskRead,
+  laneFor,
+  requestTimeoutFor,
+} from "../src/callLanes.ts";
 import { PROTOCOL_VERSION, codes } from "../src/types.ts";
 import { describeProblem } from "../src/problems.ts";
 import { trackClients } from "./clients.mjs";
@@ -71,6 +82,38 @@ test("slow calls cannot take the budget of cheap reads", async () => {
   await wait();
   assert.deepEqual(methods(sent).filter((m) => m === "git.status").length, 2);
   assert.ok(methods(sent).includes("tasks.items.list") && methods(sent).includes("settings.get"), "cheap reads are not starved");
+  client.close();
+});
+
+test("task reads take the reserved part of the lane a burst cannot fill (#434)", async () => {
+  const { client, sent, answer } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("threads.get", { thread_id: `t${i}` }).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 4, "other calls stop two short of the lane");
+  void client.call("tasks.items.list", {}).catch(() => {});
+  void client.call("tasks.items.get", { id: "task-1" }).catch(() => {});
+  await wait();
+  assert.deepEqual(methods(sent).slice(4), ["tasks.items.list", "tasks.items.get"], "task reads fill the reserve");
+  // The lane is full now: both queue, and the queued task read takes the next reserved slot first.
+  void client.call("threads.get", { thread_id: "t6" }).catch(() => {});
+  void client.call("tasks.items.list", {}).catch(() => {});
+  await wait();
+  assert.equal(sent.length, 6, "a full lane queues task reads too");
+  answer("threads.get", { result: { n: 1 } });
+  await wait();
+  assert.equal(methods(sent).at(-1), "tasks.items.list", "the queued task read goes before the queued thread read");
+  assert.ok(!sent.some((m) => m.params.thread_id === "t6"), "the thread read still waits for a slot it may use");
+  client.close();
+});
+
+test("a federated task list takes the reserved part of the slow lane (#434)", async () => {
+  const { client, sent } = await connected({ callBudget: { standard: 6, slow: 6 } });
+  for (let i = 0; i < 6; i++) void client.call("git.status", { thread_id: `t${i}` }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  void client.call("tasks.items.list", { machine: "all" }).catch(() => {});
+  await wait();
+  assert.equal(methods(sent).filter((m) => m === "git.status").length, 4, "slow calls stop two short of the lane");
+  assert.equal(methods(sent).filter((m) => m === "tasks.items.list").length, 2, "task reads fill the reserve");
   client.close();
 });
 
@@ -153,9 +196,14 @@ test("a call that waits in the queue past its deadline fails without being sent"
   // queue. (With equal deadlines the first one's timeout could free the slot a millisecond before the second's.)
   const first = client.callRaw("threads.get", { thread_id: "a" }, 300).catch((e) => e);
   const second = client.call("threads.get", { thread_id: "b" }).catch((e) => e);
-  assert.match((await second).message, /did not answer/);
+  const queuedError = await second;
+  assert.match(queuedError.message, /did not answer/);
+  // Never sent, so a plain failure: repeating it cannot double work (#497).
+  assert.equal(isOutcomeUnknown(queuedError), false);
   assert.equal(sent.filter((m) => m.method === "threads.get").length, 1, "the queued call was never sent");
-  assert.match((await first).message, /did not answer/);
+  const sentError = await first;
+  assert.match(sentError.message, /did not answer/);
+  assert.equal(isOutcomeUnknown(sentError), true, "the sent call's outcome is unknown");
   assert.equal(sent.filter((m) => m.method === "threads.get").length, 1);
   client.close();
 });
@@ -166,8 +214,12 @@ test("queued calls fail with the connection when it closes", async () => {
   const queued = client.call("threads.get", { thread_id: "b" }).catch((e) => e);
   await wait();
   client.close("gone");
-  assert.equal((await first).message, "gone");
-  assert.equal((await queued).message, "gone");
+  const sentError = await first;
+  const queuedError = await queued;
+  assert.equal(sentError.message, "gone");
+  assert.equal(queuedError.message, "gone");
+  assert.equal(isOutcomeUnknown(sentError), true, "sent before the close");
+  assert.equal(isOutcomeUnknown(queuedError), false, "queued, never sent");
   assert.equal(sent.length, 1);
 });
 
@@ -215,4 +267,29 @@ test("the lane of a call follows its method and the parameters that make it slow
   assert.equal(laneFor("github.pr.list", {}), "slow");
   assert.equal(laneFor("providers.accounts.login.cancel", {}), "control");
   assert.equal(laneFor("threads.list", undefined), "standard");
+  assert.equal(isTaskRead("tasks.items.list"), true);
+  assert.equal(isTaskRead("tasks.items.get"), true);
+  assert.equal(isTaskRead("tasks.items.create"), false, "a task write is not a read");
+  assert.equal(isTaskRead("threads.list"), false);
+});
+
+test("turn-starting calls outwait the daemon's agent-update bound, others keep the normal timeout", () => {
+  assert.ok(TURN_START_TIMEOUT_MS > 10 * 60_000, "comfortably longer than the daemon's ten-minute wait");
+  for (const method of ["threads.send", "threads.steer", "threads.create"]) {
+    assert.equal(requestTimeoutFor(method), TURN_START_TIMEOUT_MS, method);
+    assert.equal(requestTimeoutFor(method, 30_000), TURN_START_TIMEOUT_MS, `${method} raises a shorter configured timeout`);
+    assert.equal(requestTimeoutFor(method, TURN_START_TIMEOUT_MS + 60_000), TURN_START_TIMEOUT_MS + 60_000, `${method} keeps a longer configured timeout`);
+  }
+  assert.equal(requestTimeoutFor("threads.get"), DEFAULT_REQUEST_TIMEOUT_MS);
+  assert.equal(requestTimeoutFor("threads.get", 30_000), 30_000);
+  assert.equal(requestTimeoutFor("threads.interrupt"), DEFAULT_REQUEST_TIMEOUT_MS, "stopping a turn cannot wait on an update");
+});
+
+test("a send answered after the normal timeout still resolves, a read does not", async () => {
+  const { client, answer } = await connected({ requestTimeoutMs: 30 });
+  const send = client.call("threads.send", { thread_id: "a" });
+  await assert.rejects(client.call("threads.get", { thread_id: "a" }), /did not answer/);
+  answer("threads.send", { result: { ok: true } });
+  assert.deepEqual(await send, { ok: true });
+  client.close();
 });

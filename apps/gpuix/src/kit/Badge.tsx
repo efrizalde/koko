@@ -7,6 +7,7 @@ import type { StyleDesc } from '@gpuix/react'
 import { useState } from 'react'
 import { getAppTypographyScale } from '@/lib/kit/appTypography'
 import { Label, useTheme } from '../ui.tsx'
+import { Icon } from '../icons.tsx'
 import { popAnimation, useCountPop } from './Pop.tsx'
 import { withAlpha } from './Switch.tsx'
 
@@ -55,7 +56,7 @@ export function Badge({ children, variant = 'default', size = 'default', icon, o
         backgroundColor: bg, cursor: onClick ? 'pointer' : undefined, ...style,
       }}
     >
-      {icon && <svg source={icon} style={{ width: 12, height: 12, flexShrink: 0, color: l.fg, opacity: 0.8, pointerEvents: 'none' }} />}
+      {icon && <Icon source={icon} size={12} color={l.fg} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
       {children != null && <Label key={countPop ? pops : 'text'} paintAnimation={countPop ? popAnimation() : undefined} color={l.fg} size={g.text} lineHeight={g.text * 1.5} weight={500} style={{ whiteSpace: 'nowrap', pointerEvents: 'none' }}>{children}</Label>}
     </div>
   )

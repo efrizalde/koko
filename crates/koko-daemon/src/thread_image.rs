@@ -26,19 +26,41 @@ pub(crate) enum ImageError {
 pub(crate) struct Image {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
+    /// The file's version (`version`), for the route's `ETag`.
+    pub version: String,
 }
 
-/// The image a thread's reference names, read whole, at most `limit` bytes. `root` is the thread's folder, `home` the
-/// user's (`~/`). Blocks.
-pub(crate) fn load(root: &Path, home: Option<&Path>, reference: &str, limit: usize) -> Result<Image, ImageError> {
+/// What a reference gives a caller that may already hold a version of it.
+#[derive(Debug)]
+pub(crate) enum Loaded {
+    /// The file is still the version the caller named: nothing was read.
+    Unchanged(String),
+    Fresh(Image),
+}
+
+/// A file's version: its size and modified time. An agent that saves a new screenshot over an old one changes it, so a
+/// client that cached the old tile learns it is stale without the file being read or decoded again.
+pub(crate) fn version(meta: &Metadata) -> String {
+    let modified = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+    format!("{:x}-{modified:x}", meta.len())
+}
+
+/// The image a thread's reference names, read whole, at most `limit` bytes, unless it is still version `known`. `root`
+/// is the thread's folder, `home` the user's (`~/`). Blocks.
+pub(crate) fn load(root: &Path, home: Option<&Path>, reference: &str, limit: usize, known: Option<&str>) -> Result<Loaded, ImageError> {
     let (path, meta) = resolve(root, home, reference).ok_or(ImageError::NotFound)?;
+    let version = version(&meta);
+    if known == Some(version.as_str()) {
+        return Ok(Loaded::Unchanged(version));
+    }
     let file = open_regular(&path, &meta).map_err(|_| ImageError::NotFound)?;
-    read_image(file, meta.len(), limit)
+    let (mime, bytes) = read_image(file, meta.len(), limit)?;
+    Ok(Loaded::Fresh(Image { mime, bytes, version }))
 }
 
 /// A file's bytes when it is an image: the size first (a file over the limit is not read at all), then the header (a
 /// file that is not an image is refused before the rest is read), then the rest, never more than the limit.
-fn read_image(mut file: impl Read, len: u64, limit: usize) -> Result<Image, ImageError> {
+fn read_image(mut file: impl Read, len: u64, limit: usize) -> Result<(&'static str, Vec<u8>), ImageError> {
     if len > limit as u64 {
         return Err(ImageError::TooLarge);
     }
@@ -51,7 +73,7 @@ fn read_image(mut file: impl Read, len: u64, limit: usize) -> Result<Image, Imag
     if bytes.len() > limit {
         return Err(ImageError::TooLarge);
     }
-    Ok(Image { mime, bytes })
+    Ok((mime, bytes))
 }
 
 /// The regular file a thread's image reference names and its metadata, or `None`. `reference` is the path as the
@@ -218,7 +240,9 @@ pub(crate) fn open_regular(path: &Path, _expected: &Metadata) -> std::io::Result
 }
 
 /// Where a reference points, without touching the file system: `file://` stripped, `~/` expanded, relative paths
-/// joined to the thread's folder, `.` and `..` resolved lexically. The literal form first, then the percent-decoded one.
+/// joined to the thread's folder, `.` and `..` resolved lexically. The literal form first, so a file really named
+/// with encoded text wins, then the strictly percent-decoded one (`percent_decode`), which then faces the same
+/// local-disk, device-folder, and content checks as the literal form.
 fn image_targets(reference: &str, root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let literal = reference.strip_prefix("file://localhost").or_else(|| reference.strip_prefix("file://")).unwrap_or(reference);
     let mut targets = Vec::new();
@@ -250,29 +274,58 @@ fn image_targets(reference: &str, root: &Path, home: Option<&Path>) -> Vec<PathB
     targets
 }
 
+/// The percent-decoded form of a reference, or `None` when there is nothing to decode or the decode is not a plain
+/// renaming of the same path. Decoding is per segment and strict: every `%` must carry two hex digits, and a decoded
+/// segment may not gain a separator, a colon, or a control character, become `.` or `..`, end in a dot or space
+/// (which Windows strips, so `name.png%20` would name `name.png`), or turn the first segment into `~` or a drive
+/// letter. So encoding can spell a space or a letter in a name, never a step to another folder, a share, or a device
+/// path; those stay spelled literally, where the checks in `resolve_local_file` and the content checks refuse them
+/// the same way. The literal form is always tried first, so a file really named with the encoded text wins.
 fn percent_decode(text: &str) -> Option<String> {
     if !text.contains('%') {
         return None;
     }
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(hex) = text.get(i + 1..i + 3)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
+    let mut out = String::with_capacity(text.len());
+    for (index, segment) in text.split_inclusive(['/', '\\']).enumerate() {
+        let (name, separator) = match segment.strip_suffix(['/', '\\']) {
+            Some(name) => (name, &segment[name.len()..]),
+            None => (segment, ""),
+        };
+        if !name.contains('%') {
+            out.push_str(segment);
+            continue;
         }
+        let bytes = name.as_bytes();
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let byte = u8::from_str_radix(name.get(i + 1..i + 3)?, 16).ok()?;
+                if matches!(byte, b'/' | b'\\' | b':') || byte < 0x20 || byte == 0x7f {
+                    return None;
+                }
+                decoded.push(byte);
+                i += 3;
+            } else {
+                if bytes[i] < 0x20 || bytes[i] == 0x7f {
+                    return None;
+                }
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let decoded = String::from_utf8(decoded).ok()?;
+        let drive = decoded.len() == 2 && decoded.as_bytes()[0].is_ascii_alphabetic() && decoded.ends_with(':');
+        if matches!(decoded.as_str(), "." | "..") || decoded.ends_with(['.', ' ']) || drive || (index == 0 && decoded == "~") {
+            return None;
+        }
+        out.push_str(&decoded);
+        out.push_str(separator);
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
-fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(&[255, 216, 255]) {
@@ -290,7 +343,7 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageError, image_targets, local_path, percent_decode, read_image, resolve, special_path};
+    use super::{ImageError, Loaded, image_targets, load, local_path, percent_decode, read_image, resolve, special_path};
     use std::path::{Path, PathBuf};
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
@@ -309,6 +362,56 @@ mod tests {
         assert!(image_targets("~/x.png", root, None).is_empty(), "no home folder, no `~/`");
         assert_eq!(percent_decode("a%20b%C3%A4.png").as_deref(), Some("a bä.png"));
         assert_eq!(percent_decode("plain.png"), None);
+    }
+
+    // A model writes a space as `%20`: that spelling finds the file, a file really named with the encoded text
+    // still wins, and encoding never spells a step elsewhere.
+    #[test]
+    fn percent_encoded_names_resolve_without_spelling_a_step_elsewhere() {
+        for (reference, decoded) in [("my%20shots/a+b%20c.png", Some("my shots/a+b c.png")), ("a%2Eb.png", Some("a.b.png"))] {
+            assert_eq!(percent_decode(reference).as_deref(), decoded, "{reference}");
+        }
+        for reference in [
+            "shots%2Fsecret.png",
+            "shots%5Csecret.png",
+            "%2e%2e/outside.png",
+            ".%2e/outside.png",
+            "..%2foutside.png",
+            "%2e/outside.png",
+            "C%3A/secret.png",
+            "%43:/secret.png",
+            "%7E/secret.png",
+            "a%00b.png",
+            "a%1Fb.png",
+            "a%7Fb.png",
+            "secret.png%20",
+            "folder%2E/secret.png",
+            "100%zz.png",
+            "100%.png",
+            "a%FFb.png",
+        ] {
+            assert_eq!(percent_decode(reference), None, "{reference}");
+        }
+
+        let base = std::env::temp_dir().join(format!("koko-image-encoded-{}", uuid::Uuid::now_v7()));
+        let (root, outside) = (base.join("thread"), base.join("outside"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a b.png"), PNG).unwrap();
+        std::fs::write(root.join("sub/shot.png"), PNG).unwrap();
+        std::fs::write(outside.join("secret.png"), PNG).unwrap();
+        let find = |reference: &str| resolve(&root, None, reference).map(|(path, _)| path);
+        let canonical = |path: PathBuf| std::fs::canonicalize(path).unwrap();
+        assert_eq!(find("a%20b.png"), Some(canonical(root.join("a b.png"))), "the encoded spelling finds the file");
+        std::fs::write(root.join("a%20b.png"), PNG).unwrap();
+        assert_eq!(find("a%20b.png"), Some(canonical(root.join("a%20b.png"))), "the literal name wins");
+        assert_eq!(find("sub%2Fshot.png"), None, "an encoded separator is no separator");
+        assert_eq!(find("%2e%2e/outside/secret.png"), None, "an encoded dot-dot segment steps nowhere");
+        assert_eq!(find("../outside/secret.png"), Some(canonical(outside.join("secret.png"))), "the literal form is unchanged");
+        // A sensitive folder spelled with one encoded letter faces the same refusal as its literal form.
+        #[cfg(unix)]
+        assert_eq!(find("/%64ev/fd/0"), None);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -379,8 +482,8 @@ mod tests {
         let grown = [PNG, &[0; 200]].concat();
         assert_eq!(read_image(&grown[..], 50, 100).unwrap_err(), ImageError::TooLarge);
         assert_eq!(read_image(&b"GIF? no"[..], 7, 100).unwrap_err(), ImageError::NotImage);
-        let image = read_image(PNG, PNG.len() as u64, 100).unwrap();
-        assert_eq!((image.mime, image.bytes.as_slice()), ("image/png", PNG));
+        let (mime, bytes) = read_image(PNG, PNG.len() as u64, 100).unwrap();
+        assert_eq!((mime, bytes.as_slice()), ("image/png", PNG));
     }
 
     // A FIFO swapped in for the file between its check and its open must not hold a blocking thread for good.
@@ -404,8 +507,30 @@ mod tests {
         assert_eq!(opened.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "refused, and at once");
         // The checked file itself opens, and reads normally after the open.
         let (path, meta) = resolve(&base, None, "shot.png").unwrap();
-        let image = read_image(super::open_regular(&path, &meta).unwrap(), meta.len(), 100).unwrap();
-        assert_eq!(image.bytes, PNG);
+        let (_, bytes) = read_image(super::open_regular(&path, &meta).unwrap(), meta.len(), 100).unwrap();
+        assert_eq!(bytes, PNG);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    // A screenshot saved again at the same path is a new version: a tile cached from the old one is told so, and one that
+    // is current is answered without the file being read.
+    #[test]
+    fn a_file_saved_again_at_the_same_path_is_a_new_version() {
+        let base = std::env::temp_dir().join(format!("koko-image-version-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("shot.png"), PNG).unwrap();
+        let fresh = |known: Option<&str>| match load(&base, None, "shot.png", 100, known).unwrap() {
+            Loaded::Fresh(image) => Some(image),
+            Loaded::Unchanged(_) => None,
+        };
+        let first = fresh(None).expect("nothing known, so it is read");
+        assert_eq!(first.bytes, PNG);
+        assert!(fresh(Some(&first.version)).is_none(), "the version the caller holds is not read again");
+        let saved_again = [PNG, b"more"].concat();
+        std::fs::write(base.join("shot.png"), &saved_again).unwrap();
+        let second = fresh(Some(&first.version)).expect("a new version is read");
+        assert_ne!(second.version, first.version);
+        assert_eq!(second.bytes, saved_again);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -439,7 +564,8 @@ mod tests {
         junction::create(&real_dir, &link).unwrap();
 
         // Legitimate canonical local path loads and passes handle final-path check.
-        assert_eq!(super::load(&real_dir, None, "shot.png", 100).unwrap().bytes, PNG);
+        let Loaded::Fresh(image) = load(&real_dir, None, "shot.png", 100, None).unwrap() else { panic!("nothing known, so it is read") };
+        assert_eq!(image.bytes, PNG);
 
         // Passing a reparse/junction path directly to open_regular simulates a swap after resolve and is rejected.
         let uncanon_via_link = std::fs::canonicalize(&mount_dir).unwrap().join("link").join("shot.png");

@@ -1,7 +1,7 @@
 // The leave decision (#296) for file switch, tab close, and thread switch, and the one-notice wording:
 // a failed save and an external change for the same file never stack.
 import { describe, expect, test } from 'bun:test'
-import { fileLeaveBlocked, leaveDecision, leaveNotice, registerFileLeaveGuard, registerThreadLeaveGuard, threadLeaveBlocked, type LeaveBufferState } from './leaveGuard.ts'
+import { bulkSavePrimary, fileLeaveBlocked, leaveDecision, leaveNotice, registerFileLeaveGuard, registerThreadLeaveGuard, threadLeaveBlocked, type LeaveBufferState } from './leaveGuard.ts'
 
 const buffer = (patch: Partial<LeaveBufferState> = {}): LeaveBufferState =>
   ({ dirty: true, saving: false, conflict: null, error: null, ...patch })
@@ -88,5 +88,20 @@ describe('file leave guard registry', () => {
     expect(fileLeaveBlocked('k1', () => proceeded++)).toBe(true)
     expect(seen).toEqual(['k2', 'k1'])
     expect(proceeded).toBe(1)
+  })
+})
+
+describe('bulk close primary', () => {
+  test('plain drafts save, conflicted drafts are only written by a named Overwrite', () => {
+    expect(bulkSavePrimary([{ conflict: null }])).toBe('Save')
+    expect(bulkSavePrimary([{ conflict: { content: 'theirs' } }])).toBe('Overwrite')
+    expect(bulkSavePrimary([{ conflict: null }, { conflict: { content: 'theirs' } }])).toBe('Save and overwrite')
+  })
+
+  test('a deleted file has no save to offer, and never hides the others', () => {
+    expect(bulkSavePrimary([{ conflict: null, gone: true }])).toBeNull()
+    expect(bulkSavePrimary([{ conflict: null, gone: true }, { conflict: null }])).toBe('Save')
+    expect(bulkSavePrimary([{ conflict: { content: 'theirs' }, gone: true }, { conflict: { content: 'theirs' } }])).toBe('Overwrite')
+    expect(bulkSavePrimary([])).toBeNull()
   })
 })

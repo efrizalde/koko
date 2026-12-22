@@ -19,6 +19,17 @@ fn is_root_task(task: &RuntimeTask, roots: &std::collections::HashSet<(ThreadId,
     task.kind == RuntimeTaskKind::Agent && task.provider_thread_id.as_ref().is_some_and(|id| roots.contains(&(task.thread_id, id.clone())))
 }
 
+/// The stable identity a retry or reconnect warning merges under
+/// (`kind` + failure `key` in its data), when it carries one.
+fn retry_identity(data: Option<&Value>) -> Option<(&str, &str)> {
+    let data = data?;
+    let kind = data.get("kind")?.as_str()?;
+    if !matches!(kind, "provider_retry" | "stream_reconnect") {
+        return None;
+    }
+    Some((kind, data.get("key")?.as_str()?))
+}
+
 /// Settled tool results larger than this stay in SQLite until a client asks
 /// for the specific call. The cached projection keeps a flag, not the bytes.
 pub const LARGE_TOOL_OUTPUT_BYTES: usize = 2048;
@@ -354,10 +365,13 @@ fn entry_turn_id(row: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::Notice { turn_id, .. }
         | TranscriptEntry::Reverted { turn_id, .. }
         | TranscriptEntry::OutsideRepoChanged { turn_id, .. }
+        | TranscriptEntry::OutsideEditsDetected { turn_id, .. }
         | TranscriptEntry::PullRequestLinked { turn_id, .. }
         | TranscriptEntry::Rotation { turn_id, .. }
         | TranscriptEntry::SessionCleared { turn_id, .. }
         | TranscriptEntry::SettingsChanged { turn_id, .. }
+        | TranscriptEntry::ContextChanged { turn_id, .. }
+        | TranscriptEntry::AgentUpdated { turn_id, .. }
         | TranscriptEntry::History { turn_id, .. }
         | TranscriptEntry::Forked { turn_id, .. } => *turn_id,
     }
@@ -377,10 +391,13 @@ fn entry_seq(row: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::Notice { seq, .. }
         | TranscriptEntry::Reverted { seq, .. }
         | TranscriptEntry::OutsideRepoChanged { seq, .. }
+        | TranscriptEntry::OutsideEditsDetected { seq, .. }
         | TranscriptEntry::PullRequestLinked { seq, .. }
         | TranscriptEntry::Rotation { seq, .. }
         | TranscriptEntry::SessionCleared { seq, .. }
         | TranscriptEntry::SettingsChanged { seq, .. }
+        | TranscriptEntry::ContextChanged { seq, .. }
+        | TranscriptEntry::AgentUpdated { seq, .. }
         | TranscriptEntry::History { seq, .. }
         | TranscriptEntry::Forked { seq, .. } => *seq,
     }
@@ -567,21 +584,8 @@ fn apply_transcript_event(
         {
             continue;
         }
-        if turn_id.is_none()
-            && matches!(&ev.payload,
-            EventPayload::AssistantTextDelta { origin, .. }
-            | EventPayload::AssistantThinkingDelta { origin, .. }
-            | EventPayload::AssistantMessageCompleted { origin, .. }
-            | EventPayload::ToolCallStarted { origin, .. } if origin.is_root())
-        {
-            for entry in out.iter_mut() {
-                if let TranscriptEntry::TurnSummary { turn_id, terminal_message_id, .. } = entry
-                    && Some(*turn_id) == last_turn_id_value
-                {
-                    *terminal_message_id = None;
-                }
-            }
-        }
+        // Output after a settled segment is a late report's own segment;
+        // the settled summary keeps its terminal answer.
         match &ev.payload {
             EventPayload::TurnStarted { message_id, message, .. } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -637,7 +641,9 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
-                out.retain(|entry| !matches!(entry, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id));
+                // The settled response keeps its summary: the report opens
+                // its own segment after it, with elapsed time from here.
+                turn_started_at.insert(turn_id, ev.at);
             }
             EventPayload::ImageReceived { id, origin, source, media } => {
                 if let Some(turn_id) = turn_id.filter(|_| origin.is_root())
@@ -875,9 +881,10 @@ fn apply_transcript_event(
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
-                // A turn settles once in the transcript: a repeated
-                // settlement replaces its summary instead of stacking a
-                // second ending under the same question.
+                // Each response segment settles once: a repeated settlement
+                // with no work since the last one replaces its summary,
+                // while work after a settlement (a late report's segment)
+                // earns its own summary and fold.
                 let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
@@ -890,10 +897,7 @@ fn apply_transcript_event(
                     error: None,
                     problem: None,
                 };
-                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
-                    Some(existing) => *existing = summary,
-                    None => out.push(summary),
-                }
+                settle_summary(out, turn_id, summary);
             }
             EventPayload::TurnFailed { error, problem } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -901,7 +905,7 @@ fn apply_transcript_event(
                 mark_turn_complete(out, turn_id, lookup);
                 let duration_ms = turn_started_at.get(&turn_id).map(|s| (ev.at - *s).num_milliseconds().max(0) as u64).unwrap_or(0);
                 // The latest error is the one that shows: a repeated
-                // failure of the same turn replaces its summary.
+                // failure with no work since replaces its segment summary.
                 let summary = TranscriptEntry::TurnSummary {
                     turn_id,
                     seq: ev.seq,
@@ -914,10 +918,7 @@ fn apply_transcript_event(
                     error: Some(error.clone()),
                     problem: problem.clone(),
                 };
-                match out.iter_mut().find(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id)) {
-                    Some(existing) => *existing = summary,
-                    None => out.push(summary),
-                }
+                settle_summary(out, turn_id, summary);
             }
             EventPayload::ApprovalRequested { approval } | EventPayload::UserInputRequested { approval } => {
                 let Some(turn_id) = turn_id else { continue };
@@ -1007,6 +1008,23 @@ fn apply_transcript_event(
                     at: ev.at,
                 });
             }
+            EventPayload::TurnContextChanged { permission_mode, previous_permission_mode, branch, previous_branch } => {
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::ContextChanged {
+                    turn_id,
+                    seq: ev.seq,
+                    permission_mode: *permission_mode,
+                    previous_permission_mode: *previous_permission_mode,
+                    branch: branch.clone(),
+                    previous_branch: previous_branch.clone(),
+                    at: ev.at,
+                });
+            }
+            // A held send's agent finished updating: a line after the turn it followed.
+            EventPayload::SendAgentUpdateWaitEnded { provider, outcome: AgentUpdateWaitOutcome::Succeeded, .. } => {
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::AgentUpdated { turn_id, seq: ev.seq, provider: *provider, at: ev.at });
+            }
             // Account switches and waits happen between turns: they belong to the last one.
             EventPayload::AccountSwitched { from, to, reason, text } => {
                 let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
@@ -1024,6 +1042,14 @@ fn apply_transcript_event(
                 out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: NoticeLevel::Info, text: text.clone(), at: ev.at, data: Some(data), problem: None });
             }
             EventPayload::ProviderNotice { level, text, data, problem } => {
+                // A recovered stream clears its reconnect warning: no leftover entry.
+                if data.as_ref().and_then(|data| data.get("kind")).and_then(|kind| kind.as_str()) == Some("stream_reconnect_cleared") {
+                    out.retain(|entry| {
+                        !matches!(entry, TranscriptEntry::Notice { data: Some(data), .. }
+                            if data.get("kind").and_then(|kind| kind.as_str()) == Some("stream_reconnect"))
+                    });
+                    continue;
+                }
                 // A fork or move notice is written to an idle source thread, between turns: it belongs to the last one.
                 let fork = data
                     .as_ref()
@@ -1031,6 +1057,21 @@ fn apply_transcript_event(
                     .and_then(|kind| kind.as_str())
                     .is_some_and(|kind| kind.starts_with("fork") || kind.starts_with("move"));
                 let Some(turn_id) = turn_id.or(if fork { last_turn_id_value } else { None }) else { continue };
+                // Retry and reconnect repeats merge into the entry before them
+                // under their stable identity, showing the latest attempt and
+                // reason; a changed reason (a different key) starts a new entry.
+                let identity = retry_identity(data.as_ref());
+                if let Some(identity) = identity
+                    && let Some(TranscriptEntry::Notice { turn_id: last_turn, level: last_level, text: last_text, at: last_at, data: last_data, .. }) = out.last_mut()
+                    && *last_turn == turn_id
+                    && retry_identity(last_data.as_ref()) == Some(identity)
+                {
+                    *last_level = *level;
+                    *last_text = text.clone();
+                    *last_at = ev.at;
+                    *last_data = data.clone();
+                    continue;
+                }
                 out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: *level, text: text.clone(), at: ev.at, data: data.clone(), problem: problem.clone() });
             }
             EventPayload::IdleCompactionStarted { context_tokens, cache_expires_at, cache_ttl_seconds } => {
@@ -1102,6 +1143,11 @@ fn apply_transcript_event(
                 // Recorded after the turn ends; show it under that turn.
                 let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
                 out.push(TranscriptEntry::OutsideRepoChanged { turn_id, seq: ev.seq, repos: repos.clone(), at: ev.at });
+            }
+            EventPayload::OutsideEditsDetected { edits } => {
+                // Recorded after the turn ends; show it under that turn.
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::OutsideEditsDetected { turn_id, seq: ev.seq, edits: edits.clone(), at: ev.at });
             }
             EventPayload::PullRequestLinked { link } => {
                 // Recorded when the turn ends; the card goes under that turn.
@@ -1199,6 +1245,8 @@ fn apply_transcript_event(
             | EventPayload::MessageQueueMerged { .. }
             | EventPayload::MessagePinUpdated { .. }
             | EventPayload::ThreadNotesUpdated { .. }
+            // The goal is thread state the header shows, never a transcript row.
+            | EventPayload::ThreadGoalUpdated { .. }
             | EventPayload::ThreadMessageHeld { .. }
             | EventPayload::ThreadMessageResolved { .. }
             | EventPayload::ThreadMessageUpdated { .. }
@@ -1209,8 +1257,8 @@ fn apply_transcript_event(
             | EventPayload::ThreadArchived
             | EventPayload::ToolCallOutputDelta { .. } // `TranscriptFold::apply` keeps their identity, not their text
             | EventPayload::CheckpointUpdated { .. }
-            // A send's wait for its agent's update is pending-bubble state,
-            // never a transcript entry: history shows nothing for it.
+            // A send's wait for its agent's update is pending-bubble state: history shows only a finished update
+            // (`AgentUpdated`, above), never the wait itself or a failed one.
             | EventPayload::SendWaitingForAgentUpdate { .. }
             | EventPayload::SendAgentUpdateWaitEnded { .. }
             // A mode flip is composer state, not a transcript row.
@@ -1275,7 +1323,10 @@ fn hidden_between_text(out: &[TranscriptEntry], index: usize) -> bool {
                 })
         }
         // Published pages sit above the turn; outside-repo notes and pull request cards under it.
-        TranscriptEntry::Visual { .. } | TranscriptEntry::OutsideRepoChanged { .. } | TranscriptEntry::PullRequestLinked { .. } => true,
+        TranscriptEntry::Visual { .. }
+        | TranscriptEntry::OutsideRepoChanged { .. }
+        | TranscriptEntry::OutsideEditsDetected { .. }
+        | TranscriptEntry::PullRequestLinked { .. } => true,
         _ => false,
     }
 }
@@ -1431,6 +1482,33 @@ fn reconcile_assistant_field(out: &mut [TranscriptEntry], indices: &[usize], can
     }
 }
 
+/// Append a segment's summary, replacing the previous one only when no
+/// response work landed after it (a repeated settlement of the same segment).
+fn settle_summary(out: &mut Vec<TranscriptEntry>, turn_id: TurnId, summary: TranscriptEntry) {
+    let last_summary = out.iter().rposition(|row| matches!(row, TranscriptEntry::TurnSummary { turn_id: id, .. } if *id == turn_id));
+    if let Some(index) = last_summary {
+        let work_since = out[index + 1..].iter().any(|row| {
+            matches!(
+                row,
+                TranscriptEntry::Assistant { turn_id: id, .. }
+                    | TranscriptEntry::ToolCall { turn_id: id, .. }
+                    | TranscriptEntry::Approval { turn_id: id, .. }
+                    | TranscriptEntry::Image { turn_id: id, .. }
+                    | TranscriptEntry::Visual { turn_id: id, .. }
+                    | TranscriptEntry::BrowserOpen { turn_id: id, .. }
+                    | TranscriptEntry::RuntimeTask { turn_id: id, .. }
+                    | TranscriptEntry::User { turn_id: id, .. }
+                    if *id == turn_id
+            )
+        });
+        if !work_since {
+            out[index] = summary;
+            return;
+        }
+    }
+    out.push(summary);
+}
+
 fn mark_turn_complete(out: &mut [TranscriptEntry], turn: TurnId, lookup: &TranscriptLookup) {
     for &index in lookup.turns.get(&turn).into_iter().flatten() {
         let e = &mut out[index];
@@ -1480,7 +1558,7 @@ pub fn project_provider_usage(events: &[ThreadEvent]) -> ProviderUsage {
                         old.name = limit.name.clone();
                         old.used_percent = limit.used_percent;
                         old.window_minutes = limit.window_minutes.or(old.window_minutes);
-                        old.resets_at = limit.resets_at.or(old.resets_at);
+                        old.take_reset_from(limit, event.at.timestamp());
                     } else {
                         current.push(limit.clone());
                     }
@@ -2097,11 +2175,15 @@ mod tests {
     }
 
     #[test]
-    fn resumed_process_has_one_summary_and_preserves_tools_on_reload() {
+    fn resumed_process_keeps_each_segment_summary_and_preserves_tools_on_reload() {
         let events: Vec<ThreadEvent> =
             serde_json::from_str(include_str!("../../../fixtures/transcript/claude-process-resumed.json")).unwrap();
         let live = project_transcript(&events[..6]);
-        assert!(!live.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })));
+        assert_eq!(
+            live.iter().filter(|entry| matches!(entry, TranscriptEntry::TurnSummary { .. })).count(),
+            1,
+            "the settled segment keeps its summary while the report segment runs"
+        );
         let rows = project_transcript(&events);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::User { .. })).count(), 1);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::ToolCall { .. })).count(), 1);
@@ -2112,13 +2194,13 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].0.input_tokens, 3);
-        assert_eq!(*summaries[0].1, Some(Uuid::parse_str("00000000-0000-0000-0000-000000000015").unwrap()));
+        assert_eq!(summaries.len(), 2, "each response segment keeps its own summary and fold");
+        assert_eq!(summaries[1].0.input_tokens, 3);
+        assert_eq!(*summaries[1].1, Some(Uuid::parse_str("00000000-0000-0000-0000-000000000015").unwrap()));
 
         // Older daemon shape: no resume/final completion event, and orphaned
-        // follow-up tools/text. Reload must retain those tools and stop pinning
-        // the obsolete foreground answer.
+        // follow-up tools/text. Reload retains those tools after the settled
+        // segment, which keeps its own answer.
         let historical = events[..11]
             .iter()
             .filter(|event| !matches!(event.payload, EventPayload::TurnResumed))
@@ -2132,7 +2214,7 @@ mod tests {
             .collect::<Vec<_>>();
         let rows = project_transcript(&historical);
         assert_eq!(rows.iter().filter(|entry| matches!(entry, TranscriptEntry::ToolCall { .. })).count(), 1);
-        assert!(rows.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { terminal_message_id: None, .. })));
+        assert!(rows.iter().any(|entry| matches!(entry, TranscriptEntry::TurnSummary { terminal_message_id: Some(_), .. })));
     }
 
     #[test]
@@ -2523,6 +2605,68 @@ mod rotation_tests {
     }
 
     #[test]
+    fn retry_warnings_merge_under_their_identity_and_a_recovered_reconnect_clears() {
+        let turn = TurnId::from_u128(11);
+        let notice = |seq: i64, text: &str, kind: &str, key: &str| {
+            event(
+                seq,
+                Some(turn),
+                EventPayload::ProviderNotice {
+                    level: NoticeLevel::Warning,
+                    text: text.into(),
+                    data: Some(serde_json::json!({ "kind": kind, "key": key })),
+                    problem: None,
+                },
+            )
+        };
+        let started = event(
+            1,
+            Some(turn),
+            EventPayload::TurnStarted {
+                message_id: MessageId::from_u128(1),
+                message: UserMessage::text("hi"),
+                interaction_mode: Default::default(),
+            },
+        );
+        // Three consecutive retries are one entry showing the latest attempt;
+        // a changed reason starts a new entry.
+        let rows = project_transcript(&[
+            started.clone(),
+            notice(2, "Retrying in 1 s (attempt 1 of 10).", "provider_retry", "overloaded_error"),
+            notice(3, "Retrying in 2 s (attempt 2 of 10).", "provider_retry", "overloaded_error"),
+            notice(4, "Retrying in 4 s (attempt 3 of 10).", "provider_retry", "overloaded_error"),
+            notice(5, "Retrying in 1 s (attempt 1 of 10).", "provider_retry", "ECONNRESET"),
+        ]);
+        let texts: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                TranscriptEntry::Notice { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Retrying in 4 s (attempt 3 of 10).", "Retrying in 1 s (attempt 1 of 10)."], "{rows:?}");
+        // A reconnect warning merges the same way, then recovery clears it
+        // with no leftover entry.
+        let cleared = event(
+            5,
+            Some(turn),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Info,
+                text: String::new(),
+                data: Some(serde_json::json!({ "kind": "stream_reconnect_cleared" })),
+                problem: None,
+            },
+        );
+        let rows = project_transcript(&[
+            started,
+            notice(2, "Reconnecting... 2/5 (retrying)", "stream_reconnect", "responseStreamDisconnected"),
+            notice(3, "Reconnecting... 3/5 (retrying)", "stream_reconnect", "responseStreamDisconnected"),
+            cleared,
+        ]);
+        assert!(!rows.iter().any(|row| matches!(row, TranscriptEntry::Notice { .. })), "recovery leaves no reconnect entry: {rows:?}");
+    }
+
+    #[test]
     fn imported_history_is_one_block_before_the_first_turn_and_move_notices_keep_their_data() {
         let turn = TurnId::from_u128(7);
         let items = vec![
@@ -2711,7 +2855,13 @@ mod rotation_tests {
     fn a_rotation_resets_the_context_meter_but_keeps_plan_limits() {
         let usage = |used| ProviderUsage {
             context: Some(ContextUsage { used_tokens: used, window_tokens: 1_000 }),
-            limits: Some(vec![UsageLimit { name: "5h".into(), used_percent: 10.0, window_minutes: Some(300), resets_at: None }]),
+            limits: Some(vec![UsageLimit {
+                name: "5h".into(),
+                used_percent: 10.0,
+                window_minutes: Some(300),
+                resets_at: None,
+                resets_text: None,
+            }]),
             prompt_cache: None,
         };
         let rotated = |seq, session_kept| {
@@ -2929,6 +3079,55 @@ mod session_marker_tests {
             })
             .collect();
         assert_eq!(shape, [("user", t1), ("summary", t1), ("cleared", t1), ("settings", t1), ("user", t2)]);
+    }
+
+    #[test]
+    fn a_context_change_and_a_finished_agent_update_are_lines_after_the_turn_they_followed() {
+        let (t1, t2) = (TurnId::from_u128(1), TurnId::from_u128(2));
+        let started = |id: u128, text: &str| EventPayload::TurnStarted {
+            message_id: MessageId::from_u128(id),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
+        let update = |outcome| EventPayload::SendAgentUpdateWaitEnded {
+            message_id: MessageId::from_u128(12),
+            provider: ProviderKind::Codex,
+            outcome,
+            text: String::new(),
+        };
+        let events = vec![
+            event(1, Some(t1), started(11, "one")),
+            event(2, Some(t1), done()),
+            event(
+                3,
+                None,
+                EventPayload::TurnContextChanged {
+                    permission_mode: Some(PermissionMode::FullAccess),
+                    previous_permission_mode: Some(PermissionMode::Supervised),
+                    branch: None,
+                    previous_branch: None,
+                },
+            ),
+            event(4, None, update(AgentUpdateWaitOutcome::Failed)),
+            event(5, None, update(AgentUpdateWaitOutcome::Succeeded)),
+            event(6, Some(t2), started(12, "two")),
+        ];
+        let rows = project_transcript(&events);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                TranscriptEntry::User { turn_id, .. } => ("user", *turn_id),
+                TranscriptEntry::TurnSummary { turn_id, .. } => ("summary", *turn_id),
+                TranscriptEntry::ContextChanged { turn_id, permission_mode: Some(PermissionMode::FullAccess), .. } => ("context", *turn_id),
+                TranscriptEntry::AgentUpdated { turn_id, provider: ProviderKind::Codex, .. } => ("updated", *turn_id),
+                _ => ("other", TurnId::nil()),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [("user", t1), ("summary", t1), ("context", t1), ("updated", t1), ("user", t2)],
+            "a failed update leaves no line"
+        );
     }
 
     #[test]

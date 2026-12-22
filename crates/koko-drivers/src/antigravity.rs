@@ -58,12 +58,30 @@ const MIN_VERSION: (u64, u64, u64) = (1, 4, 11);
 const BRIDGE_URL: &str = "KOKO_MCP_URL";
 const BRIDGE_AUTHORIZATION: &str = "KOKO_MCP_AUTHORIZATION";
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-const INSTALL_HINT: &str = "Install Antigravity CLI using the instructions at https://antigravity.google/cli/";
+/// The vendor's published install commands, shown as text for the person to run; Koko never runs them.
+const INSTALL_COMMAND_SHELL: &str = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+const INSTALL_COMMAND_POWERSHELL: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
+
+/// How to get Antigravity CLI when it is not installed, for this platform.
+fn install_hint() -> String {
+    install_hint_for(cfg!(windows))
+}
+
+fn install_hint_for(windows: bool) -> String {
+    if windows {
+        format!("Install Antigravity CLI in PowerShell with: {INSTALL_COMMAND_POWERSHELL}")
+    } else {
+        format!("Install Antigravity CLI with: {INSTALL_COMMAND_SHELL}")
+    }
+}
 /// The sentence every refused permission mode gets, wherever it is refused.
 pub const FULL_ACCESS_ONLY: &str = "Antigravity only runs in Full access. Choose Full access, or pick another agent.";
 /// Koko cannot narrow Antigravity's tools, so it cannot lead a project.
 pub const NO_LEAD: &str = "Antigravity can't lead a project: Koko can't limit its tools. Choose Claude Code or Codex for the lead.";
 pub(crate) const SIGN_IN: &str = "Antigravity isn't signed in. Sign in from Settings → Agents → Antigravity, then send your message again.";
+/// Why the model list is empty when `agy models` shows the account is signed out.
+const SIGN_IN_MODELS: &str =
+    "Antigravity isn't signed in, so its models could not be listed. Sign in from Settings → Agents → Antigravity, then refresh models.";
 /// The detail for a mode only the ACP transport can run, when the installed agy is too old for it.
 pub const NEEDS_ACP: &str =
     "Antigravity needs agy 1.5 or later for this permission mode. Update it with `agy update`, or choose Full access.";
@@ -282,27 +300,73 @@ impl AntigravityDriver {
             .unwrap_or_default()
     }
 
-    async fn models(&self, binary: &Path, context: &ProbeContext, fresh: bool) -> Vec<ProviderModel> {
+    /// The model list, with a short reason when it is empty so the picker can say why.
+    /// The provider stays available either way: a thread can use Antigravity's configured model.
+    async fn models(&self, binary: &Path, context: &ProbeContext, fresh: bool) -> (Vec<ProviderModel>, Option<String>) {
+        self.models_with_timeout(binary, context, fresh, MODELS_TIMEOUT).await
+    }
+
+    async fn models_with_timeout(
+        &self,
+        binary: &Path,
+        context: &ProbeContext,
+        fresh: bool,
+        timeout: Duration,
+    ) -> (Vec<ProviderModel>, Option<String>) {
         let key = ModelsKey::new(binary, &context.env);
         if !fresh && let Some(models) = self.cached(&key, MODELS_TTL) {
-            return models;
+            return (models, None);
         }
         let mut command = Command::new(binary).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-        command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
+        command.arg("models").stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, &context.env);
         account::print_home(&mut command, &context.env);
         crate::no_browser::quiet(&mut command, &context.env);
         if let Some(cwd) = context.cwd.as_deref().filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
-        let output = match tokio::time::timeout(MODELS_TIMEOUT, crate::process_tree::output(&mut command)).await {
-            Ok(Ok(output)) if output.status.success() => output,
-            // Signed out, offline or slow: keep whatever the last good read had.
-            _ => return self.last_good(&key),
+        // Signed out, offline or slow: keep whatever the last good read had, and only
+        // name the failure when there is no earlier list to show.
+        let output = match tokio::time::timeout(timeout, crate::process_tree::output(&mut command)).await {
+            Err(_) => {
+                return self.last_good_or(
+                    &key,
+                    "Antigravity's models could not be listed: listing timed out. Start a thread to use its configured model, or refresh models."
+                        .into(),
+                );
+            }
+            Ok(Err(_)) => {
+                return self.last_good_or(
+                    &key,
+                    "Antigravity's models could not be listed. Start a thread to use its configured model, or refresh models.".into(),
+                );
+            }
+            Ok(Ok(output)) => output,
         };
+        let signed_out = usage::models_signed_out(&output.stdout, &output.stderr);
+        if signed_out && !output.status.success() {
+            return self.last_good_or(&key, SIGN_IN_MODELS.into());
+        }
+        if !output.status.success() {
+            // The exit code is the bounded detail; agy's own output can carry paths and stays out.
+            let code = output.status.code().map(|code| format!(" (exit code {code})")).unwrap_or_default();
+            return self.last_good_or(
+                &key,
+                format!(
+                    "Antigravity's models could not be listed{code}. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                ),
+            );
+        }
         let models = parse_models(&String::from_utf8_lossy(&output.stdout));
         if models.is_empty() {
-            return self.last_good(&key);
+            let reason = if signed_out {
+                SIGN_IN_MODELS.into()
+            } else {
+                "Antigravity listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into()
+            };
+            return self.last_good_or(&key, reason);
         }
         if let Some(file) = self.catalog_file.as_ref().filter(|_| key.account.is_none())
             && let Ok(bytes) = serde_json::to_vec(&models)
@@ -310,7 +374,14 @@ impl AntigravityDriver {
             let _ = std::fs::write(file, bytes);
         }
         self.lock_models().insert(key, CachedModels { at: Instant::now(), models: models.clone() });
-        models
+        (models, None)
+    }
+
+    /// The last good list, or the reason the list is empty when there is none.
+    fn last_good_or(&self, key: &ModelsKey, reason: String) -> (Vec<ProviderModel>, Option<String>) {
+        let models = self.last_good(key);
+        let reason = models.is_empty().then_some(reason);
+        (models, reason)
     }
 
     async fn probe_context(&self, context: &ProbeContext, fresh: bool) -> ProviderStatus {
@@ -333,7 +404,7 @@ impl AntigravityDriver {
         let binary = match resolve(kind, context.binary.as_ref()) {
             Ok(binary) => binary,
             Err(error) => {
-                status.unavailable_reason = Some(format!("{error}. {INSTALL_HINT}"));
+                status.unavailable_reason = Some(format!("{error}. {}", install_hint()));
                 return status;
             }
         };
@@ -352,7 +423,10 @@ impl AntigravityDriver {
             None => status.unavailable_reason = Some("Could not read Antigravity's version. Verify the configured agy executable.".into()),
         }
         if status.available {
-            status.models = self.models(&binary, context, fresh).await;
+            let (models, reason) = self.models(&binary, context, fresh).await;
+            status.models = models;
+            // The executable still works: a thread can use Antigravity's configured model.
+            status.unavailable_reason = reason;
             let acp = self.acp_state(&binary, &context.env, false).await;
             self.record(acp);
             if acp == Acp::Ready {
@@ -368,7 +442,8 @@ impl AntigravityDriver {
 pub async fn models_auth_status(binary: &Path, context: &ProbeContext) -> AccountStatus {
     let mut command = Command::new(binary).no_window();
     command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-    command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
+    command.arg("models").stdin(std::process::Stdio::null());
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     account::print_home(&mut command, &context.env);
     crate::no_browser::quiet(&mut command, &context.env);
     match tokio::time::timeout(MODELS_TIMEOUT, crate::process_tree::output(&mut command)).await {
@@ -439,6 +514,7 @@ pub fn parse_models(text: &str) -> Vec<ProviderModel> {
             description: None,
             provider: None,
             efforts,
+            efforts_reported: true,
             default_effort,
             is_default: models.is_empty(),
             parameters: vec![],
@@ -504,6 +580,36 @@ fn turn_model(model: Option<&str>, effort: Option<&str>, families: &[TierFamily]
     }
 }
 
+/// The `--model` and `--effort` of a helper one-shot: the lightest tier the
+/// default model accepts, never its full-effort default (#297). A tiered
+/// default runs its lightest tier slug; any other default, or no catalog
+/// read yet, keeps the model `agy` would pick and pins `--effort low`.
+fn one_shot_model(models: &[ProviderModel]) -> (Option<String>, Option<String>) {
+    let default = models.iter().find(|model| model.is_default).or_else(|| models.first());
+    match default.filter(|model| model.efforts.len() > 1) {
+        Some(model) => {
+            let lightest = EFFORTS.iter().find(|effort| model.efforts.iter().any(|tier| tier == *effort)).copied();
+            turn_model(Some(&model.id), lightest, &tier_families(models))
+        }
+        None => (None, Some("low".to_string())),
+    }
+}
+
+/// The argument list for one helper one-shot (without the binary).
+fn one_shot_args(model: Option<&str>, effort: Option<&str>, log_file: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> =
+        ["--output-format", "stream-json", "--input-format", "stream-json", "--mode", "plan"].map(Into::into).into();
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    args.extend(["--log-file".into(), log_file.into()]);
+    args.push("-p=".into());
+    args
+}
+
 fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
@@ -557,18 +663,22 @@ impl AgentDriver for AntigravityDriver {
         crate::sessions::reader(ProviderKind::Antigravity, context).await
     }
 
-    /// A single tool-free run. Runs in a scratch folder with `--mode plan` so it
+    /// A single tool-free run at the lightest effort the default model
+    /// accepts (#297). Runs in a scratch folder with `--mode plan` so it
     /// never touches the checkout, and removes the temporary conversation `agy`
     /// wrote so one-shots do not clutter `agy`'s history or Koko's session scan.
+    /// The catalog is the last good read only: a helper call never spends
+    /// part of its budget listing models first.
     async fn one_shot(&self, _cwd: &Path, prompt: &str, binary: Option<&PathBuf>, env: &BTreeMap<String, String>) -> Result<String> {
         let bin = resolve(ProviderKind::Antigravity, binary)?;
         let scratch = Scratch::new()?;
         let work_dir = scratch.work_dir();
         std::fs::create_dir_all(&work_dir)?;
+        let (model, effort) = one_shot_model(&self.last_good(&ModelsKey::new(&bin, env)));
         let mut command = Command::new(&bin).no_window();
         command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
-        command.current_dir(&work_dir).args(["--output-format", "stream-json", "--input-format", "stream-json", "--mode", "plan"]);
-        command.arg("--log-file").arg(scratch.log_file()).arg("-p=").envs(env);
+        command.current_dir(&work_dir).args(one_shot_args(model.as_deref(), effort.as_deref(), &scratch.log_file()));
+        koko_protocol::process::apply_spawn_env(&mut command, env);
         account::print_home(&mut command, env);
         let child = NdjsonChild::spawn(command)?;
         let mut mapper = TurnMapper::new(None);
@@ -922,7 +1032,7 @@ impl AgentSession for Session {
             state.conversation.as_deref(),
             &self.run.scratch.log_file(),
         ));
-        command.envs(&self.run.env);
+        koko_protocol::process::apply_spawn_env(&mut command, &self.run.env);
         let spawned = async {
             let child = NdjsonChild::spawn(command)?;
             let sent = async {

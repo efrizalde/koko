@@ -68,7 +68,7 @@ impl McpGatewayValue {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum McpGatewayTransport {
     /// A program the daemon starts and talks to over its standard input and output. One process
-    /// serves every thread that uses the server.
+    /// serves every thread that uses the server, or one per thread (`McpGatewayServer::process`).
     Stdio {
         command: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -116,10 +116,76 @@ pub struct McpGatewayServer {
     pub transport: McpGatewayTransport,
     #[serde(default)]
     pub scope: McpGatewayScope,
+    /// One process for every thread, or one per thread. `auto` (the default, left out when
+    /// stored) runs a browser-driving local server once per thread and everything else once.
+    #[serde(default, skip_serializing_if = "McpGatewayProcess::is_auto")]
+    pub process: McpGatewayProcess,
+    /// Keep a local server's process running while no thread uses it (#834). Left out (false),
+    /// a local server with no call in flight that no thread has used for a quiet period is
+    /// stopped, and the next session or call starts it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_running: bool,
 }
 
 fn enabled_default() -> bool {
     true
+}
+
+/// How many processes a local server runs (#853).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum McpGatewayProcess {
+    /// `per_thread` for a server recognised as driving a browser, `shared` for any other.
+    #[default]
+    Auto,
+    /// One process every thread uses.
+    Shared,
+    /// A process of its own for each thread, stopped when the thread's session ends. A browser
+    /// server started this way keeps its profile, tabs and sign-ins to that thread.
+    PerThread,
+}
+
+impl McpGatewayProcess {
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+/// Command and package names of local servers that drive a browser, compared without case.
+const BROWSER_SERVERS: &[&str] = &[
+    "@playwright/mcp",
+    "playwright-mcp",
+    "mcp-server-playwright",
+    "chrome-devtools-mcp",
+    "@modelcontextprotocol/server-puppeteer",
+    "puppeteer-mcp",
+    "@browsermcp/mcp",
+    "@browserbasehq/mcp",
+    "mcp-server-browserbase",
+    "browser-use",
+    "mcp-selenium",
+];
+
+impl McpGatewayServer {
+    /// Whether this is a local server recognised, by its command or package name, as driving a browser.
+    pub fn drives_browser(&self) -> bool {
+        let McpGatewayTransport::Stdio { command, args, .. } = &self.transport else { return false };
+        std::iter::once(command).chain(args).any(|word| {
+            let word = word.to_lowercase();
+            BROWSER_SERVERS.iter().any(|name| word == *name || word.starts_with(&format!("{name}@")) || word.ends_with(&format!("/{name}")))
+        })
+    }
+
+    /// Whether each thread gets a process of its own. Only a local server can: an HTTP server is one
+    /// remote endpoint, whatever is asked.
+    pub fn per_thread(&self) -> bool {
+        matches!(self.transport, McpGatewayTransport::Stdio { .. })
+            && match self.process {
+                McpGatewayProcess::Auto => self.drives_browser(),
+                McpGatewayProcess::Shared => false,
+                McpGatewayProcess::PerThread => true,
+            }
+    }
 }
 
 /// Where a server stands.
@@ -157,8 +223,17 @@ pub struct McpGatewayServerStatus {
     /// Secret values the configuration names but the secret store does not hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_secrets: Vec<String>,
+    /// Environment variables the configuration references as `${NAME}` (with no default) that
+    /// are not set for the daemon. The server is not started while any are missing, rather
+    /// than starting with the reference silently replaced by empty text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_variables: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<DateTime<Utc>>,
+    /// The server was stopped because no thread used it for a quiet period (#834). It starts again
+    /// when a session or call needs it. Only with `state` `not_running`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped_idle: bool,
 }
 
 /// A server with its status.
@@ -166,6 +241,9 @@ pub struct McpGatewayServerStatus {
 pub struct McpGatewayServerView {
     pub server: McpGatewayServer,
     pub status: McpGatewayServerStatus,
+    /// The process mode in effect: `server.process` with `auto` decided (`McpGatewayServer::per_thread`).
+    #[serde(default)]
+    pub per_thread: bool,
 }
 
 /// The gateway of one machine.

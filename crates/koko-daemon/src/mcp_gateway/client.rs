@@ -1,6 +1,7 @@
 //! The gateway's MCP client: one connection to one configured server, over stdio or Streamable
 //! HTTP. Only what the gateway needs: initialize, list tools, call a tool. Requests a server sends
-//! back (roots, sampling, elicitation) are declined; notifications are ignored.
+//! back (roots, sampling, elicitation) are declined; a tool-list-changed notification is counted
+//! so the gateway can re-list that server's tools.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -22,6 +23,12 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Pages of `tools/list` read before giving up.
 const MAX_TOOL_PAGES: usize = 20;
+/// How long ending an HTTP session may wait for the server to answer the DELETE. Best effort:
+/// a server that is slow, refuses, or never answers must not hold up a stop or shutdown.
+const SESSION_DELETE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a best-effort cancellation may take before it is given up on: it must never
+/// hold up the timeout path it follows.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A failure whose explanation includes what the server wrote to its error output. Servers print
 /// tokens, connection strings and signed URLs there, so the tail is kept apart from the message:
@@ -62,6 +69,26 @@ pub(crate) enum ClientError {
     Unauthorized,
 }
 
+/// HTTP 404 to a request that carried a session id: the server has forgotten that session
+/// (restart, idle expiry, a load-balancer move), so the call was not processed and may be
+/// sent once more after a fresh handshake. Internal signal only; its message is the generic
+/// HTTP error a second failure surfaces as.
+#[derive(Debug)]
+struct SessionExpired {
+    method: String,
+    /// The session generation the failed request carried, so concurrent failures of one
+    /// expired session share a single re-initialize.
+    generation: u64,
+}
+
+impl std::fmt::Display for SessionExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The server answered {} with HTTP 404.", self.method)
+    }
+}
+
+impl std::error::Error for SessionExpired {}
+
 /// A tool as the server lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ServerTool {
@@ -90,39 +117,175 @@ impl std::fmt::Debug for Endpoint {
 pub(crate) struct Connection {
     transport: Transport,
     next_id: AtomicU64,
+    /// How many tool-list-changed notifications the server has sent. The gateway compares it with
+    /// the generation its cached list was read at and re-lists once when it moves.
+    tools_changed: Arc<AtomicU64>,
 }
 
 enum Transport {
-    Stdio(Stdio),
-    Http(Http),
+    Stdio(Box<Stdio>),
+    Http(Arc<Http>),
 }
 
 impl Connection {
     /// Start or reach the server and finish the handshake.
     pub(crate) async fn open(endpoint: Endpoint, timeout: Duration) -> Result<Self> {
+        let tools_changed = Arc::new(AtomicU64::new(0));
         let transport = match endpoint {
-            Endpoint::Stdio { program, args, cwd, env } => Transport::Stdio(Stdio::spawn(&program, &args, cwd.as_deref(), &env)?),
-            Endpoint::Http { url, headers } => Transport::Http(Http::new(url, headers)?),
-        };
-        let connection = Self { transport, next_id: AtomicU64::new(1) };
-        let handshake = async {
-            let params = json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
-            });
-            let result = connection.request("initialize", params).await?;
-            let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION).to_owned();
-            if let Transport::Http(http) = &connection.transport {
-                *http.version.lock().await = Some(version);
+            Endpoint::Stdio { program, args, cwd, env } => {
+                Transport::Stdio(Box::new(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone())?))
             }
-            connection.notify("notifications/initialized", json!({})).await
+            Endpoint::Http { url, headers } => Transport::Http(Arc::new(Http::new(url, headers, tools_changed.clone())?)),
         };
-        match tokio::time::timeout(timeout, handshake).await {
+        let connection = Self { transport, next_id: AtomicU64::new(1), tools_changed };
+        match tokio::time::timeout(timeout, connection.handshake()).await {
             Ok(Ok(())) => Ok(connection),
             Ok(Err(error)) => Err(connection.explain(error).await),
             Err(_) => Err(connection.explain(anyhow!("The server didn't finish starting within {} seconds.", timeout.as_secs())).await),
         }
+    }
+
+    /// `initialize` plus the `initialized` notification: the first handshake, and again when
+    /// an HTTP server has forgotten the session it issued.
+    async fn handshake(&self) -> Result<()> {
+        let params = json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
+        });
+        let result = self.request("initialize", params).await?;
+        let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION).to_owned();
+        if let Transport::Http(http) = &self.transport {
+            *http.version.lock().await = Some(version);
+        }
+        self.notify("notifications/initialized", json!({})).await
+    }
+
+    /// Before a request goes out on an HTTP connection whose session expired and whose
+    /// re-initialize has not finished (or was interrupted): finish that handshake first, so
+    /// the request is sent once, on the new session, instead of without one. A request that
+    /// waits on another call's re-initialize shares its outcome.
+    async fn ensure_http_session(&self) -> Result<()> {
+        let Transport::Http(http) = &self.transport else { return Ok(()) };
+        loop {
+            let notified = http.reinit_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            enum Step {
+                Done,
+                Wait(u64),
+                Attempt(u64, u64),
+            }
+            let step = {
+                let mut state = http.session_state();
+                if !state.needs_initialize {
+                    Step::Done
+                } else if state.reinit_in_progress {
+                    Step::Wait(state.reinit_attempts)
+                } else {
+                    state.reinit_in_progress = true;
+                    state.reinit_attempts += 1;
+                    Step::Attempt(state.reinit_attempts, state.generation)
+                }
+            };
+            match step {
+                Step::Done => return Ok(()),
+                Step::Wait(attempt) => {
+                    notified.await;
+                    // Share the waited-on recovery's outcome; a later request, arriving
+                    // after it, is the one that tries again.
+                    let state = http.session_state();
+                    if state.needs_initialize
+                        && !state.reinit_in_progress
+                        && let Some((_, _, message)) = &state.reinit_failure
+                    {
+                        bail!(message.clone());
+                    }
+                    drop(state);
+                    if let Some(message) = http.reinit_failure(attempt) {
+                        bail!(message);
+                    }
+                }
+                Step::Attempt(attempt, generation) => return self.run_reinit(http, attempt, generation).await,
+            }
+        }
+    }
+
+    /// A request carrying session `generation` was answered 404. Re-initialize once, unless
+    /// another call already recovered this expiry (then the caller simply retries) or already
+    /// tried and failed for it (then that failure is shared, not retried per caller).
+    async fn recover_http_session(&self, generation: u64) -> Result<()> {
+        let Transport::Http(http) = &self.transport else { return Ok(()) };
+        loop {
+            let notified = http.reinit_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            enum Step {
+                Done,
+                Wait(u64),
+                Attempt(u64),
+                Failed(String),
+            }
+            let step = {
+                let mut state = http.session_state();
+                if !state.needs_initialize {
+                    Step::Done
+                } else if state.reinit_in_progress {
+                    Step::Wait(state.reinit_attempts)
+                } else if let Some((_, failed_generation, message)) = &state.reinit_failure {
+                    if *failed_generation == generation {
+                        Step::Failed(message.clone())
+                    } else {
+                        state.reinit_in_progress = true;
+                        state.reinit_attempts += 1;
+                        Step::Attempt(state.reinit_attempts)
+                    }
+                } else {
+                    state.reinit_in_progress = true;
+                    state.reinit_attempts += 1;
+                    Step::Attempt(state.reinit_attempts)
+                }
+            };
+            match step {
+                Step::Done => return Ok(()),
+                Step::Failed(message) => bail!(message),
+                Step::Wait(attempt) => {
+                    notified.await;
+                    if let Some(message) = http.reinit_failure(attempt) {
+                        bail!(message);
+                    }
+                }
+                Step::Attempt(attempt) => return self.run_reinit(http, attempt, generation).await,
+            }
+        }
+    }
+
+    /// The one re-initialize a claim on the session state stands for. Its outcome is recorded
+    /// for the calls waiting on it; if this future is dropped mid-handshake the guard frees
+    /// the claim, so the next request finishes the recovery instead of waiting forever.
+    async fn run_reinit(&self, http: &Http, attempt: u64, generation: u64) -> Result<()> {
+        let mut guard = ReinitGuard { http, finished: false };
+        // Boxed: the handshake goes through `request`, which can reach this recovery again.
+        let result = Box::pin(self.handshake()).await;
+        {
+            let mut state = http.session_state();
+            state.reinit_in_progress = false;
+            match &result {
+                Ok(()) => {
+                    state.needs_initialize = false;
+                    state.reinit_failure = None;
+                }
+                Err(error) => state.reinit_failure = Some((attempt, generation, error.to_string())),
+            }
+        }
+        http.reinit_done.notify_waiters();
+        guard.finished = true;
+        result
+    }
+
+    /// Whether this is a local process (stdio) rather than a remote endpoint.
+    pub(crate) fn is_stdio(&self) -> bool {
+        matches!(self.transport, Transport::Stdio(_))
     }
 
     /// Whether the connection can still carry requests.
@@ -130,6 +293,20 @@ impl Connection {
         match &self.transport {
             Transport::Stdio(stdio) => !stdio.closed.load(Ordering::Relaxed),
             Transport::Http(_) => true,
+        }
+    }
+
+    /// The tool-list-changed generation now; a cached list read at an older one is stale.
+    pub(crate) fn tools_changed_generation(&self) -> u64 {
+        self.tools_changed.load(Ordering::Relaxed)
+    }
+
+    /// Requests still waiting for an answer, for tests of the cancellation path.
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.pending.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            Transport::Http(_) => 0,
         }
     }
 
@@ -163,15 +340,37 @@ impl Connection {
         self.request("tools/call", json!({ "name": name, "arguments": arguments })).await
     }
 
+    /// End the connection: a stdio server's process tree is stopped, an HTTP server is told its
+    /// session is over. Safe to call more than once; only the first call acts.
     pub(crate) async fn close(&self) {
-        if let Transport::Stdio(stdio) = &self.transport {
-            stdio.kill().await;
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.kill().await,
+            Transport::Http(http) => http.close().await,
         }
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        // The handshake itself never waits on or retries a session: it is what makes one.
+        if method != "initialize" {
+            self.ensure_http_session().await?;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        match self.request_once(id, method, message.clone()).await {
+            Err(error) => {
+                // Only the session-expired signal retries, and only once: a timeout or a 5xx
+                // may mean the server processed the call, so those surface as they are. A
+                // second failure (the retry, or the re-initialize itself) surfaces too.
+                let Some(expired) = error.downcast_ref::<SessionExpired>() else { return Err(error) };
+                let generation = expired.generation;
+                self.recover_http_session(generation).await?;
+                self.request_once(id, method, message).await
+            }
+            reply => reply,
+        }
+    }
+
+    async fn request_once(&self, id: u64, method: &str, message: Value) -> Result<Value> {
         let reply = match &self.transport {
             Transport::Stdio(stdio) => stdio.request(id, message).await?,
             Transport::Http(http) => http.request(id, method, message).await?,
@@ -251,7 +450,13 @@ struct Stdio {
 }
 
 impl Stdio {
-    fn spawn(program: &std::path::Path, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<Self> {
+    fn spawn(
+        program: &std::path::Path,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &BTreeMap<String, String>,
+        tools_changed: Arc<AtomicU64>,
+    ) -> Result<Self> {
         let mut command = launch_command(program, args)?.no_window();
         command
             // A server gets the daemon's environment minus provider credentials and account
@@ -292,7 +497,7 @@ impl Stdio {
                         Ok(_) => {}
                     }
                     let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
-                    route(&pending, &reply_tx, message);
+                    route(&pending, &reply_tx, &tools_changed, message);
                 }
                 closed.store(true, Ordering::Relaxed);
                 // Every waiting request learns the server is gone.
@@ -342,11 +547,17 @@ impl Stdio {
         }
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        // Armed until the request settles: if this future is dropped first (the call timed
+        // out, or its caller went away), the guard frees the pending entry at once and tells
+        // the server, best-effort, that the answer is no longer wanted.
+        let mut guard = CancelGuard::stdio(self.pending.clone(), self.stdin.clone(), id);
         if let Err(error) = self.send(&message).await {
+            guard.disarm();
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             return Err(error);
         }
         let reply = rx.await.map_err(|_| anyhow!("The server stopped before it answered."));
+        guard.disarm();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         reply
     }
@@ -406,6 +617,7 @@ fn withheld(name: &std::ffi::OsStr) -> bool {
     let upper = name.to_ascii_uppercase();
     PROVIDER_PREFIXES.iter().chain(ACCOUNT_CONFIG_PREFIXES).any(|prefix| upper.starts_with(prefix))
         || ACCOUNT_CONFIG_NAMES.contains(&upper.as_str())
+        || koko_protocol::process::is_stripped_spawn_env(name)
 }
 
 /// A stdio server's environment: the daemon's, minus provider credentials and account
@@ -494,7 +706,11 @@ pub(crate) fn batch_command_line(script: &str, args: &[String]) -> Result<String
 }
 
 /// Deliver a reply to its waiting request, or answer a request the server sent.
-fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, message: Value) {
+fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, tools_changed: &AtomicU64, message: Value) {
+    if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+        tools_changed.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     let id = message.get("id").filter(|id| !id.is_null());
     let is_request = message.get("method").is_some();
     match (id, is_request) {
@@ -528,16 +744,62 @@ struct Http {
     client: reqwest::Client,
     url: String,
     headers: reqwest::header::HeaderMap,
-    session: Mutex<Option<String>>,
+    /// Locked only for short state changes, never across an await, so a dropped
+    /// re-initialize can free its claim from `Drop`.
+    session: std::sync::Mutex<SessionState>,
+    /// Wakes the calls waiting on the re-initialize in progress.
+    reinit_done: tokio::sync::Notify,
     version: Mutex<Option<String>>,
+    tools_changed: Arc<AtomicU64>,
+}
+
+/// The HTTP session a server issued, and the recovery of one it has forgotten.
+#[derive(Default)]
+struct SessionState {
+    id: Option<String>,
+    /// Bumped whenever the stored id changes, so a failure carrying an older session can
+    /// tell a recovered connection from the expiry it hit, even if the server reissues the
+    /// same id string.
+    generation: u64,
+    /// The stored session was forgotten by the server and no handshake has replaced it yet.
+    needs_initialize: bool,
+    reinit_in_progress: bool,
+    reinit_attempts: u64,
+    /// The last failed re-initialize: its attempt, the session generation it tried to
+    /// recover, and its message, shared with the calls that waited on it.
+    reinit_failure: Option<(u64, u64, String)>,
+}
+
+/// Frees a re-initialize claim whose future was dropped (a call timeout, a shutdown), so the
+/// next request can finish the recovery.
+struct ReinitGuard<'a> {
+    http: &'a Http,
+    finished: bool,
+}
+
+impl Drop for ReinitGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.http.session_state().reinit_in_progress = false;
+            self.http.reinit_done.notify_waiters();
+        }
+    }
 }
 
 impl Http {
-    fn new(url: String, headers: BTreeMap<String, String>) -> Result<Self> {
+    fn new(url: String, headers: BTreeMap<String, String>, tools_changed: Arc<AtomicU64>) -> Result<Self> {
         let mut map = reqwest::header::HeaderMap::new();
         for (name, value) in headers {
+            // Last line of defence: a case-variant duplicate must never silently replace the
+            // header already in the map, and a value must stay within the configured cap.
+            if value.len() > super::MAX_HEADER_VALUE_BYTES {
+                bail!("The {name} header value is too long (at most {} bytes).", super::MAX_HEADER_VALUE_BYTES);
+            }
             let name =
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()).with_context(|| format!("{name} is not a valid header name"))?;
+            if map.contains_key(&name) {
+                bail!("The {name} header is set more than once with different cases. Keep one of them.");
+            }
             let mut value = reqwest::header::HeaderValue::from_str(&value)
                 .map_err(|_| anyhow!("The {name} header has a character HTTP can't carry."))?;
             value.set_sensitive(true);
@@ -545,10 +807,36 @@ impl Http {
         }
         let client =
             reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build()?;
-        Ok(Self { client, url, headers: map, session: Mutex::new(None), version: Mutex::new(None) })
+        Ok(Self {
+            client,
+            url,
+            headers: map,
+            session: std::sync::Mutex::new(SessionState::default()),
+            reinit_done: tokio::sync::Notify::new(),
+            version: Mutex::new(None),
+            tools_changed,
+        })
+    }
+
+    fn session_state(&self) -> std::sync::MutexGuard<'_, SessionState> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The recorded failure of re-initialize `attempt`, when that attempt is the one that failed.
+    fn reinit_failure(&self, attempt: u64) -> Option<String> {
+        match &self.session_state().reinit_failure {
+            Some((failed, _, message)) if *failed == attempt => Some(message.clone()),
+            _ => None,
+        }
     }
 
     async fn post(&self, method: &str, message: &Value) -> Result<reqwest::Response> {
+        // `initialize` opens a session, so it carries neither the old session id nor the
+        // version negotiated for it.
+        let (carried, generation) = {
+            let state = self.session_state();
+            (if method == "initialize" { None } else { state.id.clone() }, state.generation)
+        };
         let mut request = self
             .client
             .post(&self.url)
@@ -556,17 +844,36 @@ impl Http {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
             .body(message.to_string());
-        if let Some(version) = self.version.lock().await.clone() {
+        if method != "initialize"
+            && let Some(version) = self.version.lock().await.clone()
+        {
             request = request.header("mcp-protocol-version", version);
         }
-        if let Some(session) = self.session.lock().await.clone() {
+        if let Some(session) = &carried {
             request = request.header("mcp-session-id", session);
         }
         let response = request.send().await.map_err(|error| anyhow!("Koko couldn't reach the server ({}).", without_url(&error)))?;
-        if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-            *self.session.lock().await = Some(session.to_owned());
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND && carried.is_some() {
+            // The server has forgotten this session; the call was not processed. Clear the
+            // id (unless a recovery already replaced it) and let the caller re-initialize
+            // and retry once. A 404 that carried no session is an ordinary error.
+            let mut state = self.session_state();
+            if state.generation == generation && state.id.is_some() {
+                state.id = None;
+                state.needs_initialize = true;
+            }
+            return Err(SessionExpired { method: method.to_owned(), generation }.into());
         }
-        match response.status() {
+        if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+            let mut state = self.session_state();
+            // A late answer to a request on a replaced session must not resurrect its id.
+            if (method == "initialize" || state.generation == generation) && state.id.as_deref() != Some(session) {
+                state.id = Some(session.to_owned());
+                state.generation += 1;
+            }
+        }
+        match status {
             reqwest::StatusCode::UNAUTHORIZED => Err(ClientError::Unauthorized.into()),
             status if status.is_success() => Ok(response),
             status => bail!("The server answered {method} with HTTP {}.", status.as_u16()),
@@ -577,43 +884,172 @@ impl Http {
         self.post(method, &message).await.map(drop)
     }
 
-    async fn request(&self, id: u64, method: &str, message: Value) -> Result<Value> {
-        let response = self.post(method, &message).await?;
+    /// Tell the server its session is over, once, best effort. Taking the session id is what
+    /// makes a second close a no-op and keeps a stopped connection from reusing the session.
+    /// Every outcome is ignored, including 405 from a server that does not offer DELETE and a
+    /// server that never answers: the session then expires on its own, as it did before.
+    async fn close(&self) {
+        // Taking the id under the session-state lock: a second close finds none, a late
+        // answer cannot resurrect it (the generation moved), and a closed connection does
+        // not re-initialize a session it just ended.
+        let session = {
+            let mut state = self.session_state();
+            state.needs_initialize = false;
+            state.generation += 1;
+            state.id.take()
+        };
+        let Some(session) = session else { return };
+        let mut request = self.client.delete(&self.url).headers(self.headers.clone()).header("mcp-session-id", session);
+        if let Some(version) = self.version.lock().await.clone() {
+            request = request.header("mcp-protocol-version", version);
+        }
+        // The answer's body is never read; dropping it closes the exchange.
+        let _ = tokio::time::timeout(SESSION_DELETE_TIMEOUT, request.send()).await;
+    }
+
+    /// Count a tool-list-changed notification carried in a response, so the gateway re-lists.
+    fn note(&self, message: &Value) {
+        if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+            self.tools_changed.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    async fn request(self: &Arc<Self>, id: u64, method: &str, message: Value) -> Result<Value> {
+        // Armed until the request settles, as on stdio: a dropped future (timeout, caller
+        // gone) posts a best-effort cancellation on its own connection, with the session
+        // header, bounded so it never holds up the timeout path.
+        let mut guard = CancelGuard::http(self.clone(), id);
+        let reply = self.request_inner(id, method, message).await;
+        guard.disarm();
+        reply
+    }
+
+    async fn request_inner(&self, id: u64, method: &str, message: Value) -> Result<Value> {
+        let mut response = self.post(method, &message).await?;
+        // A declared length over the cap is refused before a byte of the body is read.
+        if response.content_length().is_some_and(|length| length > MAX_MESSAGE_BYTES as u64) {
+            bail!("The server's answer is too large.");
+        }
         let is_stream = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/event-stream"));
         if !is_stream {
-            let bytes = response.bytes().await.context("the server's answer was cut off")?;
-            if bytes.len() > MAX_MESSAGE_BYTES {
-                bail!("The server's answer is too large.");
+            // Read incrementally and stop at the cap, so the buffer never holds more than it:
+            // a hostile or broken server cannot make the daemon buffer a whole oversized body
+            // before the limit is checked.
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.context("the server's answer was cut off")? {
+                if chunk.len() > MAX_MESSAGE_BYTES - bytes.len() {
+                    bail!("The server's answer is too large.");
+                }
+                bytes.extend_from_slice(&chunk);
             }
             let value: Value = serde_json::from_slice(&bytes).context("the server's answer is not JSON")?;
             let found = match value {
-                Value::Array(batch) => batch.into_iter().find(|item| answers(item, id)),
-                value => Some(value).filter(|value| answers(value, id)),
+                Value::Array(batch) => {
+                    for item in &batch {
+                        self.note(item);
+                    }
+                    batch.into_iter().find(|item| answers(item, id))
+                }
+                value => {
+                    self.note(&value);
+                    Some(value).filter(|value| answers(value, id))
+                }
             };
             return found.ok_or_else(|| anyhow!("The server's answer to {method} didn't match the request."));
         }
         let mut buffer = String::new();
+        // The cap is on everything the stream sends, not on what is buffered at one moment:
+        // events are drained as they complete, so counting only the buffer would let a stream
+        // of small events run without limit.
+        let mut received = 0usize;
         let mut body = response.bytes_stream();
         while let Some(chunk) = body.next().await {
             let chunk = chunk.context("the server's answer was cut off")?;
+            if chunk.len() > MAX_MESSAGE_BYTES - received {
+                bail!("The server's answer is too large.");
+            }
+            received += chunk.len();
             buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
             if buffer.len() > MAX_MESSAGE_BYTES {
                 bail!("The server's answer is too large.");
             }
             while let Some(end) = buffer.find("\n\n") {
                 let event: String = buffer.drain(..end + 2).collect();
-                if let Some(value) = event_json(&event).filter(|value| answers(value, id)) {
-                    return Ok(value);
+                if let Some(value) = event_json(&event) {
+                    self.note(&value);
+                    if answers(&value, id) {
+                        return Ok(value);
+                    }
                 }
             }
         }
-        event_json(&buffer)
-            .filter(|value| answers(value, id))
-            .ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
+        let last = event_json(&buffer);
+        if let Some(value) = &last {
+            self.note(value);
+        }
+        last.filter(|value| answers(value, id)).ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
+    }
+}
+
+/// The `notifications/cancelled` for a request nobody is waiting for any more.
+fn cancelled_message(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "The request timed out or its caller went away." },
+    })
+}
+
+/// Cancels a request whose future was dropped before it settled. A request that answers,
+/// errors, or never reaches the server disarms the guard, so cancellation is sent only on
+/// abandonment, exactly once, and its failure changes nothing the caller sees. The call
+/// itself is never retried, and a late answer for the freed id is discarded by `route`.
+struct CancelGuard {
+    action: Option<CancelAction>,
+}
+
+enum CancelAction {
+    Stdio { pending: Pending, stdin: Arc<Mutex<tokio::process::ChildStdin>>, id: u64 },
+    Http { http: Arc<Http>, id: u64 },
+}
+
+impl CancelGuard {
+    fn stdio(pending: Pending, stdin: Arc<Mutex<tokio::process::ChildStdin>>, id: u64) -> Self {
+        Self { action: Some(CancelAction::Stdio { pending, stdin, id }) }
+    }
+
+    fn http(http: Arc<Http>, id: u64) -> Self {
+        Self { action: Some(CancelAction::Http { http, id }) }
+    }
+
+    fn disarm(&mut self) {
+        self.action = None;
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        let Some(action) = self.action.take() else { return };
+        // The pending entry goes first and synchronously, even if no runtime is left to
+        // carry the notification: a server that never replies must not leak it.
+        if let CancelAction::Stdio { pending, id, .. } = &action {
+            pending.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            match action {
+                CancelAction::Stdio { stdin, id, .. } => {
+                    let _ = tokio::time::timeout(CANCEL_TIMEOUT, write_line(&stdin, &cancelled_message(id))).await;
+                }
+                CancelAction::Http { http, id } => {
+                    let _ = tokio::time::timeout(CANCEL_TIMEOUT, http.notify("notifications/cancelled", cancelled_message(id))).await;
+                }
+            }
+        });
     }
 }
 

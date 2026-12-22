@@ -28,6 +28,7 @@ import type { ApprovalDecision, ApprovalRequest, BriefProposalInput, LeadGitCard
 import { errorText, respondApproval, useApp } from "../state/runtime";
 import { Button, ErrorBanner, Icon, T, Tap, styles, type IconName } from "../ui/primitives";
 import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { waveColor, WavyRule, type WaveTone } from "../ui/WavyRule";
 
 /** Text with branch names set as code. */
 function CardText({ parts, tone = "secondary", variant = "footnote" }: { parts: readonly CardTextPart[]; tone?: "secondary" | "ink"; variant?: "footnote" | "label" }) {
@@ -209,7 +210,7 @@ export function GitApprovalCard({ approval, input }: { approval: ApprovalRequest
   const checks = merge ? checksLabel(input.checks) : null;
   return (
     <CardShell
-      icon={input.op === "merge_pr" ? "arrow.triangle.pull" : "arrow.up"}
+      icon={input.op === "merge_pr" ? "arrow.triangle.pull" : input.op === "open_pr" ? "arrow.up.doc" : "arrowshape.up"}
       title={<CardText parts={copy.title} tone="ink" variant="label" />}
       detail={copy.detail.length ? <CardText parts={copy.detail} /> : undefined}
     >
@@ -246,7 +247,7 @@ export function CoordinatorCardLine({ parts, decision }: { parts: readonly CardT
   return (
     <View style={[styles.line, { gap: 8, paddingVertical: 8 }]} accessibilityLabel={cardPartsText(parts)}>
       <Icon
-        name={outcome === "done" ? "checkmark.circle" : outcome === "pending" ? "circle.dotted" : "exclamationmark.circle"}
+        name={outcome === "done" ? "checkmark.circle.fill" : outcome === "pending" ? "circle.dotted" : "exclamationmark.circle"}
         size={14}
         color={outcome === "done" ? colors.positive : outcome === "declined" ? colors.negative : colors.secondary}
       />
@@ -258,28 +259,29 @@ export function CoordinatorCardLine({ parts, decision }: { parts: readonly CardT
 }
 
 /**
- * A row Koko adds to the conversation ("Setup started"): centered, quiet, hairlines to either side.
+ * An event line between turns: "∿∿ New session ∿∿", with the brand wave either side (`ui/WavyRule.tsx`).
  * With `onPress` the label opens something (a Coordinator's handoff) and ends in a chevron.
  */
-export function SystemRowLine({ text, onPress, hint, busy }: { text: string; onPress?: () => void; hint?: string; busy?: boolean }) {
-  const { colors } = useTheme();
+export function SystemRowLine({ text, onPress, hint, busy, icon, tone }: { text: string; onPress?: () => void; hint?: string; busy?: boolean; icon?: IconName; tone?: WaveTone }) {
+  const { colors, dark } = useTheme();
   const label = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <T variant="footnote" tone={busy ? "muted" : "secondary"}>{text}</T>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 }}>
+      {icon && <Icon name={icon} size={12} color={colors.muted} />}
+      <T variant="footnote" tone={busy ? "muted" : "secondary"} numberOfLines={1} style={[{ flexShrink: 1, minWidth: 0 }, tone === "mark" ? { color: waveColor(dark, "mark") } : null]}>{text}</T>
       {onPress && <Icon name="chevron.right" size={11} color={colors.muted} />}
     </View>
   );
   return (
-    <View accessibilityRole={onPress ? undefined : "text"} accessibilityState={busy ? { busy: true } : undefined} style={[styles.line, { gap: 10, marginVertical: 14 }]}>
-      <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
+    <View accessibilityRole={onPress ? undefined : "text"} accessibilityState={busy ? { busy: true } : undefined} style={[styles.line, { gap: 10, marginVertical: 16 }]}>
+      <WavyRule side="left" tone={tone} />
       {onPress ? (
-        <Tap label={text} hint={hint} onPress={onPress} hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}>
+        <Tap label={text} hint={hint} onPress={onPress} hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }} style={{ flexShrink: 1, minWidth: 0 }}>
           {label}
         </Tap>
       ) : (
         label
       )}
-      <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
+      <WavyRule side="right" tone={tone} />
     </View>
   );
 }

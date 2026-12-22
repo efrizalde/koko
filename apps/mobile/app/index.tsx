@@ -12,10 +12,10 @@ import { MachineTitle } from "../src/features/MachineFilter";
 import { MachineChip } from "../src/features/MachineChip";
 import { MachineGlyph } from "../src/features/MachineGlyph";
 import { SpaceSwitcher } from "../src/features/Spaces";
-import { setDraft, useDraft } from "../src/state/draft";
+import { resetDraftChoices, setDraft, useDraft } from "../src/state/draft";
 import { plural } from "../src/state/format";
 import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/protocol";
-import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
+import { ensureThread, machineHub, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
@@ -48,12 +48,12 @@ const PICKUP_ROWS = 3;
 const SUGGESTIONS: readonly { icon: IconName; title: string; prompt: string }[] = [
   { icon: "hammer", title: "Build something new", prompt: "Help me build " },
   {
-    icon: "viewfinder",
+    icon: "safari",
     title: "Explore this project",
     prompt: "Explore this project and explain how it is organized.",
   },
   {
-    icon: "arrow.triangle.branch",
+    icon: "doc.badge.plus",
     title: "Review recent changes",
     prompt: "Review the recent changes in this project. Look for bugs and improvements.",
   },
@@ -166,13 +166,15 @@ function HomeScreen() {
     sendMotion.flight?.id,
   ]);
   const [prompt, setPrompt] = useState("");
-  // The computer the phone is at answers (`connected`), or another machine of the network does (`reachable`): Home
-  // works either way, and only shows the way to Connections when nothing answers.
+  // The computer the phone is at answers (`connected`), or another machine of the network does (`answering`): Home
+  // works either way. Inside the reconnect grace Home also stays (`reachable`) with at most one quiet line, and only
+  // shows the way to Connections once the drop reads offline or final (#434).
   const view = useMachineView();
-  const { connected, reachable } = homeReach(app.status, view.machines);
+  const { connected, answering, reachable, reconnecting } = homeReach(app.status, view.machines);
+  const reconnectingName = view.machines.find((machine) => machine.isLocal)?.name;
   useEffect(() => {
-    if (!connected && reachable) loadSpacesThroughNetwork();
-  }, [connected, reachable, view.version]);
+    if (!connected && answering) loadSpacesThroughNetwork();
+  }, [connected, answering, view.version]);
   // Home works in the active space: a draft project from another space gives way to this one's first.
   const spaceProjects = useSpaceProjects();
   const project =
@@ -237,8 +239,10 @@ function HomeScreen() {
     threadHasActivity(t, lists.activity),
   ).length;
   useEffect(() => {
+    // Reconciliation, not a choice: the saved defaults may still be loading,
+    // and these fills must not block them (`state/draft.ts`).
     if (project && project.id !== draft.projectId)
-      setDraft({ projectId: project.id });
+      setDraft({ projectId: project.id }, { choice: false });
     if (
       providers.length &&
       !providers.some((p) => p.kind === draft.provider && p.available)
@@ -252,11 +256,11 @@ function HomeScreen() {
           effort: "",
           permission: first.supported_permission_modes.includes(draft.permission)
             ? draft.permission : first.supported_permission_modes[0] ?? "supervised",
-        });
+        }, { choice: false });
     }
     const selected = providers.find((p) => p.kind === draft.provider && p.available);
     if (selected && !selected.supported_permission_modes.includes(draft.permission)) {
-      setDraft({ permission: selected.supported_permission_modes[0] ?? "supervised" });
+      setDraft({ permission: selected.supported_permission_modes[0] ?? "supervised" }, { choice: false });
     }
   }, [project?.id, providers, draft.projectId, draft.provider, draft.permission]);
   async function send(message: UserMessage) {
@@ -282,9 +286,24 @@ function HomeScreen() {
     if (draft.quotedFrom) setDraft({ quotedFrom: null });
     if (target.show && target.chosen) recordMachineUse(target.key, target.chosen.machineId);
     if (chosenMachine && !target.reachable) {
-      // The machine is away: the thread is ours, shown at once, and its create waits in the outbox ("Waiting for satyamas").
+      // The machine is away: the thread is ours, and its create waits in the outbox ("Waiting for satyamas"). It is
+      // saved there before the chat opens (#534): a failed write throws here, so the composer keeps the draft and its
+      // attachments with the error, and no waiting chat is shown.
       const threadId = newThreadId();
       const messageId = newThreadId();
+      const holder = machineHub().memberClient();
+      let queued: Awaited<ReturnType<typeof queueNewChat>>;
+      try {
+        queued = await queueNewChat(chosenMachine.machineId, { ...params, message, thread_id: threadId, message_id: messageId });
+      } catch (e) {
+        // The quote belongs to the draft that stays (#290).
+        if (params.quoted_from) setDraft({ quotedFrom: params.quoted_from });
+        throw e;
+      }
+      // The phone moved to another computer during the write: the stored chat restores with that computer's outbox,
+      // and nothing opens here.
+      if (machineHub().memberClient() !== holder) return undefined;
+      let first = true;
       startNewChat(
         {
           threadId,
@@ -295,8 +314,17 @@ function HomeScreen() {
           machineName: chosenMachine.name,
           thread: optimisticThread({ id: threadId, projectId: project.id, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message, quotedFrom: draft.quotedFrom ?? undefined }),
         },
-        (first, id) => queueNewChat(chosenMachine.machineId, { ...params, message: first, thread_id: threadId, message_id: id }),
+        // The first create already ran above; a retry or an edited first message queues again.
+        (firstMessage, id) => {
+          if (first && id === messageId) {
+            first = false;
+            return Promise.resolve(queued);
+          }
+          return queueNewChat(chosenMachine.machineId, { ...params, message: firstMessage, thread_id: threadId, message_id: id });
+        },
       );
+      // Sent: the next fresh draft takes the saved defaults whole again.
+      resetDraftChoices();
       return { threadId, messageId };
     }
     if (chosenMachine || !supportsOptimisticCreate()) {
@@ -304,6 +332,7 @@ function HomeScreen() {
       const thread = await rpc("threads.create", { ...params, message });
       await refresh(chosenMachine?.machineId).catch(() => {});
       await ensureThread(thread.id).catch(() => {});
+      resetDraftChoices();
       return { threadId: thread.id };
     }
     // Optimistic: the thread id is ours, so the receipt is immediate and the thread opens with the
@@ -329,6 +358,7 @@ function HomeScreen() {
       },
       (first, id) => rpc("threads.create", { ...params, message: first, thread_id: threadId, message_id: id }),
     );
+    resetDraftChoices();
     return { threadId, messageId };
   }
   const minima = homeStyle === "minima" && reachable && !outgoing;
@@ -444,6 +474,11 @@ function HomeScreen() {
                 Work with your coding agents from anywhere.
               </T>
             )}
+            {reconnecting && (
+              <T variant="subhead" tone="secondary" accessibilityLiveRegion="polite" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
+                {reconnectingName ? `Reconnecting to ${reconnectingName}…` : "Reconnecting…"}
+              </T>
+            )}
             {!reachable && (
               <View style={{ marginTop: space.xl, alignSelf: "center" }}>
                 <Button
@@ -452,7 +487,7 @@ function HomeScreen() {
                       ? router.push("/settings")
                       : router.push("/connect")
                   }
-                  icon="arrow.right"
+                  icon={app.activeId ? "wifi" : "laptopcomputer.and.iphone"}
                 >
                   {app.activeId ? "Open connections" : "Connect your computer"}
                 </Button>
@@ -511,10 +546,12 @@ function HomeScreen() {
                       trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
                       title={thread.title || "Untitled thread"}
                       meta={
-                        bucketWord(threadBucket(thread, signals, isWorking)) ??
-                        (working ? "Working" : relativeTime(restoredSortTime(thread)))
+                        home?.offline
+                          ? relativeTime(restoredSortTime(thread))
+                          : bucketWord(threadBucket(thread, signals, isWorking)) ??
+                            (working ? "Working" : relativeTime(restoredSortTime(thread)))
                       }
-                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
+                      label={`${thread.title || "Untitled thread"}, ${home?.offline ? "Offline" : bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(restoredSortTime(thread)))}`}
                       separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
                       onPressIn={() => warmPressedThread(thread.id)}
@@ -616,7 +653,7 @@ function HomeScreen() {
               focusOnOpen={minima && composing}
               onReveal={minima ? reveal : undefined}
               onSend={send}
-              disabled={!reachable || !project}
+              disabled={!answering || !project}
               prompt={prompt}
               onPromptConsumed={() => setPrompt("")}
             />

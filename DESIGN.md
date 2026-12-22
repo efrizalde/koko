@@ -313,6 +313,13 @@ Key characteristics:
 - **One primary per surface.** Every card, sheet, and screen has at most
   one commit action; quieter actions step down (secondary, ghost, or the
   deliberately muted agent-action style) so the primary stays findable.
+- **One action, one control.** Every visible element earns its place: an
+  action appears once per surface (a clickable row or title needs no extra
+  Open button), and labels, badges, icons, and explanatory text never repeat
+  what a neighbouring element already says. Prefer improving or removing an
+  existing element over adding one; intentional duplication (such as a mobile
+  swipe plus its long-press menu) stays only where it demonstrably aids
+  discoverability, keyboard access, or safety.
 - **Elevation is a step, not a shadow.** Resting surfaces separate by
   small surface-value steps and hairlines. Shadows belong to floating
   layers only (menus, dialogs, sheets, toasts).
@@ -438,7 +445,10 @@ never carry an outer shadow under a fill below 85% alpha; they use a rim
 plus a 1px top highlight instead. Readability floors (coat and surface
 opacity minimums per variant) are computed from the colours, and Reduce
 Transparency or Increase Contrast force the Solid scope over every
-slider. Mobile's equivalent material is the iOS chrome blur with a
+slider. A floating layer that opens over another floating layer (a
+submenu over its parent picker, beside it as well as over it) takes the
+near-opaque dense fill instead of the frost, so the layer beneath never
+reads through its rows; root menus keep the frost. Mobile's equivalent material is the iOS chrome blur with a
 `chrome` tint; Android uses an opaque ramp (no blur to sample).
 
 ## Shapes
@@ -481,15 +491,23 @@ tweens last, 60Hz budget with idle scenes requesting no frames.
 
 ## Voice & Content Strategy
 
-Copy is plain, specific, and calm. Buttons say the verb ("Save",
-"Connect", "Delete “Project brief” forever?" — confirmations name the
+Copy is plain, specific, and calm. No AI slop text: never an em dash or
+a double hyphen used as a dash in user-facing copy, no corporate filler
+or buzzwords. Use a comma, a colon, a period, or a shorter sentence.
+Buttons say the verb ("Save",
+"Connect", "Delete “Project brief” forever?": confirmations name the
 object and repeat the verb). Errors lead with what happened in plain
 language and one fix; technical detail is one disclosure away. Empty
 states are one quiet line plus at most one action. Status words,
 problem wording, and turn footers are shared between platforms through
 `packages/koko-client`, so the same event reads identically on desktop
 and phone. Numbers and durations use tabular figures; times are
-relative in lists, absolute in detail.
+relative in lists, absolute in detail. A brief connection drop keeps
+the current surface and its last lists through the reconnect grace:
+settling shows nothing, reconnecting one quiet line in place, and only
+an offline or final state replaces the surface with the problem.
+Actions that need the machine still read the raw connection, so the
+grace calms the display without promising a send will land.
 
 ## Components
 
@@ -499,9 +517,11 @@ below are normative.
 **Buttons.** Desktop: one `Button` with primary (accent tint, weight
 600), secondary (ink fill), ghost (fills on hover), destructive.
 Heights 24/28/32 by size; `focusVisible` shows a 2px accent ring for
-keyboard focus only. A quieter `AgentAction` style exists so cards with
-several agent actions still keep one primary. Mobile: `prominent` (the
-one solid commit per screen), `tinted` (accent-soft), `plain` (text),
+keyboard focus only, offset 2px on the primary (and on a checked switch)
+so the ring cannot merge into the accent fill it surrounds. A quieter
+`AgentAction` style exists so cards with several agent actions still
+keep one primary. Mobile: `prominent` (the one solid commit per
+screen), `tinted` (accent-soft), `plain` (text),
 `destructive` (red text; red fill only in confirmations). Large 48pt,
 medium 36, small 32 with the touch target grown to 44.
 
@@ -533,11 +553,22 @@ remembers its effort (and speed tier where offered): the row shows the
 stored combination quietly beside the name (`High · Fast`), selecting it
 applies model and effort in one motion, and changing effort afterwards
 never rewrites the favorite until it is re-starred, which the star's
-tooltip names as an update rather than a removal.
+tooltip names as an update rather than a removal. When no effort slider
+applies, the picker keeps one compact status line in the track's place
+instead of a dead control or silence, and it distinguishes the three
+reasons: the connection provided no tier information (never worded as
+unsupported), one fixed tier (named, with its tier indicator), and no
+tiers to choose. The mobile effort row likewise stays and names the
+reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. Mobile has one list anatomy
+28px with radius 8; menu rows 26px. One quiet header control, Show
+current thread, opens only the group holding the open thread, scrolls
+only the sidebar to its row, and outlines it briefly; it is absent with
+no current thread, while searching, or when the thread is outside the
+sidebar scope, and it never changes selection, filters, or machine
+scope. Mobile has one list anatomy
 everywhere: inset groups (radius 14) of 44pt-minimum rows, hairline
 starting at the title edge, section headers in sentence case with an
 optional count and one trailing action. The one gallery exception is
@@ -549,8 +580,16 @@ reader's text size, row cards sharing the tallest height so footers
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
-that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason. The queue
+that becomes Stop while a turn runs. Every stop path (the control,
+Escape, a menu, a slash command) enters one pending state in that same
+control: disabled, labelled "Stopping…", repeats ignored, clearing on
+run end, failure, reconnect, or a timeout; no second control or banner
+announces it. An armed harness switch is one quiet row above the
+composer naming the target and its Cancel; while the send that executes
+it is in flight, that same row reads as switching with the handoff being
+written and Cancel is gone, since the delay is the handoff and there is
+nothing left to cancel. Sent user messages reuse the composer
+surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
 hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
@@ -561,38 +600,85 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges.
+they will send before anything merges. When the latest turn stops, fails,
+or hits a usage limit, the daemon pauses the queue: the tray summary reads
+"N queued · paused", the Queued label becomes the pause reason with the
+one Resume control (mobile: the capsule says paused and the queued sheet
+carries the notice and Resume), and no extra banner repeats it. Resuming,
+sending manually, or emptying the queue clears the pause. One follow-up
+can also pause on its own, from the same revealed actions on desktop
+(a quiet Pause/Resume beside Merge, no new glyph) and the long-press
+menu on mobile: dispatch skips it, later follow-ups send in their
+relative order, and the row stays in place with one Paused label in
+place of its detail line. The summary counts it ("3 queued · 1
+paused", or "3 queued · paused" when nothing can dispatch) instead of
+looking idle, and no banner repeats it. Resuming the whole queue never
+unpauses a row paused on its own; editing, moving, or merging never
+changes a row's pause, and rows whose pause states differ do not
+merge. Editing an earlier message refuses while follow-ups are queued,
+including ones queued from another device: the daemon names the queue,
+the person handles it first, and no queued row is discarded or sent
+into the rewound conversation ahead of the edited message.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
 clamps inside its bubble under a fade into the bubble fill, with a quiet
 Show more / Show less in the bubble; the budget is measured from rendered
 height, short messages are untouched, and the full text stays reachable
-(copy, find, screen readers) without expanding first. A subagent prompt
+(copy, find, screen readers) without expanding first. A Markdown image
+embedded in a paragraph sentence renders as the same image block as one
+on its own line, in reading order between the prose around it, with no
+extra caption or control; where splitting would break the surrounding
+structure (a list, table, quote, heading, link or code example), the
+native rendering stays instead of a broken structure. A subagent prompt
 clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
-rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Typed question answers are kept
+rows. In the edited-files card a long path keeps its file name whole: the
+muted directory takes the ellipsis, widening restores the full relative
+path, and hover plus the row's accessible label carry the complete path;
+the generated, discarded, and diff-stat marks keep their space. While a reply streams, completed blocks keep their rich layout and
+only the unfinished trailing line waits as plain prose in the same type,
+with no badge or extra chrome naming it; it swaps in once when the line
+completes, code inside an unclosed fence stays live, and a reply that stops
+mid-block renders that block in its final form, never hidden. Request cards
+(approvals, questions) stack over the composer and
+are keyboard-answerable on desktop. A remembered-approval row (session or
+always) appears only when approving can actually be remembered; a one-time
+approval, such as a Plan turn's read, shows only Allow once and Decline, so
+no control promises a grant the daemon will not honor. Typed question answers are kept
 while the question waits; when a question expires, one quiet notice
 above the composer offers the answers back as editable text (Restore
 answers / Dismiss), never sent automatically and never duplicating
 text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
-Preview/Source switch, expand, and copy; the picture sits at its own
-size until it outgrows the column; a fence that cannot be drawn stays
+Preview/Source switch, expand, and copy. Diagrams keep their natural size inline, centered and shrunk only
+when wider than the column, so a narrow flowchart never stretches
+its labels past body size. Pinch or use modifier-scroll to zoom,
+double-click to toggle between fit and 200%, and drag to pan. Plain
+scrolling moves the conversation. The header shows zoom and reset
+buttons when space permits. Other pictures keep their own size until
+they outgrow the column. A fence that cannot be drawn stays
 source with a plain note, and a simplified picture names what was
 removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme. A diagram opened in a
 tab is the expanded view: the picture sits on the shared zoom surface
 (drag and two-finger scroll pan, pinch and modifier-scroll zoom about
-the pointer, double click toggles fit/100%, plain and primary-modified
+the pointer, double click toggles fit/200%, plain and primary-modified
 +/-/0 and arrows while the tab holds the keyboard, all instant under
-Reduce Motion), with one grouped icon-only toolbar floating over it:
-the zoom readout with Fit (the reset) and 100%, zoom out/in, then
-source, copy source, copy image (in the theme it was rendered in) and
-full screen, short labels in tooltips and accessible names. Decision
+Reduce Motion), with one grouped toolbar floating over it: the zoom
+percentage, zoom out/in, then source, copy source, copy image (in the
+theme it was rendered in) and full screen, short labels in tooltips
+and accessible names. A diagram's percentage reads against fit (100%
+is the whole diagram in view) over a 50–300% range, and the percentage
+itself is the reset-to-fit control, so no separate Fit toggle repeats
+it; while the picture overflows, dragging pans with a grab cursor
+clamped to the overflow. The native viewer uses a higher-resolution image
+for narrow diagrams and updates its transform once per gesture frame.
+Full screen is opaque
+and keeps its own zoom, so closing it returns to the tab view
+unchanged. Decision
 nodes read apart from steps by the interaction accent's soft tint and
 edge as well as their diamond shape, in both themes; branch labels sit
 on a canvas-coloured halo plate off their line; database nodes are
@@ -614,7 +700,13 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message.
+its comment editor, remove, and a tap back to the source message. Unsent
+mobile chips and their comments persist on the device with the rest of
+the draft state and restore into the same draft after a restart, without
+stealing the keyboard on launch; sending, removing, or clearing the draft
+deletes the persisted copy. A chip whose source thread is gone keeps its
+readable face, comment, and send, with the source line naming the source
+unavailable and no jump control pretending at one.
 **Diffs.** Layout is a per-review choice: the display menu in a thread
 offers Default (naming the current default), Unified, and Side by side,
 and picking one remembers it for that thread only, on the thread itself
@@ -626,7 +718,15 @@ are per-device reader choices on both platforms: mobile Settings ›
 Appearance › Diffs offers the colorblind palette (blue additions,
 vermillion removals, a solid edge bar for additions and a dashed one for
 removals, so they differ by more than hue) and hiding whitespace-only
-hunks, applied to every mobile diff as soon as they change.
+hunks, applied to every mobile diff as soon as they change. On desktop
+the same display menu carries word-level changes: one checkbox, off by
+default, that picks out the changed words inside a paired removed/added
+line with a stronger tint and semibold (weight as well as hue) in both
+layouts; a rewrite with little in common stays a plain row tint, and
+toggling never resets per-file open state. The same menu carries rich
+Markdown preview, on by default: a changed Markdown file opens as its
+rendered document with a quiet Preview and Source switch on the file, and
+Source keeps the patch and line comments.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
@@ -645,12 +745,20 @@ the footnote) sits in the header and body, not on the button.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
-key moves, and return focus to the trigger on close. Desktop sheets
-dock to an edge with a 60% scrim; mobile sheets are native form sheets
-on iOS and a custom equivalent on Android with identical anatomy.
+key moves, and return focus to the trigger on close. Dismissal follows
+the input that dismissed: Escape, or Enter or Space choosing a menu
+item, unmounts a menu, context menu or dialog at once with no exit;
+a pointer dismissal (clicking an item, pressing outside, the close
+button, a dialog's own buttons) plays the exit. The last input decides,
+submenus follow their root, and a busy dialog that declines Escape
+stays fully present. Desktop sheets dock to an edge with a 60% scrim;
+mobile sheets are native form sheets on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
-page-load failure is never a toast.
+page-load failure is never a toast. A copy that would land on a folder
+the user already has asks in the copy sheet's existing replace warning,
+naming the folder rather than a version; it adds no second dialog or
+control, is never preselected, and cancelling leaves the folder untouched.
 
 **What's new and release history.** After an update the desktop shows one
 quiet dialog per version, never on first install and never again after
@@ -664,13 +772,23 @@ notes on demand. Before an update, the announcement toast offers
 Download, Remind me tomorrow, and Install and restart behind an
 in-card confirmation; a package install shows its download and
 install command instead of a dead Download. Download progress and
-completion update that same card in place, never a second toast.
+completion update that same card in place, never a second toast. Installing
+first drains this machine's daemon: in-flight work gets a bounded wait, and
+a deferred drain reports what is still running in that same card, with the
+same Install control retrying once it finishes; no separate drain surface.
 Remind me tomorrow silences that version for one day across
 restarts and never a newer version; dismissing without choosing
 hides the card for the session only, and Settings always shows
 the pending update. A check that finds a release downloads and
 verifies it in the background, so installing starts at once once
 confirmed.
+
+**Waiting that only the app holds.** A send queued in the outbox for an away machine reads
+"Waiting for {machine}" and survives the app closing. A chat held in the app itself (its
+attachments are too large to queue) reuses that one waiting line with its cost attached,
+"Waiting for {machine} · keep Koko open to send its attachments", in the bubble, the background
+note, and the disabled composer. No second control or badge: the difference is durability, so
+the words carry it, and a held wait never reads as safely queued.
 
 **Failed starts and read-only threads.** A new chat whose agent fails to start keeps its tab and
 its prompt bubble, with a failure row naming it as label plus detail ("This chat could not
@@ -708,12 +826,56 @@ platform share sheet. Progress reads plainly ("Preparing export…");
 a failure is a plain sentence with Retry, and a failed save never
 leaves a partial file presented as complete.
 
+**Event lines.** Something that happened to the thread, rather than
+work the agent did, is a wavy line between turns with its label in the
+middle: "∿∿ Sonnet 5.5 → Opus 5.5 ∿∿". A change shows before → after, the
+old value quieter than the new: "Effort: Medium → High". The wave is the brand accent (lime in
+dark at 36%, olive in light at 45%), 8px tall, a crest every 20px,
+1.5px stroke, and each half starts at the label so the two mirror.
+Rows keep one rhythm: 16px above and below a 22px label line. The
+events are: new session (`/clear`), model or effort change, permission
+mode change, branch change, agent updated, fork boundary, rewind
+("Reverted 2 turns" or "Rewound 2 turns · files kept", placed before
+the first turn it took out), context refresh, the agent's own
+compaction, compaction while idle, background compaction, harness
+switch, account switch or wait, scheduled run, child agents finished,
+pull request merged or closed, a pause of three hours or more on one
+day ("3 hours later"), system rows, and "Where you left off". The last
+uses the stronger `mark` tone (80% dark, 70% light) and comes with a
+"N new since you left" pill that jumps to it. Every compaction speaks
+one vocabulary (`transcript/Compaction.tsx`): the shrink glyph in the
+brand accent, its title, the sizes before → after ("312K → 38K", the
+old size quieter) and a saving pill in the brand accent ("−88%"); a
+card with room draws one bar on the model's context scale: the current
+context in the brand accent, the rest of the size before in a quiet
+fill, and the room left to the model's maximum as an empty outline,
+with a one-line key ("46K now · 241K before · 759K left of 1M"). The agent's own
+compaction is one row in a running turn's work, "Compacting context…"
+under a shimmer that settles in place into its sizes, and becomes an
+event line once the turn ends. A row with more to say opens into a ticket: its
+waves become the top edge, the sides drop from the waves' ends, and an
+outline card with square top corners and a 12px-radius foot hangs
+below. The ticket has no fill, because a fill would cut through the
+label. Hovering a label shows when it happened, and who did it when
+that is known. Events arrive with the waves drawing out from the label
+and never move after. Settings › Appearance › Transcript › Event lines
+picks All, Important (only what changes the next turn) or None.
+Context refreshes, idle compactions and account notices always show,
+because they hold content or an action. The thread menu's Events
+submenu lists every line shown and jumps to one. Exported Markdown
+writes each event as `--- text ---`. Mobile draws the same wave
+(`ui/WavyRule.tsx`) through `SystemRowLine`.
+
 ## Do's and Don'ts
 
 Do:
 
 - Use the accent tint for the one commit action and for selection;
   step everything else down.
+- Give each action one visible control per surface. If a title or row
+  already opens the item, make that link clear instead of adding an
+  Open button. Keep separate controls for distinct outcomes, such as
+  opening a pull request in the browser rather than in Koko.
 - Separate resting surfaces with steps and hairlines; save shadows for
   floating layers.
 - Keep nested radii concentric (inner = outer − padding).
@@ -735,6 +897,9 @@ Don't:
 - Don't toast a page failure, and don't duplicate a failure as both a
   toast and an inline card.
 - Don't make assistant prose into chat bubbles.
+- Don't give one action two visible controls, or repeat the same
+  information across label, badge, tooltip, and icon without a
+  distinct purpose for each copy (see Design Judgment).
 - Don't use tertiary text for information the reader must act on; it is
   for timestamps, counts, and disabled states.
 
@@ -756,28 +921,68 @@ highlight, frost classes, readability floors), not a blur filter.
   window) with per-variant opacity floors; macOS vibrancy, Windows and
   Linux system variants. The Solid look stays byte-identical when glass
   is off.
-- **Keyboard first.** `focusVisible` rings (2px, offset 0) on every
-  interactive control; menus highlight nothing until pointer or key
-  moves; Escape closes the innermost overlay first; sheets and dialogs
-  return focus to their opener. Shortcuts use platform primaries (⌘ on
-  macOS, Ctrl elsewhere) with AltGr-safe chords off macOS.
+- **Keyboard first.** `focusVisible` rings (2px, offset 0; offset 2px
+  where the fill is the accent itself, a checked switch or a primary
+  button) on every interactive control; menus highlight nothing until
+  pointer or key moves; Escape closes the innermost overlay first;
+  sheets and dialogs return focus to their opener. Shortcuts use
+  platform primaries (⌘ on macOS, Ctrl elsewhere) with AltGr-safe
+  chords off macOS. The one shipped exception is reasoning effort:
+  Control+Shift+comma and Control+Shift+period step it down and up on
+  every platform, leaving Settings and zoom free, listed and rebindable
+  in Settings › Keyboard like the other commands; the pair acts only on
+  the composer surface, never in a terminal, preview, or another text
+  field, stops at the ends of the offered range, and yields to a binding
+  the person made on the same chord. No second control announces it:
+  the model chip's effort label is the feedback.
 - **Density.** Whole-window UI zoom 80–200% scales text, icons,
   padding, and hit areas with reflow. Transcript density modes
   (all / hide-successful / hide-all / minimal) fold tool work;
   approvals, questions, and errors always show.
-- **Icons.** Hugeicons, stroke 2.25 at a 24 viewBox, monochrome tinted
-  by token. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
-  at 80% opacity. Provider marks keep their brand colours; the twin-K
-  logo is the only other polychrome element.
+- **Icons.** Pickable icon sets in Settings › Appearance › Icons, saved
+  per device and applied live. Six sets are predownloaded and work
+  offline: Line (default), Anime, Kawaii, Kubai, Koko Duotone, and Clay.
+  Every other catalogue style (35 packs) downloads on demand from the
+  collapsed More icon packs list, so unchosen styles cost no bundle
+  bytes; downloads are sanitized, hash-verified against a pinned
+  manifest, installed atomically under a storage quota, and deletable,
+  with progress and size on the row. Every glyph is a meaning in
+  `icons/meanings.ts`; one meaning owns one shape per set, and a meaning
+  a set cannot draw falls back to Anime, then Koko Duotone.
+  Colour artwork keeps its own colours. Single-colour packs use the
+  native SVG mask to smooth thin strokes at the target size.
+  Koko Duotone combines a bold stroke with a soft fill. Contrast-critical
+  glyphs on filled discs, inline text chips, loaders, and identity marks
+  (provider, project, space, file-type, OS and forge marks) stay monochrome
+  in every set. Control glyphs 14–16px, chevrons 12px, badge
+  glyphs 12px at 80% opacity. Provider marks keep their brand colours;
+  the twin-K logo keeps its own. No single icon looks the
+  same: one action owns one glyph shape and one distinct transform-only
+  micro-motion pose on hover/focus/active (rest still, nothing loops
+  except loaders, Reduce Motion rests). Distinct actions get distinct
+  shapes, not just distinct motion, tint, or pose on a shared glyph; the
+  same action keeps its shape and pose on every surface. Reassigned
+  shapes live in `motion/actionGlyphs.ts`, poses in
+  `motion/iconMotion.ts`, and `motion/glyphAudit.test.ts` inventories
+  every icon-bearing control and fails on a shape shared by two distinct
+  actions. Resting marks count too: thread status states each own a
+  silhouette (hourglass, octagon, radar, envelope), never a dot told
+  apart by colour, and near-identical families (trash/delete, eye/view,
+  chevron/arrow) are split by shape, not by name. Motion is paintTransform only, so a lit icon costs
+  no layout, render, or SVG repaint per frame.
 - **Accessibility.** Reduce Motion, Reduce Transparency, and Increase
   Contrast are polled live from the OS and change tokens, not layout
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
-- **File editor.** Save state reads at a glance and stays quiet: the
-  tab carries the unsaved dot, the file header says "Unsaved" or
-  "Saving…" in tertiary text, and a completed save simply clears
-  both — no success toast, no "Saved" banner. Optional autosave
+- **File editor.** Save state reads at a glance and stays quiet, in
+  the one slot that already carries it: the tab's close slot holds
+  the unsaved dot, a spinner while a save or an explicit reload is
+  in flight (closing waits), and a brief check once a save lands
+  (the slot stays clickable) before it clears — no extra badge, no
+  success toast, no "Saved" banner. The file header still says
+  "Unsaved" or "Saving…" in tertiary text; the silent 2 s disk
+  check never spins the tab. Optional autosave
   (off by default, per device) writes after typing pauses for the
   chosen delay; it never overwrites a file that changed on disk
   (the conflict bar's Overwrite / Reload decides first; Reload
@@ -786,8 +991,11 @@ highlight, frost classes, readability floors), not a blur filter.
   of repeats. Leaving the file view flushes a pending autosave
   first and blocks on a failed or conflicted draft until it is
   saved or explicitly discarded; closing the window asks about
-  unsaved files. A refused save and an external change for the
-  same file are one notice naming the file, never two stacked.
+  unsaved files in one dialog whose primary button names what it
+  will do (Save, Overwrite for a file that changed on disk, or
+  both), and a deleted file offers no save there. A refused save
+  and an external change for the same file are one notice naming
+  the file, never two stacked.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
@@ -801,6 +1009,13 @@ highlight, frost classes, readability floors), not a blur filter.
   "Reverted", and still jumps to the message as it reads now; pins are
   never silently dropped. Copy always says "Pin message" / "Unpin
   message" so it never collides with pinning a thread or a note.
+- **Thread goal.** A thread's persistent goal shows as one quiet header
+  chip carrying the goal text itself (truncated, muted with a "Paused"
+  prefix while paused), and only while a goal exists: no empty-state
+  chrome, no badge or icon repeating what the text already says. Clicking
+  the chip opens the one editor (text, per-turn token estimate, Pause or
+  Resume, Clear, Save); with no goal, "Set goal…" in the thread actions
+  menu is the entry point. The goal never appears as a transcript row.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like
@@ -854,20 +1069,64 @@ anatomy where stock controls would break the language.
 - **Lists.** One row anatomy everywhere (see Components). Swipe
   actions are 74pt per action with a full-swipe commit; long-press
   opens native context menus on iOS and themed menus on Android.
+  On Android a swipe needs 16pt of sideways travel before it claims
+  the gesture (about twice the scroll touch slop), so a vertical
+  scroll with slight sideways drift stays with the list; other
+  platforms keep the 10pt default.
   Section headers are sentence case with an optional count and one
   trailing action.
 - **Touch.** 44pt minimum targets everywhere; small visuals grow their
   hit area instead of shrinking the target. Press feedback is a 0.96
   scale or a highlight fill, under 150ms. Haptics pair with a visual
   change in the same frame and are never the only feedback.
-- **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
-  name space (a missing Android mapping is a type error). Regular
-  weight, monochrome token tints; status glyphs pair shape with colour
-  so meaning never rides on colour alone.
+- **Icons.** One meaning name space, icon packs picked in
+  Settings › Appearance. Six sets are predownloaded and work offline:
+  Line (the default), Anime (cel colour with ink outlines), Kawaii
+  (pastel with tiny faces), Kubai (layered blue), Native (SF Symbols on iOS,
+  Material Symbols on Android, filled semibold silhouettes in
+  monochrome token tints), and Clay (soft
+  faux-3D). Their artwork ships in the app (`ui/iconArtwork/`, one
+  module per set, loaded only when chosen). Every other style from the
+  same catalogues is a downloadable pack, so unchosen styles cost no
+  bundle bytes: the picker shows its size and progress, downloads only
+  the glyphs the registry names from the pinned upstream package,
+  sanitizes and checksum-verifies them, and installs atomically, so a
+  failed or corrupt download keeps the current set. Installed packs
+  can be deleted; downloaded packs share a 32 MB local quota; only the
+  active pack is parsed into memory. A picker row never repeats an
+  "Installed" label: the footer states once that the six predownloaded
+  sets ship offline, a downloaded pack's size rides in its subtitle, and
+  the checkmark and delete control own the row's right edge alone, so
+  text and controls never compete or overlap. A meaning a set cannot
+  draw falls back to Anime, then to Native, and an
+  unreadable stored choice falls back to Line. Multicolour artwork is not
+  recoloured by the caller's tint: muted and secondary tints dim it so
+  selected and primary glyphs still lead; outline sets follow the tint
+  like Native. Status meaning rides on contour (error octagon, warning triangle,
+  pending dashed circle, denied ban sign), never colour alone.
+  Contrast-critical glyphs (inverse or white on a filled disc, swipe
+  action, or camera chrome) and identity marks (the twin-K brand,
+  provider marks, space logos) keep their monochrome drawing in every
+  set. One glyph, one meaning, on every surface: distinct actions,
+  destinations, and states get distinct glyph shapes in each set, never
+  the same shape told apart by tint, motion, or the label beside it; the
+  same action keeps the same glyph everywhere, and the same verb on a
+  different object (Copy path, Copy code) is the same action.
+  `ui/iconMeanings.ts` registers the one meaning per glyph,
+  `ui/iconGlyphs.ts` the glyph per catalogue, `ui/iconPacks.ts` the pack
+  manifest, and tests pin coverage and uniqueness in every set, so a
+  new meaning needs a new shape. Material names are unique per icon name, so a state pair (pin / pin.fill, star
+  / star.fill) reads as two shapes on Android too. Icon buttons answer
+  the finger at the glyph: turning glyphs turn, directional glyphs lean
+  where they point, the rest rely on the target scale alone; a glyph or
+  set swap settles in once. No icon loops (loaders excepted), and Reduce
+  Motion stills all of it.
 - **Accessibility.** Dynamic Type honoured with per-role ceilings plus
   the in-app text-size multiplier; every pressable carries a label and
   state; lists compose full-sentence labels; toasts and problem
-  surfaces announce politely; dialogs trap accessibility focus and
+  surfaces announce politely; agent turn status speaks through the
+  platform announcement, background threads named, with a per-device
+  off switch in Appearance settings; dialogs trap accessibility focus and
   dismiss on escape. Reduce Motion and Reduce Transparency are
   honoured globally.
 
@@ -887,20 +1146,38 @@ the same values on both platforms.
   badge, banner, or animation marks the moment, and the thread's
   failed state stays visible in the thread itself. Blocked and
   finished-unseen claims never expire by age. Expiry never touches the
-  thread, its failure record, or its history. A manual "mark unread" is
+  thread, its failure record, or its history. Toggling the open thread
+  between read and unread is an assignable command in Settings ›
+  Keyboard, unassigned by default beside the other thread commands; it
+  flips the same marker under the menu action's permissions and never
+  clears another device's mark. Settling or reopening the open thread
+  is the same kind of assignable command, unassigned by default; it
+  runs the row and palette action, so a running or waiting thread
+  cannot settle and the chord is not consumed. A manual "mark unread" is
   the daemon's, scoped to the device that made it and reflected on every
   client of the thread's machine; it is hidden while a thread waits or
   errored, and only a read receipt carrying that mark's token clears it,
-  so another device's viewing never clears it. When waiting or unread
+  so another device's viewing never clears it. Archiving a thread, or its
+  session ending with a request still waiting, releases that waiting claim
+  at once on every watcher; a late event for an archived thread resurrects
+  neither the row nor a claim, while a finished-unseen claim it already
+  had stays until the thread is read. When waiting or unread
   threads sit below the sidebar's fold, one small pill floats over the
   list naming the count (waiting before unread, one mark per thread)
   and scrolls to the first; it tracks rows entering and leaving live
-  and disappears when none remain below.
+  and disappears when none remain below. A personal mention in a group
+  thread is addressed to the reader, so it outranks every fold: its row
+  carries a quiet `@` hint (counted past one) beside the title, the group
+  leads the triage lists newest mention first, and settled, snoozed, and
+  older groupings never bury it. The hint is passive, never a second
+  control; jumping to or dismissing the mention lives in the row menu and
+  the bell/Activity list, and only viewing or dismissing settles it.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
-commit button is a solid fill where desktop uses a tint; icon sets are
-platform-native (SF/Material vs Hugeicons); mobile type is the platform
+commit button is a solid fill where desktop uses a tint. Both platforms
+default to Line and keep the saved `current` ID for Koko Duotone on
+desktop and Native on mobile. Mobile type is the platform
 reading scale where desktop is a dense 14px UI scale; desktop glass
 has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
 carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`
@@ -958,6 +1235,55 @@ Open questions (need an owner decision, not a guess):
 - Should the two accent roles unify, and if so, which one wins?
 - Is one shared DESIGN.md (this file) the right shape as the apps
   grow, or should per-platform documents split out later?
+
+## Design Judgment
+
+Design quality is mandatory, not a polish pass after implementation.
+Before a user-facing change, read this document, inspect the existing
+patterns and controls on the surface, name the user's goal there, and
+choose the smallest clearest interaction that serves it. A proposed
+interface is a starting point to judge, never something to implement
+blindly.
+
+- **Redundancy-aware: one action, one visible control.** If a title or
+  row is already clickable, it does not also get an Open button. The
+  same information is not repeated across a label, badge, tooltip, and
+  icon unless each copy serves a distinct purpose. Explanatory text
+  never compensates for an unclear design; fix the design instead.
+  Prefer improving an existing control over adding a new one, and
+  removal over addition. Distinct actions stay visibly separate.
+  Intentional redundancy is allowed only when it is demonstrably
+  better for the user, and the pull request says why.
+- **Every element earns its place.** Hierarchy first: the primary
+  action is understandable at a glance, secondary actions stay quiet.
+  Avoid unnecessary containers, cards, borders, icons, pills, and
+  accents. Account for loading, empty, error, disabled, and completed
+  states, narrow widths, long content, and both themes. Reuse tokens
+  and existing primitives before inventing new ones. Preserve
+  keyboard access, accessibility labels, discoverability, and safety
+  affordances; compactness never trades them away silently.
+- **Autonomy inside the surface.** Small, reversible, in-surface
+  improvements that follow this document do not need separate
+  approval. When a proposal is redundant, ship the better alternative
+  and explain the choice in the pull request instead of implementing
+  the redundant version. No unrelated redesigns, no removing
+  meaningful function, no silent workflow changes; consequential or
+  ambiguous calls escalate to the owner.
+- **Final rendered review.** When rendering is possible, review the
+  actual result before calling a change ready: is anything removable,
+  are there duplicate controls, is the primary action obvious, is it
+  consistent with neighbouring surfaces, and does it still read clean
+  when repeated at scale? Fix what the review finds within scope and
+  re-verify the remaining interactions. A reusable principle learned
+  this way is recorded in this document.
+- **Design Decisions in UI pull requests.** Every UI pull request
+  body carries a short `Design Decisions` section: what was chosen,
+  what was deliberately not added or was removed, any intentional
+  redundancy and its justification, and honest visual verification
+  (what was rendered and checked, and what was not). This sits
+  alongside the `Design confidence` line below.
+
+The goal is maximum usability with the minimum unnecessary interface.
 
 ## UI Workflow
 

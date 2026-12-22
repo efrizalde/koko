@@ -102,11 +102,13 @@ fn a_v2_prompt_ends_when_the_session_goes_idle() {
     let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled", "usage": usage })));
     assert_eq!(end, [json!({ "jsonrpc": "2.0", "id": 5, "result": { "stopReason": "cancelled", "_meta": { PROMPT_USAGE: usage } } })]);
 
-    // `idle` before the acknowledgement: the prompt still ends once, and the late acknowledgement is dropped.
+    // `idle` before the acknowledgement: the prompt still ends once, with the idle usage, and a
+    // late acknowledgement carrying usage of its own is dropped, so usage records exactly once.
     wire.outgoing(json!({ "jsonrpc": "2.0", "id": 6, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } }));
-    let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle" })));
-    assert_eq!(end[0]["result"]["stopReason"], "end_turn");
-    assert!(wire.incoming(json!({ "jsonrpc": "2.0", "id": 6, "result": {} })).is_empty());
+    let end = wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "usage": usage })));
+    assert_eq!(end, [json!({ "jsonrpc": "2.0", "id": 6, "result": { "stopReason": "end_turn", "_meta": { PROMPT_USAGE: usage } } })]);
+    assert!(wire.incoming(json!({ "jsonrpc": "2.0", "id": 6, "result": { "usage": usage } })).is_empty());
+    assert!(wire.incoming(update(json!({ "sessionUpdate": "state_update", "state": "idle", "usage": usage }))).is_empty());
 
     // A refused prompt fails as in V1.
     wire.outgoing(json!({ "jsonrpc": "2.0", "id": 7, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } }));
@@ -181,6 +183,17 @@ fn a_whole_message_shows_t3_codes_placeholders_for_what_is_not_text() {
         "Here:\n[ACP image (image/png): file:///w/shot.png]\n[ACP image (unknown type)]\nSpec: The plan\nfile:///w/spec.md\nresource\n\
          [ACP audio (audio/wav)]\n[ACP binary resource (application/octet-stream): file:///w/a.bin]\ninline"
     );
+}
+
+#[test]
+fn a_whole_message_keeps_a_refusals_explanation() {
+    let wire = v2();
+    let content = json!([
+        { "type": "text", "text": "Here:" },
+        { "type": "refusal", "refusal": "I can't help with that. Try rephrasing." },
+    ]);
+    let whole = wire.incoming(update(json!({ "sessionUpdate": "agent_message", "messageId": "m5", "content": content })));
+    assert_eq!(whole[0]["params"]["update"]["content"]["text"], "Here:\nI can't help with that. Try rephrasing.");
 }
 
 #[test]

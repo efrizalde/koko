@@ -12,7 +12,13 @@ import { focusThreadComposer } from '../composer/focus.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { openSaveToNote } from '../notes/store.ts'
-import { clearNativeSelection } from '../platform/os.ts'
+import { clearNativeSelection, nativeSelectedText } from '../platform/os.ts'
+import { editableHasFocus } from '../platform/editableFocus.ts'
+import { editorHasFocus } from '../dock/editorFocus.ts'
+import { terminalHasFocus } from '../terminal/focus.ts'
+import { cleanedBoundaryCopy } from './selectionCopy.ts'
+import { armedPreviewCopy } from '../dock/previewCopy.ts'
+import { copyText } from './store.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
 import { hostLeaf } from '../tabs/open.ts'
@@ -68,7 +74,22 @@ export function installSelectionKeys(): () => void {
   const off = addWindowKeyHandler((event) => {
     const menu = getMessageMenu()
     const selection = menu ? menuSelection(menu) : getQuoteSelection()
-    if (!selection) return false
+    if (!selection) {
+      // A read-only prose selection outside the transcript (the Markdown preview) records no
+      // quote selection, so its copy chord reaches the native copy with a following block's
+      // marker still attached. Copy the cleaned text instead, only when cleaning changes it;
+      // an editable, editor, or terminal selection is the user's own text and stays native.
+      if (menu || event.key !== 'c' || !isPrimaryChord(event.modifiers)) return false
+      if (editableHasFocus() || editorHasFocus() || terminalHasFocus()) return false
+      // Select All in a long Markdown preview copies the whole file, not only
+      // the sections that happen to be painted (#773).
+      const whole = armedPreviewCopy(nativeSelectedText())
+      if (whole) { copyText(whole); return true }
+      const cleaned = cleanedBoundaryCopy(nativeSelectedText())
+      if (!cleaned) return false
+      copyText(cleaned)
+      return true
+    }
     const side = commandChord('start-side-chat-from-selection')
     if (side && chordMatches(side, event) && hostLeaf(selection.paneId) === selection.paneId) {
       return sideChatFromSelection(selection, true)
@@ -89,15 +110,19 @@ export function installSelectionKeys(): () => void {
       clearNativeSelection()
       return true
     }
-    // Copying the selection collapses the bar (and the selection) once the
-    // native copy has read it, so the next drag starts clean.
+    // Copying takes the cleaned selection text (a boundary selection carries no following
+    // block marker), then collapses the bar so the next drag starts clean. A Select All
+    // pressed in a Markdown preview after this selection was recorded copies the whole
+    // file instead of the recorded text (#773).
     if (event.key === 'c' && isPrimaryChord(event.modifiers)) {
+      copyText(armedPreviewCopy(nativeSelectedText()) ?? selection.copyText ?? selection.text)
       setTimeout(() => {
         if (getQuoteSelection() === selection) {
           clearQuoteSelection()
           clearNativeSelection()
         }
       }, 0)
+      return true
     }
     return false
   })

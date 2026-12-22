@@ -12,10 +12,11 @@ import { load, save } from '../shell/persist.ts'
 import { callThread, ownProjectId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { DetailRow, EmptyDetail } from './detailParts.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
-export function BranchChoices({ thread, machineId, runGit, writable }: Props) {
+export function BranchChoices({ thread, machineId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
   const [branches, setBranches] = useState<BranchInfo[]>([])
   const [name, setName] = useState('')
   useEffect(() => {
@@ -29,11 +30,11 @@ export function BranchChoices({ thread, machineId, runGit, writable }: Props) {
   const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
   return <>
     <MenuSeparator />
-    <MenuLabel>{writable ? 'Switch branch in this checkout' : 'Branches · finish work and commit first'}</MenuLabel>
-    <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" />
-    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.plus} label={`Create ${query}`} disabled={!writable} onSelect={() => runGit(['switch', '-c', query])} />}
+    <MenuLabel>{writable ? 'Switch branch in this checkout' : unsupported ? 'Branches · update Koko here to switch' : 'Branches · finish work and commit first'}</MenuLabel>
+    <TextField label="Find or create a branch" size="sm" value={name} onChange={setName} placeholder="Find or create a branch" testId="environment-branch-search" disabled={!writable} />
+    {query && !query.startsWith('-') && !branches.some(b => b.name === query) && <MenuItem id="create" icon={N.forkThread} label={`Create ${query}`} disabled={!writable} onSelect={() => onSwitch(query, true)} />}
     {matches.map(b => <MenuItem key={b.name} id={`switch:${b.name}`} icon={N.branch} label={b.name} disabled={!writable || b.name.startsWith('-')}
-      onSelect={() => runGit(b.remote ? ['switch', '--track', b.name] : ['switch', b.name])} />)}
+      onSelect={() => onSwitch(b.name, false)} />)}
   </>
 }
 
@@ -71,7 +72,7 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
         {candidates?.map(repo => <MenuItem key={repo.path} id={repo.path} label={repo.path} detail={repo.branch ?? undefined} checked={paths.includes(repo.path)} keepOpen onSelect={() => toggle(repo.path)} />)}
         {candidates?.length === 0 && !busy && <MenuLabel>No other repositories</MenuLabel>}
         {scan?.truncated && <MenuLabel>Scan limit reached</MenuLabel>}
-        {!busy && <MenuItem id="refresh" icon={N.refresh} label="Scan again" keepOpen onSelect={() => void discover()} />}
+        {!busy && <MenuItem id="refresh" icon={A.scanAgain} label="Scan again" keepOpen onSelect={() => void discover()} />}
       </Menu>
     </div>
     {paths.map(path => <Menu key={path} width={235} trigger={() => <DetailRow decorative icon={N.folder} label={path} trailing={<Icon source={N.chevronDown} size={12} color={t.textSecondary} />} />}>
@@ -79,7 +80,7 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
       <MenuItem id="status" label="Show changes in terminal" onSelect={() => runGit(['-C', path, 'status', '--short', '--branch'])} />
       <MenuItem id="commit" label="Choose files and commit…" disabled={!writable} onSelect={() => runGit(['-C', path, 'commit', '--interactive'])} />
       <MenuItem id="push" label="Push branch" disabled={!writable} onSelect={() => runGit(['-C', path, 'push'])} />
-      <MenuItem id="remove" label="Remove from this thread" icon={N.x} onSelect={() => toggle(path)} />
+      <MenuItem id="remove" label="Remove from this thread" icon={A.removeFromThread} onSelect={() => toggle(path)} />
     </Menu>)}
   </>
 }

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { KeepReachableStatus, MachineCard } from '../../../../packages/koko-client/src/types.ts'
 import type { MachineRow } from '../machines/index.ts'
 import { footerText } from '../machines/format.ts'
-import { buildCards, doctorRows, doctorSummary, isBehind, osName, outboxRows, reachableRow, unnamedMachines, updateResultRows, updateSummary } from './machinesModel.ts'
+import { buildCards, doctorRows, doctorSummary, isBehind, machinesReserve, osName, outboxRows, reachableRow, unnamedMachines, updateResultRows, updateSummary } from './machinesModel.ts'
 
 const row = (over: Partial<MachineRow> & { machineId: string; name: string }): MachineRow => ({ status: 'online', phase: 'live', offline: false, isLocal: false, glyph: { letter: over.name[0]!, hue: 10 }, showGlyph: true, member: true, paused: false, ...over })
 const member = (over: Partial<MachineCard> & { machine_id: string; name: string }): MachineCard => ({ os: 'linux', status: 'online', ...over })
@@ -41,6 +41,21 @@ test('a card: status, facts, harnesses, relay name, and whether it is behind', (
   expect(sat!.status).toBe('Offline · last seen 3h ago')
   expect(sat!.specs).toEqual({ cpu: 'Ryzen', cores: '12 cores', memory: null, gpus: [] })
   expect(sat!.canPause).toBe(true)
+  expect([mac!.canRetry, vps!.canRetry, sat!.canRetry]).toEqual([false, false, true])
+})
+
+test('Try again is offered only for a down or errored machine that is not already connecting', () => {
+  const cards = buildCards({
+    rows: [
+      row({ machineId: 'err', name: 'Err', error: 'Needs an update' }),
+      row({ machineId: 'paused', name: 'Paused', status: 'paused', offline: true, paused: true }),
+      row({ machineId: 'busy', name: 'Busy', status: 'offline', offline: true, connecting: true }),
+      row({ machineId: 'here', name: 'Here', isLocal: true, status: 'offline', offline: true }),
+    ],
+    members: [],
+    infos: {},
+  })
+  expect(cards.map((card) => card.canRetry)).toEqual([true, false, false, false])
 })
 
 test('a card carries the often-offline learning from the member card or the row', () => {
@@ -177,4 +192,17 @@ test('the header counts offline machines of the network, not a saved one that is
   const cards = buildCards({ rows, members: [member({ machine_id: 'mac', name: 'Mac' }), member({ machine_id: 'sat', name: 'SatyaMas' })], infos: {} })
   expect(footerText(cards.map((card) => card.row))).toBe('4 machines · 1 paused')
   expect(footerText(rows)).toBe('4 machines · 1 offline · 1 paused')
+})
+
+test('the Machines page reserves the shape it last loaded, and collapses when there is nothing to reserve (#786)', () => {
+  // First load or a context switch: no shape yet, the existing placeholder stands.
+  expect(machinesReserve(null)).toBeNull()
+  expect(machinesReserve(undefined)).toBeNull()
+  // A network that is off (the single-machine default) reserves nothing.
+  expect(machinesReserve({ machines: 1, found: 0, enabled: false })).toBeNull()
+  const multi = machinesReserve({ machines: 3, found: 2, enabled: true })!
+  expect(multi.found).toBe(66 + 2 * 74)
+  expect(multi.setup).toBeGreaterThan(0)
+  expect(multi.network).toBeGreaterThan(machinesReserve({ machines: 1, found: 0, enabled: true })!.network)
+  expect(machinesReserve({ machines: 2, found: 0, enabled: true })!.found).toBe(0)
 })

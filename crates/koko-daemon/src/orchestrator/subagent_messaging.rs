@@ -206,8 +206,12 @@ impl Orchestrator {
         let parent_id = child.parent_thread_id.ok_or_else(|| anyhow!("This subagent has no parent thread."))?;
         let parent = self.inner.store.thread_get(parent_id)?.ok_or_else(|| anyhow!("Parent thread not found."))?;
         let record = self.inner.store.subagent_message_parent_id(record.id)?;
-        let forwarded =
-            methods::QueuedMessage { id: record.parent_message_id.unwrap(), thread_id: parent.id, message: record.message.clone() };
+        let forwarded = methods::QueuedMessage {
+            id: record.parent_message_id.unwrap(),
+            thread_id: parent.id,
+            message: record.message.clone(),
+            paused: false,
+        };
         if parent.subagent.is_some() {
             let sent = self.send_subagent_message(forwarded).await?;
             anyhow::ensure!(

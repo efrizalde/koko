@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 const MIGRATIONS: &[&str] = &[
@@ -1106,6 +1106,140 @@ const MIGRATIONS: &[&str] = &[
       WHERE kind = 'provider_commands_updated';
     COMMIT;
     ",
+    // Additional folders anywhere on the machine (#997). The main folder stays `projects.path`.
+    // A removed folder keeps its row with `removed_at` set (a tombstone), so thread history can
+    // still name it and a re-added path gets a fresh id. `roots_revision` guards concurrent editors;
+    // only `project_roots_apply` writes it, so a `projects.update` never touches the folder list.
+    "
+    BEGIN;
+    ALTER TABLE projects ADD COLUMN roots_revision INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE project_roots (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        alias TEXT NOT NULL,
+        path TEXT NOT NULL,
+        is_git INTEGER NOT NULL DEFAULT 0,
+        git_top_level TEXT,
+        -- `RootAccess`: read_only or read_write.
+        access TEXT NOT NULL DEFAULT 'read_only',
+        position INTEGER NOT NULL,
+        -- `MemberStatus` from the last probe: ok or missing.
+        status TEXT NOT NULL DEFAULT 'ok',
+        added_at TEXT NOT NULL,
+        removed_at TEXT
+    );
+    CREATE INDEX project_roots_order ON project_roots(project_id, position) WHERE removed_at IS NULL;
+    COMMIT;
+    ",
+    // A thread's additional folders (#997): JSON of Vec<ThreadRoot>, written once when the thread
+    // starts and never changed by an upsert, so a project edit can't widen an old chat.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN roots TEXT;
+    COMMIT;
+    ",
+    // The mutating-request ledger: one row per client-minted command id, so
+    // a resent request replays its outcome instead of running twice. Only a
+    // request fingerprint is kept, never the params. Eviction nulls the
+    // outcome and keeps the row as a tombstone.
+    "
+    BEGIN;
+    CREATE TABLE command_ledger (
+        principal TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        method TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        subject TEXT,
+        create_style INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL,
+        outcome TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        PRIMARY KEY (principal, command_id)
+    );
+    CREATE INDEX command_ledger_subject ON command_ledger(subject) WHERE subject IS NOT NULL;
+    CREATE INDEX command_ledger_finished ON command_ledger(state, finished_at);
+    COMMIT;
+    ",
+    // The last finished turn's attention policy (#990): 'silent' for a quiet
+    // scheduled check or an idle compaction, 'notify' for an ordinary
+    // completion, NULL for none. Only the turn lifecycle writes it; an
+    // upsert never touches it. Backfilled from each thread's latest turn
+    // event so a silent turn that finished before this column existed does
+    // not resurface as needing attention after the upgrade.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN last_turn_attention TEXT;
+    UPDATE threads SET last_turn_attention = CASE
+      WHEN EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.thread_id = threads.id AND e.kind = 'turn_completed'
+          AND (COALESCE(json_extract(e.payload, '$.quiet'), 0) = 1
+               OR EXISTS (SELECT 1 FROM events i WHERE i.thread_id = threads.id
+                          AND i.turn_id = e.turn_id AND i.kind = 'idle_compaction_started'))
+          AND e.seq = (SELECT MAX(seq) FROM events
+                       WHERE thread_id = threads.id
+                         AND kind IN ('turn_started', 'turn_completed', 'turn_failed'))
+      ) THEN 'silent'
+      WHEN EXISTS (
+        SELECT 1 FROM events e
+        WHERE e.thread_id = threads.id AND e.kind = 'turn_completed'
+          AND COALESCE(json_extract(e.payload, '$.stop_reason'), '') = 'completed'
+          AND e.seq = (SELECT MAX(seq) FROM events
+                       WHERE thread_id = threads.id
+                         AND kind IN ('turn_started', 'turn_completed', 'turn_failed'))
+      ) THEN 'notify'
+      ELSE NULL END;
+    COMMIT;
+    ",
+    // A turn record keeps the split between the main agent loop and the work
+    // around it (subagents, compaction, side requests), the reasoning part of
+    // output, and whether the figures are partial because the turn ended
+    // early or was refused. The other counts are subsets of the totals.
+    "
+    BEGIN;
+    ALTER TABLE turn_usage ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_input_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_output_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_cache_read_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN other_cache_write_tokens INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE turn_usage ADD COLUMN partial INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
+    // A thread's persistent goal (#114): one row per thread, current state
+    // beside the `thread_goal_updated` events that maintain it. The daemon
+    // reads it at every turn dispatch, so it survives compaction, harness
+    // switches and restarts without entering the message history.
+    "
+    BEGIN;
+    CREATE TABLE thread_goals (
+        thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        paused INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
+    // Durable quarantine records for provider events the pump could not
+    // persist (#149): bounded cause summary plus the original byte count,
+    // truncated flag and full-cause hash, pruned per thread on insert.
+    "
+    BEGIN;
+    CREATE TABLE provider_event_quarantine (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        event_identity TEXT NOT NULL,
+        event_count INTEGER NOT NULL,
+        cause_summary TEXT NOT NULL,
+        cause_bytes INTEGER NOT NULL,
+        cause_truncated INTEGER NOT NULL,
+        cause_hash TEXT NOT NULL,
+        quarantined_at TEXT NOT NULL
+    );
+    CREATE INDEX provider_event_quarantine_thread ON provider_event_quarantine(thread_id, id);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
@@ -1123,15 +1257,118 @@ pub(crate) fn migrate_to(conn: &Connection, target: usize) -> Result<()> {
             MIGRATIONS.len()
         );
     }
+    if version < 0 {
+        anyhow::bail!(
+            "this data folder has a damaged schema version ({version}). Restore it from a backup, or open it with the Koko version that wrote it"
+        );
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().take(target).skip(version as usize) {
-        conn.execute_batch(sql)?;
-        conn.pragma_update(None, "user_version", (i + 1) as i64)?;
+        apply(conn, (i + 1) as i64, sql)?;
         tracing::info!(version = i + 1, "applied store migration");
     }
     Ok(())
 }
 
+/// Apply one migration and its `user_version` bump in a single transaction
+/// (issue #305). A migration that fails, or a process that dies inside one,
+/// leaves the store exactly at the previous version: the next start retries
+/// the same migration whole instead of running it again over half-applied
+/// statements, which is how an update turned into a restart loop. Some
+/// migrations carry their own `BEGIN;` and `COMMIT;`; those are unwrapped so
+/// the version bump commits with the migration, never after it.
+fn apply(conn: &Connection, version: i64, sql: &str) -> Result<()> {
+    let trimmed = sql.trim();
+    let body = trimmed.strip_prefix("BEGIN;").unwrap_or(trimmed).trim_end();
+    let body = body.strip_suffix("COMMIT;").unwrap_or(body);
+    let run = || -> Result<()> {
+        // Immediate, so a competing start waits instead of migrating the
+        // same store at the same time; the version is re-read inside, so the
+        // start that waited finds the migration already applied and skips it.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let current: i64 = match conn.query_row("PRAGMA user_version", [], |row| row.get(0)) {
+            Ok(current) => current,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error.into());
+            }
+        };
+        if current >= version {
+            conn.execute_batch("ROLLBACK")?;
+            return Ok(());
+        }
+        let applied =
+            conn.execute_batch(body).and_then(|()| conn.pragma_update(None, "user_version", version)).map_err(anyhow::Error::from);
+        match applied {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(anyhow::Error::from),
+            Err(error) => {
+                // The rollback is best effort: the migration error is the one
+                // the caller needs, and a failed rollback leaves the
+                // connection unusable either way.
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    };
+    run().with_context(|| format!("store migration {version} did not apply; the data folder is unchanged at schema {}", version - 1))
+}
+
 #[cfg(test)]
 pub(crate) fn migration_count() -> usize {
     MIGRATIONS.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_no_partial_statements_and_retries_whole() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The second statement fails after the first one ran: without one
+        // transaction the table would stay and every retry would fail on it.
+        let broken = "CREATE TABLE kept (id INTEGER); INSERT INTO missing VALUES (1);";
+        let error = apply(&conn, 1, broken).unwrap_err();
+        assert!(format!("{error:#}").contains("store migration 1 did not apply"), "{error:#}");
+        assert_eq!(user_version(&conn), 0, "the version bump rolled back with the migration");
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'kept'", [], |row| row.get(0)).unwrap();
+        assert_eq!(tables, 0, "no partial statement survives");
+        // The retry is the same migration whole, and it lands.
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        assert_eq!(user_version(&conn), 1);
+    }
+
+    #[test]
+    fn a_migration_with_its_own_transaction_commits_with_its_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, 1, "\n    BEGIN;\n    CREATE TABLE kept (id INTEGER);\n    COMMIT;\n    ").unwrap();
+        assert_eq!(user_version(&conn), 1);
+        // A failing wrapped migration rolls back the same way.
+        assert!(apply(&conn, 2, "BEGIN; CREATE TABLE gone (id INTEGER); INSERT INTO missing VALUES (1); COMMIT;").is_err());
+        assert_eq!(user_version(&conn), 1);
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'gone'", [], |row| row.get(0)).unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn a_migration_a_competing_start_already_applied_is_skipped() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        // The same version again would fail on the existing table; the
+        // re-read inside the transaction skips it instead.
+        apply(&conn, 1, "CREATE TABLE kept (id INTEGER);").unwrap();
+        assert_eq!(user_version(&conn), 1);
+    }
+
+    #[test]
+    fn every_migration_applies_in_order_and_a_second_run_is_a_no_op() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+        migrate(&conn).unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+    }
 }

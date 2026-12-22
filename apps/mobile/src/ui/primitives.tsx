@@ -1,7 +1,7 @@
 // Base primitives. Rules and examples: apps/mobile/docs/design-system.md.
 import { Busy } from "./Busy";
 import { SymbolView } from "expo-symbols";
-import { useState, type PropsWithChildren, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PropsWithChildren, type ReactNode } from "react";
 import {
   Platform,
   Pressable,
@@ -17,7 +17,7 @@ import {
   type TextProps,
   type ViewStyle,
 } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import Animated, { Easing, Keyframe, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
 import {
@@ -29,6 +29,8 @@ import {
   space,
   type ColorToken,
   type TypeRole,
+  useIconSet,
+  useIconSetSetting,
   useTextScale,
   useTheme,
   useType,
@@ -97,29 +99,85 @@ export function T({
   );
 }
 export type { IconName } from "./icons";
-import { androidIcons, type IconName } from "./icons";
+import { androidIcons, iosIcons, type IconName } from "./icons";
+import { iconWeight } from "./iconWeight";
+import { iconPressTransform } from "./iconMotion";
+import { iconArtwork, iconSetTintable, type IconSetId } from "./iconSets";
+import { SvgXml } from "react-native-svg";
 /** Bar and button icons: 22 pt on iOS (SF `.body`), 24 dp on Android. Rows use 20. */
 export const ICON_SIZE = Platform.OS === "ios" ? 22 : 24;
+/**
+ * One meaning, drawn by the chosen icon set (Settings › Appearance,
+ * Line by default). Colour sets are multicolour artwork: the caller's
+ * tint no longer recolours the glyph, it only quiets it (muted and
+ * secondary tints dim, so selected and primary glyphs still lead) and
+ * status meaning rides on the glyph's contour, never colour alone.
+ * Outline sets (Line, Hugeicons, and friends) follow the tint instead,
+ * like Native. A
+ * contrast-critical tint (inverse or white on a filled disc, swipe
+ * action, or camera chrome) and `monochrome` identity marks (space
+ * logos) keep the Native platform glyph in that tint, in every set.
+ * `set` overrides the chosen set for the Appearance picker previews.
+ */
 export function Icon({
   name,
   size = ICON_SIZE,
   color,
+  set,
+  monochrome = false,
 }: {
   name: IconName;
   size?: number;
   color?: string;
+  set?: IconSetId;
+  monochrome?: boolean;
 }) {
   const { colors } = useTheme();
+  const chosen = useIconSet();
   const { fontScale } = useWindowDimensions();
+  const contrastCritical =
+    color === colors.inverse ||
+    color === colors.onProminent ||
+    color === colors.onAccent ||
+    color === "white" ||
+    color === "#FFFFFF" ||
+    color === "#FFF";
+  const artwork =
+    monochrome || contrastCritical ? null : iconArtwork(set ?? chosen, name);
+  if (artwork) {
+    // currentColor is the outline ink: the caller's tint for outline
+    // sets, the theme ink for colour sets so the edge reads on light
+    // and dark alike (native currentColor can stay black).
+    const tintable = iconSetTintable(set ?? chosen);
+    const xml = artwork.replaceAll(
+      "currentColor",
+      tintable ? (color ?? colors.ink) : colors.ink,
+    );
+    const opacity = tintable
+      ? 1
+      : color === colors.muted
+        ? 0.55
+        : color === colors.secondary
+          ? 0.8
+          : 1;
+    return (
+      <View
+        accessible={false}
+        style={{ width: size, height: size, opacity }}
+      >
+        <SvgXml xml={xml} width={size} height={size} />
+      </View>
+    );
+  }
   // Android SymbolView renders scalable Text inside fixed icon bounds.
   // Keep the glyph at its requested size while surrounding labels scale.
   const symbolSize = Platform.OS === "android" ? size / fontScale : size;
   return (
     <SymbolView
-      name={{ ios: name, android: androidIcons[name], web: androidIcons[name] }}
+      name={{ ios: iosIcons[name], android: androidIcons[name], web: androidIcons[name] }}
       size={symbolSize}
       tintColor={color ?? colors.ink}
-      weight="regular"
+      weight={iconWeight}
       style={{ width: size, height: size }}
     />
   );
@@ -136,6 +194,7 @@ export function Tap({
   children,
   onPress,
   onPressIn,
+  onPressOut,
   onLongPress,
   label,
   hint,
@@ -150,6 +209,7 @@ export function Tap({
   onPress?: (event: GestureResponderEvent) => void;
   /** The finger landed, before the press ends: a thread row starts warming here. */
   onPressIn?: () => void;
+  onPressOut?: () => void;
   onLongPress?: (event: GestureResponderEvent) => void;
   label: string;
   hint?: string;
@@ -187,7 +247,10 @@ export function Tap({
         setPressed(true);
         onPressIn?.();
       }}
-      onPressOut={() => setPressed(false)}
+      onPressOut={() => {
+        setPressed(false);
+        onPressOut?.();
+      }}
       // Trackpad/pointer feedback on iPad; touch devices never fire these.
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
@@ -242,7 +305,19 @@ export function Tap({
   );
 }
 
-/** A 44 pt icon-only button. `filled` is the composer's send disc. */
+// A glyph swap (pin to pin.fill, play to pause) settles in from 0.8; the
+// first mount and Reduce Motion draw it plain. Same curve as CheckRow's fill.
+const glyphIn = new Keyframe({
+  0: { opacity: 0, transform: [{ scale: 0.8 }] },
+  100: { opacity: 1, transform: [{ scale: 1 }], easing: Easing.bezier(0.23, 1, 0.32, 1) },
+}).duration(DURATION.state);
+
+/**
+ * A 44 pt icon-only button. `filled` is the composer's send disc. Press
+ * motion is the Tap scale plus the glyph's own lean/turn (iconMotion.ts);
+ * a name change settles the new glyph in. Both stop under Reduce Motion,
+ * and neither loops: motion answers the finger or the state, then rests.
+ */
 export function IconButton({
   name,
   label,
@@ -261,10 +336,24 @@ export function IconButton({
   size?: number;
 }) {
   const { colors } = useTheme();
+  const { iconSet, iconAnimation } = useIconSetSetting();
+  const reduced = useReducedMotion() || !iconAnimation;
+  const [pressed, setPressed] = useState(false);
+  // A set switch is a glyph swap too: it settles in once, like a name
+  // change, and rests under Reduce Motion.
+  const glyph = `${iconSet}:${name}`;
+  const seen = useRef(glyph);
+  const swapped = seen.current !== glyph;
+  useEffect(() => {
+    seen.current = glyph;
+  }, [glyph]);
   return (
     <Tap
       label={label}
       onPress={onPress}
+      feedback={reduced ? "none" : "scale"}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
       disabled={disabled}
       style={{
         width: 44,
@@ -274,11 +363,22 @@ export function IconButton({
         backgroundColor: filled ? colors.ink : undefined,
       }}
     >
-      <Icon
-        name={name}
-        size={size}
-        color={filled ? colors.inverse : (color ?? colors.ink)}
-      />
+      <Animated.View
+        key={glyph}
+        entering={swapped && !reduced ? glyphIn : undefined}
+        style={{
+          transform: iconPressTransform(name, pressed && !disabled, reduced),
+          transitionProperty: "transform",
+          transitionDuration: reduced ? 0 : DURATION.press,
+          transitionTimingFunction: CSS_EASE_OUT,
+        }}
+      >
+        <Icon
+          name={name}
+          size={size}
+          color={filled ? colors.inverse : (color ?? colors.ink)}
+        />
+      </Animated.View>
     </Tap>
   );
 }
@@ -575,7 +675,7 @@ export function Page({
  * free height. `inline`: an empty group; one quiet footnote line.
  */
 export function Empty({
-  icon = "sparkle",
+  icon = "tray",
   title,
   detail,
   action,

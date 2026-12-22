@@ -35,6 +35,9 @@ const MAX_MEMBERS: usize = 64;
 const SCAN_MAX_CANDIDATES: usize = 200;
 const SCAN_MAX_FOLDERS: usize = 20_000;
 const SCAN_MAX_TIME: Duration = Duration::from_secs(10);
+/// After a scan of one folder times out, candidate scans of that same folder cool down this
+/// long across every surface, so a slow repository is not re-scanned surface by surface.
+pub(super) const SCAN_COOLDOWN: Duration = Duration::from_secs(60);
 const SCAN_DEFAULT_DEPTH: u8 = 2;
 const SCAN_MAX_DEPTH: u8 = 4;
 /// Git probes run at once while scanning or reading member status.
@@ -54,6 +57,23 @@ fn invalid(message: impl Into<String>) -> RpcError {
 
 fn internal(error: impl std::fmt::Display) -> RpcError {
     RpcError::internal(error)
+}
+
+/// Timed-out scan roots and when their cooldown ends. One daemon-wide map, so every
+/// surface asking for candidate scans of the same folder shares the cooldown. Ordinary
+/// errors never land here; only a scan that ran out of its time bound does.
+static SCAN_COOLDOWNS: std::sync::Mutex<Option<HashMap<PathBuf, Instant>>> = std::sync::Mutex::new(None);
+
+fn scan_cooling_down(root: &Path, now: Instant) -> bool {
+    let mut guard = SCAN_COOLDOWNS.lock().unwrap_or_else(|error| error.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, until| *until > now);
+    map.contains_key(root)
+}
+
+pub(super) fn record_scan_timeout(root: &Path, now: Instant) {
+    let mut guard = SCAN_COOLDOWNS.lock().unwrap_or_else(|error| error.into_inner());
+    guard.get_or_insert_with(HashMap::new).insert(root.to_path_buf(), now + SCAN_COOLDOWN);
 }
 
 fn plural(count: usize, one: &str, other: &str) -> String {
@@ -340,10 +360,11 @@ fn instruction_file(folder: &Path, path: &str) -> Option<String> {
 
 /// One pass of the scan: candidate folders (relative paths) below `root`, plus
 /// whether a bound stopped it. Runs on a blocking thread; never follows symlinks.
-fn walk_repos(root: &Path, depth: u8) -> (Vec<String>, bool) {
+fn walk_repos(root: &Path, depth: u8) -> (Vec<String>, bool, bool) {
     let started = Instant::now();
     let mut found = Vec::new();
     let mut truncated = false;
+    let mut timed_out = false;
     let mut visited = 0usize;
     let mut queue: VecDeque<(PathBuf, u8)> = VecDeque::from([(root.to_path_buf(), 0)]);
     if has_git(root) {
@@ -362,6 +383,7 @@ fn walk_repos(root: &Path, depth: u8) -> (Vec<String>, bool) {
             visited += 1;
             if visited > SCAN_MAX_FOLDERS || found.len() >= SCAN_MAX_CANDIDATES || started.elapsed() > SCAN_MAX_TIME {
                 truncated = true;
+                timed_out = started.elapsed() > SCAN_MAX_TIME;
                 break 'walk;
             }
             if has_git(&child) {
@@ -373,7 +395,7 @@ fn walk_repos(root: &Path, depth: u8) -> (Vec<String>, bool) {
             }
         }
     }
-    (found, truncated)
+    (found, truncated, timed_out)
 }
 
 impl Orchestrator {
@@ -436,6 +458,8 @@ impl Orchestrator {
                 .map(|(path, name)| ProjectMember { path: path.clone(), name, status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -514,15 +538,21 @@ impl Orchestrator {
         if !root.is_dir() {
             return Err(invalid(format!("{} is not a folder.", root.display())));
         }
+        if scan_cooling_down(&root, Instant::now()) {
+            return Err(invalid(format!(
+                "Scanning {} timed out recently, so it is temporarily unavailable. Try again in about a minute.",
+                root.display()
+            )));
+        }
         let depth = params.depth.unwrap_or(SCAN_DEFAULT_DEPTH).clamp(1, SCAN_MAX_DEPTH);
         let root_path = root.to_string_lossy().into_owned();
         let label = folder_name(&root_path);
         let include = params.include.clone();
-        let (found, truncated, added, rejected) = {
+        let (found, truncated, timed_out, added, rejected) = {
             let root = root.clone();
             let label = label.clone();
             tokio::task::spawn_blocking(move || {
-                let (mut found, truncated) = walk_repos(&root, depth);
+                let (mut found, truncated, timed_out) = walk_repos(&root, depth);
                 let mut added = Vec::new();
                 let mut rejected = Vec::new();
                 for entry in include {
@@ -540,11 +570,14 @@ impl Orchestrator {
                         added.push(path);
                     }
                 }
-                (found, truncated, added, rejected)
+                (found, truncated, timed_out, added, rejected)
             })
             .await
             .map_err(internal)?
         };
+        if timed_out {
+            record_scan_timeout(&root, Instant::now());
+        }
         let mut paths = found;
         order_members(&mut paths);
         let projects: HashMap<String, ProjectId> = self

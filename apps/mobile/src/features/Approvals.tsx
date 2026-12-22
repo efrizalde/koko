@@ -6,6 +6,7 @@ import {
   connectorApproval,
   connectorApprovalResponse,
   isUserInput,
+  planReadOnce,
   questionResponse,
   questionsFor,
   record,
@@ -39,7 +40,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { approvalHeadline, toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
-import { clearQuestionDraft, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
 import {
   agentFor,
   LoginRequestCard,
@@ -62,6 +63,7 @@ import {
   styles,
 } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { useForegroundNow } from "../ui/useForegroundNow";
 
 /** A card that asks the user something (not a tool approval or a summoned
  *  sign-in/secret/pick card): these hoist into the question sheet (#599). */
@@ -106,13 +108,14 @@ export function AsyncQuestions({
   }, [answers, request.id, threadId]);
   async function send() {
     setBusy(true);
+    const sentDraft = questionDraft(`async:${request.id}`)?.answers;
     try {
       await rpc("threads.answer", {
         thread_id: threadId,
         request_id: request.id,
         answers,
       });
-      clearQuestionDraft(`async:${request.id}`);
+      clearQuestionDraftIfUnchanged(`async:${request.id}`, sentDraft);
       await loadThread(threadId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -235,13 +238,8 @@ function usePauseController(approvalId: string, enabled: boolean) {
 function DeadlineLine({ approvalId, deadline, chosen }: { approvalId: string; deadline: QuestionDeadline; chosen: string | null }) {
   const { colors } = useTheme();
   const progress = useRequestProgress(approvalId);
-  const [now, setNow] = useState(Date.now());
+  const now = useForegroundNow(progress?.phase === "held" ? null : 1000);
   const [holding, setHolding] = useState(false);
-  useEffect(() => {
-    if (progress?.phase === "held") return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [progress?.phase]);
   const state = deadlineState(deadline, progress, now);
   if (state.phase === "held")
     return (
@@ -335,9 +333,10 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   async function respond(decision: ApprovalDecision) {
     setBusy(true);
     setError("");
+    const sentDraft = questionDraft(approval.id)?.answers;
     try {
       await respondApproval(approval, decision);
-      clearQuestionDraft(approval.id);
+      clearQuestionDraftIfUnchanged(approval.id, sentDraft);
       setFields((current) =>
         Object.fromEntries(
           Object.entries(current).filter(
@@ -654,7 +653,8 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
               </Button>
             </View>
           </View>
-          {(!connector || connector.persist.includes("session")) && (
+          {/* A Plan read approves once only: no remembered row. */}
+          {!planReadOnce(approval) && (!connector || connector.persist.includes("session")) && (
             <Tap
               label={
                 connector

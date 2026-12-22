@@ -1,8 +1,10 @@
-// The Run action on a shell code block (#254): one click sends the block's exact text to the thread's
-// terminal. A multi-line block asks first, showing the exact text and where it will run; a single line
-// runs on the click. Nothing ever runs without the click.
+// The Run and Insert actions on a shell code block (#254, #104): Run sends the block's exact text to the
+// thread's terminal (a multi-line block asks first, showing the exact text and where it will run; a single
+// line runs on the click). Insert, offered only for a single line, types the sanitized command at the
+// prompt without running it, so a suggested fix can be reviewed and edited before Enter. Two distinct
+// actions, two controls; nothing ever runs without the Run click or the person's own Enter.
 import { memo, useState } from 'react'
-import { isMultiLineCommand } from '../../../../packages/koko-client/src/shellCode.ts'
+import { isMultiLineCommand, suggestedCommandText } from '../../../../packages/koko-client/src/shellCode.ts'
 import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { osLabels } from '../platform/os.ts'
@@ -12,8 +14,10 @@ import { machineOfThreadId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
 import { cachedCodeTheme, CODE } from './kit.tsx'
-import { runInTerminal } from './runInTerminal.ts'
+import { insertInTerminal, runInTerminal } from './runInTerminal.ts'
+import { toast } from '../shell/toasts.tsx'
 import { useTranscriptRowLease } from './Window.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 export const RunCodeAction = memo(function RunCodeAction({ text, language, threadId }: { text: string; language?: string; threadId: string }) {
   const t = useTheme()
@@ -28,12 +32,31 @@ export const RunCodeAction = memo(function RunCodeAction({ text, language, threa
       .catch((error) => toastProblem(error, { action: 'run the command in a terminal', retry: run }))
       .finally(() => setBusy(false))
   }
+  const insert = () => {
+    if (busy) return
+    setBusy(true)
+    void insertInTerminal(threadId, text)
+      .then(() => toast('Inserted at the terminal prompt, not run. Review it, then press Enter yourself.'))
+      .catch((error) => toastProblem(error, { action: 'insert the command in a terminal', retry: insert }))
+      .finally(() => setBusy(false))
+  }
   const machine = machineNameOf(machineOfThreadId(threadId)) ?? osLabels().thisComputerInline
   return <>
+    {suggestedCommandText(text) && <IconButton
+      testId="code-insert"
+      label="Insert in terminal without running"
+      icon={A.insertTerminal}
+      motion="insertTerminal"
+      glyph={13}
+      size="sm"
+      disabled={busy}
+      onClick={insert}
+    />}
     <IconButton
       testId="code-run"
       label="Run in terminal"
       icon={T.terminal}
+      motion="runTerminal"
       glyph={13}
       size="sm"
       disabled={busy}

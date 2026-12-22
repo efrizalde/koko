@@ -1,13 +1,16 @@
 // The pending-question bottom sheet (#599): question cards hoisted out of the
 // transcript into one sheet above the composer, so the transcript stays
 // readable above it. It opens at half height (or content height when shorter),
-// drags by its header between a slim bar, half, and full, and collapses when
-// the reader starts scrolling the transcript. Collapsing only hides the cards:
+// drags by its header between a slim bar, half, and full, collapses when
+// the reader starts scrolling the transcript, and collapses when its body
+// is pulled down past the top (overscroll on iOS, a pan measured at the top
+// on Android, where the scroll view reports no negative offset).
+// Collapsing only hides the cards:
 // they stay mounted, so typed input survives and nothing is answered,
 // cancelled, or timed out by the sheet itself. Detent geometry and snap rules
 // live in `state/questionSheetModel.ts`.
-import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Keyboard, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import { createContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ScrollView } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
@@ -20,8 +23,13 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { SIZE, withMomentum } from "../components/liquid/motion";
+import { QuestionScrollResetContext } from "../components/beui/ApprovalCard";
 import {
   QUESTION_BAR_HEIGHT,
+  bodyPullCollapseDetent,
+  collapseQuestionDetent,
+  expandQuestionDetent,
+  overscrollCollapseDetent,
   questionSheetHeights,
   resetQuestionDetent,
   scrollCollapseDetent,
@@ -29,6 +37,7 @@ import {
   tapQuestionDetent,
   type QuestionSheetDetent,
 } from "../state/questionSheetModel";
+import { EdgeFadeScroll } from "../ui/EdgeFadeScroll";
 import { Icon, T } from "../ui/primitives";
 import { AttentionDot } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
@@ -75,8 +84,16 @@ export function QuestionSheet({
   detentRef.current = detent;
   const heightsRef = useRef(heights);
   heightsRef.current = heights;
+  const scrollRef = useRef<ScrollView>(null);
+  // A step change in the sheet's one card reopens at its top; with several cards the sheet top is
+  // a different card, so no reset is offered and the reader keeps their place.
+  const scrollToTop = useCallback(() => scrollRef.current?.scrollTo({ y: 0, animated: false }), []);
+  const resetScroll = questionIds.length === 1 ? scrollToTop : null;
 
   const settle = (next: QuestionSheetDetent, velocityY = 0) => {
+    // Every collapse path (tap, drag, transcript scroll, body pull,
+    // accessibility action) drops the keyboard from here.
+    if (next === "collapsed") Keyboard.dismiss();
     setDetent(next);
     const target = heightsRef.current[next];
     // Reduced motion: state changes are instant, no spring travel.
@@ -100,10 +117,7 @@ export function QuestionSheet({
     if (collapseSignal === seenCollapse.current) return;
     seenCollapse.current = collapseSignal;
     const next = scrollCollapseDetent(detentRef.current);
-    if (next) {
-      Keyboard.dismiss();
-      settleRef.current(next);
-    }
+    if (next) settleRef.current(next);
   }, [collapseSignal]);
 
   // Content or viewport changes (rotation, a card growing) re-fit the detent
@@ -126,7 +140,6 @@ export function QuestionSheet({
       velocityY,
       heights: heightsRef.current,
     });
-    if (next === "collapsed") Keyboard.dismiss();
     settleRef.current(next, velocityY);
   };
   const applyTap = () => settleRef.current(tapQuestionDetent(detentRef.current, heightsRef.current));
@@ -147,15 +160,79 @@ export function QuestionSheet({
   });
   const headerGesture = Gesture.Race(pan, tap);
 
+  // Android body pull: the scroll view clamps its offset at 0, so a pan
+  // running beside the native scroll (the PullRefresh pattern) measures the
+  // pull instead. Travel only counts while the body already sits at its
+  // top, so scrolling back up to the top never collapses the sheet; pulling
+  // on past it does, at the same commit distance as iOS overscroll.
+  const bodyOffset = useSharedValue(0);
+  const pullAnchor = useSharedValue(0);
+  const pullAnchored = useSharedValue(false);
+  const applyBodyPull = (pullY: number) => {
+    const next = bodyPullCollapseDetent(detentRef.current, pullY);
+    if (next) settleRef.current(next);
+  };
+  const bodyGesture = Gesture.Simultaneous(
+    Gesture.Native(),
+    Gesture.Pan()
+      .enabled(Platform.OS === "android" && detent !== "collapsed")
+      .activeOffsetY(12)
+      .onBegin(() => {
+        // Starting at the top counts the whole pull; reaching the top
+        // mid-gesture re-anchors in onUpdate instead.
+        pullAnchored.set(bodyOffset.get() <= 1);
+        pullAnchor.set(0);
+      })
+      .onUpdate((e) => {
+        if (bodyOffset.get() <= 1) {
+          if (!pullAnchored.get()) {
+            pullAnchored.set(true);
+            pullAnchor.set(e.translationY);
+          }
+        } else {
+          pullAnchored.set(false);
+        }
+      })
+      .onEnd((e) => {
+        if (pullAnchored.get()) scheduleOnRN(applyBodyPull, e.translationY - pullAnchor.get());
+      })
+      .onFinalize(() => {
+        pullAnchored.set(false);
+      }),
+  );
+
   const sheetStyle = useAnimatedStyle(() => ({ height: height.get() }));
   const count = questionIds.length;
   const label = count === 1 ? "Question waiting" : `${count} questions waiting`;
   const collapsed = detent === "collapsed";
+  const body = (
+    <EdgeFadeScroll
+      scrollRef={scrollRef}
+      nestedScrollEnabled
+      alwaysBounceVertical
+      scrollEventThrottle={16}
+      onScroll={(e) => {
+        bodyOffset.set(e.nativeEvent.contentOffset.y);
+        const next = overscrollCollapseDetent(detentRef.current, e.nativeEvent.contentOffset.y);
+        if (next) settleRef.current(next);
+      }}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="interactive"
+      pointerEvents={collapsed ? "none" : "auto"}
+      accessibilityElementsHidden={collapsed}
+      importantForAccessibility={collapsed ? "no-hide-descendants" : "auto"}
+      onContentSizeChange={(_width, bodyHeight) => setContentHeight(QUESTION_BAR_HEIGHT + bodyHeight)}
+      contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.md, gap: space.md }}
+      style={{ flex: 1 }}
+    >
+      <QuestionScrollResetContext.Provider value={resetScroll}>{children}</QuestionScrollResetContext.Provider>
+    </EdgeFadeScroll>
+  );
 
   return (
     <Animated.View
-      entering={FadeIn.duration(180)}
-      exiting={FadeOut.duration(140)}
+      entering={FadeIn.duration(180).reduceMotion(ReduceMotion.System)}
+      exiting={FadeOut.duration(140).reduceMotion(ReduceMotion.System)}
       style={[
         {
           borderRadius: radius.lg,
@@ -175,16 +252,22 @@ export function QuestionSheet({
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityHint={
-            collapsed ? "Shows the question" : detent === "half" ? "Expands the question; drag down to collapse it" : "Collapses the question to half height"
+            collapsed
+              ? "Shows the question"
+              : heights.full - heights.half < 24
+                ? "Collapses the question"
+                : detent === "half"
+                  ? "Expands the question; drag down to collapse it"
+                  : "Collapses the question to half height"
           }
           accessibilityState={{ expanded: !collapsed }}
           accessibilityActions={[{ name: "expand", label: "Expand" }, { name: "collapse", label: "Collapse" }]}
+          // The screen reader's default activate cycles like a tap; the
+          // named actions step one detent, skipping a dead half/full pair.
+          onAccessibilityTap={applyTap}
           onAccessibilityAction={(e) => {
-            if (e.nativeEvent.actionName === "expand") settle(detent === "collapsed" ? "half" : "full");
-            if (e.nativeEvent.actionName === "collapse") {
-              Keyboard.dismiss();
-              settle(detent === "full" ? "half" : "collapsed");
-            }
+            if (e.nativeEvent.actionName === "expand") settle(expandQuestionDetent(detent, heights));
+            if (e.nativeEvent.actionName === "collapse") settle(collapseQuestionDetent(detent, heights));
           }}
           style={{ height: QUESTION_BAR_HEIGHT, paddingHorizontal: space.lg, justifyContent: "center" }}
         >
@@ -198,19 +281,8 @@ export function QuestionSheet({
           </View>
         </View>
       </GestureDetector>
-      <ScrollView
-        nestedScrollEnabled
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        pointerEvents={collapsed ? "none" : "auto"}
-        accessibilityElementsHidden={collapsed}
-        importantForAccessibility={collapsed ? "no-hide-descendants" : "auto"}
-        onContentSizeChange={(_width, bodyHeight) => setContentHeight(QUESTION_BAR_HEIGHT + bodyHeight)}
-        contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.md, gap: space.md }}
-        style={{ flex: 1 }}
-      >
-        {children}
-      </ScrollView>
+      {Platform.OS === "android" ? <GestureDetector gesture={bodyGesture}>{body}</GestureDetector> : body}
+
     </Animated.View>
   );
 }

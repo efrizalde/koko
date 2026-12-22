@@ -39,12 +39,12 @@ function harness() {
 }
 
 const attachment = (label: string, id: string): AttachmentReference => ({ token: `@${label}`, part: { type: 'attachment', asset_id: id, name: `${label}.png`, media_type: 'image/png', size: 1 } })
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[] } | null = null
+let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean, ctrl?: boolean, alt?: boolean, cmd?: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 /** The composer's shape without the native editor: the text is state, the caret sits at its end. */
-function Probe({ initial, projectId, providers }: { initial: string; projectId?: string; providers?: never[] }) {
+function Probe({ initial, caret, projectId, providers }: { initial: string; caret?: number; projectId?: string; providers?: never[] }) {
   const [text, setText] = useState(initial)
-  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
+  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, caret, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
   api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
   return <div testId="probe">{completion.menu(600)}</div>
 }
@@ -74,6 +74,17 @@ test('an attached row is checked while its token stands in the text, and picking
   flushSync(() => api!.setText('x @image1 @im'))
   expect(h.checked(0)).toBe(true)
   expect(h.checked(1)).toBe(false)
+  h.root.unmount()
+})
+
+// The mention picker opens after full-width punctuation, and a pick made right
+// before closing punctuation leaves no stray space before it.
+test('a mention picked after a full-width comma hugs the closing period', () => {
+  const h = harness()
+  h.render(<Probe initial="你好，@im。" caret={6} />)
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('你好，@image1。')
   h.root.unmount()
 })
 
@@ -134,5 +145,24 @@ test('escape dismisses the pull-request picker like the mention picker', () => {
   expect(api!.onKey('escape', false)).toBe(true)
   expect(api!.onKey('enter', false)).toBe(false)
   expect(api!.text).toBe('see #4')
+  h.root.unmount()
+})
+
+// #1069: only plain Tab picks. A modified Tab is the system or app chord
+// (switching windows or tabs, moving focus backwards), so it stands down
+// unhandled with the draft and the open menu untouched.
+test('a modified Tab does not accept a completion item, and plain Tab still does', () => {
+  const h = harness()
+  h.render(<Probe initial="look @im" />)
+  expect(h.has('completion')).toBe(true)
+  // Shift, Ctrl, Alt, and Cmd, each on its own.
+  for (const [shift, ctrl, alt, cmd] of [[true, false, false, false], [false, true, false, false], [false, false, true, false], [false, false, false, true]] as const) {
+    expect(api!.onKey('tab', shift, ctrl, alt, cmd)).toBe(false)
+    expect(api!.text).toBe('look @im')
+    expect(h.has('completion')).toBe(true)
+  }
+  // Plain Tab still accepts the highlighted item.
+  flushSync(() => api!.onKey('tab', false))
+  expect(api!.text).toBe('look @image1 ')
   h.root.unmount()
 })

@@ -270,7 +270,9 @@ pub async fn serve(State(state): State<AppState>, Peer(peer): Peer, Json(request
     let Some(membership) = network.membership() else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "the machine network is unavailable on this machine");
     };
-    if !network.is_enabled() {
+    // A draining HTTP connection can still post a session after the listener closes.
+    // Its socket would close immediately, causing the caller to dial in a loop.
+    if state.shutdown.is_cancelled() || !network.is_enabled() {
         return refuse(StatusCode::NOT_FOUND, "the machine network is turned off on this machine");
     }
     let Some(peer) = peer else { return refuse(StatusCode::BAD_REQUEST, "the source address is unknown") };
@@ -465,13 +467,38 @@ pub enum SessionError {
     Transport(String),
 }
 
-/// A server retry hint (#600): `Retry-After` in seconds, or a bare 429's conventional
-/// minute. HTTP-date hints are not parsed; the bounded backoff covers those.
-pub(super) fn retry_hint(status: u16, header: Option<&str>) -> Option<Duration> {
-    if let Some(seconds) = header.and_then(|value| value.trim().parse::<u64>().ok()) {
-        return Some(Duration::from_secs(seconds));
+/// A server retry hint (#600): `Retry-After` in seconds or as an HTTP-date, or a bare
+/// 429's conventional minute. A zero or already past hint is no hint at all, so the
+/// usual handling applies instead of an instant retry. The caller caps the hold, so a
+/// far future date cannot park a member for good.
+pub(super) fn retry_hint(status: u16, header: Option<&str>, now: DateTime<Utc>) -> Option<Duration> {
+    if let Some(value) = header.map(str::trim) {
+        if let Some(seconds) = value.parse::<u64>().ok().filter(|seconds| *seconds > 0) {
+            return Some(Duration::from_secs(seconds));
+        }
+        if let Some(at) = http_date(value, now)
+            && let Ok(wait) = (at - now).to_std()
+            && !wait.is_zero()
+        {
+            return Some(wait);
+        }
     }
     (status == StatusCode::TOO_MANY_REQUESTS.as_u16()).then(|| Duration::from_secs(60))
+}
+
+/// An HTTP-date in any of its three forms (RFC 9110 section 5.6.7): IMF-fixdate, the
+/// obsolete RFC 850 form, and asctime. The RFC 850 two digit year is read as the most
+/// recent matching year that is not more than fifty years ahead, as the RFC directs.
+fn http_date(value: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    const FORMS: [&str; 3] = ["%a, %d %b %Y %H:%M:%S GMT", "%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"];
+    let (form, parsed) = FORMS
+        .iter()
+        .enumerate()
+        .find_map(|(form, format)| chrono::NaiveDateTime::parse_from_str(value, format).ok().map(|parsed| (form, parsed.and_utc())))?;
+    if form == 1 && now.checked_add_months(chrono::Months::new(12 * 50)).is_some_and(|limit| parsed > limit) {
+        return parsed.checked_sub_months(chrono::Months::new(12 * 100));
+    }
+    Some(parsed)
 }
 
 fn probe_timeout(ip: IpAddr) -> Duration {
@@ -537,6 +564,7 @@ pub async fn open(
         if let Some(hint) = retry_hint(
             response.status().as_u16(),
             response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok()),
+            Utc::now(),
         ) {
             network.peers.note_retry_hint(&target.machine_id, hint);
         }
@@ -567,7 +595,9 @@ pub async fn open(
         .map_err(|error| SessionError::Transport(error.without_url().to_string()))?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        if let Some(hint) = retry_hint(status, response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok())) {
+        if let Some(hint) =
+            retry_hint(status, response.headers().get(reqwest::header::RETRY_AFTER).and_then(|value| value.to_str().ok()), Utc::now())
+        {
             network.peers.note_retry_hint(&target.machine_id, hint);
         }
         let message = response.text().await.unwrap_or_default();
@@ -601,11 +631,35 @@ mod tests {
 
     #[test]
     fn retry_hints_are_read_from_the_header_or_a_bare_429() {
-        assert_eq!(retry_hint(429, Some("120")), Some(Duration::from_secs(120)));
-        assert_eq!(retry_hint(503, Some(" 30 ")), Some(Duration::from_secs(30)));
-        assert_eq!(retry_hint(429, None), Some(Duration::from_secs(60)));
-        assert_eq!(retry_hint(403, None), None, "a refusal is not a pause request");
-        assert_eq!(retry_hint(503, Some("Wed, 21 Oct 2015 07:28:00 GMT")), None, "dates fall back to backoff");
+        let now = DateTime::parse_from_rfc3339("2015-10-21T07:26:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(retry_hint(429, Some("120"), now), Some(Duration::from_secs(120)));
+        assert_eq!(retry_hint(503, Some(" 30 "), now), Some(Duration::from_secs(30)));
+        assert_eq!(retry_hint(429, None, now), Some(Duration::from_secs(60)));
+        assert_eq!(retry_hint(429, Some("0"), now), Some(Duration::from_secs(60)), "a zero hint keeps the standard wait");
+        assert_eq!(retry_hint(503, Some("0"), now), None, "a zero hint falls back to backoff");
+        assert_eq!(retry_hint(403, Some("0"), now), None, "a zero hint records no instant retry");
+        assert_eq!(retry_hint(403, None, now), None, "a refusal is not a pause request");
+        // All three HTTP-date forms name the same instant, two minutes ahead of `now`.
+        for date in ["Wed, 21 Oct 2015 07:28:00 GMT", "Wednesday, 21-Oct-15 07:28:00 GMT", "Wed Oct 21 07:28:00 2015"] {
+            assert_eq!(retry_hint(503, Some(date), now), Some(Duration::from_secs(120)), "{date}");
+        }
+        assert_eq!(retry_hint(503, Some("Wed, 21 Oct 2015 07:26:00 GMT"), now), None, "a date at now is no hint, like a zero");
+        assert_eq!(
+            retry_hint(503, Some("Wed, 21 Oct 2015 07:00:00 GMT"), now),
+            None,
+            "a past date falls back to backoff, never an instant retry"
+        );
+        assert_eq!(
+            retry_hint(429, Some("Wed, 21 Oct 2015 07:00:00 GMT"), now),
+            Some(Duration::from_secs(60)),
+            "a past date on a 429 keeps the standard wait"
+        );
+        assert_eq!(retry_hint(503, Some("soon"), now), None, "an unreadable hint falls back to backoff");
+        // A two digit year far ahead reads as the century behind: 99 is 1999 here, not 2099.
+        assert_eq!(retry_hint(503, Some("Thursday, 21-Oct-99 07:28:00 GMT"), now), None);
+        // asctime pads a single digit day with a second space.
+        let september = DateTime::parse_from_rfc3339("2015-09-30T07:26:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(retry_hint(503, Some("Thu Oct  1 07:28:00 2015"), september), Some(Duration::from_secs(86_520)));
     }
 
     #[test]

@@ -55,6 +55,18 @@ expression: schema_for!(EventsSubscribeResult)
             "$ref": "#/$defs/MessagePin"
           }
         },
+        "goal": {
+          "description": "The thread's persistent goal (#114), `null` when none is set. A\ntranscript-only older page also carries `null`; clients seed goal\nstate only from a full page, never from an older page. Older daemons\nomit it, which reads the same as no goal.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "pending_questions": {
           "type": "array",
           "items": {
@@ -193,6 +205,33 @@ expression: schema_for!(EventsSubscribeResult)
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "ThreadGoal": {
+      "description": "A thread's persistent goal (#114): the objective the person set for this\nthread, kept outside the message history. While `paused` is false the\ndaemon supplies it to the agent on every turn, for every harness, in the\nprovider's copy of the message only; a paused goal stays stored and is\nwithheld until resumed. It survives compaction, model and harness\nswitches, and session restarts because the daemon reads it from the\nstore at each turn, and a fork inherits a copy it can edit independently.\nCompletion stays the person's judgment: nothing here marks a goal done.\nDaemons that have it list `thread.goal.v1` in `daemon.info` features.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "paused": {
+          "description": "Stored but withheld from the agent until resumed.",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Bumped on every change; a set or clear naming a stale revision is\nrefused instead of overwriting another client's edit.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "text",
+        "revision",
+        "updated_at"
       ]
     },
     "AsyncQuestionRequest": {
@@ -351,6 +390,13 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ],
           "format": "int64"
+        },
+        "resets_text": {
+          "description": "The harness's own words for the reset when they could not be read as a\ntime, such as `Dec 19, 3:10am (Asia/Jakarta)`. Clients show it as is.\nAbsent whenever `resets_at` is known.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -507,6 +553,13 @@ expression: schema_for!(EventsSubscribeResult)
             "$ref": "#/$defs/ThreadMember"
           }
         },
+        "roots": {
+          "description": "The project's additional folders this thread may use (#997), fixed when it starts and never\nwidened afterwards: a later project edit can only narrow what a resumed session gets. Empty\nfor threads of projects without additions and for threads from before them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadRoot"
+          }
+        },
         "origin": {
           "description": "Set when another machine started this thread (a remote delegation, a forwarded call). Only a\ndaemon sets it, from the live session, and it never changes. Absent for work the user started here.",
           "anyOf": [
@@ -582,6 +635,17 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ],
           "format": "date-time"
+        },
+        "last_turn_attention": {
+          "description": "The last finished turn's attention policy (#990), persisted on the\nthread so cached lists group the same as live ones. Only the turn\nlifecycle writes it (a turn starting clears it, a turn ending sets\nit, a failure clears it); a thread upsert never touches it, so a\nstale copy cannot resurrect a silent turn as needing attention.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnAttentionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "latest_reply_preview": {
           "description": "The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a\nword with \"…\"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on\n`threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread\ninside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.",
@@ -897,6 +961,33 @@ expression: schema_for!(EventsSubscribeResult)
           "format": "uint64",
           "minimum": 0,
           "default": 0
+        },
+        "reasoning_tokens": {
+          "description": "Reasoning tokens, already counted inside `output_tokens`. Stored apart\nso the split stays visible without changing the output total.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_input_tokens": {
+          "description": "The part of each total spent beyond the main agent loop: subagents,\ncompaction, and side requests such as a refused model retry. Each\n`other_` count is a subset of its total, never an addition to it, so\ntotals count that work once and the main part is total minus other.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "other_cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -1340,6 +1431,68 @@ expression: schema_for!(EventsSubscribeResult)
         "source_path"
       ]
     },
+    "ThreadRoot": {
+      "description": "A thread's record of one additional folder, fixed when the thread starts (#997).",
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "alias": {
+          "description": "The alias when the thread started; history keeps it after a rename or removal.",
+          "type": "string"
+        },
+        "source_path": {
+          "description": "The folder the project named when the thread started.",
+          "type": "string"
+        },
+        "effective_path": {
+          "description": "Where this thread works in it: `source_path` in local mode, the thread's worktree of it in\nworktree mode.",
+          "type": "string"
+        },
+        "access": {
+          "description": "The access this thread was given: never wider than the project's at start.",
+          "$ref": "#/$defs/RootAccess"
+        },
+        "is_git": {
+          "type": "boolean"
+        },
+        "worktree": {
+          "description": "This thread's worktree of the folder's checkout (worktree mode, Git, read and write).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_branch": {
+          "description": "Branch the worktree forked from, or the branch checked out at start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "root_id",
+        "alias",
+        "source_path",
+        "effective_path",
+        "access"
+      ]
+    },
+    "RootAccess": {
+      "description": "What an agent may do in an additional folder. New folders default to read-only.",
+      "type": "string",
+      "enum": [
+        "read_only",
+        "read_write"
+      ]
+    },
     "Origin": {
       "description": "Where work that another machine started came from. Only a daemon sets it, and it never changes.",
       "type": "object",
@@ -1606,6 +1759,14 @@ expression: schema_for!(EventsSubscribeResult)
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "TurnAttentionPolicy": {
+      "description": "How the last finished turn asks for the reader (#990). `silent` turns\n(a quiet scheduled check, an idle compaction) never enter the\nneeds-attention list, even after a disconnect or a cold start from a\ncached list; `notify` turns follow the ordinary unread rules. Absent\nmeans no policy: no turn has finished, a new turn is running, or the\nlast turn failed or was interrupted, and ordinary rules apply.",
+      "type": "string",
+      "enum": [
+        "silent",
+        "notify"
       ]
     },
     "QuotedFrom": {
@@ -2292,6 +2453,38 @@ expression: schema_for!(EventsSubscribeResult)
           ]
         },
         {
+          "description": "This turn's tool records show edits outside the thread's folder; the\nturn diff cannot show them, so clients note it under the turn.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "edits": {
+              "$ref": "#/$defs/OutsideEdits"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "outside_edits_detected"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "edits",
+            "at"
+          ]
+        },
+        {
           "description": "A pull request this turn created or pushed to; clients draw a live card under the turn.",
           "type": "object",
           "properties": {
@@ -2504,6 +2697,98 @@ expression: schema_for!(EventsSubscribeResult)
             "role": {
               "type": "string",
               "const": "settings_changed"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "provider",
+            "at"
+          ]
+        },
+        {
+          "description": "The permission mode or branch changed before the next turn (`TurnContextChanged`), shown after the turn it\nfollowed. Each pair is present only when that part changed.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "permission_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PermissionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "previous_permission_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PermissionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "previous_branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "context_changed"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "at"
+          ]
+        },
+        {
+          "description": "A held send waited for its agent to update and the update finished (`SendAgentUpdateWaitEnded`, succeeded):\nshown as a line after the turn it followed, so a change in the agent's behaviour has a visible cause.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderKind"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "agent_updated"
             }
           },
           "required": [
@@ -4110,6 +4395,32 @@ expression: schema_for!(EventsSubscribeResult)
         "repo",
         "name",
         "source_path"
+      ]
+    },
+    "OutsideEdits": {
+      "description": "Files a turn's tool records show it edited outside the thread's folder\n(see `EventPayload::OutsideEditsDetected`). The turn diff cannot show\nthem, so clients say so quietly instead of looking like nothing changed.\nOnly paths the turn's own tool records named are counted; shell writes\nare not tracked, so this is a detected count, never a complete one.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Distinct edited paths outside the thread's folder.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "folders": {
+          "description": "The folders those paths sit in, first seen first, capped; the file\ncount above is never capped.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "more_folders": {
+          "description": "More folders than `folders` lists.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
       ]
     },
     "PullRequestLink": {

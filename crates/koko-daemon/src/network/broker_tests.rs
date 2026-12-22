@@ -129,6 +129,7 @@ impl AgentSession for LentSession {
                         cost_usd: Some(0.0),
                         duration_ms: 1,
                         anchors: TurnAnchors::default(),
+                        partial: false,
                     })
                     .await;
             } else {
@@ -368,6 +369,7 @@ impl Lending {
         let thread = client(&self.b)
             .await
             .call::<ThreadsCreate>(ThreadsCreateParams {
+                roots: None,
                 pin_account: true,
                 project_id: Some(project.id),
                 provider: ProviderInstance { kind: ProviderKind::Codex, instance: self.local_account.clone() },
@@ -1431,10 +1433,10 @@ async fn binding_to_a_codex_login_that_cant_be_shared_is_refused_while_setting_u
 async fn a_borrowed_default_reads_its_limits_from_the_lender_with_the_lenders_time() {
     let Some(l) = lending().await else { return };
     let lent = ProviderInstance { kind: ProviderKind::Codex, instance: l.broker_account.clone() };
-    l.c.state
-        .orchestrator
-        .usage()
-        .observe_account(&lent, &[UsageLimit { name: "5-hour".into(), used_percent: 42.0, window_minutes: Some(300), resets_at: None }]);
+    l.c.state.orchestrator.usage().observe_account(
+        &lent,
+        &[UsageLimit { name: "5-hour".into(), used_percent: 42.0, window_minutes: Some(300), resets_at: None, resets_text: None }],
+    );
     let at_lender = l.c.state.orchestrator.usage().cached_limits(ProviderKind::Codex, std::slice::from_ref(&l.broker_account));
     assert_eq!(at_lender[&l.broker_account][0].used_percent, 42.0);
     // The PC's default is the borrowed account.
@@ -1475,9 +1477,12 @@ async fn a_restart_renews_the_same_loan_and_a_removed_account_lets_its_loan_go()
     crate::provider_accounts::remove(&l.b.state, ProviderInstance { kind: ProviderKind::Codex, instance: l.local_account.clone() })
         .await
         .unwrap();
-    eventually("the loan is let go on both machines", WAIT, || {
+    // The binding meta clears in the same prune pass, after the loans: wait for
+    // all three, or the assert below can run between the two steps.
+    eventually("the loan and its binding are let go on both machines", WAIT, || {
         l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty()
             && l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap().is_empty()
+            && l.b.state.store.meta_get(&format!("login_broker:bind:codex:{}", l.local_account)).unwrap().unwrap_or_default().is_empty()
     })
     .await;
     assert!(l.b.state.store.meta_get(&format!("login_broker:bind:codex:{}", l.local_account)).unwrap().unwrap_or_default().is_empty());

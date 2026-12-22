@@ -720,6 +720,7 @@ impl Orchestrator {
             project.path.clone()
         };
         let thread = Thread {
+            roots: Vec::new(),
             id,
             project_id: project.id,
             title,
@@ -758,6 +759,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -795,6 +797,7 @@ impl Orchestrator {
         let turn_id = Uuid::now_v7();
         let live = Arc::new(LiveSession {
             session_instance_id: Uuid::now_v7(),
+            native_session_id: Default::default(),
             session: Box::new(InertSession),
             computer_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
@@ -819,6 +822,9 @@ impl Orchestrator {
                 rotation_seed: None,
                 login_recovery: None,
                 login_recovery_attempted: false,
+                network_edge_attempts: 0,
+                tool_loop: Default::default(),
+                progress_watch: Default::default(),
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -834,6 +840,7 @@ impl Orchestrator {
             brief_revision: AsyncMutex::new(None),
             lead_settings: AsyncMutex::new(None),
             context_usage: std::sync::Mutex::new(None),
+            compaction_breaker: Default::default(),
             instructions_unconfirmed: std::sync::atomic::AtomicBool::new(false),
             steers: super::SteerTracker::default(),
             pump_health: Default::default(),
@@ -1045,12 +1052,13 @@ impl Orchestrator {
             if let Some(turn_id) = open_turn {
                 for approval in self.inner.store.approvals_pending(Some(thread.id))? {
                     let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
-                    self.inner.store.approval_resolve(approval.id, &decision)?;
-                    self.emit(
-                        thread.id,
-                        Some(approval.turn_id),
-                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
-                    )?;
+                    if self.inner.store.approval_resolve(approval.id, &decision)? {
+                        self.emit(
+                            thread.id,
+                            Some(approval.turn_id),
+                            EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                        )?;
+                    }
                 }
                 self.emit(
                     thread.id,

@@ -1,3 +1,4 @@
+import { sideOwner } from '../dock/sideNavigation.ts'
 // A project's archived threads, opened from the last row of its sidebar list, with search: titles and settled message
 // text (`threads.search`, bounded pages), project/date/has-changes filters, and a line saying why each hit matched.
 // Archiving keeps everything: a thread opens here read-only (its page offers Unarchive in place of the composer), and
@@ -19,7 +20,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { requireProjectClient, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { unarchiveThread } from './actions.ts'
-import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, foldArchivedHits, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
+import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, archivedBatchCount, filtersActive, foldArchivedHits, matchReason, withoutRestoredHits, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
 import { searchJumpTarget } from '../find/model.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
@@ -79,7 +80,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
     if (!hit) return
     close()
     // A message hit opens at the matched message; a title hit opens plainly.
-    openThread(hit.thread.id, undefined, searchJumpTarget(hit, filters.query))
+    openThread(hit.thread.id, undefined, searchJumpTarget(hit, filters.query), sideOwner(hit.thread))
   }
   const loadMore = () => {
     if (load.state !== 'ready' || !load.nextCursor || load.searching) return
@@ -94,12 +95,15 @@ function ArchivedList({ projectId }: { projectId: string }) {
       })
       .catch((error: unknown) => setLoad({ state: 'failed', error }))
   }
-  const unarchive = async (thread: Thread) => {
+  const unarchive = async (thread: Thread, foldedChildren: number) => {
     if (busy) return
     setBusy(thread.id)
     try {
-      await unarchiveThread(thread.id)
-      setLoad((current) => (current.state === 'ready' ? { ...current, hits: current.hits.filter((hit) => hit.thread.id !== thread.id) } : current))
+      // The folded children come back with it, so the Archived count drops
+      // by the whole row, not only the parent (#457).
+      await unarchiveThread(thread.id, undefined, undefined, archivedBatchCount(thread, foldedChildren))
+      // Children archived with it came back too, so their hits leave with it.
+      setLoad((current) => (current.state === 'ready' ? { ...current, hits: withoutRestoredHits(current.hits, thread.id) } : current))
     } catch (error) {
       toastProblem(error, { action: 'bring the thread back', projectId })
     } finally {
@@ -197,7 +201,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
               </div>
               <div style={{ position: 'absolute', top: 0, bottom: 0, right: 8, display: 'flex', alignItems: 'center' }}>
                 {at === active ? (
-                  <Button variant="secondary" size="sm" testId={`unarchive-${thread.id}`} busy={busy === thread.id} onClick={() => void unarchive(thread)}>
+                  <Button variant="secondary" size="sm" testId={`unarchive-${thread.id}`} busy={busy === thread.id} onClick={() => void unarchive(thread, row.childTitles.length)}>
                     Unarchive
                   </Button>
                 ) : (

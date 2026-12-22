@@ -3,7 +3,10 @@ import {
   attentionItems,
   belowFoldAttention,
   canMarkUnread,
+  markAllReadTargets,
+  markUnreadSignals,
   mergeUnread,
+  nextAttentionThread,
   ownManualMark,
   attentionKind,
   FAILED_ATTENTION_TTL_MS,
@@ -74,6 +77,30 @@ test("finished-unseen attention never expires by age", () => {
   const ancient = FAILED_AT + 30 * 24 * 60 * 60 * 1000;
   const done = thread({ id: "d", status: "idle" });
   expect(attentionKind(done, { now: ancient, unread: { d: true } })).toBe("done");
+});
+
+test("a silent last turn never resurfaces as done, but a manual mark still asks", () => {
+  const silent = thread({ id: "s", status: "idle", last_turn_attention: "silent" });
+  // A stale automatic mark (a replay after reconnect, a cached list) is not attention.
+  expect(attentionKind(silent, { now: FAILED_AT, unread: { s: true } })).toBeNull();
+  expect(threadAttention(silent, { now: FAILED_AT, unread: { s: true } }).unread).toBe(false);
+  expect(attentionItems([silent], { now: FAILED_AT, unread: { s: true } })).toEqual([]);
+  expect(markAllReadTargets([silent], { now: FAILED_AT, unread: { s: true } })).toEqual([]);
+  // The person marking it unread by hand is their own ask and wins.
+  const manual = { now: FAILED_AT, unread: { s: true }, manualUnread: { s: true } };
+  expect(attentionKind(silent, manual)).toBe("done");
+  expect(threadAttention(silent, manual).unread).toBe(true);
+  // A notify policy and no policy keep the ordinary unread rule.
+  const notify = thread({ id: "n", status: "idle", last_turn_attention: "notify" });
+  expect(attentionKind(notify, { now: FAILED_AT, unread: { n: true } })).toBe("done");
+  expect(attentionKind(notify, { now: FAILED_AT })).toBeNull();
+});
+
+test("a silent policy never hides a waiting or failed thread", () => {
+  const waiting = thread({ id: "w", status: "awaiting-approval", last_turn_attention: "silent" });
+  expect(attentionKind(waiting, { now: FAILED_AT })).toBe("blocked");
+  const failedSilent = thread({ id: "f", status: "failed", last_turn_attention: "silent" });
+  expect(attentionKind(failedSilent, { now: FAILED_AT })).toBe("failed");
 });
 
 test("a dismissal still wins over a fresh failure, and expiry needs no dismissal", () => {
@@ -165,4 +192,75 @@ test("dismissed waiting threads do not raise the pill", () => {
     { thread: thread({ id: "w", status: "awaiting-approval" }), visible: false },
   ];
   expect(belowFoldAttention(rows, { attentionDismissals: { w: 10 } })).toBeNull();
+});
+
+test("a mark-all-as-read sweep takes awake unread threads in scope only", () => {
+  const now = FAILED_AT;
+  const threads = [
+    thread({ id: "here", status: "idle" }),
+    thread({ id: "snoozed", status: "idle", snoozed_until: new Date(now + 60_000).toISOString() }),
+    thread({ id: "indefinite", status: "idle", snoozed_indefinitely: true }),
+    thread({ id: "woke", status: "idle", snoozed_until: new Date(now - 60_000).toISOString() }),
+    thread({ id: "elsewhere", status: "idle" }),
+    thread({ id: "read", status: "idle" }),
+    thread({ id: "archived", status: "archived" }),
+    thread({ id: "child", status: "idle", parent_thread_id: "here" }),
+  ];
+  const unread = { here: true, snoozed: true, indefinite: true, woke: true, elsewhere: true, archived: true, child: true };
+  const targets = markAllReadTargets(threads, { unread, now }, (t) => t.id !== "elsewhere");
+  expect(targets.map((t) => t.id)).toEqual(["here", "woke"]);
+  // Nothing unread in scope: the sweep is empty, which is the dimmed state.
+  expect(markAllReadTargets(threads, { unread: { snoozed: true }, now })).toEqual([]);
+  expect(markAllReadTargets(threads, { now })).toEqual([]);
+});
+
+test("attention cycles in priority order, wrapping, skipping archived and snoozed", () => {
+  const now = FAILED_AT;
+  const threads = [
+    thread({ id: "done-old", status: "idle", updated_at: new Date(now - 60_000).toISOString() }),
+    thread({ id: "failed-old", status: "failed", updated_at: new Date(now - 120_000).toISOString() }),
+    thread({ id: "waiting", status: "awaiting-approval", updated_at: new Date(now - 180_000).toISOString() }),
+    thread({ id: "done-new", status: "idle", updated_at: new Date(now).toISOString() }),
+    thread({ id: "failed-new", status: "failed", updated_at: new Date(now - 30_000).toISOString() }),
+    thread({ id: "archived", status: "archived" }),
+    thread({ id: "snoozed-done", status: "idle", snoozed_indefinitely: true }),
+    thread({ id: "snoozed-failed", status: "failed", snoozed_indefinitely: true }),
+  ];
+  const signals: AttentionSignals = { now, unread: { "done-old": true, "done-new": true, archived: true, "snoozed-done": true } };
+  const items = attentionItems(threads, signals);
+  expect(items.map((i) => i.thread.id)).toEqual(["waiting", "failed-new", "failed-old", "done-new", "done-old"]);
+  // Each qualifying thread once per cycle, then wrap to the head.
+  const visited: string[] = [];
+  let current: string | null = null;
+  for (let step = 0; step < items.length + 1; step++) {
+    current = nextAttentionThread(items, current)?.id ?? null;
+    visited.push(current!);
+  }
+  expect(visited).toEqual(["waiting", "failed-new", "failed-old", "done-new", "done-old", "waiting"]);
+  expect(nextAttentionThread([], null)).toBeNull();
+  expect(nextAttentionThread(items.slice(0, 1), "waiting")?.id).toBe("waiting");
+});
+
+test("dismissed threads stay out of the cycle and mark unread restores the badge", () => {
+  const waiting = thread({ id: "w", status: "awaiting-approval", last_seq: 10 });
+  const dismissed: AttentionSignals = { now: FAILED_AT, attentionDismissals: { w: 10 } };
+  expect(attentionItems([waiting], dismissed)).toEqual([]);
+  const restored = markUnreadSignals(dismissed, "w");
+  expect(restored.unread).toEqual({ w: true });
+  expect(restored.attentionDismissals).toEqual({});
+  expect(attentionKind(waiting, { now: FAILED_AT, ...restored })).toBe("blocked");
+  const done = thread({ id: "d", status: "idle" });
+  expect(attentionKind(done, { now: FAILED_AT, ...markUnreadSignals({}, "d") })).toBe("done");
+});
+
+test("a recovered or rerunning thread does not count as failed from an older failure", () => {
+  const signals: AttentionSignals = { now: FAILED_AT, unread: { a: true } };
+  // Recovered and completed: the unread mark reads as done-unseen, never failed.
+  expect(attentionKind(thread({ id: "a", status: "idle" }), signals)).toBe("done");
+  expect(attentionItems([thread({ id: "a", status: "idle" })], signals).map((i) => i.kind)).toEqual(["done"]);
+  // Rerunning: no failed claim while it works, unread mark or not.
+  expect(attentionKind(thread({ id: "a", status: "running" }), signals)).toBeNull();
+  expect(threadAttention(thread({ id: "a", status: "running" }), signals).kind).toBeNull();
+  // A current unresolved failure still claims failed attention.
+  expect(attentionKind(failed("a"), signals)).toBe("failed");
 });

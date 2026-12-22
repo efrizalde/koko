@@ -17,7 +17,7 @@ use koko_protocol::*;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::binary::{at_least, resolve, version_of};
+use crate::binary::{at_least, auto_mode_refusal, resolve, version_of};
 use crate::ndjson::NdjsonChild;
 use crate::{
     AgentDriver, AgentSession, DriverError, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, NativeToolBridge, ProbeContext,
@@ -25,6 +25,9 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (0, 140, 0);
+/// The first release that knows the `auto_review` approval reviewer Auto
+/// sends; older ones refuse Auto instead of running another approval behavior.
+const AUTO_MIN_VERSION: (u64, u64, u64) = (0, 124, 0);
 
 #[derive(Default)]
 pub struct CodexDriver;
@@ -79,6 +82,7 @@ fn parse_codex_model(item: &Value) -> Option<ProviderModel> {
         description: item.get("description").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string),
         provider: None,
         efforts,
+        efforts_reported: item.get("supportedReasoningEfforts").and_then(Value::as_array).is_some(),
         default_effort: item.get("defaultReasoningEffort").and_then(Value::as_str).map(str::to_string),
         is_default: item.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
         parameters: Vec::new(),
@@ -99,16 +103,16 @@ fn ensure_requested_codex_model(requested: Option<&str>, effective: Option<&str>
     Ok(())
 }
 
-async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
+async fn codex_catalog(bin: &std::path::Path, context: &ProbeContext) -> (Vec<ProviderModel>, Option<ManagedSandbox>) {
     let mut cmd = crate::binary::command(bin).no_window();
     cmd.arg("app-server");
     if let Some(cwd) = context.cwd.as_deref() {
         cmd.current_dir(cwd);
     }
-    cmd.envs(&context.env);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     let child = match NdjsonChild::spawn(cmd) {
         Ok(child) => child,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), None),
     };
     let initialized = catalog_call(
         &child,
@@ -123,11 +127,11 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
     .is_some();
     if !initialized {
         stop_after_startup_work(child);
-        return Vec::new();
+        return (Vec::new(), None);
     }
     if child.write(&json!({ "method": "initialized" })).await.is_err() {
         stop_after_startup_work(child);
-        return Vec::new();
+        return (Vec::new(), None);
     }
 
     let mut models = Vec::new();
@@ -146,8 +150,64 @@ async fn codex_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<Prov
             break;
         }
     }
+    // Managed requirements ride the same discovery session: a failed or
+    // unreadable read leaves the offered modes exactly as they were.
+    let managed = catalog_call(&child, 100, "configRequirements/read", json!({})).await.as_ref().and_then(managed_sandbox);
     stop_after_startup_work(child);
-    models
+    (models, managed)
+}
+
+/// Sandbox modes an organization's managed requirements allow, converted to
+/// the permission modes Koko offers. `workspace_write` says whether the
+/// workspace sandbox itself is allowed; without it Supervised runs read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ManagedSandbox {
+    modes: Vec<PermissionMode>,
+    workspace_write: bool,
+}
+
+/// Parse a `configRequirements/read` result defensively: no requirements, an
+/// unknown shape, or no recognized sandbox mode all read as no restriction,
+/// so a harness version that changes the shape cannot lock modes away.
+fn managed_sandbox(result: &Value) -> Option<ManagedSandbox> {
+    let requirements = result.get("requirements").unwrap_or(result);
+    let allowed = requirements.get("allowedSandboxModes").or_else(|| requirements.get("allowed_sandbox_modes"))?.as_array()?;
+    let names: Vec<String> =
+        allowed.iter().filter_map(Value::as_str).map(|name| name.trim().to_ascii_lowercase().replace('_', "-")).collect();
+    let has = |name: &str| names.iter().any(|candidate| candidate == name);
+    let mut modes = Vec::new();
+    if has("read-only") {
+        modes.push(PermissionMode::Supervised);
+    }
+    if has("workspace-write") {
+        modes.extend([PermissionMode::AcceptEdits, PermissionMode::Auto]);
+    }
+    if has("danger-full-access") || has("full-access") {
+        modes.push(PermissionMode::FullAccess);
+    }
+    if modes.is_empty() {
+        return None;
+    }
+    Some(ManagedSandbox { modes, workspace_write: has("workspace-write") })
+}
+
+/// `requested` limited to the managed modes: the strongest allowed mode at or
+/// below it, or the weakest allowed above it when none is below (a thread set
+/// to Supervised under workspace-write-only requirements runs Approve edits,
+/// never a stronger mode than the nearest allowed one).
+fn clamp_mode(requested: PermissionMode, managed: &ManagedSandbox) -> PermissionMode {
+    if managed.modes.contains(&requested) {
+        return requested;
+    }
+    let rank = |mode: PermissionMode| PermissionMode::ALL.iter().position(|candidate| *candidate == mode).unwrap_or(0);
+    managed
+        .modes
+        .iter()
+        .copied()
+        .filter(|mode| rank(*mode) < rank(requested))
+        .max_by_key(|mode| rank(*mode))
+        .or_else(|| managed.modes.iter().copied().min_by_key(|mode| rank(*mode)))
+        .unwrap_or(requested)
 }
 
 /// Codex's own background compaction (Labs, "Compact in the background"). Codex
@@ -178,20 +238,92 @@ fn config_overrides(compaction: &crate::CompactionLaunch) -> Vec<String> {
 }
 
 /// Features a title or summary must not start: they would act on its prompt.
-const ONE_SHOT_FEATURES_OFF: [&str; 5] =
-    ["features.apps=false", "features.connectors=false", "features.plugins=false", "features.hooks=false", "features.codex_hooks=false"];
+/// The tool surface is named explicitly (#297): image reading, goals and
+/// user-input are off by name, not by whatever the CLI defaults to today, so
+/// config drift cannot silently re-offer them to a helper call. Verified on
+/// codex-cli 0.164.0-alpha.9, where `goals` and `view_image` default on and
+/// these overrides flip them off in `codex features list`.
+const ONE_SHOT_FEATURES_OFF: [&str; 8] = [
+    "features.apps=false",
+    "features.connectors=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.codex_hooks=false",
+    "features.goals=false",
+    "features.view_image=false",
+    "features.default_mode_request_user_input=false",
+];
 
 /// Config keys a one-shot passes with `-c`. A CLI that starts validating keys
 /// may refuse one it no longer knows; the refused key is dropped, the request
-/// retried, and the refusal remembered for that binary (#297).
-const ONE_SHOT_CONFIG_KEYS: [&str; 6] =
-    ["features.apps", "features.connectors", "features.plugins", "features.hooks", "features.codex_hooks", "model_reasoning_effort"];
+/// retried, and the refusal remembered for that CLI version (#297), so a key
+/// only older or only newer CLIs read never breaks the helper call.
+const ONE_SHOT_CONFIG_KEYS: [&str; 9] = [
+    "features.apps",
+    "features.connectors",
+    "features.plugins",
+    "features.hooks",
+    "features.codex_hooks",
+    "features.goals",
+    "features.view_image",
+    "features.default_mode_request_user_input",
+    "model_reasoning_effort",
+];
 
-/// Keys each binary has refused, remembered for the daemon's lifetime so later
-/// one-shots do not pay the failed attempt again.
-fn refused_one_shot_keys() -> &'static std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>> {
-    static REFUSED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, String)>>> = std::sync::OnceLock::new();
+/// Keys each CLI version has refused, remembered for the daemon's lifetime
+/// so later one-shots do not pay the failed attempt again. Keyed by binary
+/// and version (#297): an upgrade that reads the key again is offered it
+/// again, and a downgrade back to a refusing version still skips it. A
+/// binary whose version cannot be read keys under `None`.
+type RefusedKeys = std::collections::HashSet<(PathBuf, Option<String>, String)>;
+
+fn refused_one_shot_keys() -> &'static std::sync::Mutex<RefusedKeys> {
+    static REFUSED: std::sync::OnceLock<std::sync::Mutex<RefusedKeys>> = std::sync::OnceLock::new();
     REFUSED.get_or_init(Default::default)
+}
+
+fn refused_keys_for(bin: &std::path::Path, version: Option<&str>) -> std::collections::HashSet<String> {
+    refused_one_shot_keys()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .filter(|(path, refused_version, _)| path == bin && refused_version.as_deref() == version)
+        .map(|(_, _, key)| key.clone())
+        .collect()
+}
+
+fn remember_refused_key(bin: &std::path::Path, version: Option<&str>, key: &str) {
+    refused_one_shot_keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((
+        bin.to_path_buf(),
+        version.map(str::to_string),
+        key.to_string(),
+    ));
+}
+
+/// The CLI version a one-shot runs, cached per binary identity (path,
+/// modification time and length) for ten minutes, like the Claude driver's
+/// version cache: an in-place upgrade changes the identity and re-probes.
+async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
+    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, Option<String>)>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let metadata = std::fs::metadata(bin).ok();
+    let (modified, len) = (metadata.as_ref().and_then(|m| m.modified().ok()), metadata.as_ref().map_or(0, |m| m.len()));
+    if let Some(version) = cache.lock().ok().and_then(|cache| {
+        cache
+            .get(bin)
+            .filter(|(known_modified, known_len, checked, _)| {
+                *known_modified == modified && *known_len == len && checked.elapsed() < std::time::Duration::from_secs(600)
+            })
+            .map(|(_, _, _, version)| version.clone())
+    }) {
+        return version;
+    }
+    let version = version_of(bin, &["--version"]).await;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), version.clone()));
+    }
+    version
 }
 
 /// The config key a failed one-shot's stderr says the CLI refused, if any.
@@ -246,11 +378,17 @@ async fn enabled_mcp_servers(
     bin: &std::path::Path,
     cwd: &std::path::Path,
     env: &std::collections::BTreeMap<String, String>,
+    refused: &std::collections::HashSet<String>,
 ) -> Vec<String> {
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
+    // A key this CLI version already refused would fail the listing too,
+    // and a failed listing keeps the user's MCP servers in the one-shot.
     for feature in &ONE_SHOT_FEATURES_OFF[..3] {
-        cmd.args(["-c", feature]);
+        if !refused.contains(feature.split('=').next().unwrap_or(feature)) {
+            cmd.args(["-c", feature]);
+        }
     }
     cmd.args(["mcp", "list", "--json"]);
     let output = match tokio::time::timeout(std::time::Duration::from_secs(10), crate::process_tree::output(&mut cmd)).await {
@@ -330,7 +468,8 @@ pub async fn read_account_limits(
 ) -> Option<Vec<koko_protocol::UsageLimit>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         // Plugin marketplace discovery can start Git and SSH during app-server startup.
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
@@ -368,7 +507,8 @@ pub async fn read_account_limits_with_credits(
 ) -> Option<(Vec<koko_protocol::UsageLimit>, Option<koko_protocol::methods::ResetCredits>)> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).envs(env);
+    cmd.current_dir(cwd);
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     if cfg!(windows) {
         for feature in &ONE_SHOT_FEATURES_OFF[..3] {
             cmd.args(["-c", feature]);
@@ -432,7 +572,8 @@ pub async fn refresh_account_login(
 ) -> std::result::Result<(), String> {
     let bin = resolve(ProviderKind::Codex, binary).map_err(|error| error.to_string())?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).map_err(|error| format!("Codex could not start to renew its login: {error}"))?;
     let initialized = catalog_call(
         &child,
@@ -465,7 +606,8 @@ pub async fn discover_skills(
 ) -> Option<Vec<SkillInfo>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).arg("app-server");
+    koko_protocol::process::apply_spawn_env(&mut cmd, env);
     let child = NdjsonChild::spawn(cmd).ok()?;
     let initialized = catalog_call(
         &child,
@@ -658,7 +800,11 @@ impl CodexDriver {
                 }
                 status.version = Some(v);
                 if ok {
-                    status.models = codex_models(&bin, context).await;
+                    let (models, managed) = codex_catalog(&bin, context).await;
+                    status.models = models;
+                    if let Some(managed) = managed {
+                        status.supported_permission_modes = managed.modes;
+                    }
                     for model in &status.models {
                         for effort in &model.efforts {
                             if !status.supported_efforts.contains(effort) {
@@ -698,26 +844,17 @@ impl AgentDriver for CodexDriver {
         let bin = resolve(ProviderKind::Codex, binary)?;
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
-        let mcp_servers = enabled_mcp_servers(&bin, cwd, env).await;
-        let mut refused: std::collections::HashSet<String> = refused_one_shot_keys()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .filter(|(path, _)| path == &bin)
-            .map(|(_, key)| key.clone())
-            .collect();
+        let version = one_shot_cli_version(&bin).await;
+        let mut refused = refused_keys_for(&bin, version.as_deref());
+        let mcp_servers = enabled_mcp_servers(&bin, cwd, env, &refused).await;
         let mut effort = Some("low");
         let result = loop {
+            let mut command = crate::binary::command(&bin).no_window();
+            command.current_dir(cwd).args(one_shot_args(&last, &mcp_servers, effort, &refused));
+            koko_protocol::process::apply_spawn_env(&mut command, env);
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(90),
-                crate::process_tree::output_with_input(
-                    crate::binary::command(&bin)
-                        .no_window()
-                        .current_dir(cwd)
-                        .args(one_shot_args(&last, &mcp_servers, effort, &refused))
-                        .envs(env),
-                    prompt.as_bytes(),
-                ),
+                crate::process_tree::output_with_input(&mut command, prompt.as_bytes()),
             )
             .await;
             let out = match out {
@@ -732,7 +869,7 @@ impl AgentDriver for CodexDriver {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             // A CLI that validates config keys, or rejects the lightest effort
             // tier: step down once (`low` to `medium`), then drop the refused
-            // key, remember it for this binary, and retry the real request.
+            // key, remember it for this CLI version, and retry the request.
             if effort == Some("low") && stderr.to_ascii_lowercase().contains("model_reasoning_effort") {
                 tracing::warn!("codex one-shot refused low effort; retrying at medium");
                 effort = Some("medium");
@@ -742,7 +879,7 @@ impl AgentDriver for CodexDriver {
                 Some(key) => {
                     tracing::warn!(key, "codex one-shot config key refused; dropping it and retrying");
                     refused.insert(key.to_string());
-                    refused_one_shot_keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((bin.clone(), key.to_string()));
+                    remember_refused_key(&bin, version.as_deref(), key);
                 }
                 None => {
                     let tail: String = stderr.chars().rev().take(500).collect::<String>().chars().rev().collect();
@@ -780,17 +917,22 @@ impl AgentDriver for CodexDriver {
             validate_codex_bridge(bridge)?;
         }
         let bin = resolve(ProviderKind::Codex, config.binary.as_ref())?;
+        if config.permission_mode == PermissionMode::Auto {
+            let version = one_shot_cli_version(&bin).await;
+            if let Some(refusal) = auto_mode_refusal(ProviderKind::Codex, version.as_deref(), AUTO_MIN_VERSION) {
+                return Err(refusal);
+            }
+        }
         let mut cmd = crate::binary::command(&bin).no_window();
         cmd.current_dir(&config.cwd).args(config_overrides(&config.compaction)).arg("app-server");
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         tracing::info!(bin = %bin.display(), cwd = %config.cwd.display(), "spawning codex app-server");
         let child = Arc::new(NdjsonChild::spawn(cmd)?);
 
         let mut lifetime = crate::ndjson::SessionLifetime::new(child.clone());
         let (tx, rx) = mpsc::channel(1024);
         let mut state = State::new(config.permission_mode);
+        state.binary = Some(bin.clone());
         state.model = config.model.clone();
         state.effort = config.effort.clone();
         let session = CodexSession::new(child, tx, state, config.native_tool_bridge.clone());
@@ -837,13 +979,29 @@ impl AgentDriver for CodexDriver {
             }
         }
 
-        let policy = policy_for(config.permission_mode);
+        // Managed requirements can forbid the mode this thread is set to: read
+        // them fresh and clamp, so the turn runs at the strongest allowed mode
+        // instead of failing to start. A failed or slow read changes nothing.
+        let managed = session
+            .call_timeout("configRequirements/read", json!({}), std::time::Duration::from_secs(5))
+            .await
+            .ok()
+            .as_ref()
+            .and_then(managed_sandbox);
+        let mode = managed.as_ref().map_or(config.permission_mode, |managed| clamp_mode(config.permission_mode, managed));
+        let policy = policy_for_managed(mode, managed.as_ref());
+        {
+            let mut state = session.state.lock().await;
+            state.mode = mode;
+            state.sandbox = policy.sandbox;
+            state.managed = managed.clone();
+        }
         let mut params = json!({
             "cwd": config.cwd,
             "approvalPolicy": policy.approval,
             "approvalsReviewer": policy.reviewer,
             "sandbox": policy.sandbox,
-            "config": thread_config(),
+            "config": thread_config(&config.additional_dirs),
         });
         if let Some(bridge) = config.native_tool_bridge.as_ref() {
             params["dynamicTools"] = Value::Array(
@@ -866,19 +1024,19 @@ impl AgentDriver for CodexDriver {
         if let Some(m) = &config.model {
             params["model"] = Value::String(m.clone());
         }
-        let (method, params) = match (&config.resume_session_id, config.fork) {
-            (Some(id), false) => {
-                params["threadId"] = Value::String(id.clone());
-                ("thread/resume", params)
-            }
-            (Some(id), true) => {
-                params["threadId"] = Value::String(id.clone());
+        let method = if let Some(id) = &config.resume_session_id {
+            params["threadId"] = Value::String(id.clone());
+            params["excludeTurns"] = Value::Bool(true);
+            if config.fork {
                 if let Some(turn) = config.rewind.as_ref().and_then(|r| r.drop_from.turn_id.clone()) {
                     params["beforeTurnId"] = Value::String(turn);
                 }
-                ("thread/fork", params)
+                "thread/fork"
+            } else {
+                "thread/resume"
             }
-            (None, _) => ("thread/start", params),
+        } else {
+            "thread/start"
         };
         let resp = session.call(method, params).await?;
         let thread_id = resp
@@ -893,8 +1051,17 @@ impl AgentDriver for CodexDriver {
         }
         // The workspace sandbox the user's config.toml gave this thread, to go
         // back to after Full access.
-        if let Some(sandbox) = resp.get("sandbox").filter(|sandbox| sandbox["type"] == "workspaceWrite") {
+        if let Some(sandbox) = resp
+            .get("sandbox")
+            .filter(|sandbox| sandbox["type"] == "workspaceWrite" && managed.as_ref().is_none_or(|managed| managed.workspace_write))
+        {
             session.state.lock().await.configured_sandbox = Some(sandbox.clone());
+        } else if writable_dirs(&config.additional_dirs).next().is_some() {
+            // Started in Full access: leaving it must still reach the thread's writable folders.
+            session.state.lock().await.configured_sandbox = Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": writable_dirs(&config.additional_dirs).collect::<Vec<_>>(),
+            }));
         }
         session.bind_thread(thread_id, model).await;
         let usage_session = session.clone();
@@ -945,8 +1112,18 @@ pub(crate) struct Policy {
 }
 
 pub(crate) fn policy_for(mode: PermissionMode) -> Policy {
+    policy_for_managed(mode, None)
+}
+
+/// `policy_for`, with Supervised on the read-only sandbox when managed
+/// requirements allow no workspace writes.
+fn policy_for_managed(mode: PermissionMode, managed: Option<&ManagedSandbox>) -> Policy {
     let (approval, reviewer, sandbox) = match mode {
-        PermissionMode::Supervised => (json!("untrusted"), "user", "workspace-write"),
+        PermissionMode::Supervised => (
+            json!("untrusted"),
+            "user",
+            if managed.is_some_and(|managed| !managed.workspace_write) { "read-only" } else { "workspace-write" },
+        ),
         PermissionMode::AcceptEdits => (json!("on-request"), "user", "workspace-write"),
         // Codex's own reviewer answers sandbox escapes (network, git metadata), so
         // they are no longer refused outright.
@@ -976,7 +1153,10 @@ pub(crate) fn policy_for(mode: PermissionMode) -> Policy {
 /// Full access never had one: it gets a bare `workspaceWrite`, which still
 /// writes in the workspace, `/tmp` and `$TMPDIR` but drops the config's extra
 /// writable roots and network setting.
-fn sandbox_policy_for(mode: PermissionMode, configured: Option<&Value>) -> Value {
+fn sandbox_policy_for_managed(mode: PermissionMode, configured: Option<&Value>, managed: Option<&ManagedSandbox>) -> Value {
+    if mode == PermissionMode::Supervised && managed.is_some_and(|managed| !managed.workspace_write) {
+        return json!({ "type": "readOnly" });
+    }
     match (mode, configured) {
         (PermissionMode::FullAccess, _) => json!({ "type": "dangerFullAccess" }),
         (_, Some(configured)) => configured.clone(),
@@ -986,8 +1166,20 @@ fn sandbox_policy_for(mode: PermissionMode, configured: Option<&Value>) -> Value
 
 /// Per-thread config for this process: Codex 0.152 made the plan tool opt-in.
 /// Older versions ignore the key and keep the tool on.
-fn thread_config() -> Value {
-    json!({ "tools.update_plan.enabled": true })
+fn thread_config(dirs: &[crate::AdditionalDir]) -> Value {
+    let mut config = json!({ "tools.update_plan.enabled": true });
+    // Codex's workspace sandbox reads anywhere, so a read-only folder needs nothing; a
+    // writable one joins the sandbox's writable roots (#997). The override replaces any
+    // `writable_roots` from config.toml for this thread only.
+    let writable: Vec<String> = writable_dirs(dirs).collect();
+    if !writable.is_empty() {
+        config["sandbox_workspace_write.writable_roots"] = json!(writable);
+    }
+    config
+}
+
+fn writable_dirs(dirs: &[crate::AdditionalDir]) -> impl Iterator<Item = String> + '_ {
+    dirs.iter().filter(|dir| dir.writable).map(|dir| dir.path.to_string_lossy().into_owned())
 }
 
 /// The kind of Codex approval "Allow for this session" answers, the way T3
@@ -1053,11 +1245,53 @@ struct RetryStall {
     info: Option<Value>,
 }
 
+/// Consecutive event-stream reconnect attempts in the current episode. The
+/// first stays silent (a healthy reconnect is not a failure); from the second
+/// one warning shows, merged under `key`, and recovery clears it.
+struct Reconnect {
+    key: String,
+    seen: u32,
+    warned: bool,
+}
+
+/// The attempt counter in a reconnect message (`Reconnecting... 2/5`), when
+/// Codex writes one.
+fn reconnect_attempt(message: &str) -> Option<u32> {
+    let tail = message.trim().rsplit(char::is_whitespace).next()?;
+    let (attempt, _of) = tail.split_once('/')?;
+    attempt.parse().ok()
+}
+
+/// A stable identity for a retry failure: the error kind Codex names, else
+/// the message without its attempt counter. A changed reason is a new entry.
+fn retry_key(message: &str, info: Option<&Value>) -> String {
+    if let Some(kind) = info.and_then(Value::as_object).and_then(|info| info.keys().next()) {
+        return kind.clone();
+    }
+    let mut key = message.trim().to_string();
+    if reconnect_attempt(&key).is_some()
+        && let Some(at) = key.rfind(char::is_whitespace)
+    {
+        key.truncate(at);
+    }
+    key.trim_end_matches(['.', '…', ' ']).to_lowercase()
+}
+
+/// Whether a retry is the event stream reconnecting, rather than the request
+/// itself being retried.
+fn is_reconnect(message: &str, info: Option<&Value>) -> bool {
+    message.trim_start().to_lowercase().starts_with("reconnecting")
+        || info.and_then(Value::as_object).is_some_and(|info| info.contains_key("responseStreamDisconnected"))
+}
+
 struct State {
     deferred_notifications: Vec<(String, Value)>,
     thread_id: Option<String>,
     turn_id: Option<String>,
     mode: PermissionMode,
+    /// The binary this session runs, so a live switch to Auto can check its
+    /// version without probing on every spawn.
+    binary: Option<PathBuf>,
     model: Option<String>,
     effort: Option<String>,
     /// The sandbox mode the Codex thread runs with now (`Policy::sandbox`).
@@ -1066,6 +1300,9 @@ struct State {
     /// workspace mode (the user's config.toml: writable roots, network), to
     /// restore after Full access.
     configured_sandbox: Option<Value>,
+    /// Managed-requirement sandbox limits read at spawn, when the harness
+    /// reported any: live mode switches clamp to them too.
+    managed: Option<ManagedSandbox>,
     /// The kinds of approval "Allow for this session" answers, by Codex
     /// thread id (the root or a subagent), as T3 Code does: every later
     /// command, or every later edit, on that thread. A permission mode
@@ -1080,6 +1317,8 @@ struct State {
     last_total_tokens: Option<Usage>,
     /// Codex said it will retry and nothing has happened since.
     retrying: Option<RetryStall>,
+    /// The current reconnect episode, if the stream is reconnecting.
+    reconnect: Option<Reconnect>,
     /// The newest turns that ended (completed, or failed by Koko after a
     /// stalled retry), oldest first and at most [`ENDED_TURNS_KEPT`]. Their
     /// late notifications are dropped: never a second completion, and never
@@ -1100,6 +1339,9 @@ struct State {
     file_changes: HashMap<String, Value>,
     /// Child Codex thread id -> active turn, when one is running.
     subagents: HashMap<String, Option<String>>,
+    /// MCP servers whose failed startup this session already warned about,
+    /// so a repeat failure adds no second notice.
+    mcp_startup_failures: HashSet<String>,
     /// Process ids returned by the experimental background terminal API.
     background_processes: HashMap<String, RuntimeTaskStats>,
     stopping_processes: HashSet<String>,
@@ -1119,14 +1361,17 @@ impl State {
             thread_id: None,
             turn_id: None,
             mode,
+            binary: None,
             model: None,
             effort: None,
             sandbox: policy_for(mode).sandbox,
             configured_sandbox: None,
+            managed: None,
             allowances: HashMap::new(),
             allowance_epoch: 0,
             last_total_tokens: None,
             retrying: None,
+            reconnect: None,
             ended_turns: std::collections::VecDeque::new(),
             abandoned_unnamed_turn: false,
             stalled_start: false,
@@ -1134,6 +1379,7 @@ impl State {
             message_ids: HashMap::new(),
             file_changes: HashMap::new(),
             subagents: HashMap::new(),
+            mcp_startup_failures: HashSet::new(),
             background_processes: HashMap::new(),
             stopping_processes: HashSet::new(),
         }
@@ -1306,6 +1552,7 @@ fn child_notification_route(method: &str) -> ChildNotificationRoute {
         | "item/completed"
         | "error" => ChildNotificationRoute::Activity,
         "item/agentMessage/delta"
+        | "item/refusal/delta"
         | "item/reasoning/summaryTextDelta"
         | "item/reasoning/textDelta"
         | "item/commandExecution/outputDelta" => ChildNotificationRoute::Forward,
@@ -1339,12 +1586,23 @@ impl CodexSession {
         let _ = self.events.send(ev).await;
     }
 
+    async fn active_subagent_turn(&self, thread_id: &str) -> Result<Option<String>> {
+        // Only the newest turn can still be running. Its items aren't needed to interrupt it.
+        let params = json!({ "threadId": thread_id, "sortDirection": "desc", "limit": 1, "itemsView": "notLoaded" });
+        let page = self.call("thread/turns/list", params).await?;
+        Ok(page.pointer("/data/0").filter(|turn| turn["status"] == "inProgress").and_then(|turn| turn["id"].as_str()).map(str::to_owned))
+    }
+
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_timeout(method, params, std::time::Duration::from_secs(120)).await
+    }
+
+    async fn call_timeout(&self, method: &str, params: Value, limit: std::time::Duration) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         self.child.write(&json!({ "id": id, "method": method, "params": params })).await?;
-        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        match tokio::time::timeout(limit, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(e))) => {
                 let recovery = if method == "thread/resume" && e.contains("already has an active writer") {
@@ -2028,7 +2286,19 @@ impl CodexSession {
         }
         // Progress on the root turn means a retry recovered.
         if method.starts_with("item/") || matches!(method, "turn/started" | "turn/plan/updated") {
-            self.state.lock().await.retrying = None;
+            let warned = {
+                let mut st = self.state.lock().await;
+                st.retrying = None;
+                st.reconnect.take().is_some_and(|reconnect| reconnect.warned)
+            };
+            if warned {
+                self.emit(DriverEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: String::new(),
+                    data: Some(json!({ "kind": "stream_reconnect_cleared" })),
+                })
+                .await;
+            }
         }
         match method {
             "account/rateLimits/updated" => {
@@ -2048,7 +2318,7 @@ impl CodexSession {
             }
             "item/started" => self.handle_item(&p["item"], false).await,
             "item/completed" => self.handle_item(&p["item"], true).await,
-            "item/agentMessage/delta" => {
+            "item/agentMessage/delta" | "item/refusal/delta" => {
                 if let (Some(id), Some(delta)) = (p.get("itemId").and_then(|i| i.as_str()), p.get("delta").and_then(|d| d.as_str())) {
                     self.emit(DriverEvent::TextDelta { message_id: id.to_string(), origin: EventOrigin::Root, delta: delta.to_string() })
                         .await;
@@ -2118,6 +2388,17 @@ impl CodexSession {
                     }
                     st.retrying = None;
                 }
+                // A turn that completes recovered: its reconnect warning goes.
+                if turn.get("status").and_then(|s| s.as_str()).unwrap_or("completed") == "completed"
+                    && self.state.lock().await.reconnect.take().is_some_and(|reconnect| reconnect.warned)
+                {
+                    self.emit(DriverEvent::Notice {
+                        level: NoticeLevel::Info,
+                        text: String::new(),
+                        data: Some(json!({ "kind": "stream_reconnect_cleared" })),
+                    })
+                    .await;
+                }
                 let status = turn.get("status").and_then(|s| s.as_str()).unwrap_or("completed");
                 let duration_ms = turn.get("durationMs").and_then(|d| d.as_u64()).unwrap_or(0);
                 let usage = self.turn_usage.lock().await.take().unwrap_or_default();
@@ -2131,19 +2412,29 @@ impl CodexSession {
                 }
                 self.pending_approvals.lock().await.clear();
                 let ev = match status {
-                    "completed" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd: None, duration_ms, anchors }
-                    }
-                    "interrupted" => {
-                        DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd: None, duration_ms, anchors }
-                    }
+                    "completed" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Completed,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: false,
+                    },
+                    "interrupted" => DriverEvent::TurnCompleted {
+                        stop_reason: StopReason::Interrupted,
+                        usage,
+                        cost_usd: None,
+                        duration_ms,
+                        anchors,
+                        partial: true,
+                    },
                     _ => {
                         let error = turn.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("turn failed").to_string();
                         let problem = crate::failure::classify_codex(turn.pointer("/error/codexErrorInfo"), &error);
                         DriverEvent::TurnFailed {
                             error,
                             problem,
-                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms })),
+                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms, partial: false })),
                         }
                     }
                 };
@@ -2152,6 +2443,10 @@ impl CodexSession {
             "error" => {
                 let msg = p.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("error").to_string();
                 let retry = p.get("willRetry").and_then(|r| r.as_bool()).unwrap_or(false);
+                let info = p.pointer("/error/codexErrorInfo");
+                let reconnect = retry && is_reconnect(&msg, info);
+                let key = retry_key(&msg, info);
+                let mut silent = false;
                 {
                     let mut st = self.state.lock().await;
                     // Each retry notice restarts the wait: Codex is still trying.
@@ -2159,15 +2454,74 @@ impl CodexSession {
                         since: tokio::time::Instant::now(),
                         turn_id: p.get("turnId").and_then(Value::as_str).map(str::to_string).or_else(|| st.turn_id.clone()),
                         message: msg.clone(),
-                        info: p.pointer("/error/codexErrorInfo").cloned(),
+                        info: info.cloned(),
                     });
+                    if reconnect {
+                        let seen = match st.reconnect.as_mut() {
+                            Some(episode) if episode.key == key => {
+                                episode.seen += 1;
+                                episode.seen
+                            }
+                            _ => {
+                                st.reconnect = Some(Reconnect { key: key.clone(), seen: 1, warned: false });
+                                1
+                            }
+                        };
+                        // Codex's own counter wins when it writes one: the
+                        // first failed attempt stays silent either way.
+                        let attempt = reconnect_attempt(&msg).unwrap_or(seen);
+                        silent = attempt < 2;
+                        if !silent && let Some(episode) = st.reconnect.as_mut() {
+                            episode.warned = true;
+                        }
+                    } else if !retry {
+                        st.reconnect = None;
+                    }
                 }
-                self.emit(DriverEvent::Notice {
-                    level: if retry { NoticeLevel::Warning } else { NoticeLevel::Error },
-                    text: if retry { format!("{msg} (retrying)") } else { msg },
-                    data: Some(p.clone()),
-                })
-                .await;
+                if !silent {
+                    let mut data = p.clone();
+                    if retry && let Some(data) = data.as_object_mut() {
+                        // A stable identity, so repeats merge into one entry
+                        // showing the latest attempt; a changed reason is new.
+                        data.insert("kind".into(), json!(if reconnect { "stream_reconnect" } else { "provider_retry" }));
+                        data.insert("key".into(), json!(key));
+                    }
+                    self.emit(DriverEvent::Notice {
+                        level: if retry { NoticeLevel::Warning } else { NoticeLevel::Error },
+                        text: if retry { format!("{msg} (retrying)") } else { msg },
+                        data: Some(data),
+                    })
+                    .await;
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                // A server that fails to start takes its tools with it, so
+                // say so once in the thread. Starting, ready and cancelled
+                // stay silent.
+                let failed_name = (p.get("status").and_then(Value::as_str) == Some("failed"))
+                    .then(|| p.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()))
+                    .flatten();
+                let first_failure = match failed_name {
+                    Some(name) => self.state.lock().await.mcp_startup_failures.insert(name.to_string()),
+                    None => false,
+                };
+                if let Some(name) = failed_name.filter(|_| first_failure) {
+                    let reason = p
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|error| !error.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            (p.get("failureReason").and_then(Value::as_str) == Some("reauthenticationRequired"))
+                                .then(|| "sign in again to use its tools".to_string())
+                        });
+                    let text = match reason {
+                        Some(reason) => format!("The MCP server {name} failed to start: {reason}"),
+                        None => format!("The MCP server {name} failed to start, so its tools are missing."),
+                    };
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                }
             }
             "warning" | "configWarning" | "deprecationNotice" => {
                 let text = p.get("message").or_else(|| p.get("summary")).and_then(|m| m.as_str()).unwrap_or("").to_string();
@@ -2218,7 +2572,7 @@ impl CodexSession {
         let (Some(id), Some(delta)) = (p.get("itemId").and_then(Value::as_str), p.get("delta").and_then(Value::as_str)) else { return };
         let (message_id, delta) = (id.to_string(), delta.to_string());
         let event = match method {
-            "item/agentMessage/delta" => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
+            "item/agentMessage/delta" | "item/refusal/delta" => DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta },
             "item/commandExecution/outputDelta" => DriverEvent::ToolOutputDelta { tool_call_id: message_id, delta },
             _ => DriverEvent::ThinkingDelta { message_id, origin: EventOrigin::Root, delta },
         };
@@ -2247,7 +2601,7 @@ impl CodexSession {
                     }
                 }
             }
-            "agentMessage" => {
+            "agentMessage" | "refusal" => {
                 if completed {
                     if owner.is_none()
                         && item.get("delivery").and_then(Value::as_str) == Some("async")
@@ -2258,7 +2612,12 @@ impl CodexSession {
                     {
                         self.emit(DriverEvent::AsyncQuestions(koko_protocol::AsyncQuestionRequest { id: id.clone(), questions })).await;
                     }
-                    let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                    let text = item
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .or_else(|| item.get("refusal").and_then(|t| t.as_str()))
+                        .unwrap_or("")
+                        .to_string();
                     self.emit_for(owner, DriverEvent::MessageCompleted { message_id: id, origin: EventOrigin::Root, text, thinking: None })
                         .await;
                 }
@@ -2646,12 +3005,15 @@ fn usage_delta(previous: Option<&Usage>, total: &Usage, last: &Usage) -> Usage {
                 output_tokens: total.output_tokens - prev.output_tokens,
                 cache_read_tokens: total.cache_read_tokens - prev.cache_read_tokens,
                 cache_write_tokens: total.cache_write_tokens.saturating_sub(prev.cache_write_tokens),
+                ..Usage::default()
             }
         }
         _ => last.clone(),
     }
 }
 
+/// Basis: `inputTokens` includes cache reads and writes. Stored as reported;
+/// the store reduces it to fresh input, for old rows too.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -2659,6 +3021,7 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("outputTokens"),
         cache_read_tokens: g("cachedInputTokens"),
         cache_write_tokens: g("cacheWriteInputTokens"),
+        ..Usage::default()
     }
 }
 
@@ -2760,7 +3123,7 @@ impl AgentSession for Handle {
 
     async fn send_message(&self, message_id: &str, message: &UserMessage) -> Result<()> {
         let s = &self.0;
-        let (thread_id, mode, model, effort, sandbox, configured_sandbox) = {
+        let (thread_id, mode, model, effort, sandbox, configured_sandbox, managed) = {
             let st = s.state.lock().await;
             (
                 st.thread_id.clone().ok_or_else(|| DriverError::Protocol("no codex thread".into()))?,
@@ -2769,6 +3132,7 @@ impl AgentSession for Handle {
                 st.effort.clone(),
                 st.sandbox,
                 st.configured_sandbox.clone(),
+                st.managed.clone(),
             )
         };
         let text = message
@@ -2821,11 +3185,12 @@ impl AgentSession for Handle {
                 cost_usd: None,
                 duration_ms: 0,
                 anchors: crate::TurnAnchors::default(),
+                partial: false,
             })
             .await;
             return Ok(());
         }
-        let policy = policy_for(mode);
+        let policy = policy_for_managed(mode, managed.as_ref());
         let mut params = json!({
             "threadId": thread_id,
             "clientUserMessageId": message_id,
@@ -2837,7 +3202,7 @@ impl AgentSession for Handle {
         // it started with, built from the user's config.toml.
         let sandbox_changed = policy.sandbox != sandbox;
         if sandbox_changed {
-            params["sandboxPolicy"] = sandbox_policy_for(mode, configured_sandbox.as_ref());
+            params["sandboxPolicy"] = sandbox_policy_for_managed(mode, configured_sandbox.as_ref(), managed.as_ref());
         }
         if let Some(m) = model {
             params["model"] = Value::String(m);
@@ -2894,7 +3259,18 @@ impl AgentSession for Handle {
     }
 
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        if mode == PermissionMode::Auto {
+            // Refuse before the mode changes, so the running session stays usable as it was.
+            let binary = self.0.state.lock().await.binary.clone();
+            if let Some(binary) = binary {
+                let version = one_shot_cli_version(&binary).await;
+                if let Some(refusal) = auto_mode_refusal(ProviderKind::Codex, version.as_deref(), AUTO_MIN_VERSION) {
+                    return Err(refusal);
+                }
+            }
+        }
         let mut state = self.0.state.lock().await;
+        let mode = state.managed.as_ref().map_or(mode, |managed| clamp_mode(mode, managed));
         if state.mode != mode {
             // "Allow for this session" holds within one permission mode.
             state.end_allowances();
@@ -3001,19 +3377,8 @@ impl AgentSession for Handle {
             RuntimeTaskKind::Agent => {
                 let thread_id = task.provider_thread_id.as_deref().unwrap_or(&task.id);
                 let mut turn_id = self.0.state.lock().await.subagents.get(thread_id).cloned().flatten();
-                if turn_id.is_none()
-                    && let Ok(thread) = self.0.call("thread/read", json!({ "threadId": thread_id, "includeTurns": true })).await
-                {
-                    turn_id = thread
-                        .pointer("/thread/turns")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .find(|turn| turn.get("status").and_then(Value::as_str) == Some("inProgress"))
-                        .and_then(|turn| turn.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
+                if turn_id.is_none() {
+                    turn_id = self.0.active_subagent_turn(thread_id).await?;
                 }
                 let turn_id = turn_id.ok_or_else(|| DriverError::Unsupported("this subagent has no active turn to interrupt".into()))?;
                 self.0.call("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id })).await.map(|_| ())
@@ -3062,6 +3427,7 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
                 used_percent,
                 window_minutes,
                 resets_at: window.get("resetsAt").and_then(Value::as_i64),
+                resets_text: None,
             })
         })
         .collect::<Vec<_>>();
@@ -3070,7 +3436,32 @@ fn parse_rate_limits(value: &Value) -> Option<Vec<koko_protocol::UsageLimit>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_requested_codex_model, parse_codex_model};
+    use super::{
+        clamp_mode, ensure_requested_codex_model, managed_sandbox, parse_codex_model, policy_for_managed, sandbox_policy_for_managed,
+    };
+    use koko_protocol::PermissionMode;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn subagent_lookup_only_requests_the_latest_turn_without_items() {
+        use super::*;
+
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, _rx) = mpsc::channel(8);
+        let session = test_session(child, events, Some("root"), None);
+        for (status, expected) in [("inProgress", Some("latest")), ("completed", None)] {
+            let child = session.clone();
+            let lookup = tokio::spawn(async move { child.active_subagent_turn("child").await });
+            let request =
+                tokio::time::timeout(std::time::Duration::from_secs(2), session.child.lines.lock().await.recv()).await.unwrap().unwrap();
+            assert_eq!(request["method"], "thread/turns/list");
+            assert_eq!(request["params"], json!({"threadId":"child","sortDirection":"desc","limit":1,"itemsView":"notLoaded"}));
+            let reply = session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap();
+            reply.send(Ok(json!({"data":[{"id":"latest","status":status}]}))).unwrap();
+            assert_eq!(lookup.await.unwrap().unwrap().as_deref(), expected);
+        }
+        session.child.kill().await;
+    }
 
     #[test]
     fn model_catalog_preserves_exact_ids_defaults_and_effort_levels() {
@@ -3106,6 +3497,34 @@ mod tests {
         assert!(ensure_requested_codex_model(Some("custom/luna"), Some("custom/luna")).is_ok());
         assert!(ensure_requested_codex_model(None, Some("gpt-6-astra")).is_ok());
         assert!(ensure_requested_codex_model(Some("custom/luna"), None).is_ok());
+    }
+
+    #[test]
+    fn managed_requirements_map_to_modes_and_clamp() {
+        let managed = managed_sandbox(&json!({
+            "requirements": { "allowedSandboxModes": ["read-only", "workspace-write"] }
+        }))
+        .unwrap();
+        assert_eq!(managed.modes, [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto]);
+        assert!(managed.workspace_write);
+        assert_eq!(clamp_mode(PermissionMode::FullAccess, &managed), PermissionMode::Auto);
+        assert_eq!(clamp_mode(PermissionMode::Supervised, &managed), PermissionMode::Supervised);
+        assert_eq!(policy_for_managed(PermissionMode::Supervised, Some(&managed)).sandbox, "workspace-write");
+
+        let read_only = managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": ["read-only"] } })).unwrap();
+        assert_eq!(read_only.modes, [PermissionMode::Supervised]);
+        assert_eq!(clamp_mode(PermissionMode::FullAccess, &read_only), PermissionMode::Supervised);
+        assert_eq!(policy_for_managed(PermissionMode::Supervised, Some(&read_only)).sandbox, "read-only");
+        assert_eq!(sandbox_policy_for_managed(PermissionMode::Supervised, None, Some(&read_only)), json!({ "type": "readOnly" }));
+
+        let workspace_only = managed_sandbox(&json!({ "allowed_sandbox_modes": ["workspace_write"] })).unwrap();
+        assert_eq!(clamp_mode(PermissionMode::Supervised, &workspace_only), PermissionMode::AcceptEdits);
+
+        // No requirements or an unknown shape is no restriction.
+        assert!(managed_sandbox(&json!({})).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": null })).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": [] } })).is_none());
+        assert!(managed_sandbox(&json!({ "requirements": { "allowedSandboxModes": ["something-new"] } })).is_none());
     }
 
     #[cfg(unix)]
@@ -3309,7 +3728,6 @@ fi
         input_items, installed_plugins, process_stats_changed, should_register_subagent,
     };
     use koko_protocol::{ContentPart, RuntimeTaskKind, RuntimeTaskStats, RuntimeTaskStatus, SkillScope, UserMessage};
-    use serde_json::json;
 
     #[test]
     fn sends_codex_skills_as_visible_text_and_structured_items() {
@@ -3418,6 +3836,62 @@ mod startup_cleanup_tests {
     }
 
     #[tokio::test]
+    async fn auto_refuses_an_old_codex_before_starting_and_live() {
+        let spawn = |version: &'static str, mode: PermissionMode| async move {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join("codex-fixture");
+            let requests = root.path().join("requests");
+            koko_protocol::process::write_executable(
+                &binary,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'codex-cli {version}\n'; exit 0; fi\nprintf 'started\n' >> \"$REQUESTS\"\nIFS= read -r line\nprintf '{{\"id\":1,\"result\":{{}}}}\n'\nIFS= read -r line\nIFS= read -r line\nprintf '{{\"id\":2,\"result\":{{}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":3,\"result\":{{\"thread\":{{\"id\":\"root\"}},\"model\":\"fixture\"}}}}\n'\nIFS= read -r line\nprintf '{{\"id\":4,\"result\":{{\"rateLimits\":{{}}}}}}\n'\nwait\n"
+                ),
+            )
+            .unwrap();
+            let result = spawn_fixture(SessionConfig {
+                cwd: root.path().into(),
+                model: None,
+                effort: None,
+                permission_mode: mode,
+                native_tool_bridge: None,
+                resume_session_id: None,
+                resume_lacks_instructions: false,
+                fork: false,
+                rewind: None,
+                binary: Some(binary),
+                env: HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]),
+                compaction: Default::default(),
+                additional_dirs: Vec::new(),
+            })
+            .await;
+            (root, requests, result)
+        };
+        // Below the minimum Auto refuses before the app-server starts.
+        let (_root, requests, result) = spawn("0.123.9", PermissionMode::Auto).await;
+        let error = result.err().expect("old Codex must refuse Auto").to_string();
+        assert!(error.contains("0.123.9") && error.contains("0.124.0"), "{error}");
+        assert!(!requests.exists(), "no app-server process started");
+        // At the minimum, unreadable, and other modes on an old binary all start.
+        for (version, mode) in [
+            ("0.124.0", PermissionMode::Auto),
+            ("custom", PermissionMode::Auto),
+            ("0.123.9", PermissionMode::Supervised),
+            ("0.123.9", PermissionMode::AcceptEdits),
+            ("0.123.9", PermissionMode::FullAccess),
+        ] {
+            let (_root, _requests, result) = spawn(version, mode).await;
+            result.unwrap().session.close().await.unwrap();
+        }
+        // Switching a live old session to Auto refuses; other modes still apply.
+        let (_root, _requests, result) = spawn("0.123.9", PermissionMode::Supervised).await;
+        let spawned = result.unwrap();
+        let error = spawned.session.set_permission_mode(PermissionMode::Auto).await.unwrap_err().to_string();
+        assert!(error.contains("0.123.9") && error.contains("0.124.0"), "{error}");
+        spawned.session.set_permission_mode(PermissionMode::AcceptEdits).await.unwrap();
+        spawned.session.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn provider_session_attach_scopes_tools_and_coordinator_instructions() {
         use crate::{NativeToolDefinition, NativeToolRestrictions};
 
@@ -3445,9 +3919,12 @@ IFS= read -r line
 printf '%s\n' "$line" >> "$REQUESTS"
 IFS= read -r line
 printf '%s\n' "$line" >> "$REQUESTS"
-printf '{"id":2,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+printf '{"id":2,"result":{}}\n'
 IFS= read -r line
-printf '{"id":3,"result":{"rateLimits":{}}}\n'
+printf '%s\n' "$line" >> "$REQUESTS"
+printf '{"id":3,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+IFS= read -r line
+printf '{"id":4,"result":{"rateLimits":{}}}\n'
 wait
 "#,
             )
@@ -3479,22 +3956,25 @@ wait
                 binary: Some(binary),
                 env: HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]),
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
             let recorded = std::fs::read_to_string(requests).unwrap();
             let lines = recorded.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
-            assert_eq!(lines.len(), 3);
-            assert_eq!(lines[2]["method"], method);
+            assert_eq!(lines.len(), 4);
+            assert_eq!(lines[2]["method"], "configRequirements/read");
+            assert_eq!(lines[3]["method"], method);
+            assert_eq!(lines[3]["params"].get("excludeTurns").and_then(Value::as_bool), resume.map(|_| true));
             assert!(lines.iter().all(|line| line["method"] != "config/read"));
-            assert_eq!(lines[2]["params"].get("developerInstructions").is_some(), coordinator || guide);
+            assert_eq!(lines[3]["params"].get("developerInstructions").is_some(), coordinator || guide);
             match (guide, coordinator) {
-                (true, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL\nCOORDINATOR ROLE SENTINEL"),
-                (true, false) => assert_eq!(lines[2]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL"),
-                (false, true) => assert_eq!(lines[2]["params"]["developerInstructions"], "COORDINATOR ROLE SENTINEL"),
+                (true, true) => assert_eq!(lines[3]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL\nCOORDINATOR ROLE SENTINEL"),
+                (true, false) => assert_eq!(lines[3]["params"]["developerInstructions"], "KOKO GUIDE SENTINEL"),
+                (false, true) => assert_eq!(lines[3]["params"]["developerInstructions"], "COORDINATOR ROLE SENTINEL"),
                 (false, false) => {}
             }
-            assert_eq!(lines[2]["params"]["dynamicTools"][0]["name"], "koko_collaboration_spawn");
+            assert_eq!(lines[3]["params"]["dynamicTools"][0]["name"], "koko_collaboration_spawn");
             spawned.session.close().await.unwrap();
         }
     }
@@ -3511,8 +3991,10 @@ read line
 printf '{"id":1,"result":{}}\n'
 read line
 read line
+printf '{"id":2,"result":{}}\n'
+read line
 (sleep 0.3; touch escaped) &
-printf '{"id":2,"error":{"message":"thread fixture already has an active writer"}}\n'
+printf '{"id":3,"error":{"message":"thread fixture already has an active writer"}}\n'
 wait
 "#,
         )
@@ -3530,6 +4012,7 @@ wait
             binary: Some(binary),
             env: HashMap::new(),
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         })
         .await;
         let error = match result {
@@ -3938,6 +4421,7 @@ mod gap_tests {
             binary: Some(binary),
             env,
             compaction: Default::default(),
+            additional_dirs: Vec::new(),
         }
     }
 
@@ -3977,10 +4461,12 @@ IFS= read -r line
 printf '{"id":1,"result":{}}\n'
 IFS= read -r line
 IFS= read -r line
-printf '%s\n' "$line" >> "$REQUESTS"
-printf '{"id":2,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+printf '{"id":2,"result":{}}\n'
 IFS= read -r line
-printf '{"id":3,"result":{"rateLimits":{}}}\n'
+printf '%s\n' "$line" >> "$REQUESTS"
+printf '{"id":3,"result":{"thread":{"id":"root"},"model":"fixture"}}\n'
+IFS= read -r line
+printf '{"id":4,"result":{"rateLimits":{}}}\n'
 wait
 "#,
         )
@@ -3998,6 +4484,60 @@ wait
         let (handle, params) = turn_start(&session, handle(&session)).await;
         assert_eq!((params["approvalPolicy"].clone(), params["approvalsReviewer"].clone()), (json!("on-request"), json!("auto_review")));
         handle.close().await.unwrap();
+    }
+
+    /// Managed requirements forbidding Full access: the probe offers no Full
+    /// access, and a thread set to it starts and turns clamped to Auto.
+    #[tokio::test]
+    async fn managed_requirements_clamp_a_full_access_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        let requests = root.path().join("requests");
+        koko_protocol::process::write_executable(
+            &binary,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$REQUESTS"
+  id=$(printf '%s' "$line" | sed 's/^{"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[]}}\n' "$id" ;;
+    *'"method":"configRequirements/read"'*)
+      printf '{"id":%s,"result":{"requirements":{"allowedSandboxModes":["read-only","workspace-write"]}}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"root"},"model":"fixture"}}\n' "$id" ;;
+    *'"method":"turn/start"'*) printf '{"id":%s,"result":{"turn":{"id":"turn-1"}}}\n' "$id" ;;
+    *'"method":"account/rateLimits/read"'*) printf '{"id":%s,"result":{"rateLimits":{}}}\n' "$id" ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let env = HashMap::from([("REQUESTS".into(), requests.to_string_lossy().into_owned())]);
+        let status = CodexDriver
+            .probe_with_context(&ProbeContext {
+                binary: Some(binary.clone()),
+                cwd: Some(root.path().into()),
+                env: env.clone().into_iter().collect(),
+            })
+            .await;
+        assert!(status.available);
+        assert_eq!(status.supported_permission_modes, [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto]);
+
+        let spawned = spawn_fixture(fixture_config(root.path(), binary, PermissionMode::FullAccess, env)).await.unwrap();
+        let session = spawned.session;
+        session.set_permission_mode(PermissionMode::FullAccess).await.unwrap();
+        session.send_message("m", &UserMessage::text("hello")).await.unwrap();
+        let lines: Vec<Value> =
+            std::fs::read_to_string(&requests).unwrap().lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let start = lines.iter().find(|line| line["method"] == "thread/start").unwrap();
+        assert_eq!(start["params"]["sandbox"], "workspace-write", "{start}");
+        assert_eq!(start["params"]["approvalPolicy"], "on-request", "{start}");
+        assert_eq!(start["params"]["approvalsReviewer"], "auto_review", "{start}");
+        let turn = lines.iter().find(|line| line["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request", "{turn}");
+        assert_eq!(turn["params"]["approvalsReviewer"], "auto_review", "{turn}");
+        session.close().await.unwrap();
     }
 
     /// Item 2: a permission request is an approval, and approving grants what it asked for.
@@ -4066,7 +4606,9 @@ IFS= read -r line
 printf '{{"id":1,"result":{{}}}}\n'
 IFS= read -r line
 IFS= read -r line
-printf '{{"id":2,"result":{{"thread":{{"id":"root"}},"model":"fixture","sandbox":{configured}}}}}\n'
+printf '{{"id":2,"result":{{}}}}\n'
+IFS= read -r line
+printf '{{"id":3,"result":{{"thread":{{"id":"root"}},"model":"fixture","sandbox":{configured}}}}}\n'
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$REQUESTS"
   case "$line" in
@@ -4376,6 +4918,8 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
 
     /// Item 9: a title is generated without saving a session, without the
     /// user's MCP servers, apps, plugins or hooks, and with the prompt on stdin.
+    /// The tool surface is explicit (#297): image reading, goals and
+    /// user-input are off by name, not by CLI default.
     #[tokio::test]
     async fn one_shots_run_ephemeral_without_mcp_plugins_or_hooks() {
         let root = tempfile::tempdir().unwrap();
@@ -4383,6 +4927,7 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
         koko_protocol::process::write_executable(
             &binary,
             r##"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "mcp" ]; then
     printf '[{"name":"github","enabled":true},{"name":"dotted.name","enabled":true},{"name":"off","enabled":false}]\n'
@@ -4408,7 +4953,15 @@ printf 'A short title\n' > "$last"
         let args = args.lines().collect::<Vec<_>>();
         assert!(args.contains(&"--ephemeral"), "{args:?}");
         assert!(args.contains(&r#"mcp_servers={"github"={enabled=false},"dotted.name"={enabled=false}}"#), "{args:?}");
-        for feature in ["features.plugins=false", "features.apps=false", "features.hooks=false", "features.codex_hooks=false"] {
+        for feature in [
+            "features.plugins=false",
+            "features.apps=false",
+            "features.hooks=false",
+            "features.codex_hooks=false",
+            "features.goals=false",
+            "features.view_image=false",
+            "features.default_mode_request_user_input=false",
+        ] {
             assert!(args.contains(&feature), "{feature} in {args:?}");
         }
         assert!(args.contains(&"model_reasoning_effort=\"low\""), "lightest effort, not the user's full effort: {args:?}");
@@ -4426,6 +4979,7 @@ printf 'A short title\n' > "$last"
         koko_protocol::process::write_executable(
             &binary,
             r##"#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'codex-cli 0.154.0\n'; exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "mcp" ]; then printf '[]\n'; exit 0; fi
   if [ "$arg" = "features.codex_hooks=false" ]; then
@@ -4450,12 +5004,88 @@ printf 'Recovered title\n' > "$last"
         let args = std::fs::read_to_string(root.path().join("args")).unwrap();
         assert!(!args.contains("features.codex_hooks"), "{args}");
         assert!(args.contains("features.hooks=false"), "only the refused key is dropped: {args}");
+        // The explicit tool-surface keys ride the same drop-and-retry path, so
+        // a CLI too old to know one still generates instead of failing (#297).
+        for key in ["features.goals", "features.view_image", "features.default_mode_request_user_input"] {
+            assert_eq!(super::refused_config_key(&format!("unknown key {key}")), Some(key));
+        }
+    }
+
+    /// Refused-key memory is keyed by CLI version (#297): an upgrade is
+    /// offered the key again, and returning to the refusing version skips
+    /// it without paying a failed attempt.
+    #[tokio::test]
+    async fn one_shot_refused_keys_are_remembered_per_cli_version() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        let write_fixture = |version: &str, padding: &str| {
+            std::fs::write(root.path().join("version"), version).unwrap();
+            koko_protocol::process::write_executable(
+                &binary,
+                format!(
+                    r##"#!/bin/sh
+# {padding}
+if [ "$1" = "--version" ]; then printf 'codex-cli %s\n' "$(cat '{root}/version')"; exit 0; fi
+for arg in "$@"; do
+  if [ "$arg" = "mcp" ]; then printf '[]\n'; exit 0; fi
+done
+printf 'attempt\n' >> '{root}/attempts'
+if [ "$(cat '{root}/version')" = "1.0.0" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "features.codex_hooks=false" ]; then
+      printf 'Error loading config: unknown key features.codex_hooks\n' >&2
+      exit 1
+    fi
+  done
+fi
+printf '%s\n' "$@" > '{root}/args'
+cat > /dev/null
+last=""
+take=0
+for arg in "$@"; do
+  if [ "$take" = 1 ]; then last="$arg"; take=0; fi
+  [ "$arg" = "--output-last-message" ] && take=1
+done
+printf 'Versioned title\n' > "$last"
+"##,
+                    root = root.path().display()
+                ),
+            )
+            .unwrap();
+        };
+        let attempts = || std::fs::read_to_string(root.path().join("attempts")).unwrap_or_default().lines().count();
+        let args = || std::fs::read_to_string(root.path().join("args")).unwrap();
+
+        write_fixture("1.0.0", "a");
+        let title = CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert_eq!(title, "Versioned title");
+        assert!(!args().contains("features.codex_hooks"), "refused key dropped: {}", args());
+        assert_eq!(attempts(), 2, "one refusal, one retry");
+
+        // The upgrade reads the key again, so it is offered again. The
+        // longer padding changes the binary identity, as an upgrade would.
+        write_fixture("2.0.0", "a longer padding for the upgraded binary");
+        CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert!(args().contains("features.codex_hooks=false"), "upgrade re-offers the key: {}", args());
+        assert_eq!(attempts(), 3);
+
+        // Back on the refusing version the key is skipped up front.
+        write_fixture("1.0.0", "a");
+        CodexDriver.one_shot(root.path(), "Name it", Some(&binary), &Default::default()).await.unwrap();
+        assert!(!args().contains("features.codex_hooks"), "downgrade still skips it: {}", args());
+        assert_eq!(attempts(), 4, "remembered, so no failed attempt");
     }
 
     /// Item 10: the plan tool is on, and a plan update is a plan tool call.
     #[tokio::test]
     async fn plan_updates_are_plan_tool_calls() {
-        assert_eq!(thread_config()["tools.update_plan.enabled"], true);
+        assert_eq!(thread_config(&[])["tools.update_plan.enabled"], true);
+        assert!(thread_config(&[]).get("sandbox_workspace_write.writable_roots").is_none());
+        let dirs = [
+            crate::AdditionalDir { path: "/work/api".into(), writable: true },
+            crate::AdditionalDir { path: "/refs/specs".into(), writable: false },
+        ];
+        assert_eq!(thread_config(&dirs)["sandbox_workspace_write.writable_roots"], json!(["/work/api"]));
         let (session, mut rx) = echo_session(PermissionMode::Supervised);
         let plan = json!([{ "step": "Read the driver", "status": "completed" }, { "step": "Fix it", "status": "inProgress" }]);
         session
@@ -4504,6 +5134,84 @@ printf 'Recovered title\n' > "$last"
             .handle_notification("turn/completed", &json!({ "threadId": "root", "turn": { "id": "turn-1", "status": "interrupted" } }))
             .await;
         assert!(drain(&mut rx).is_empty(), "the stopped turn ends once");
+        session.child.kill().await;
+    }
+
+    /// A reconnect warns only from the second consecutive failed attempt,
+    /// under one stable identity, and recovery clears the warning.
+    #[tokio::test]
+    async fn a_reconnect_warns_from_the_second_attempt_and_clears_on_recovery() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let reconnect = |attempt: u32| {
+            json!({ "threadId": "root", "turnId": "turn-1", "willRetry": true,
+                "error": { "message": format!("Reconnecting... {attempt}/5"),
+                           "codexErrorInfo": { "responseStreamDisconnected": { "httpStatusCode": null } } } })
+        };
+        session.handle_notification("error", &reconnect(1)).await;
+        assert!(drain(&mut rx).is_empty(), "the first failed reconnect stays silent");
+        session.handle_notification("error", &reconnect(2)).await;
+        session.handle_notification("error", &reconnect(3)).await;
+        let warnings: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, data } => Some((level, text, data.unwrap())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warnings.len(), 2, "one warning per attempt from the second: {warnings:?}");
+        assert!(warnings.iter().all(|(level, _, data)| *level == NoticeLevel::Warning && data["kind"] == "stream_reconnect"));
+        assert_eq!(warnings[0].2["key"], warnings[1].2["key"], "repeats share one identity and merge");
+        assert!(warnings[1].1.contains("3/5"), "the merged entry shows the latest attempt: {}", warnings[1].1);
+        // Progress is recovery: the warning clears with no leftover entry.
+        session.handle_notification("item/started", &json!({ "threadId": "root", "item": { "type": "reasoning", "id": "r" } })).await;
+        let cleared: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { data, .. } => data,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cleared, [json!({ "kind": "stream_reconnect_cleared" })]);
+        // A later episode starts silent again.
+        session.handle_notification("error", &reconnect(1)).await;
+        assert!(drain(&mut rx).is_empty(), "a new episode's first attempt stays silent");
+        session.child.kill().await;
+    }
+
+    /// A Codex MCP server that fails to start warns once in the thread,
+    /// naming the server and the reason. Starting and ready stay silent,
+    /// and the same server failing again adds no duplicate.
+    #[tokio::test]
+    async fn a_failed_mcp_server_startup_warns_once() {
+        let (session, mut rx) = echo_session(PermissionMode::Supervised);
+        let status = |name: &str, status: &str, error: Value| json!({ "threadId": "root", "name": name, "status": status, "error": error, "failureReason": null });
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "starting", Value::Null)).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "ready", Value::Null)).await;
+        assert!(drain(&mut rx).is_empty(), "starting and ready stay silent");
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        session.handle_notification("mcpServer/startupStatus/updated", &status("linear", "failed", json!("subscription expired"))).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [(NoticeLevel::Warning, "The MCP server linear failed to start: subscription expired".to_string())],
+            "one warning, no duplicate on the repeat failure"
+        );
+        // A different server failing is its own warning.
+        session.handle_notification("mcpServer/startupStatus/updated", &status("figma", "failed", Value::Null)).await;
+        let notices: Vec<_> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|event| match event {
+                DriverEvent::Notice { level, text, .. } => Some((level, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, [(NoticeLevel::Warning, "The MCP server figma failed to start, so its tools are missing.".to_string())]);
         session.child.kill().await;
     }
 

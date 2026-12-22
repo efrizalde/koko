@@ -598,6 +598,7 @@ impl Orchestrator {
             from_thread: thread.id,
             from_title: thread.title.clone(),
             tags: thread.tags.clone(),
+            goal: self.inner.store.thread_goal(thread.id).ok().flatten(),
             items: history.items,
             omitted: history.omitted,
         };
@@ -1102,6 +1103,7 @@ impl Orchestrator {
         let permission_mode = narrower(slot.wanted.permission_mode, origin.permission_cap);
         super::antigravity_rules::require_full_access_here(&self.inner.drivers, kind, permission_mode, &hub.self_name())?;
         let thread = Thread {
+            roots: Vec::new(),
             id: thread_id,
             project_id: project.id,
             title: params.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| params.from_title.clone()),
@@ -1127,6 +1129,7 @@ impl Orchestrator {
             snoozed_until: None,
             snoozed_indefinitely: false,
             snooze_woke_at: None,
+            last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -1144,6 +1147,7 @@ impl Orchestrator {
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.inner.store.thread_set_tags(thread.id, &thread.tags).map_err(internal)?;
         let created = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(internal)?;
+        self.adopt_thread_goal(thread.id, params.goal.clone()).map_err(internal)?;
         let mut thread = Thread { last_seq: created.seq, ..thread };
         self.inner.store.thread_upsert(&thread).map_err(internal)?;
         self.move_ensure_history(&thread, params, from, &from_name).map_err(internal)?;

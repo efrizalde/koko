@@ -495,7 +495,8 @@ pub fn exec_from_args(args: &[std::ffi::OsString]) -> Result<()> {
     };
     program_args.extend(rest);
     let mut command = std::process::Command::new(&program);
-    command.args(&program_args).envs(&env);
+    command.args(&program_args);
+    koko_protocol::process::apply_spawn_env_std(&mut command, &env);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

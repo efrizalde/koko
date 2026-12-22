@@ -62,7 +62,7 @@ async function transcript(theme: string) {
     await f.app.getByTestId('idle-compaction-toggle-turn2').click()
     await f.app.getByTestId('idle-compaction-card-turn2').waitFor()
     await settle(f, 500)
-    for (const text of ['Compacted', '312K → 38K tokens · 2 minutes before the 1-hour cache expired', 'Your next message starts from a summary instead of re-reading the whole thread.', 'Change in Settings']) {
+    for (const text of ['Compacted', '312K', '38K', '−88%', 'now', 'before', '688K', 'left of 1M', '2 minutes before the 1-hour cache expired', 'Your next message starts from a summary instead of re-reading the whole thread.', 'Change in Settings']) {
       assert.ok(await has(f, text), `painted: ${text}`)
     }
     await f.app.screenshot({ path: `${out}/compaction-notice-${theme}.png` })

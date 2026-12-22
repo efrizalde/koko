@@ -8,6 +8,8 @@
 //! continuation. The failed attempt's usage and cost ride in the turn's
 //! `pending_completion`, so they settle exactly once with whatever ends the
 //! turn: the continuation, a second failure, or Stop during the wait.
+//! The wait itself is shared with the network-edge retry (`network_edge.rs`),
+//! so Stop, held input and a provider exit settle either wait the same way.
 //! Recovery is attempted at most once per turn, never for a subagent thread
 //! or a Koko-internal turn, and never for a login another machine lent
 //! (`login_borrow.rs` owns those).
@@ -26,6 +28,9 @@ pub(super) struct LoginRecoveryWait {
     /// The failure that started the wait, reported as-is if recovery fails.
     pub(super) error: String,
     pub(super) problem: Option<koko_protocol::rpc::Problem>,
+    /// `Some(attempt)` when this wait is a network-edge retry (`network_edge.rs`)
+    /// rather than a login refresh: the attempt about to be sent, 1-based.
+    pub(super) network_edge_attempt: Option<u8>,
     /// Input that arrived during the wait: (id, as written, as sent to the
     /// provider). Sent in place of the synthetic continuation, in order.
     pub(super) user_messages: Vec<(MessageId, UserMessage, UserMessage)>,
@@ -79,21 +84,13 @@ impl Orchestrator {
             return false;
         }
         turn.login_recovery_attempted = true;
-        // The failed attempt's accounting settles with the turn's end.
-        if let Some(accounting) = accounting {
-            let carried = PendingTurnCompletion {
-                stop_reason: StopReason::Completed,
-                usage: accounting.usage.clone(),
-                cost_usd: accounting.cost_usd,
-                duration_ms: accounting.duration_ms,
-                anchors: TurnAnchors::default(),
-            };
-            match turn.pending_completion.as_mut() {
-                Some(pending) => pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors),
-                None => turn.pending_completion = Some(carried),
-            }
-        }
-        turn.login_recovery = Some(LoginRecoveryWait { error: error.to_string(), problem: problem.clone(), user_messages: Vec::new() });
+        Self::carry_failed_accounting(turn, accounting);
+        turn.login_recovery = Some(LoginRecoveryWait {
+            error: error.to_string(),
+            problem: problem.clone(),
+            network_edge_attempt: None,
+            user_messages: Vec::new(),
+        });
         tracing::info!(%thread_id, turn_id = %turn.id, "the login token may have expired; refreshing it and holding the turn open");
         let (this, live, turn_id, error) = (self.clone(), live.clone(), turn.id, error.to_string());
         tokio::spawn(async move {
@@ -101,6 +98,31 @@ impl Orchestrator {
             this.finish_login_recovery(thread_id, &live, turn_id, outcome).await;
         });
         true
+    }
+
+    /// Carry a failed attempt's accounting in the turn's `pending_completion`,
+    /// so it settles exactly once with whatever ends the turn.
+    pub(super) fn carry_failed_accounting(turn: &mut ActiveTurn, accounting: &Option<Box<koko_drivers::TurnAccounting>>) {
+        if let Some(accounting) = accounting {
+            let carried = PendingTurnCompletion {
+                stop_reason: StopReason::Completed,
+                usage: accounting.usage.clone(),
+                // A negative reported cost reads as unreported, as in segment merging.
+                cost_usd: accounting.cost_usd.filter(|cost| *cost >= 0.0),
+                duration_ms: accounting.duration_ms,
+                anchors: TurnAnchors::default(),
+                partial: true,
+                recorded_usage: Usage::default(),
+                recorded_cost_usd: None,
+                recorded_duration_ms: 0,
+            };
+            match turn.pending_completion.as_mut() {
+                Some(pending) => {
+                    pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors, true)
+                }
+                None => turn.pending_completion = Some(carried),
+            }
+        }
     }
 
     /// The refresh answered. Continue the held turn in place when the login
@@ -120,26 +142,65 @@ impl Orchestrator {
             self.fail_login_recovery(thread_id, live, wait).await;
             return;
         }
-        let _ = self.emit(
-            thread_id,
-            Some(turn_id),
-            EventPayload::ProviderNotice {
-                level: NoticeLevel::Info,
-                text: "Login token had expired; refreshed and continued".into(),
-                data: None,
-                problem: None,
-            },
-        );
+        self.send_held_continuation(thread_id, live, turn_id, wait, CONTINUATION, Some("Login token had expired; refreshed and continued"))
+            .await;
+    }
+
+    /// Send a held turn's continuation: real input that arrived during the
+    /// wait, in order, or the synthetic `continuation` when none did. The
+    /// notice (when given) says the turn continued, so it is emitted only
+    /// once the continuation actually went out. A send that fails partway
+    /// queues only the held input that never reached the provider, so input
+    /// the agent already received is not delivered again as a follow-up, and
+    /// the retained failure ends the turn.
+    pub(super) async fn send_held_continuation(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn_id: TurnId,
+        wait: LoginRecoveryWait,
+        continuation: &str,
+        notice: Option<&str>,
+    ) {
         let prompts: Vec<(String, UserMessage)> = if wait.user_messages.is_empty() {
-            vec![(Uuid::now_v7().to_string(), UserMessage::text(CONTINUATION))]
+            vec![(Uuid::now_v7().to_string(), UserMessage::text(continuation))]
         } else {
             wait.user_messages.iter().map(|(id, _, provider)| (id.to_string(), provider.clone())).collect()
         };
-        for (message_id, message) in prompts {
+        for (sent, (message_id, message)) in prompts.into_iter().enumerate() {
             if let Err(error) = live.session.send_message(&message_id, &message).await {
-                tracing::warn!(%thread_id, %turn_id, %error, "the refreshed login's continuation could not be sent");
+                tracing::warn!(%thread_id, %turn_id, %error, "the held turn's continuation could not be sent");
+                // A network-edge send that never went out ends the retries:
+                // the retained failure below must not plan another one.
+                if wait.network_edge_attempt.is_some() {
+                    let mut turn = live.turn.lock().await;
+                    if let Some(turn) = turn.as_mut().filter(|turn| turn.id == turn_id) {
+                        turn.network_edge_attempts = super::network_edge::MAX_RETRIES;
+                    }
+                }
+                let mut wait = wait;
+                wait.user_messages.drain(..sent.min(wait.user_messages.len()));
                 self.fail_login_recovery(thread_id, live, wait).await;
                 return;
+            }
+        }
+        if let Some(text) = notice {
+            let _ = self.emit(
+                thread_id,
+                Some(turn_id),
+                EventPayload::ProviderNotice { level: NoticeLevel::Info, text: text.into(), data: None, problem: None },
+            );
+        }
+    }
+
+    /// Queue real input held during the wait for the next turn, so input
+    /// already acknowledged to the user is never lost when the recovery
+    /// does not continue this turn.
+    pub(super) fn queue_held_input(&self, thread_id: ThreadId, wait: &LoginRecoveryWait) {
+        for (id, message, _) in &wait.user_messages {
+            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone(), paused: false };
+            if let Err(error) = self.enqueue(queued) {
+                tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
             }
         }
     }
@@ -147,13 +208,8 @@ impl Orchestrator {
     /// Recovery did not continue the turn: real input held during the wait
     /// queues for the next turn instead of being lost, and the retained
     /// failure ends this one (its accounting settles in the failure path).
-    async fn fail_login_recovery(&self, thread_id: ThreadId, live: &Arc<LiveSession>, wait: LoginRecoveryWait) {
-        for (id, message, _) in &wait.user_messages {
-            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone() };
-            if let Err(error) = self.enqueue(queued) {
-                tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
-            }
-        }
+    pub(super) async fn fail_login_recovery(&self, thread_id: ThreadId, live: &Arc<LiveSession>, wait: LoginRecoveryWait) {
+        self.queue_held_input(thread_id, &wait);
         let _ = self
             .process_driver_event(
                 thread_id,
@@ -192,6 +248,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     anchors: TurnAnchors::default(),
+                    partial: false,
                 },
                 false,
             )
@@ -204,6 +261,10 @@ impl Orchestrator {
     /// of reporting the exit as a new failure.
     pub(super) fn fail_retained_login_recovery(&self, thread_id: ThreadId, turn: &mut ActiveTurn) -> bool {
         let Some(wait) = turn.login_recovery.take() else { return false };
+        // Held input was already acknowledged to the user; like the other
+        // failure path it queues for the next turn instead of vanishing
+        // with the exited provider.
+        self.queue_held_input(thread_id, &wait);
         self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
         let _ = self.emit(thread_id, Some(turn.id), EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem });
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id) {
@@ -228,14 +289,17 @@ impl Orchestrator {
         let mut duration_ms = 0;
         let mut reported = false;
         if let Some(carried) = carried {
-            usage.add(&carried.usage);
-            cost_usd = carried.cost_usd;
-            duration_ms = carried.duration_ms;
+            // Only what the row does not already hold: a settled segment
+            // recorded its delta when it landed.
+            let (delta_usage, delta_cost, delta_duration) = carried.unrecorded();
+            usage.add(&delta_usage);
+            cost_usd = delta_cost;
+            duration_ms = delta_duration;
             reported = true;
         }
         if let Some(accounting) = accounting {
             usage.add(&accounting.usage);
-            cost_usd = match (cost_usd, accounting.cost_usd) {
+            cost_usd = match (cost_usd, accounting.cost_usd.filter(|cost| *cost >= 0.0)) {
                 (Some(left), Some(right)) => Some(left + right),
                 (left, right) => left.or(right),
             };
@@ -246,7 +310,7 @@ impl Orchestrator {
             return;
         }
         let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return };
-        if let Err(error) = self.inner.store.usage_insert(&TurnUsageRow {
+        if let Err(error) = self.inner.store.usage_add(&TurnUsageRow {
             turn_id,
             thread_id,
             provider: thread.provider.kind,
@@ -255,6 +319,7 @@ impl Orchestrator {
             cost_usd,
             duration_ms,
             at: Utc::now(),
+            partial: true,
         }) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not record a failed attempt's usage");
         }

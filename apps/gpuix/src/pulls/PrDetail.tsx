@@ -1,14 +1,14 @@
 import { Icon, glyph } from '../icons.tsx'
 import { SpinIcon } from '../kit/Spin.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Link01Icon, LinkSquare02Icon, Robot01Icon } from '@hugeicons/core-free-icons'
+const REVIEW_ICON = glyph('message-square-quote')
 import { useEffect, useMemo, useState } from 'react'
 import { clearReviewDraft, reuseReviewDraftText, reviewDraftIsStale } from '@/state/prReviewModel'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { approveHeader, approvalNote, assessPullRequest, groupChecks, isGitLabMergeRequest, type CheckGroup } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { ownProjectId, useApp } from '../state.ts'
-import { Menu, MenuItem, MenuSeparator, Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
+import { Menu, MenuCheckboxItem, MenuItem, MenuSeparator, Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { popoverStyle, PopupLayer } from '../composer/Menu.tsx'
 import { getNav } from '../nav/store.ts'
 import { ensureLoaded, useComposer } from '../composer/store.ts'
@@ -35,10 +35,14 @@ import { readView, saveView, type PrSection } from './viewState.ts'
 import { useFlash } from './detail/useFlash.ts'
 import { focusActions } from './actions/store.ts'
 import { prCall, usePullMachine } from './client.ts'
+import { followPull, unfollowPull, useFollowing } from './follow.ts'
 import { completeRun } from './knownPulls.ts'
 import { openRunTarget } from './openRun.ts'
-import { githubPull, resolveActions } from './tabTargets.ts'
+import { bitbucketPipeline, githubPull, resolveActions, reviewLink } from './tabTargets.ts'
+import { RunDetail } from './actions/RunDetail.tsx'
+import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { goPage } from '../nav/history.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Tab = PrSection
 /** What a confirmation dialog is for: the merge and close of the verdict card, and "Check out in conversation" of the ⋯ menu. */
@@ -48,6 +52,8 @@ const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase a
 export function Detail({ project, number, repo, onBack, width, onChanged, showBack = true, viewKey }: { viewKey?: string; project: Project; number: number; /** Group projects: the member repository the pull request is in. */ repo?: string; onBack: () => void; width: number; onChanged: () => void; showBack?: boolean }) {
   const t = useTheme()
   const machine = usePullMachine(project.id)
+  const followTarget = { projectId: project.id, number, ...(repo ? { repo } : {}), ...(machine ? { machine } : {}) }
+  const following = useFollowing(followTarget)
   const review = useReview(project.id, number, repo)
   const memberName = repo ? project.members?.find(m => m.path === repo)?.name ?? repo : undefined
   const { detail, loading, error } = review
@@ -65,6 +71,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const [approveArmed, setApproveArmed] = useState<string | null>(null)
   const [approveFailed, setApproveFailed] = useState(false)
   const [cardFailed, setCardFailed] = useState(false)
+  const [pipeline, setPipeline] = useState<{ runId: number; error?: unknown } | null>(null)
   const threads = useApp(s => s.threads)
   const settings = useComposer(s => s.settings)
   useEffect(() => { ensureLoaded() }, [])
@@ -121,8 +128,22 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   }
   const side = detail && assessment && <Sidebar detail={detail} assessment={assessment} groups={groups} compact={width < SIDEBAR_BREAKPOINT} pending={pending} error={cardFailed && !confirmation ? `${actionFailure(review.actionError ?? 'The action failed')} Check the ${requestName} on ${forge} and try again.` : null} canAgent={!gitlab && !bitbucket && !repo && !busyThread && !!settings}
     onRequest={request} onFixChecks={() => startAgent('checks', failingNames(groups))} onFixGroup={(group: CheckGroup) => startAgent('checks', [group.label])} onAddressFeedback={() => startAgent('feedback', requestChanges)} onTimeline={() => go('timeline')}
-    onOpenCheck={pr ? async url => {
+    onOpenCheck={pr && detail ? async url => {
       // Only this pull request's own repository: a check that points elsewhere keeps its browser link.
+      if (bitbucket) {
+        const link = bitbucketPipeline(url)
+        if (!link || link.remote !== reviewLink(pr.url)?.remote) return false
+        try {
+          // The daemon only reads the pipeline when it built the commit this check reports on.
+          await prCall(project.id, 'github.actions.run', { project_id: project.id, ...(repo ? { repo } : {}), run_id: link.runId, head_sha: detail.head_sha }, machine)
+          setPipeline({ runId: link.runId })
+        } catch (error) {
+          const message = errorMessage(error)
+          if (/different commit|another repository/.test(message)) return false
+          setPipeline({ runId: link.runId, error })
+        }
+        return true
+      }
       const remote = githubPull(pr.url)?.remote
       const target = remote ? resolveActions(url, [{ projectId: project.id, ...(repo ? { repo } : {}), remote }]) : null
       const run = target && await completeRun(target, (id, method, params) => prCall(id, method, params, machine))
@@ -132,7 +153,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     onOpenActions={pr && !bitbucket && !gitlab ? () => { goPage('pulls'); focusActions({ projectId: project.id, ...(repo ? { repo } : {}), branch: pr.head }) } : undefined} />
   return <div testId="pr-detail" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 6, minHeight: 46, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
-      {showBack && <IconButton icon={N.arrowLeft} label="Back to pull requests" testId="pr-back" onClick={onBack} />}
+      {showBack && <IconButton icon={A.backPulls} motion="backPulls" label="Back to pull requests" testId="pr-back" onClick={onBack} />}
       {/* Summary, Changes and Timeline are tabs (ADE-55 §2.7), not a segmented control. */}
       <div style={{ ...row, height: 38, flexShrink: 1, minWidth: 0 }}>
         <Tabs testId="pr-tab" minWidth={0} overflow={false} animate={false} underlineGap={9} active={tab} onSelect={(key) => go(key as Tab)}
@@ -144,12 +165,13 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       </div>
       <div style={{ flexGrow: 1 }} />
       {loading && <SpinIcon testId="pr-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
-      {pr && <IconButton icon={N.external} label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
+      {pr && <IconButton icon={N.external} motion="openBrowser" label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
       <div style={{ position: 'relative', display: 'flex' }}>
-        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More actions" testId="pr-more-trigger" />}>
+        <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={A.menuPull} motion="menuPull" label="More actions" testId="pr-more-trigger" />}>
           <MenuItem id="refresh" testId="pr-refresh-detail" label="Refresh" disabled={loading} onSelect={review.refresh} />
           <MenuItem id="copy" testId="pr-copy-link" label="Copy link" disabled={!pr} onSelect={() => pr && copy(pr.url)} />
           <MenuItem id="github" testId="pr-open-github" label={`Open on ${forge}`} disabled={!pr} onSelect={() => pr && openUrl(pr.url)} />
+          {(following || (detail && pr?.state === 'OPEN')) && <MenuCheckboxItem id="follow" testId="pr-follow" label="Follow for updates" checked={following} onCheckedChange={checked => checked && detail ? followPull(followTarget, detail) : unfollowPull(followTarget)} />}
           {detail && !repo && !gitlab && !bitbucket && <MenuSeparator />}
           {detail && !repo && !gitlab && !bitbucket && <MenuItem id="send" testId="pr-send" label="Send to agent…" onSelect={() => { setSendOpen(true); setReviewOpen(false) }} />}
           {detail && !repo && !bitbucket && !gitlab && pr?.state === 'OPEN' && <MenuItem id="checkout" testId="pr-checkout" label="Check out in conversation" disabled={review.busy || !linked || busyThread} onSelect={() => openConfirmation({ kind: 'checkout' })} />}
@@ -165,13 +187,20 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
         {!gitlab && !bitbucket && approve.kind === 'approved' && <StatusChip tone="success" icon={G.reviewOk} testId="pr-approved">Approved</StatusChip>}
         {!gitlab && !bitbucket && approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
         {approveFailed && review.actionError && <div testId="pr-approve-error"><Label color={t.red} size={12}>{actionFailure(review.actionError)}</Label></div>}
-        <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={N.pencil} chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
+        <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={REVIEW_ICON} motion="reviewPull" chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
         {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.green} /><Label color={t.green} size={14}>Merged</Label></div>}
       </>}
     </div>
     {error && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this pull request" refresh={review.refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label={`Loading ${requestName}…`} /></div>}
     {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} renameError={review.renameError} onRename={async title => { const ok = await review.rename(title); if (ok) onChanged(); return ok }} /> : tab === 'changes' ? <Changes viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
+    {pipeline && detail && <Dialog testId="pr-pipeline" width={920} onClose={() => setPipeline(null)}>
+      <div style={{ height: 620, display: 'flex', flexDirection: 'column' }}>
+        {pipeline.error
+          ? <><DialogHeader title="Pipeline" onClose={() => setPipeline(null)} /><div style={{ padding: 24 }}><Problem error={pipeline.error} projectId={project.id} noun="this pipeline" refresh={() => { const runId = pipeline.runId; setPipeline(null); void prCall(project.id, 'github.actions.run', { project_id: project.id, ...(repo ? { repo } : {}), run_id: runId, head_sha: detail.head_sha }, machine).then(() => setPipeline({ runId }), error => setPipeline({ runId, error })) }} /></div></>
+          : <RunDetail key={pipeline.runId} target={{ projectId: project.id, ...(repo ? { repo } : {}) }} runId={pipeline.runId} usual={null} width={920} height={620} showBack visible onBack={() => setPipeline(null)} backLabel="Back to pull request" headSha={detail.head_sha} onActive={() => {}} onChanged={() => { review.refresh(); onChanged() }} onOpenRun={runId => setPipeline({ runId })} />}
+      </div>
+    </Dialog>}
     {confirmation && detail && <ConfirmDialog confirmation={confirmation} number={number} base={pr?.base} linkedTitle={linked?.title} review={review} close={() => setConfirmation(null)} onDone={(request) => { if (request.kind === 'merge') flashMerged(); setConfirmation(null); onChanged() }} linkedId={linked?.id} />}
   </div>
 }

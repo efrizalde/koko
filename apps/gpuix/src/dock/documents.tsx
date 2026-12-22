@@ -17,14 +17,15 @@ import { FileViewer } from './Explorer.tsx'
 import { ReviewPane } from './Review.tsx'
 import { DOCK_ICONS } from './icons.ts'
 import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, getDock, moveTab, setDock, useDock, type DockTab } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 export function documentLabel(tab: DockTab) {
   const doc = dockDocument(tab)
   switch (doc?.kind) {
-    case 'preview': return { label: 'Browser', icon: DOCK_ICONS.preview }
-    case 'terminal': return { label: 'Terminal', icon: DOCK_ICONS.terminal }
-    case 'file': return { label: doc.path.split('/').pop()!, icon: N.file }
-    case 'diff': return { label: doc.path?.split('/').pop() ?? 'All changes', icon: DOCK_ICONS.changes }
+    case 'preview': return { label: 'Browser', icon: DOCK_ICONS.preview, motion: 'panelBrowser' as const }
+    case 'terminal': return { label: 'Terminal', icon: DOCK_ICONS.terminal, motion: 'panelTerminal' as const }
+    case 'file': return { label: doc.path.split('/').pop()!, icon: A.panelExplorer, motion: 'panelExplorer' as const }
+    case 'diff': return { label: doc.path?.split('/').pop() ?? 'All changes', icon: A.panelChanges, motion: 'panelChanges' as const }
     default: return null
   }
 }
@@ -51,10 +52,11 @@ export function receiveTerminal(id: string, replace?: DockTab) {
     setDock(id, { tabs, tab: activate || !dock.tab || dock.tab === replace ? key : dock.tab }, machine)
   }
 }
-export async function addTerminal(id: string) {
+/** A new terminal in the thread's folder, or in one of its additional folders (`rootId`, #997). */
+export async function addTerminal(id: string, rootId?: string) {
   const receive = receiveTerminal(id)
   try {
-    const terminal = await requireThreadClient(id).call('terminals.create', { thread_id: id, cols: 100, rows: 24 })
+    const terminal = await requireThreadClient(id).call('terminals.create', { thread_id: id, cols: 100, rows: 24, ...(rootId ? { root_id: rootId } : {}) })
     receive(terminal.id)
   } catch (error) { toastProblem(error, { action: 'open a terminal' }) }
 }

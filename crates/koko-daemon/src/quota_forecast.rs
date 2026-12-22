@@ -433,7 +433,13 @@ mod tests {
     const WEEK_MINUTES: u64 = 7 * 24 * 60;
 
     fn window(name: &str, minutes: u64, used: f64, resets_in: i64) -> UsageLimit {
-        UsageLimit { name: name.into(), used_percent: used, window_minutes: Some(minutes), resets_at: Some(NOW + resets_in) }
+        UsageLimit {
+            name: name.into(),
+            used_percent: used,
+            window_minutes: Some(minutes),
+            resets_at: Some(NOW + resets_in),
+            resets_text: None,
+        }
     }
 
     fn account(provider: ProviderKind, key: &str, plan: Option<&str>, limits: Vec<UsageLimit>) -> ProviderLimits {
@@ -677,7 +683,7 @@ mod tests {
     }
 
     fn unsized_window(name: &str, used: f64, resets_in: i64) -> UsageLimit {
-        UsageLimit { name: name.into(), used_percent: used, window_minutes: None, resets_at: Some(NOW + resets_in) }
+        UsageLimit { name: name.into(), used_percent: used, window_minutes: None, resets_at: Some(NOW + resets_in), resets_text: None }
     }
 
     #[test]

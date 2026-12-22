@@ -13,6 +13,7 @@ const PARALLEL: usize = 4;
 fn no_repository() -> GitStatus {
     GitStatus {
         is_git: false,
+        missing: false,
         branch: None,
         dirty_files: 0,
         staged_files: 0,
@@ -284,30 +285,51 @@ impl Orchestrator {
         force: bool,
         confirm_branch: Option<&str>,
         confirm_remote: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<methods::GitPushResult> {
         let mut repos = Vec::new();
         let mut failures = Vec::new();
+        let mut cancelled: Option<methods::GitPushResult> = None;
         for target in group_git::targets(thread) {
             if !target.present() {
                 continue;
             }
-            match github::push_branch(&target.dir, force, confirm_branch, confirm_remote).await {
+            match github::push_branch(&target.dir, force, confirm_branch, confirm_remote, Some(cancel)).await {
+                Ok(pushed) if pushed.cancelled => {
+                    // Stop here: members not started stay unpushed, and the
+                    // one that was running may already have been accepted.
+                    cancelled = Some(pushed);
+                    break;
+                }
                 Ok(pushed) => {
                     repos.push(methods::RepoPush { repo: target.repo_path().to_string(), branch: pushed.branch, remote: pushed.remote })
                 }
                 Err(error) => failures.push(format!("{}: {error}", target.name)),
             }
         }
-        ensure!(!repos.is_empty() || !failures.is_empty(), "no repository to push");
+        ensure!(!repos.is_empty() || !failures.is_empty() || cancelled.is_some(), "no repository to push");
         if !failures.is_empty() {
             let pushed = if repos.is_empty() {
                 String::new()
             } else {
                 format!(" Pushed {}.", repos.iter().map(|r| r.repo.as_str()).collect::<Vec<_>>().join(", "))
             };
-            return Err(anyhow!("{}{pushed}", failures.join("\n")));
+            let stopped = if cancelled.is_some() { " The push was then cancelled; the remote may already have accepted it." } else { "" };
+            return Err(anyhow!("{}{pushed}{stopped}", failures.join("\n")));
         }
-        Ok(methods::GitPushResult { branch: repos[0].branch.clone(), remote: repos[0].remote.clone(), ahead: 0, forced: force, repos })
+        if let Some(cancelled) = cancelled {
+            let (branch, remote) =
+                repos.first().map(|repo| (repo.branch.clone(), repo.remote.clone())).unwrap_or((cancelled.branch, cancelled.remote));
+            return Ok(methods::GitPushResult { branch, remote, ahead: cancelled.ahead, forced: force, cancelled: true, repos });
+        }
+        Ok(methods::GitPushResult {
+            branch: repos[0].branch.clone(),
+            remote: repos[0].remote.clone(),
+            ahead: 0,
+            forced: force,
+            cancelled: false,
+            repos,
+        })
     }
 
     /// `generate_commit_message` for one member, from that member's changes only.

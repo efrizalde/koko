@@ -1,12 +1,16 @@
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
+import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
+import { useInlineRename } from '../platform/inlineRename.ts'
 import { CONTROL } from '../kit/controls.ts'
 import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { MoveToSpaceMenu } from '../spaces/MoveToSpace.tsx'
@@ -24,6 +28,8 @@ import { RepoBadge } from '../groups/RepoBadge.tsx'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
+import { dropFilesOnRow } from './fileDrop.ts'
+import { nameIsTruncated } from './projectNameTooltip.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
@@ -38,7 +44,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { childState, canStopDelegation } from '../../../../packages/koko-client/src/delegations.ts'
 import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
-import { AttentionDot, Icon } from '../icons.tsx'
+import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, togglePin, updateThread, wakeThread } from '../nav/actions.ts'
 import { isSnoozed, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
@@ -46,11 +52,14 @@ import { SnoozeMenuItems } from './snoozeMenu.tsx'
 import { relativeTime } from '@/lib/format'
 import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
+import { noteThreadRowPress } from '../nav/openThreadFocus.ts'
+import { registerThreadRename } from './renameThread.ts'
 import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
-import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, type StateThread } from '../state.ts'
+import { callThread, getState, machinesOfProject, prefetchThread, projectClientOrNull, toggleProject as toggleProjectState, useApp, type StateThread } from '../state.ts'
+import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
@@ -73,6 +82,7 @@ import { pressRow } from '../shell/motion.ts'
 import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** `DisclosureChevron`: a chevron that turns down with its content (220 ms, `motion/Chevron.tsx`). Rows re-export it for their callers. */
 export { Chevron }
@@ -223,13 +233,14 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
 export function StatusGlyph({ status, activity, unread, pinned = false }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean }) {
   const t = useTheme()
   const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
-  const pop = usePopOnChange(state === 'failed' || state === 'unread')
+  // Every state owns a silhouette, not a dot told apart by colour alone:
+  // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
-    state === 'pending' ? <AttentionDot variant={t.variant} />
+    state === 'pending' ? <Icon source={N.statusPending} size={13} color={amberText(t)} />
     : state === 'working' ? <MatrixLoader cycle={1600} />
-    : state === 'failed' ? <Dot color={t.red} pop={pop} />
-    : state === 'monitoring' ? <Icon source={N.clock} size={12} color={muted(t, 0.75)} />
-    : state === 'unread' ? <Dot color={t.link} pop={pop} />
+    : state === 'failed' ? <Icon source={N.statusFailed} size={13} color={t.red} />
+    : state === 'monitoring' ? <Icon source={N.statusMonitoring} size={13} color={muted(t, 0.75)} />
+    : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
   return (
@@ -307,7 +318,7 @@ function AddProjectButton() {
   const groups = useGroupsSupported()
   const [open, setOpen] = useState(false)
   useSidebarRowLease(open)
-  if (!groups) return <SidebarIconButton icon={N.folderAdd} size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
+  if (!groups) return <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
   return (
     <Menu
       open={open}
@@ -315,15 +326,47 @@ function AddProjectButton() {
       align="start"
       width={288}
       testId="add-project"
-      trigger={() => <SidebarIconButton icon={N.folderAdd} size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
+      trigger={() => <SidebarIconButton icon={N.folderAdd} motion="folderAdd" size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
     >
-      <MenuItem id="repository" testId="add-project-repository" icon={N.folder} label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
-      <MenuItem id="group" testId="add-project-group" icon={N.folders} label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />
+      <MenuItem id="repository" testId="add-project-repository" icon={N.folder} motion="addRepository" label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
+      <MenuItem id="group" testId="add-project-group" icon={N.folders} motion="addGroup" label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />
     </Menu>
   )
 }
 
 // ---- section label ("Projects", with filter and add) ----
+
+function ProjectActions({ id, hasCoordinator, open, hover, sticky = false }: {
+  id: string; hasCoordinator: boolean; open: boolean; hover: boolean; sticky?: boolean
+}) {
+  const t = useTheme()
+  return (
+    <div style={TRAILING}>
+      {!hasCoordinator && (
+        <SidebarIconButton icon={coordinatorIcon.source} motion="coordinator" size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(id, 'coordinator')} testId={`${sticky ? 'sticky-' : ''}create-coordinator-${id}`} />
+      )}
+      <SidebarIconButton icon={N.newThread} motion="newThread" size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(id)} testId={`${sticky ? 'sticky-' : ''}project-new-${id}`} />
+      <div
+        testId={`${sticky ? 'sticky-' : ''}project-toggle-${id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label={open ? 'Collapse project' : 'Expand project'}
+        onClick={() => toggleProject(id)}
+        onKeyDown={(e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            toggleProject(id)
+          }
+        }}
+        style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+      >
+        <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
+      </div>
+    </div>
+  )
+}
 
 export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
   text?: string
@@ -334,7 +377,11 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
   const hideEmptyProjects = useNav((s) => s.hideEmptyProjects)
-  const threads = useNav(() => getState().threads)
+  const threads = useApp((s) => s.threads)
+  const unread = useNav((s) => s.unread)
+  // Fixed in the header either way, dimmed when a sweep would clear nothing:
+  // appearing only with unread would shift the controls beside it.
+  const markAllCount = useMemo(() => markAllReadHere(threads, unread).length, [threads, unread])
   const [menuOpen, setMenuOpen] = useState(false)
   useSidebarRowLease(menuOpen)
   const filtering = isFiltering(filter)
@@ -343,8 +390,8 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const tags = useMemo(() => allThreadTags(threads), [threads])
   const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(2), gap: iconGap }}>
+    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: sticky?.open ? 0 : 4, gap: 4, ...INSET }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
             <div role="button" tabIndex={0} aria-label="Sidebar view" style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 26, cursor: 'pointer', borderRadius: 5, hover: { backgroundColor: accent(t) }, backgroundColor: open ? accent(t) : undefined }}>
@@ -352,9 +399,9 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               <Icon source={N.chevronDown} size={12} color={ink(t, 0.65)} />
             </div>
           )}>
-          <MenuItem id="projects" testId="view-projects" icon={N.folders} label="Projects" checked={view === 'projects'}
+          <MenuItem id="projects" testId="view-projects" icon={A.projectsView} motion="projectsView" label="Projects" checked={view === 'projects'}
             onSelect={() => setNav(s => ({ sidebarView: 'projects', activityCollapsed: rememberedActivitySections(s.activityCollapsed) }))} />
-          <MenuItem id="activity" testId="view-activity" icon={N.clock} label="Activity" checked={view === 'activity'} onSelect={() => setNav({ sidebarView: 'activity' })} />
+          <MenuItem id="activity" testId="view-activity" icon={N.activity} motion="activityView" label="Activity" checked={view === 'activity'} onSelect={() => setNav({ sidebarView: 'activity' })} />
         </Menu>
         {text && !filtering && <Label color={t.textSecondary} size={12} truncate>{text}</Label>}
         {filtering && (
@@ -365,15 +412,26 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             </Label>
           </>
         )}
-        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. */}
+        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. Mark all as read holds its slot the same way, dimmed at zero. */}
         <div style={TRAILING}>
+            <SidebarIconButton
+              icon={N.markAllRead}
+              motion="markAllRead"
+              size="sm"
+              glyph={15}
+              label="Mark all as read on this machine"
+              tooltip={markAllCount > 0 ? 'Mark all as read on this machine' : 'No unread threads on this machine'}
+              disabled={markAllCount === 0}
+              onClick={markAllThreadsRead}
+              testId="mark-all-read"
+            />
             <Menu
               open={menuOpen}
               onOpenChange={setMenuOpen}
               align="end"
               minWidth={192}
               testId="sidebar-filter"
-              trigger={() => <SidebarIconButton icon={N.filter} size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering || (view === 'projects' && hideEmptyProjects)} />}
+              trigger={() => <SidebarIconButton icon={N.filter} motion="filter" size="sm" glyph={15} label="Filter threads" tooltip={menuOpen ? undefined : 'Filter threads'} active={filtering || (view === 'projects' && hideEmptyProjects)} />}
             >
               <MenuLabel>Show</MenuLabel>
               {(['all', 'pinned', 'working'] as const).map((value) => (
@@ -408,7 +466,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
                   <MenuLabel>Tag</MenuLabel>
                   <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
                   {tags.map((tag) => (
-                    <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
+                    <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
                   ))}
                 </>
               )}
@@ -420,19 +478,22 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               )}
             </Menu>
             <AddProjectButton />
-            {view === 'activity' && <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
+            {view === 'activity' && <SidebarIconButton icon={N.newThread} motion="newThread" size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
         </div>
       </div>
       {sticky && (
-        <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
-          role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
-          onClick={() => onReturn(sticky.key)}
-          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-          style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: 10, minWidth: 0, cursor: 'pointer',
-            backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
-          <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
-          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+        <div style={{ position: 'relative', flexShrink: 0 }}>
+          <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+            role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
+            onClick={() => onReturn(sticky.key)}
+            onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+            style={{ ...cardHeader(t, sticky.open), ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
+              backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
+            <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}</div>
+            <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+          </div>
+          {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
         </div>
       )}
     </div>
@@ -503,30 +564,45 @@ export const ProjectHeader = memo(function ProjectHeader({
   const { renderer } = useGpuix()
   const headerRef = useRef<PublicInstance | null>(null)
   const g = useGlass()
-  const renaming = useRenamingProject(project.id)
+  const renameRequested = useRenamingProject(project.id)
+  // The field stays open with the typed name while saving and after a failure,
+  // so it can be corrected or retried in place; success and Escape close it.
+  const rename = useInlineRename({
+    open: renameRequested,
+    identity: project.id,
+    current: () => project.name,
+    normalize: renamedProject,
+    save: (next) => renameProject(project.id, next),
+    onFailure: (e) => toastProblem(e, { action: 'rename the project', projectId: project.id }),
+    onOpenChange: (open) => { if (!open) stopProjectRename(project.id) },
+  })
+  const renaming = renameRequested || rename.open
   useSidebarRowLease(renaming)
+  const renameInput = useRef<PublicInstance | null>(null)
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: `rename-project-${project.id}`, elementId: () => renameInput.current?.id ?? null, focus: () => { if (renameInput.current) renderer?.focusElement?.(renameInput.current.id) } })
+  // A cut-off project name shows in full on hover or keyboard focus; a name that fits shows no
+  // tooltip. Measured against a hidden full-width copy when the heading is hovered or focused,
+  // before the tooltip delay elapses. The row's aria-label always carries the full name.
+  const nameBoxRef = useRef<PublicInstance | null>(null)
+  const nameFullRef = useRef<PublicInstance | null>(null)
+  const [nameTruncated, setNameTruncated] = useState(false)
+  const [namePressed, setNamePressed] = useState(false)
   const rowFocus = useRowFocus(kb, project.id, {
     active: !renaming,
     rename: () => startProjectRename(project.id),
     menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  useEffect(() => {
+    if (!hover && !rowFocus.focused) return
+    const box = nameBoxRef.current ? renderer?.getElementBounds?.(nameBoxRef.current.id)?.width : undefined
+    const full = nameFullRef.current ? renderer?.getElementBounds?.(nameFullRef.current.id)?.width : undefined
+    setNameTruncated(nameIsTruncated(box, full))
+  }, [hover, rowFocus.focused, project.name, renderer])
   const group = isGroupProject(project)
-  const fill = ink(t, active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
-  const [name, setName] = useState(project.name)
-  // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
+  const [fileOver, setFileOver] = useState(false)
+  const fill = ink(t, fileOver ? 0.16 : active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const finished = useRef(false)
-  useEffect(() => { if (renaming) { finished.current = false; setName(project.name) } }, [renaming])
-  const finishRename = (save: boolean) => {
-    if (finished.current) return
-    finished.current = true
-    stopProjectRename(project.id)
-    const next = save ? renamedProject(name, project.name) : null
-    if (next) {
-      renameProject(project.id, next).catch((e) => toastProblem(e, { action: 'rename the project', projectId: project.id }))
-    }
-  }
   const move = (offset: -1 | 1) => {
     const visible = getState()
       .projects.filter((p) => inCurrentSpace(p.id))
@@ -552,7 +628,13 @@ export const ProjectHeader = memo(function ProjectHeader({
           onMouseMove={trackProjectDrag}
           onMouseUp={endProjectPending}
           onMouseLeave={(e) => { if (!leftSource(e, renderer)) return; trackProjectDrag(e, true); endProjectPending() }}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming) menu.onAuxClick(e) }}
+          onFileDragChange={(e) => setFileOver(hasDraft && !renaming && !!e.hovered)}
+          onFileDrop={(e) => {
+            setFileOver(false)
+            if (!hasDraft || renaming) return
+            if (dropFilesOnRow(`project:${project.id}`, e.paths) > 0) newThread(project.id)
+          }}
           onClick={() => {
             if (renaming || consumeProjectDrag(project.id)) return
             if (active) toggleProject(project.id)
@@ -567,82 +649,84 @@ export const ProjectHeader = memo(function ProjectHeader({
             paddingRight: actionInset(hasCoordinator ? 2 : 3) - 1,
             cursor: 'pointer',
             backgroundColor: fill,
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(fileOver || rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, fill),
           }}
         >
           <div style={markSlot}><ProjectMark project={project} open={open} /></div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
-            {renaming ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={rename.open ? renameEditMenu.onAuxClick : undefined}>
+            {rename.open ? (
               <input
                 autoFocus
-                value={name}
+                value={rename.draft}
+                readOnly={rename.saving}
                 aria-label={PROJECT_RENAME_COPY.field}
-                onChange={(e) => setName(e.value ?? '')}
-                onSubmit={() => finishRename(true)}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); finishRename(true) }}
-                onKeyDown={(e) => { if (e.key === 'escape') finishRename(false) }}
-                ref={ownerRef} testId={`rename-project-${project.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
+                ref={(el) => { ownerRef(el); renameInput.current = el }} testId={`rename-project-${project.id}`}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : (
-              <Label color={t.text} weight={600} truncate>
-                {project.name}
-              </Label>
+              <Tip
+                label={project.name}
+                side="right"
+                sideOffset={6}
+                disabled={!nameTruncated || namePressed}
+                open={rowFocus.focused && nameTruncated && !namePressed ? true : undefined}
+                rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+              >
+                <div
+                  ref={nameBoxRef}
+                  onMouseDown={() => setNamePressed(true)}
+                  onMouseUp={() => setNamePressed(false)}
+                  onMouseLeave={() => setNamePressed(false)}
+                  style={{ position: 'relative', flexGrow: 1, minWidth: 0, overflow: 'hidden' }}
+                >
+                  <Label color={t.text} weight={600} truncate>
+                    {project.name}
+                  </Label>
+                  <div ref={nameFullRef} aria-hidden style={{ position: 'absolute', left: 0, top: 0, opacity: 0, pointerEvents: 'none' }}>
+                    <Label color={t.text} weight={600}>{project.name}</Label>
+                  </div>
+                </div>
+              </Tip>
             )}
             {group && !renaming && <RepoBadge project={project} emphasized={active || hover} />}
             {hasDraft && !renaming && <DraftMarker />}
           </div>
           {!renaming && collapsedThreads && <CollapsedStatus threads={collapsedThreads} />}
         </div>
-        <div style={TRAILING}>
-          {!hasCoordinator && (
-            <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(project.id, 'coordinator')} testId={`create-coordinator-${project.id}`} />
-          )}
-          <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(project.id)} testId={`project-new-${project.id}`} />
-          <div
-            testId={`project-toggle-${project.id}`}
-            role="button"
-            tabIndex={0}
-            aria-expanded={open}
-            aria-label={open ? 'Collapse project' : 'Expand project'}
-            onClick={() => toggleProject(project.id)}
-            onKeyDown={(e) => {
-              const k = e.key?.toLowerCase()
-              if (k === 'enter' || k === 'space' || e.key === ' ') {
-                e.preventDefault?.()
-                toggleProject(project.id)
-              }
-            }}
-            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-          >
-            <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
-          </div>
-        </div>
+        <ProjectActions id={project.id} hasCoordinator={hasCoordinator} open={open} hover={hover} />
+        {renameEditMenu.menu}
       </div>
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
-          <MenuItem id="new" icon={N.newThread} label="New thread" onSelect={() => newThread(project.id)} />
-          <MenuItem id="resume" icon={N.clock} label="Resume session" onSelect={() => {
+          <MenuItem id="new" icon={N.newThread} motion="newThread" label="New thread" onSelect={() => newThread(project.id)} />
+          <MenuItem id="resume" icon={N.resume} motion="resume" label="Resume session" onSelect={() => {
             const { machineFilter } = getNav()
             openSessionScope(project.id, machineFilter && machinesOfProject(project.id).includes(machineFilter) ? machineFilter : undefined)
           }} />
-          <MenuItem id="rename" testId="project-menu-rename" icon={N.pencil} label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
-          {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={N.folders} label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
+          <MenuItem id="rename" testId="project-menu-rename" icon={A.rename} motion="rename" label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
+          {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={A.repositories} motion="repositories" label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
+          {supportsProjectRoots(projectClientOrNull(project.id)?.info?.features) && project.id !== FREE_CHAT_PROJECT_ID && <MenuItem id="folders" testId="project-menu-folders" icon={N.folderAdd} motion="folderAdd" label="Add projects or folders…" onSelect={() => showDialog({ kind: 'folders', projectId: project.id })} />}
           {(canMoveUp || canMoveDown) && (
             <>
               <MenuSeparator />
-              <MenuItem id="up" icon={N.arrowUp} label="Move up" disabled={!canMoveUp} onSelect={() => move(-1)} />
-              <MenuItem id="down" icon={N.arrowDown} label="Move down" disabled={!canMoveDown} onSelect={() => move(1)} />
+              <MenuItem id="up" icon={A.moveUp} motion="moveUp" label="Move up" disabled={!canMoveUp} onSelect={() => move(-1)} />
+              <MenuItem id="down" icon={A.moveDown} motion="moveDown" label="Move down" disabled={!canMoveDown} onSelect={() => move(1)} />
             </>
           )}
           <MoveToSpaceMenu project={project} />
-          {canProvision(project.id) && <MenuItem id="provision" testId="project-menu-provision" icon={N.laptop} label={PROVISION_COPY.menu} onSelect={() => showDialog({ kind: 'provision', projectId: project.id })} />}
+          {canProvision(project.id) && <MenuItem id="provision" testId="project-menu-provision" icon={N.server} motion="provision" label={PROVISION_COPY.menu} onSelect={() => showDialog({ kind: 'provision', projectId: project.id })} />}
           <MenuSeparator />
           <MenuItem
             id="remove"
-            icon={N.archive}
+            icon={N.removeProject}
+            motion="removeProject"
             label="Remove project"
             destructive
             onSelect={() => void removeProject(project.id).catch((e) => toastProblem(e, { action: 'remove the project', projectId: project.id }))}
@@ -683,7 +767,7 @@ export function ActivityHeader({ row, kb, cursorFocused }: { row: SectionRow; kb
   )
 }
 
-type SettleAction = { label: string; icon: string; run: () => void }
+type SettleAction = { label: string; icon: string; motion: 'settle' | 'reopen'; run: () => void }
 
 // ---- thread rows ----
 
@@ -731,12 +815,14 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen,
   nested,
   activityProject,
+  activityProjectName,
   settle,
   last = false,
   rails = 0,
   selected,
   unread,
   hasDraft,
+  revealed = false,
   onToggleChildren,
   kb,
   cursorFocused,
@@ -747,12 +833,15 @@ export const ThreadRow = memo(function ThreadRow({
   childrenOpen: boolean
   nested: boolean
   activityProject?: Project | null
+  activityProjectName?: string
   settle?: 'settle' | 'reopen'
   last?: boolean
   rails?: number
   selected: boolean
   unread: boolean
   hasDraft: boolean
+  /** The brief outline after Show current thread lands on this row. */
+  revealed?: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
   cursorFocused?: boolean
@@ -763,31 +852,47 @@ export const ThreadRow = memo(function ThreadRow({
   const menu = useContextMenu()
   const editableFocus = useEditableFocusNote()
   const ownerRef = useKeyboardOwnerRef()
-  const [renaming, setRenaming] = useState(false)
+  // Same keep-open-until-settled rename as the project row above.
+  const rename = useInlineRename({
+    identity: thread.id,
+    current: () => thread.title,
+    save: (next) => updateThread(thread.id, { title: next }),
+    onFailure: (e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }),
+  })
+  const renaming = rename.open
   const [tagging, setTagging] = useState(false)
   const [tagText, setTagText] = useState('')
   useSidebarRowLease(renaming || tagging)
+  const { renderer } = useGpuix()
+  const fieldInput = useRef<PublicInstance | null>(null)
+  const focusField = () => { if (fieldInput.current) renderer?.focusElement?.(fieldInput.current.id) }
+  const renameEditMenu = useEditMenu({ value: rename.draft, disabled: rename.saving, testId: `rename-${thread.id}`, elementId: () => fieldInput.current?.id ?? null, focus: focusField })
+  const tagsEditMenu = useEditMenu({ value: tagText, testId: `tags-${thread.id}`, elementId: () => fieldInput.current?.id ?? null, focus: focusField })
   // A row hovered for a moment fetches its thread's first page, so the click draws it at once (#248).
   useEffect(() => {
     if (!hover) return
     const timer = setTimeout(() => prefetchThread(thread.id, (thread as StateThread).machineId), PREFETCH_HOVER_MS)
     return () => clearTimeout(timer)
   }, [hover, thread.id])
-  const [title, setTitle] = useState(thread.title)
   const remote = thread as StateThread
   const machines = useContext(SidebarMachines)
   const machineName = remote.machineId ? machines?.get(remote.machineId) : undefined
   const machineGlyph = machineName && remote.machineId && activityProject === undefined ? glyphOfMachine(remote.machineId) : undefined
-  const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
   const startTagging = () => { setTagText(formatThreadTags(thread.tags)); setTagging(true) }
   const rowFocus = useRowFocus(kb, thread.id, {
     active: !renaming && !tagging,
-    rename: () => { setTitle(thread.title); setRenaming(true) },
+    rename: rename.begin,
     tags: startTagging,
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  // F2 after re-clicking the open thread: focus is in the composer, so the
+  // window shortcut opens this row's rename through the registry (#771).
+  useEffect(() => registerThreadRename(thread.id, () => { if (renaming || tagging) return false; rename.begin(); return true }), [thread.id, renaming, tagging, rename.begin])
   const activity = useNav((s) => s.activity[thread.id])
+  // Unseen personal mentions in this group (#443): a quiet `@` on the row itself,
+  // apart from the unread dot; it stays until the mention is seen or dismissed.
+  const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
@@ -796,11 +901,13 @@ export const ThreadRow = memo(function ThreadRow({
   const settleAction = settle && {
     label: settle === 'settle' ? 'Settle thread' : 'Reopen thread',
     icon: settle === 'settle' ? N.circleCheck : N.backToParent,
+    motion: settle === 'settle' ? 'settle' as const : 'reopen' as const,
     run: () => void setThreadSettled(remote, settle === 'settle').catch(e => toastProblem(e, { action: `${settle} the thread`, projectId: thread.project_id })),
   }
+  const [fileOver, setFileOver] = useState(false)
   const reveal = hover && !renaming && !tagging
   const showToggle = childCount > 0 && (depth > 0 || hover)
-  const fill = selected ? accentActive(t) : reveal ? accent(t) : undefined
+  const fill = fileOver ? accentActive(t) : selected ? accentActive(t) : reveal ? accent(t) : undefined
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
   const tree = useRowTree({ depth, last, rails, open: nested && childrenOpen && childCount > 0, toggle: childCount > 0, anchor: 16 })
@@ -810,12 +917,6 @@ export const ThreadRow = memo(function ThreadRow({
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
       void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
   }
-  const commitRename = () => {
-    setRenaming(false)
-    const next = title.trim()
-    if (next && next !== thread.title) void updateThread(thread.id, { title: next }).catch((e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }))
-    else setTitle(thread.title)
-  }
   return (
     <div style={{ position: 'relative', paddingTop: 2, ...INSET }}>
       <div {...bind} style={{ position: 'relative' }}>
@@ -823,11 +924,17 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : undefined}
-          onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
-          onAuxClick={menu.onAuxClick}
+          onAuxClick={(e) => { if (!renaming && !tagging) menu.onAuxClick(e) }}
+          onFileDragChange={(e) => setFileOver(!renaming && !tagging && !!e.hovered)}
+          onFileDrop={(e) => {
+            setFileOver(false)
+            if (renaming || tagging) return
+            if (dropFilesOnRow(`thread:${thread.id}`, e.paths) > 0) openThread(thread.id)
+          }}
           onClick={() => {
             if (!consumeThreadDrag(thread.id) && !renaming && !tagging) openThread(thread.id)
           }}
@@ -844,7 +951,7 @@ export const ThreadRow = memo(function ThreadRow({
             cursor: 'pointer',
             userSelect: 'none',
             backgroundColor: fill,
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(fileOver || rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
             ...(remote.offline ? { opacity: 0.5 } : {}),
             ...pressRow(t, fill ?? accent(t)),
           }}
@@ -854,7 +961,7 @@ export const ThreadRow = memo(function ThreadRow({
               ? <CoordinatorMark />
               : <ProviderMark kind={thread.provider.kind} size={12} />)}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0 }} onAuxClick={renaming ? renameEditMenu.onAuxClick : tagging ? tagsEditMenu.onAuxClick : undefined}>
             {tagging ? (
               <input
                 autoFocus
@@ -864,29 +971,26 @@ export const ThreadRow = memo(function ThreadRow({
                 onChange={(e) => setTagText(e.value ?? '')}
                 onSubmit={commitTags}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); commitTags() }}
+                onBlur={() => { editableFocus.onBlur(); if (!tagsEditMenu.isOpen()) commitTags() }}
                 onKeyDown={(e) => {
                   if (e.key === 'escape') setTagging(false)
                 }}
-                ref={ownerRef} testId={`tags-${thread.id}`}
+                ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`tags-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 13 }}
               />
             ) : renaming ? (
               <input
                 autoFocus
-                value={title}
-                onChange={(e) => setTitle(e.value ?? '')}
-                onSubmit={commitRename}
+                value={rename.draft}
+                readOnly={rename.saving}
+                aria-invalid={rename.error ? true : undefined}
+                onChange={(e) => rename.change(e.value ?? '')}
+                onSubmit={() => void rename.submit()}
                 onFocus={editableFocus.onFocus}
-                onBlur={() => { editableFocus.onBlur(); commitRename() }}
-                onKeyDown={(e) => {
-                  if (e.key === 'escape') {
-                    setTitle(thread.title)
-                    setRenaming(false)
-                  }
-                }}
-                ref={ownerRef} testId={`rename-${thread.id}`}
-                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
+                onBlur={() => { editableFocus.onBlur(); if (!renameEditMenu.isOpen()) void rename.submit('blur') }}
+                onKeyDown={(e) => { if (e.key === 'escape') rename.cancel() }}
+                ref={(el) => { ownerRef(el); fieldInput.current = el }} testId={`rename-${thread.id}`}
+                style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: rename.error ? t.red : t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14, ...(rename.saving ? { opacity: 0.65 } : {}) }}
               />
             ) : thread.coordinator_project_id ? (
               <>
@@ -899,6 +1003,11 @@ export const ThreadRow = memo(function ThreadRow({
               </TitleSwap>
             )}
             {hasDraft && !renaming && !tagging && <DraftMarker />}
+            {mentionCount > 0 && !renaming && !tagging && (
+              <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+              </div>
+            )}
             {!renaming && !tagging && <TagChips thread={thread} />}
             {!renaming && !tagging && isSnoozed(thread) && (
               <Label color={secondary} size={11} truncate style={{ flexShrink: 4, minWidth: 0 }}>
@@ -921,7 +1030,7 @@ export const ThreadRow = memo(function ThreadRow({
           {activityView && (
             <div style={{ position: 'absolute', left: labelInset, right: 8, top: 24, height: 18, display: 'flex', alignItems: 'center', gap: iconGap }}>
               {activityProject && <div style={{ ...markSlot, opacity: dim ? 0.55 : 1 }}><ProjectMark project={activityProject} open={false} sticky /></div>}
-              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProject?.name ?? 'Free chat'}</Label>
+              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProjectName ?? activityProject?.name ?? 'Free chat'}</Label>
               {machineName && (
                 <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
                   <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}
@@ -958,6 +1067,7 @@ export const ThreadRow = memo(function ThreadRow({
             <div style={{ display: 'flex', alignItems: 'center' }}>
               <SidebarIconButton
                 icon={thread.pinned ? N.pinFilled : N.pin}
+                motion="pin"
                 size="sm"
                 glyph={15}
                 label={thread.pinned ? 'Unpin' : 'Pin'}
@@ -966,12 +1076,12 @@ export const ThreadRow = memo(function ThreadRow({
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
               {isSnoozed(thread) ? (
-                <SidebarIconButton icon={N.bell} size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
+                <SidebarIconButton icon={N.wake} motion="wake" size="sm" glyph={15} label="Wake" tooltip="Wake" testId={`wake-${thread.id}`}
                   onClick={() => void wakeThread(thread).catch((e) => toastProblem(e, { action: 'wake the thread', projectId: thread.project_id }))} />
               ) : settleAction ? (
-                <SidebarIconButton icon={settleAction.icon} size="sm" glyph={15} label={settleAction.label} tooltip={settleAction.label} testId={`${settle}-${thread.id}`} onClick={settleAction.run} />
+                <SidebarIconButton icon={settleAction.icon} motion={settleAction.motion} size="sm" glyph={15} label={settleAction.label} tooltip={settleAction.label} testId={`${settle}-${thread.id}`} onClick={settleAction.run} />
               ) : !activityView && (
-                <SidebarIconButton icon={N.archive} size="sm" glyph={15} label="Archive" tooltip="Archive" testId={`archive-${thread.id}`}
+                <SidebarIconButton icon={N.archive} motion="archive" size="sm" glyph={15} label="Archive" tooltip="Archive" testId={`archive-${thread.id}`}
                   onClick={() => void archiveThread(thread.id).catch((e) => toastProblem(e, { action: 'archive the thread', projectId: thread.project_id }))} />
               )}
             </div>
@@ -979,6 +1089,8 @@ export const ThreadRow = memo(function ThreadRow({
         </div>
       </div>
       {nested && <TreeLines shape={tree} />}
+      {renameEditMenu.menu}
+      {tagsEditMenu.menu}
       {menu.at && (
         <ThreadRowContextMenu
           at={menu.at}
@@ -987,10 +1099,7 @@ export const ThreadRow = memo(function ThreadRow({
           unread={unread}
           settleAction={settleAction}
           onClose={menu.close}
-          onRename={() => {
-            setTitle(thread.title)
-            setRenaming(true)
-          }}
+          onRename={rename.begin}
           onTags={startTagging}
         />
       )}
@@ -1018,14 +1127,18 @@ function ThreadRowContextMenu({
   onTags: () => void
 }) {
   const pending = useNav((s) => s.pending)
+  const newestMention = useNav((s) => s.mentionReminders.filter((r) => r.group_id === thread.id).sort((a, b) => b.at.localeCompare(a.at) || b.seq - a.seq)[0])
   return (
     <ContextMenu at={at} onClose={onClose} testId="thread-menu">
-      <MenuItem id="rename" icon={N.pencil} label="Rename thread" onSelect={onRename} />
-      <MenuItem id="tags" testId="thread-menu-tags" icon={N.tag} label="Tags…" shortcut="T" onSelect={onTags} />
-      {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} onSelect={settleAction.run} />}
+      {newestMention && <MenuItem id="jump-mention" testId="thread-menu-jump-mention" icon={A.mentionJump} motion="mentionJump" label="Jump to mention" onSelect={() => jumpToMention(newestMention)} />}
+      {newestMention && <MenuItem id="dismiss-mentions" testId="thread-menu-dismiss-mentions" icon={N.dismissMentions} motion="dismissMentions" label="Dismiss mentions" onSelect={() => dismissGroupMentionReminders(thread.id)} />}
+      <MenuItem id="rename" icon={A.rename} motion="rename" label="Rename thread" onSelect={onRename} />
+      <MenuItem id="tags" testId="thread-menu-tags" icon={A.tags} motion="tags" label="Tags…" shortcut="T" onSelect={onTags} />
+      {settleAction && <MenuItem id="settlement" testId="thread-menu-settlement" label={settleAction.label} icon={settleAction.icon} motion={settleAction.motion} onSelect={settleAction.run} />}
       <MenuItem
         id="pin"
         icon={thread.pinned ? N.pinFilled : N.pin}
+        motion="pin"
         label={thread.pinned ? 'Unpin' : 'Pin'}
         onSelect={() => void togglePin(thread)}
       />
@@ -1034,7 +1147,8 @@ function ThreadRowContextMenu({
         <MenuItem
           id="mark-unread"
           testId="thread-menu-mark-unread"
-          icon={N.bell}
+          icon={N.markUnread}
+          motion="markUnread"
           label="Mark unread"
           disabled={unread}
           onSelect={() => markThreadUnread(thread.id)}
@@ -1043,18 +1157,18 @@ function ThreadRowContextMenu({
       {!thread.coordinator_project_id && (
         <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
-      <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
-      <MenuItem id="export" testId="thread-menu-export" icon={N.download} label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
-      <MenuItem id="handoff" icon={N.handoff} label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
-      {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
-      {!thread.moved && forkTargetsOf(remote).length > 0 && <MenuItem id="move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={A.copyReference} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
+      <MenuItem id="export" testId="thread-menu-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
+      <MenuItem id="handoff" icon={N.handoff} motion="handoff" label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
+      {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.forkMachine} motion="forkMachine" label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      {!thread.moved && forkTargetsOf(remote).length > 0 && <MenuItem id="move-machine" icon={N.continueMachine} motion="continueMachine" label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
       <MenuSeparator />
-      <MenuItem id="right" icon={N.splitRight} label="Open to the right" disabled={!canOpenInSplit(thread.id, 'horizontal')} onSelect={() => { openThreadInSplit(thread.id, 'horizontal') }} />
-      <MenuItem id="below" icon={N.splitDown} label="Open below" disabled={!canOpenInSplit(thread.id, 'vertical')} onSelect={() => { openThreadInSplit(thread.id, 'vertical') }} />
+      <MenuItem id="right" icon={N.splitRight} motion="splitRight" label="Open to the right" disabled={!canOpenInSplit(thread.id, 'horizontal')} onSelect={() => { openThreadInSplit(thread.id, 'horizontal') }} />
+      <MenuItem id="below" icon={N.splitDown} motion="splitDown" label="Open below" disabled={!canOpenInSplit(thread.id, 'vertical')} onSelect={() => { openThreadInSplit(thread.id, 'vertical') }} />
       <MenuSeparator />
-      {thread.worktree && <MenuItem id="cleanup" icon={N.worktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
-      {thread.worktree && <MenuItem id="branch" icon={N.branch} label={thread.worktree.branch} disabled onSelect={() => {}} />}
-      <MenuItem id="archive" icon={N.archive} label="Archive" destructive onSelect={() => void archiveThread(thread.id)} />
+      {thread.worktree && <MenuItem id="cleanup" icon={A.removeWorktree} motion="removeWorktree" label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      {thread.worktree && <MenuItem id="branch" icon={N.branch} motion="branchInfo" label={thread.worktree.branch} disabled onSelect={() => {}} />}
+      <MenuItem id="archive" icon={N.archive} motion="archive" label="Archive" destructive onSelect={() => void archiveThread(thread.id)} />
     </ContextMenu>
   )
 }
@@ -1083,6 +1197,7 @@ export const ChildRow = memo(function ChildRow({
   rails = 0,
   selected,
   settled,
+  revealed = false,
   onToggleChildren,
   kb,
   cursorFocused,
@@ -1095,6 +1210,7 @@ export const ChildRow = memo(function ChildRow({
   rails?: number
   selected: boolean
   settled?: boolean
+  revealed?: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
   cursorFocused?: boolean
@@ -1123,20 +1239,21 @@ export const ChildRow = memo(function ChildRow({
   // The hold elapsed (or Dismiss was pressed): the row collapses, then is dismissed.
   // Viewing the row, or it working again, stops the leave.
   const [leaveAsked, setLeaveAsked] = useState(false)
-  const leaving = leaveAsked && !working && !selected
-  useSidebarRowLease(leaving || (delegated && !working && !selected))
-  if (leaveAsked && working) setLeaveAsked(false)
+  const canLeave = !working && !selected && childCount === 0
+  const leaving = leaveAsked && canLeave
+  useSidebarRowLease(canLeave)
+  if (leaveAsked && !canLeave) setLeaveAsked(false)
 
   // A finished row that is not open holds its check, then leaves.
   useEffect(() => {
-    if (!delegated || working || selected || leaveAsked) return
+    if (!canLeave || leaveAsked) return
     const age = Number.isFinite(completedAt) ? Date.now() - completedAt : SUBAGENT_SIDEBAR_HOLD_MS
     const hold = Math.min(SUBAGENT_SIDEBAR_HOLD_MS, Math.max(0, SUBAGENT_SIDEBAR_HOLD_MS - age))
     const timer = setTimeout(() => setLeaveAsked(true), hold)
     return () => clearTimeout(timer)
-  }, [delegated, working, selected, leaveAsked, completedAt, thread.id])
+  }, [canLeave, leaveAsked, completedAt, thread.id])
 
-  const reveal = hover && !working && !leaving
+  const reveal = hover && canLeave && !leaving
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
@@ -1148,7 +1265,7 @@ export const ChildRow = memo(function ChildRow({
           testId={`child-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
+          onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
           onAuxClick={menu.onAuxClick}
@@ -1164,7 +1281,7 @@ export const ChildRow = memo(function ChildRow({
             overflow: 'hidden',
             cursor: 'pointer',
             ...(selected ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
-            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
+            ...(rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, selected ? accentActive(t) : accent(t)),
           }}
         >
@@ -1198,9 +1315,9 @@ export const ChildRow = memo(function ChildRow({
           <div style={{ position: 'absolute', top: 0, bottom: 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }} testId={`child-result-${thread.id}`}>
               {phase === 'failed' ? (
-                <Dot color={t.red} />
+                <Icon source={N.statusFailed} size={12} color={t.red} />
               ) : phase === 'stopped' ? (
-                <Icon source={N.stop} size={8} color={muted(t, 0.45)} />
+                <Icon source={N.stop} size={10} color={muted(t, 0.5)} />
               ) : (
                 <Icon source={N.check} size={12} color={muted(t, 0.55)} />
               )}
@@ -1209,7 +1326,7 @@ export const ChildRow = memo(function ChildRow({
         )}
         <div style={TRAILING}>
           <Reveal show={reveal}>
-            <SidebarIconButton icon={N.x} size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
+            <SidebarIconButton icon={A.dismissThread} motion="dismiss" size="sm" glyph={15} label="Dismiss" tooltip="Dismiss" onClick={() => setLeaveAsked(true)} />
           </Reveal>
         </div>
       </div>
@@ -1217,14 +1334,14 @@ export const ChildRow = memo(function ChildRow({
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="child-menu">
           <MenuItem id="open" label="Open" onSelect={() => openThread(thread.id, machineId)} />
-          <MenuItem id="parent" icon={N.backToParent} label="Open parent" onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
+          <MenuItem id="parent" icon={N.backToParent} motion="openParent" label="Open parent" onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
           {working && !delegated && thread.subagent?.capabilities?.stop !== false && (
-            <MenuItem id="stop" icon={N.stop} label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+            <MenuItem id="stop" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
           {canStopDelegation(thread) && (
-            <MenuItem id="stop-delegated" icon={N.stop} label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+            <MenuItem id="stop-delegated" icon={N.stop} motion="stop" label="Stop" onSelect={() => void callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
           )}
-          {delegated && <MenuItem id="archive" icon={N.archive} label="Archive" onSelect={() => void archiveThread(thread.id)} />}
+          {delegated && <MenuItem id="archive" icon={N.archive} motion="archive" label="Archive" onSelect={() => void archiveThread(thread.id)} />}
         </ContextMenu>
       )}
     </div>
@@ -1279,7 +1396,7 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
   )
 })
 
-/** The Settled group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
+/** The Older group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)

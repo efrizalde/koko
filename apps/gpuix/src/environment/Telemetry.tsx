@@ -11,7 +11,7 @@ import { Tip } from '../nav/overlay.tsx'
 import { machineNameOf } from '../problems/describe.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { tokens } from '../shared/lib/format.ts'
-import { contextUsage, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsed, resetIn, staleCaption } from '../shared/lib/providerUsage.ts'
+import { contextUsage, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsed, resetLabel, staleCaption } from '../shared/lib/providerUsage.ts'
 import { isWindowFocused } from '../shell/window.ts'
 import { breakdownLine, contributorRows, pressureLabel } from '../shell/memoryPressure.ts'
 import { requireThreadClient, selectThread, useApp, useFrozenPane, useThreadLive } from '../state.ts'
@@ -123,7 +123,7 @@ function Limits({ thread, machineId }: Props) {
       const fill = limitFillPercent(used, mode)
       const pace = limitPace(limit, now)
       const value = used === null ? limitUsageLabel(limit, now) : mode === 'used' ? `${Math.round(used)}% used` : `${100 - Math.round(used)}% left`
-      const tooltip = [name, limitUsageLabel(limit, now), resetIn(limit.resets_at, now), pace?.label, 'Open Usage'].filter(Boolean).join(' · ')
+      const tooltip = [name, limitUsageLabel(limit, now), resetLabel(limit, now), pace?.label, 'Open Usage'].filter(Boolean).join(' · ')
       return <Metric key={`${name}:${index}`} testId={`environment-usage-${index}`} label={name} value={value} fill={fill}
         tick={pace && limitPaceTickPercent(pace.evenLeft, mode)} tone={limitTone(used)} tooltip={tooltip} onClick={open} />
     })}

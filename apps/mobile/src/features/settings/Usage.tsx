@@ -17,9 +17,10 @@ import { Segmented } from "../../ui/Segmented";
 import { View } from "react-native";
 import { space } from "../../ui/theme";
 import { Section } from "./common";
-import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usedPercent, type LimitFillMode } from "./labels";
+import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usageCostFooter, usageTokenLabel, usedPercent, type LimitFillMode } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
+import { unreadableTurnsLine } from "../../../../../packages/koko-client/src/usageUnreadable";
 import {
   exhaustedNote,
   FORECAST_VIEW_LABELS,
@@ -144,7 +145,7 @@ export function UsageSettings() {
             {card.limits.map((limit) => {
               const percent = usedPercent(limit);
               const pace = limitPace(limit, now);
-              const subtitle = [resetsLabel(limit.resets_at, now), pace?.label].filter(Boolean).join(" · ");
+              const subtitle = [resetsLabel(limit.resets_at, now, limit.resets_text), pace?.label].filter(Boolean).join(" · ");
               return (
                 <ListRow
                   key={limit.name + limit.window_minutes}
@@ -210,7 +211,7 @@ export function UsageSettings() {
         );
       })}
       {(limits?.machines?.length ?? 0) > 1 ? (
-        <Section title="Machines" footer="An away machine contributes its last reading, named stale — never counted as zero.">
+        <Section title="Machines" footer="An away machine contributes its last reading, named stale, never counted as zero.">
           {limits!.machines!.map((machine) => (
             <ListRow
               key={machine.machine_id}
@@ -250,7 +251,7 @@ function Cost() {
   useEffect(() => {
     if (!online) return;
     let live = true;
-    settingsRpc("usage.summary", { group_by: group, pooled: true })
+    settingsRpc("usage.summary", { group_by: group, pooled: true, api_equivalent: true })
       .then((value) => {
         if (!live) return;
         setUsage(value);
@@ -262,8 +263,6 @@ function Cost() {
     };
   }, [online, machine, group, reload]);
   if (!online) return null;
-  const tokens = (row: UsageSummaryResult["total"]) =>
-    count(row.usage.input_tokens + row.usage.output_tokens, "token");
   const rowTitle = (key: string) =>
     group === "provider" ? (providerDisplayName(key as keyof typeof PROVIDER_DISPLAY_NAME) ?? key) : key;
   return (
@@ -284,10 +283,10 @@ function Cost() {
       </View>
       <ErrorBanner error={error} />
       {usage ? (
-        <Section footer={usage.total.unpriced && usage.total.cost_usd === 0 && !usage.total.cost_estimated ? "No price known yet. Tap a model to set one; priced totals are API-equivalent estimates." : usage.total.unpriced ? "Known amount only; some models have no price yet. Tap a model to set one." : usage.total.cost_estimated ? "Includes API-equivalent estimates from your model prices." : "Estimated from each agent's reported tokens."}>
+        <Section footer={[unreadableTurnsLine(usage.unreadable_turns), usageCostFooter(usage.total)].filter(Boolean).join(" ")}>
           <ListRow
             title="Total"
-            subtitle={`${count(usage.total.turns, "turn")} · ${tokens(usage.total)}`}
+            subtitle={`${count(usage.total.turns, "turn")} · ${usageTokenLabel(usage.total)}${usage.total.partial_turns ? ` · ${count(usage.total.partial_turns, "partial turn")}` : ""}`}
             meta={usage.total.unpriced && usage.total.cost_usd === 0 && !usage.total.cost_estimated ? "—" : `$${usage.total.cost_usd.toFixed(2)}${usage.total.cost_estimated ? " est." : ""}`}
           />
           {usage.rows.map((row) => (
@@ -295,7 +294,7 @@ function Cost() {
               key={row.key}
               title={rowTitle(row.key)}
               leading={group === "provider" && row.key in PROVIDER_DISPLAY_NAME ? <ProviderMark kind={row.key as keyof typeof PROVIDER_DISPLAY_NAME} size={20} /> : undefined}
-              subtitle={`${count(row.turns, "turn")} · ${tokens(row)}${row.unpriced ? " · no price yet" : ""}`}
+              subtitle={`${count(row.turns, "turn")} · ${usageTokenLabel(row)}${row.partial_turns ? ` · ${count(row.partial_turns, "partial turn")}` : ""}${row.unpriced ? " · no price yet" : ""}`}
               meta={row.unpriced && row.cost_usd === 0 && !row.cost_estimated ? "No price" : `$${row.cost_usd.toFixed(2)}${row.cost_estimated ? " est." : ""}`}
               value={group === "model" && row.unpriced ? "Set price" : undefined}
               onPress={group === "model" && row.unpriced ? () => setEditing(row.key) : undefined}

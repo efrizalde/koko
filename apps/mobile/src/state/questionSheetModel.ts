@@ -82,6 +82,15 @@ export function snapQuestionDetent({
   const shrinking = translationY > COMMIT_DRAG || velocityY > COMMIT_FLICK;
   if (growing && best <= fromIndex) best = fromIndex + 1;
   if (shrinking && best >= fromIndex) best = fromIndex - 1;
+  // Content that fits at half has no full to grow into (the tap rule below):
+  // a pull up from the bar or a flick up at half lands at half, never in a
+  // full detent the same height as half, and a committed pull down from
+  // that merged height reaches the bar in one gesture instead of stopping
+  // at an identical half on the way.
+  if (heights.full - heights.half < 24) {
+    if (best === 2 && fromIndex < 2) best = 1;
+    else if (best === 1 && fromIndex === 2 && shrinking) best = 0;
+  }
   return QUESTION_DETENTS[Math.min(QUESTION_DETENTS.length - 1, Math.max(0, best))]!;
 }
 
@@ -90,8 +99,24 @@ export function snapQuestionDetent({
  *  collapses instead of doing nothing. */
 export function tapQuestionDetent(current: QuestionSheetDetent, heights: QuestionSheetHeights): QuestionSheetDetent {
   if (current === "collapsed") return "half";
-  if (current === "full") return "half";
-  return heights.full - heights.half < 24 ? "collapsed" : "full";
+  // A sheet left in full by content that then shrank to fit at half taps
+  // straight to the bar; stopping at the identical half would be a dead tap.
+  if (heights.full - heights.half < 24) return "collapsed";
+  return current === "full" ? "half" : "full";
+}
+
+/** The header's accessibility expand action: one detent up, staying put when
+ *  the content already fits at half and there is no taller full. */
+export function expandQuestionDetent(current: QuestionSheetDetent, heights: QuestionSheetHeights): QuestionSheetDetent {
+  if (current === "collapsed") return "half";
+  return heights.full - heights.half < 24 ? current : "full";
+}
+
+/** The header's accessibility collapse action: one detent down, skipping a
+ *  half the same height as full so one action always changes the sheet. */
+export function collapseQuestionDetent(current: QuestionSheetDetent, heights: QuestionSheetHeights): QuestionSheetDetent {
+  if (current === "full" && heights.full - heights.half >= 24) return "half";
+  return "collapsed";
 }
 
 /**
@@ -107,4 +132,20 @@ export function resetQuestionDetent(previousIds: readonly string[], nextIds: rea
 /** Scrolling the transcript yields the screen to it: collapse, unless already there. */
 export function scrollCollapseDetent(current: QuestionSheetDetent): QuestionSheetDetent | null {
   return current === "collapsed" ? null : "collapsed";
+}
+
+/** Pulling the sheet body down past its top chains into a collapse, once the
+ *  pull passes the same commit distance as a header drag. A smaller bounce
+ *  settles back into the card. */
+export function overscrollCollapseDetent(current: QuestionSheetDetent, offsetY: number): QuestionSheetDetent | null {
+  return current !== "collapsed" && offsetY <= -COMMIT_DRAG ? "collapsed" : null;
+}
+
+/** The same body pull on Android, where the scroll view never reports a
+ *  negative offset: `pullY` is the finger travel measured only while the
+ *  body already sits at its top, so scrolling back to the top and stopping
+ *  there never collapses the sheet. The commit distance matches the header
+ *  drag and the overscroll pull. */
+export function bodyPullCollapseDetent(current: QuestionSheetDetent, pullY: number): QuestionSheetDetent | null {
+  return current !== "collapsed" && pullY >= COMMIT_DRAG ? "collapsed" : null;
 }

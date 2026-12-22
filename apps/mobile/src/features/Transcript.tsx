@@ -1,13 +1,14 @@
 import * as Clipboard from "expo-clipboard";
 import { useViewability } from "@legendapp/list/react-native";
 import { router } from "expo-router";
-import { memo, useCallback, useContext, useMemo, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { Linking, Platform, Share, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
-import { GROUP_COPY, outsideChangeText } from "../../../../packages/koko-client/src/groups";
+import { GROUP_COPY, outsideChangeText, outsideEditsText } from "../../../../packages/koko-client/src/groups";
 import { pageRowDone } from "../../../../packages/koko-client/src/browserOpen";
 import { forkNotice, forkNoticeText } from "../../../../packages/koko-client/src/forkMachine";
 import { accountNotice } from "../../../../packages/koko-client/src/accountNotices";
+import { isRetryNotice, retryNoticeText, retryRemainingMs } from "../../../../packages/koko-client/src/retryNotice";
 import { harnessSwitchDetails, harnessSwitchNotice } from "../../../../packages/koko-client/src/harnessSwitch";
 import { ACCOUNT_WAIT_CONTINUE_FEATURE } from "../../../../packages/koko-client/src/types";
 import { hookWarningDetails, hookWarningHelp } from "../../../../packages/koko-client/src/hookWarnings";
@@ -32,7 +33,7 @@ import { displayCommand } from "../../../../packages/koko-client/src/displayComm
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
-import { clearQuestionDraft } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
 import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
@@ -49,17 +50,21 @@ import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
 import { failedToast } from "../ui/failedToast";
 import { showToast } from "../ui/Toast";
 import { useStreamedText } from "../ui/useStreamedText";
+import { useForegroundNow } from "../ui/useForegroundNow";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { HoistedQuestionsContext } from "./QuestionSheet";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
-import { ForkedRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
+import { AgentUpdatedRow, ContextChangedRow, ForkedRow, RewindRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
 import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
 import { LongPressArea } from "./LongPressArea";
+import { copyStreamingReply } from "./streamingCopy";
 import { PrLinkCard } from "./PrLinkCard";
 import { TurnProblemLine } from "./TurnProblem";
+import { trailingLimitErrorId } from "../state/errorCardModel";
+import { useLimitPanelActive } from "../state/limitPanel";
 import { MessagePart } from "./MessagePart";
 import { RequestRecordLine, SettledLine } from "./RequestCards";
 import { SecretRequestLine } from "./SecretRequest";
@@ -71,6 +76,9 @@ import { AuthedImage } from "../ui/AuthedImage";
 /** "Waiting for Work until 15:00": continue now on the same account (where the thread's computer takes it), or stop waiting. */
 function AccountWaitRow({ threadId, text }: { threadId: string; text: string }) {
   const [busy, setBusy] = useState(false);
+  // The limit panel above the composer is the one card for this wait.
+  const panelActive = useLimitPanelActive(threadId);
+  if (panelActive) return null;
   const run = (method: "threads.account_wait.continue" | "threads.interrupt", action: string) => {
     if (busy) return;
     setBusy(true);
@@ -119,6 +127,19 @@ function OutsideChangeRow({ block, threadId }: { block: Extract<Block, { kind: "
   );
 }
 
+/** Quiet row after a turn whose tool records show edits outside the thread's folder, which its diff cannot show. */
+function OutsideEditsRow({ block }: { block: Extract<Block, { kind: "outside_edits_detected" }> }) {
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.line, { gap: space.sm }]} accessibilityRole="alert">
+      <Icon name="exclamationmark.triangle" size={14} color={colors.warning} />
+      <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+        {outsideEditsText(block.edits)}
+      </T>
+    </View>
+  );
+}
+
 /** A page a command in the agent's session tried to open: a link that opens in this device's browser, or Dismiss. */
 function PageRow({ block, threadId }: { block: Extract<Block, { kind: "browser_open" }>; threadId: string }) {
   const { colors } = useTheme();
@@ -139,7 +160,7 @@ function PageRow({ block, threadId }: { block: Extract<Block, { kind: "browser_o
       setBusy(false);
     }
   };
-  if (resolution) return <SettledLine icon={resolution.outcome === "opened" ? "checkmark" : "globe"} text={pageRowDone(request, resolution).replaceAll("`", "")} />;
+  if (resolution) return <SettledLine icon={"globe"} text={pageRowDone(request, resolution).replaceAll("`", "")} />;
   return (
     <View style={{ gap: space.xs }}>
       <View style={[styles.line, { gap: space.sm }]}>
@@ -207,6 +228,25 @@ function ScheduleCaption({ block, threadId, row }: { block: Extract<Block, { kin
 
 const threadLive = (threadId: string) =>
   ["running", "awaiting-approval"].includes(getState().threads.find((thread) => thread.id === threadId)?.status ?? "");
+
+/** A retry notice counting down once a second while its turn runs; settled words after. */
+function RetryNoticeLine({ block, threadId }: { block: Extract<Block, { kind: "notice" }>; threadId: string }) {
+  const live = threadLive(threadId);
+  // The period follows the last render's remaining time: ticking starts while
+  // time is left and stops on the render after it runs out.
+  const [ticking, setTicking] = useState(
+    () => (retryRemainingMs(block, Date.now(), live) ?? 0) > 0,
+  );
+  const now = useForegroundNow(ticking ? 1000 : null);
+  const remaining = retryRemainingMs(block, now, live);
+  const shouldTick = remaining !== null && remaining > 0;
+  if (shouldTick !== ticking) setTicking(shouldTick);
+  return (
+    <T variant="footnote" tone={block.level === "error" ? "negative" : "secondary"} numberOfLines={1} style={{ flexShrink: 1 }}>
+      {retryNoticeText(block, now, live)}
+    </T>
+  );
+}
 
 /** Space above a row: 32 between turns, 12 within one, work lines packed (ux-thread M1). */
 function rowGap(row: Extract<TurnRow, { kind: "block" }>) {
@@ -341,16 +381,16 @@ function SettledApproval({
   const denied = decision?.decision === "deny";
   const chosen = chosenAnswers(approval, decision);
   if (chosen.length)
-    return <SettledLine icon="checkmark.circle" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
+    return <SettledLine icon="checkmark.circle.fill" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
   const ended = approvalEndLabel(decision);
   if (questionsFor(approval).length)
-    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
+    return <SettledLine icon={denied ? "xmark.circle.fill" : "checkmark.circle.fill"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
   const activity = toolLine({ id: approval.id, name: approval.tool_name, input: approval.input }, true);
   const target = activity.kind === "command" ? displayCommand(commandOf(approval.input) || activity.detail, { max: 120 }).text : activity.detail;
   const what = `${activity.verb.toLowerCase()}${target ? ` ${target}` : ""}`;
   return (
     <SettledLine
-      icon={denied ? "xmark.circle" : "checkmark.circle"}
+      icon={denied ? "xmark.circle.fill" : "checkmark.circle.fill"}
       tone={denied ? "secondary" : "positive"}
       text={ended ? `${ended} ${what}` : denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
     />
@@ -371,7 +411,8 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
           disabled={!!sent}
           onPress={() => {
             setSent(option.label);
-            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraft(approval.id)).catch((e) => {
+            const sentDraft = questionDraft(approval.id)?.answers;
+            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraftIfUnchanged(approval.id, sentDraft)).catch((e) => {
               setSent("");
               failedToast(e, "send your answer", { params: { thread_id: threadId } });
             });
@@ -398,7 +439,7 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
         style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, alignSelf: "flex-start" }}
         hitSlop={{ top: 6, bottom: 6 }}
       >
-        <Icon name="sparkle" size={14} color={colors.muted} />
+        <Icon name="brain.head.profile" size={14} color={colors.muted} />
         <T variant="footnote" tone="secondary" style={{ fontWeight: "500" }}>
           {thinking ? "Thinking" : "Thought process"}
         </T>
@@ -458,15 +499,15 @@ function answerMenu(
       icon: "doc.on.doc",
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
-    { title: "Quote", icon: "text.bubble", onPress: () => quoteMessage(text, source) },
+    { title: "Quote", icon: "quote.bubble", onPress: () => quoteMessage(text, source) },
     { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(text, source) },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
-      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId) }]
+      ? [{ title: "Share as image", icon: "square.and.arrow.up" as const, onPress: () => void shareImage(text, threadId) }]
       : []),
     {
       title: "Save to note",
-      icon: "doc.badge.plus",
+      icon: "note.text.badge.plus",
       onPress: () => {
         const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
         void createNote({ projectId, body: text })
@@ -480,10 +521,10 @@ function answerMenu(
       },
     },
     ...(regenerable
-      ? [{ title: "Regenerate", icon: "arrow.clockwise" as const, onPress: () => void regenerateReply(threadId) }]
+      ? [{ title: "Regenerate", icon: "arrow.triangle.2.circlepath" as const, onPress: () => void regenerateReply(threadId) }]
       : []),
     ...(turnId
-      ? [{ title: "Rewind to before this turn", icon: "clock.arrow.circlepath" as const, destructive: true, onPress: () => confirmRewind(threadId, turnId) }]
+      ? [{ title: "Rewind to before this turn", icon: "backward.end" as const, destructive: true, onPress: () => confirmRewind(threadId, turnId) }]
       : []),
   ];
 }
@@ -552,11 +593,24 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       [block],
     ),
   );
+  const limitPanel = useLimitPanelActive(threadId);
+  const duplicateLimitError = useThreadValue(
+    threadId,
+    useCallback(
+      (snapshot: ThreadState) => block.kind === "turn_end" && trailingLimitErrorId(snapshot.blocks) === block.id,
+      [block],
+    ),
+  );
   const [expanded, setExpandedValue] = useState(() => expansions?.get(expansionKey) ?? false);
   const setExpanded = (value: boolean) => {
     expansions?.set(expansionKey, value);
     setExpandedValue(value);
   };
+  // The latest streamed text, for Copy while streaming (#1154): the menu's
+  // items are captured when it opens, so Copy reads this at tap time instead
+  // of closing over the text as it stood at menu-open.
+  const liveText = useRef("");
+  if (block.kind === "assistant") liveText.current = block.text;
   switch (block.kind) {
     case "user": {
       // Messages between agents and delegated results read as notices, not as the user's own bubble.
@@ -581,12 +635,24 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.text) return body;
       // While the turn runs, a long-press still quotes what has arrived so
-      // far (#39); the settled-only actions wait for the finished answer.
+      // far (#39) and copies it (#1154); the settled-only actions wait for
+      // the finished answer. Copy sits first, as on a settled answer, and
+      // snapshots the text at tap time via liveText.
       const source = { threadId, seq: block.seq, messageId: block.messageId, turnId: block.turnId, role: "assistant" as const };
       const items = block.complete
         ? answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned }, block.turnId)
         : [
-            { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(block.text, source) },
+            {
+              title: "Copy",
+              icon: "doc.on.doc" as const,
+              onPress: () =>
+                void copyStreamingReply(
+                  () => liveText.current,
+                  async (text) => { await Clipboard.setStringAsync(text) },
+                  () => showToast("Copied"),
+                ),
+            },
+            { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
       return (
@@ -636,6 +702,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       }
       // A thread waiting for its account's limit to reset offers Continue now and Cancel until the wait ends.
       if (accountNotice(block.data)?.kind === "account_wait") return <AccountWaitRow threadId={threadId} text={block.text} />;
+      if (isRetryNotice(block.data)) return <RetryNoticeLine block={block} threadId={threadId} />;
       // A fork notice ("Forked to satyamas") offers the new thread, on the machine that holds it.
       const fork = block.data ? forkNotice(block.data) : null;
       const open = fork?.threadId ?? null;
@@ -657,7 +724,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     case "turn_end":
       return (
         <View style={{ gap: space.xs }}>
-          {block.error && <TurnProblemLine threadId={threadId} error={block.error} problem={block.problem} fallback={<TurnFailure error={block.error} threadId={threadId} />} />}
+          {block.error && !(limitPanel && duplicateLimitError) && <TurnProblemLine threadId={threadId} error={block.error} problem={block.problem} fallback={<TurnFailure error={block.error} threadId={threadId} />} />}
           <T variant="caption" tone="muted" style={{ fontVariant: ["tabular-nums"], lineHeight: 28 }}>
             {turnFooter(block)}
           </T>
@@ -665,6 +732,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     case "outside_repo_changed":
       return <OutsideChangeRow block={block} threadId={threadId} />;
+    case "outside_edits_detected":
+      return <OutsideEditsRow block={block} />;
     case "browser_open":
       return <PageRow block={block} threadId={threadId} />;
     case "pull_request":
@@ -682,12 +751,11 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     case "history":
       return <HistoryRow block={block} />;
     case "reverted":
-      return (
-        <SettledLine
-          icon="arrow.uturn.backward"
-          text={block.filesRestored ? `Rewound to checkpoint ${block.commit.slice(0, 7)}` : "Rewound · files kept"}
-        />
-      );
+      return <RewindRow block={block} />;
+    case "context_changed":
+      return <ContextChangedRow block={block} />;
+    case "agent_updated":
+      return <AgentUpdatedRow block={block} />;
     case "visual":
       return <InlineVisual block={block} threadId={threadId} />;
     case "image":

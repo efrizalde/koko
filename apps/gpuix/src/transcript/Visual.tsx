@@ -10,10 +10,9 @@
 // composer the page is cut out and its picture shows through the glass. "Open in a tab" and "Full screen" (ADE-80)
 // hand the same document over, so its state survives. A visual that asks (`await_answer`) draws the answer bar under it
 // instead of the caption (`VisualAnswer.tsx`).
-import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { readFile } from 'node:fs/promises'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { ChartHistogramIcon, FullScreenIcon, RefreshIcon, SquareArrowExpand01Icon } from '@hugeicons/core-free-icons'
 import type { HtmlVisual, JsonValue, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { clampVisualHeight, visualFrameHeight, VISUAL_COLUMN_WIDTH, type VisualTheme } from '../../../../packages/koko-client/src/visuals.ts'
 import { usePaneAccess, callThread } from '../state.ts'
@@ -47,22 +46,23 @@ import { focusThreadComposer } from '../composer/focus.ts'
 import { imageCachePath } from './imageFiles.ts'
 import { usePicture, type Picture } from './visualPicture.ts'
 import { claimDoc, docId, docState, freezeDoc, listenDoc, liveSlot, releaseDoc, reloadDoc, subscribeDocs, themeDoc, type DocOwner } from './visualDocs.ts'
-import { useTranscriptRowLease } from './Window.tsx'
+import { TranscriptScrolling, useTranscriptRowLease } from './Window.tsx'
 import { AnswerBar, AnswerReceipt, registerAnswerReveal, setAnswerOnScreen, useVisualAnswer, type VisualAsk } from '../requests/VisualAnswer.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { OpenInBrowserButton, VisualStill } from './VisualStill.tsx'
 import { visualMode } from './visualFallback.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** With no embedded web view a visual stays a picture: no live page, no tab, and its controls open in the browser (`visualFallback.ts`). */
 const LIVE = visualMode(webHost.available) === 'live'
 /** Linux paints the page inside GPUI's scene (`<websurface>`): the composer's glass already covers it, so no cut-out. */
 const SCENE_PAGES = webHost.surfaceLibrary !== null
-const CHART = glyph(ChartHistogramIcon)
-const RELOAD = glyph(RefreshIcon)
-const FULL_SCREEN = glyph(FullScreenIcon)
+const CHART = glyph('chart-histogram')
+const RELOAD = glyph('rotate-clockwise')
+const FULL_SCREEN = glyph('full-screen')
 /** The image viewer's Open in tab glyph, so it is not mistaken for Full screen. */
-const OPEN_TAB = glyph(SquareArrowExpand01Icon)
+const OPEN_TAB = glyph('square-arrow-expand-01')
 /** The daemon draws at most this much of a page (`PICTURE_MAX_HEIGHT`); a taller page shows its top until it is live. */
 const PICTURE_MAX = 6000
 /** A live page taller than this goes back to the daemon's picture instead of a frozen frame (a frame that size is ~100 MB). */
@@ -99,12 +99,13 @@ const placements = new Map<string, () => void>()
  * inline figure and the tab can hand one document between them without either hiding the other's placement. */
 export function VisualSlot({ id, height, active, radius = 0 }: { id: string; height: number; active: boolean; radius?: number }) {
   const renderer = useGpuixRequired(), ref = useRef<PublicInstance | null>(null), layer = useWebLayer(), slot = useId()
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ref.current || !active) return
     let latest: ElementBoundsEvent | undefined
     const place = () => {
       const rect = latest?.rect, clip = latest?.clippedRect
-      if (!rect || !clip) { webHost.hide(id); return }
+      if (placements.get(id) !== place) return
+      if (!rect || !clip || clip.width <= 0 || clip.height <= 0) { webHost.hide(id); return }
       webHost.place(id, rect, clip, { width: rect.width, height: rect.height, scale: 1, left: 0, top: 0, radius, roundedClips: latest?.roundedClips, slot }, true, layer)
     }
     placements.set(id, place)
@@ -277,7 +278,10 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
     point ? [...controls].reverse().find(k => point.x >= k.x && point.x <= k.x + k.w && point.y >= k.y && point.y <= k.y + k.h) ?? null : null
   const source = frozen?.path ?? picture?.path ?? null
   const sourceHeight = frozen ? frozen.height : pictureHeight ?? height
-  const actionsShown = hover || focus || menuOpen
+  // The button's hover fill can take the pointer from the card. Keep its hit area
+  // stable through the fade so a stationary pointer cannot repeatedly hide and reveal it.
+  const [toolHover, setToolHover] = useState(false)
+  const actionsShown = hover || toolHover || focus || menuOpen
 
   /** The live document is about to move: freeze it into the figure's picture first (the snapshot routes here). */
   const handOff = () => {
@@ -314,12 +318,16 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
   const reload = () => { setFrozen(null); retryPicture(); if (inline) { setCovered(false); reloadDoc(id) } }
 
   const answerBar = ask.waiting || ask.late
-  const toolFocus = { onFocus: () => setFocus(true), onBlur: () => setFocus(false) }
+  const toolEvents = { onMouseEnter: () => setToolHover(true), onMouseLeave: () => setToolHover(false), onFocus: () => setFocus(true), onBlur: () => setFocus(false) }
   /** Full screen beside the answer bar and its receipt, which replace the caption that has it. */
   const tools = failed || loading ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
+    {!inTab && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolEvents} /></Tip>}
   </div>
-  const picturedHere = covered && under && source && !inTab
+  // Native overlays can lag behind the virtual list. Scroll the picture with its row,
+  // then let VisualSlot obtain fresh bounds before showing the same document again.
+  const scrolling = useContext(TranscriptScrolling) && !SCENE_PAGES
+  const hidePicture = covered && !scrolling
+  const picturedHere = hidePicture && under && source && !inTab
   return <div testId="visual-card" data-status={failed ? 'error' : picture ? 'ready' : 'loading'} data-mode={live ? 'live' : inTab ? 'tab' : 'rest'}
     onMouseEnter={() => setHover(true)} onMouseLeave={() => { setHover(false); setHit(null) }}
     style={{ display: 'flex', flexDirection: 'column', marginTop: 14, marginBottom: 12, position: 'relative' }}>
@@ -331,7 +339,7 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
       onClick={failed || !LIVE || live ? undefined : pressPicture}
       style={{ position: 'relative', display: 'flex', flexDirection: 'column', height, overflow: 'hidden', cursor: 'default', opacity: inTab ? 0.38 : 1,
         focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 4 }, borderRadius: 4 }}>
-      {source && <div paintTransform={fade(!covered, HOVER_FADE.duration)} style={{ position: 'absolute', left: 0, top: 0, right: 0, height: sourceHeight, pointerEvents: 'none', ...still(!covered) }}>
+      {source && <div paintTransform={fade(!hidePicture, scrolling ? 0 : HOVER_FADE.duration)} style={{ position: 'absolute', left: 0, top: 0, right: 0, height: sourceHeight, pointerEvents: 'none', ...still(!hidePicture) }}>
         <img testId="visual-picture" src={source} alt="" objectFit="fill" onLoad={returning && frozen ? finishReturn : undefined} style={{ width: '100%', height: '100%', pointerEvents: 'none' }} />
       </div>}
       {/* Under the composer the live page is cut out; its picture shows there instead, blurred by the glass. */}
@@ -342,10 +350,10 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
       {hit && !inline && <div testId="visual-hit" style={{ position: 'absolute', left: hit.x * scale, top: hit.y * scale, width: hit.w * scale, height: hit.h * scale, borderRadius: hit.r * scale, backgroundColor: ink(t, t.variant === 'light' ? 0.06 : 0.07), pointerEvents: 'none' }} />}
       {loading && <div testId="visual-skeleton" role="status" aria-label="Rendering visual" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 10, backgroundColor: ink(t, t.variant === 'light' ? 0.035 : 0.04) }} />}
       {failed && <FigureError title={visual.title} reason={pictureError} onReload={reload} />}
-      <div style={{ position: 'absolute', left: 0, top: 0, right: 0, height }}><VisualSlot id={id} height={height} active={inline && shown} /></div>
+      <div style={{ position: 'absolute', left: 0, top: 0, right: 0, height }}><VisualSlot id={id} height={height} active={inline && shown && !scrolling} /></div>
     </div>
     {answerBar ? <AnswerBar ask={ask} live={live} tools={tools} onReply={() => focusThreadComposer(pane.id)} /> : answer && visual.ask ? <AnswerReceipt record={answer} ask={ask} title={visual.title} tools={tools &&
-      <div paintTransform={fade(actionsShown)} style={{ display: 'flex', flexShrink: 0, pointerEvents: actionsShown ? 'auto' : 'none', ...still(actionsShown) }}>{tools}</div>} /> : (
+      <div paintTransform={fade(actionsShown)} style={{ display: 'flex', flexShrink: 0, ...still(actionsShown) }}>{tools}</div>} /> : (
       <div testId="visual-caption" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 24, marginTop: 8, minWidth: 0 }}>
         <Icon source={CHART} size={14} color={t.textTertiary} />
         <Label color={t.textSecondary} size={12} lineHeight={16} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{visual.title}</Label>
@@ -358,12 +366,12 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
           <Label color={t.textSecondary} size={12} lineHeight={16}>Live in a tab</Label>
           <Button size="sm" variant="secondary" testId="visual-show-tab" onClick={openTab}>Show tab</Button>
         </>}
-        {!loading && !inTab && <div paintTransform={fade(actionsShown || failed)} style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, pointerEvents: actionsShown || failed ? 'auto' : 'none', ...still(actionsShown || failed) }}>
-          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} label="Full screen" onClick={openFullScreen} {...toolFocus} /></Tip>}
-          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} label="Open in a tab" onClick={openTab} {...toolFocus} /></Tip>}
-          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copy} label="Copy image" onClick={copyPicture} {...toolFocus} /></Tip>}
-          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={RELOAD} label="Reload" onClick={reload} {...toolFocus} /></Tip>}
-          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={ICONS.ellipsis} label="More" />}>
+        {!loading && !inTab && <div testId="visual-actions" paintTransform={fade(actionsShown || failed)} style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0, ...still(actionsShown || failed) }}>
+          {!failed && <Tip label="Full screen" shortcut={['⇧', '⌘', '↵']} side="top" size={24}><IconButton testId="visual-full-screen" size="sm" icon={FULL_SCREEN} motion="fullscreen" label="Full screen" onClick={openFullScreen} {...toolEvents} /></Tip>}
+          {LIVE && !failed && <Tip label="Open in a tab" shortcut={['⌘', '↵']} side="top" size={24}><IconButton testId="visual-expand" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={openTab} {...toolEvents} /></Tip>}
+          {!narrow && !failed && <Tip label="Copy image" side="top" size={24}><IconButton testId="visual-copy" size="sm" icon={T.copyImage} motion="copyImage" label="Copy image" onClick={copyPicture} {...toolEvents} /></Tip>}
+          {!narrow && <Tip label="Reload" side="top" size={24}><IconButton testId="visual-reload" size="sm" icon={A.reloadVisual} motion="reloadVisual" label="Reload" onClick={reload} {...toolEvents} /></Tip>}
+          <Menu testId="visual-more" width={200} align="end" onOpenChange={setMenuOpen} trigger={() => <IconButton size="sm" icon={A.visualMore} motion="visualMore" label="More" {...toolEvents} />}>
             {narrow && !failed && <MenuItem id="copy" label="Copy image" onSelect={copyPicture} />}
             <MenuItem id="save" label="Save image…" disabled={!picture} onSelect={savePicture} />
             <MenuItem id="source" label="Copy HTML source" onSelect={copySource} />
@@ -411,8 +419,8 @@ function ViewerHeader({ id, title, onOpenTab, onClose }: { id: string; title: st
     <Icon source={CHART} size={14} color={t.textTertiary} />
     <Label color={t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
     <div style={{ flexGrow: 1 }} />
-    {LIVE && <Tip label="Open in a tab" side="bottom" size={24}><IconButton testId="visual-viewer-open-tab" size="sm" icon={OPEN_TAB} label="Open in a tab" onClick={() => { webHost.hide(id); onOpenTab() }} /></Tip>}
-    <Tip label="Close" shortcut={['esc']} side="bottom" size={24}><IconButton testId="visual-viewer-close" size="sm" icon={T.close} label="Close full screen" onClick={closeWithExit} /></Tip>
+    {LIVE && <Tip label="Open in a tab" side="bottom" size={24}><IconButton testId="visual-viewer-open-tab" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={() => { webHost.hide(id); onOpenTab() }} /></Tip>}
+    <Tip label="Close" shortcut={['esc']} side="bottom" size={24}><IconButton testId="visual-viewer-close" size="sm" icon={A.closeVisual} motion="closeVisual" label="Close full screen" onClick={closeWithExit} /></Tip>
   </div>
 }
 
@@ -462,7 +470,7 @@ function LiveVisualTab({ threadId, visualId, owner = 'tab' }: { threadId: string
     {doc.error && <div testId="visual-error" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 }}>
       <Label color={t.text} weight={500} style={{ textAlign: 'center' }}>Couldn’t show this visual</Label>
       <Label color={t.textSecondary} size={13} style={{ textAlign: 'center', lineClamp: 2 }}>{doc.error}</Label>
-      <Button testId="visual-retry" icon={T.rotateCcw} onClick={() => reloadDoc(id)}>Reload</Button>
+      <Button testId="visual-retry" icon={A.reloadVisual} motion="reloadVisual" onClick={() => reloadDoc(id)}>Reload</Button>
     </div>}
   </div>
 }

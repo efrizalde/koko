@@ -4,6 +4,57 @@ use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Held calls remembered at once (`note_catastrophic_call`).
+const CATASTROPHIC_CALLS_KEPT: usize = 64;
+
+/// Total bytes of unanswered-turn attachments one switch handoff carries:
+/// the same bound as one uploaded file.
+const CARRIED_ATTACHMENTS_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+fn is_attachment_part(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Audio { .. } | ContentPart::Attachment { .. })
+}
+
+/// Identities one attachment can be recognised by, so a retry that already
+/// carries it (the same upload, the same image bytes, or a re-upload with
+/// the same name, type and size) is never sent twice.
+fn attachment_keys(part: &ContentPart) -> Vec<String> {
+    match part {
+        ContentPart::Attachment { asset_id, name, media_type, size, .. } => {
+            vec![format!("asset:{asset_id}"), format!("file:{name}\0{media_type}\0{size}")]
+        }
+        ContentPart::Image { data, .. } => {
+            vec![format!("bytes:{}", Sha256::digest(data.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())]
+        }
+        ContentPart::Audio { data, .. } => {
+            vec![format!("bytes:{}", Sha256::digest(data.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())]
+        }
+        ContentPart::Media { media } => vec![format!("media:{}", media.hash)],
+        _ => Vec::new(),
+    }
+}
+
+fn attachment_size(part: &ContentPart) -> u64 {
+    match part {
+        ContentPart::Attachment { size, .. } => *size,
+        ContentPart::Media { media } => media.size,
+        ContentPart::Image { data, .. } | ContentPart::Audio { data, .. } => (data.len() as u64).saturating_mul(3) / 4,
+        _ => 0,
+    }
+}
+
+/// How a notice names one attachment. Stored images keep no file name, so
+/// they are named by kind.
+fn attachment_label(part: &ContentPart) -> String {
+    match part {
+        ContentPart::Attachment { name, .. } => name.clone(),
+        ContentPart::Audio { name: Some(name), .. } => name.clone(),
+        ContentPart::Audio { .. } => "A recording from an unanswered message".into(),
+        ContentPart::Image { .. } | ContentPart::Media { .. } => "An image from an unanswered message".into(),
+        _ => "An attachment from an unanswered message".into(),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Binding {
     session_id: Option<String>,
@@ -89,6 +140,48 @@ impl Orchestrator {
     /// Whether harness permission requests on this thread are allowed without
     /// asking: it is in Full access, or the user chose Full access for this
     /// harness and the change waits for the running turn to finish.
+    /// Record a shell call a harness held for confirmation (#746, `koko_drivers::catastrophic::NOTICE_KEY`), so
+    /// its permission request is not answered by Full access.
+    pub(super) fn note_catastrophic_call(&self, data: Option<&serde_json::Value>) {
+        let Some(entry) = data.and_then(|data| data.get(koko_drivers::catastrophic::NOTICE_KEY)) else { return };
+        let (Some(id), Some(target)) = (entry["tool_call_id"].as_str(), entry["target"].as_str()) else { return };
+        let mut calls = self.inner.catastrophic_calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A held call whose permission request never came (the person stopped the turn) must not pile up.
+        if calls.len() >= CATASTROPHIC_CALLS_KEPT {
+            calls.clear();
+        }
+        calls.insert(id.to_string(), target.to_string());
+    }
+
+    /// The catastrophic target of a permission request (#746): the one its harness reported for this call, else the
+    /// one its shell command resolves to from the thread's folder. `None` for anything else.
+    pub(super) fn catastrophic_target(&self, thread: &Thread, tool_call_id: Option<&str>, input: &serde_json::Value) -> Option<String> {
+        if let Some(id) = tool_call_id
+            && let Some(target) = self.inner.catastrophic_calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id)
+        {
+            return Some(target);
+        }
+        let command = match input.get("command")? {
+            serde_json::Value::String(command) => command.clone(),
+            // An argument vector (`["bash", "-lc", "rm -rf ~"]`): quoted back into one line.
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(
+                    |part| if part.contains(char::is_whitespace) { format!("'{}'", part.replace('\'', "'\\''")) } else { part.to_string() },
+                )
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => return None,
+        };
+        let scope = koko_drivers::catastrophic::DeleteScope {
+            cwd: thread.cwd.clone(),
+            home: Some(crate::usage::user_home().to_string_lossy().into_owned()),
+            workspace: Some(thread.cwd.clone()),
+        };
+        koko_drivers::catastrophic::catastrophic_delete(&command, &scope)
+    }
+
     pub(super) fn allows_without_asking(&self, thread: &Thread) -> Result<bool> {
         Ok(thread.permission_mode == PermissionMode::FullAccess
             || self.pending_permission_for(thread, &thread.provider)? == Some(PermissionMode::FullAccess))
@@ -125,6 +218,17 @@ impl Orchestrator {
             .transpose()
     }
 
+    /// Clears a pending permission change stored for `provider` on `thread`, if any.
+    fn clear_pending_permission_for(&self, thread: &Thread, provider: &ProviderInstance) -> Result<()> {
+        if self.pending_permission_for(thread, provider)?.is_some() {
+            self.inner.store.meta_set_many(&[
+                (&format!("pending_permission:{}", thread.id), ""),
+                (&format!("pending_permission_target:{}", thread.id), ""),
+            ])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn stored_target(&self, thread: &Thread) -> Result<Option<SessionTarget>> {
         self.inner
             .store
@@ -157,15 +261,298 @@ impl Orchestrator {
             .map_err(|error| TargetUnavailable { reason: error.to_string() })
     }
 
-    /// Whether a send may proceed on `target`: what the thread already runs
-    /// is never refused here (a held borrowed login keeps working while its
-    /// lender is offline, for one); only a target that differs from the
-    /// running one is revalidated (#496).
+    /// Whether a send may proceed on `target`. A provider the person
+    /// disabled, or an account they removed or signed out, refuses even
+    /// when it is what the thread already runs (#720): withdrawing it is
+    /// the instruction. Anything else the thread already runs is never
+    /// refused here (a held borrowed login keeps working while its lender
+    /// is offline, for one); only a target that differs from the running
+    /// one is revalidated (#496).
     pub(super) async fn send_target_usable(&self, thread: &Thread, target: &SessionTarget) -> Result<(), TargetUnavailable> {
+        if let Some(reason) = self.revoked_reason(&target.provider) {
+            return Err(TargetUnavailable { reason });
+        }
         if !self.target_differs(thread, target).unwrap_or(true) {
             return Ok(());
         }
         self.revalidate_target(thread, target).await
+    }
+
+    /// Why `provider` may not be used because the person withdrew it
+    /// (#720): its provider is disabled, the account is gone, or it was
+    /// signed out here. A borrowed login whose lender is offline is not
+    /// withdrawn, so it is not named here.
+    pub(super) fn revoked_reason(&self, provider: &ProviderInstance) -> Option<String> {
+        let settings = self.inner.settings.get();
+        if settings.disabled_providers.contains(&provider.kind) {
+            return Some(format!("{} is disabled on this machine. Enable it in Settings › Agent providers.", provider.kind.display_name()));
+        }
+        if provider.instance != "default"
+            && settings.providers.get(&provider.kind).is_none_or(|settings| !settings.accounts.contains_key(&provider.instance))
+        {
+            return Some(format!("This {} account isn't set up on this machine.", provider.kind.display_name()));
+        }
+        if self.ensure_account_signed_in(provider).is_err() {
+            return Some(format!("{} is signed out on this machine.", self.account_label(provider)));
+        }
+        None
+    }
+
+    fn provider_revoked_key(kind: ProviderKind) -> String {
+        format!("provider_revoked:{kind}")
+    }
+
+    fn account_revoked_key(provider: &ProviderInstance) -> String {
+        format!("account_revoked:{}:{}", provider.kind, provider.instance)
+    }
+
+    fn revocation_generation(&self, key: &str) -> u64 {
+        self.inner.store.meta_get(key).ok().flatten().and_then(|saved| saved.parse().ok()).unwrap_or(0)
+    }
+
+    /// The revocation generations a send on `provider` is admitted under
+    /// (#720): its provider's and its account's. A queued message or a
+    /// turn stamped with older generations was created before the person
+    /// withdrew the provider or account, and stays refused even if it is
+    /// enabled or signed in again moments later. A fresh send stamps the
+    /// current generations and works.
+    pub(super) fn revocation_stamp(&self, provider: &ProviderInstance) -> (u64, u64) {
+        (
+            self.revocation_generation(&Self::provider_revoked_key(provider.kind)),
+            self.revocation_generation(&Self::account_revoked_key(provider)),
+        )
+    }
+
+    /// Every revocation generation now, by meta key: a send captures this
+    /// as it arrives, so a disable and re-enable while it is being
+    /// admitted still counts as a revocation for that send.
+    pub(super) fn revocation_snapshot(&self) -> HashMap<String, u64> {
+        let mut snapshot = HashMap::new();
+        for prefix in ["provider_revoked:", "account_revoked:"] {
+            if let Ok(rows) = self.inner.store.meta_list_prefix(prefix) {
+                for (key, saved) in rows {
+                    if let Ok(generation) = saved.parse() {
+                        snapshot.insert(key, generation);
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
+    pub(super) fn stamp_from_snapshot(snapshot: &HashMap<String, u64>, provider: &ProviderInstance) -> (u64, u64) {
+        (
+            snapshot.get(&Self::provider_revoked_key(provider.kind)).copied().unwrap_or(0),
+            snapshot.get(&Self::account_revoked_key(provider)).copied().unwrap_or(0),
+        )
+    }
+
+    pub(super) fn encode_stamp(stamp: (u64, u64)) -> String {
+        format!("{}:{}", stamp.0, stamp.1)
+    }
+
+    fn decode_stamp(saved: &str) -> Option<(u64, u64)> {
+        let (provider, account) = saved.split_once(':')?;
+        Some((provider.parse().ok()?, account.parse().ok()?))
+    }
+
+    /// Whether work stamped `stamp` for `provider` predates a revocation
+    /// of that provider or account (#720).
+    pub(super) fn stamp_revoked(&self, provider: &ProviderInstance, stamp: (u64, u64)) -> bool {
+        let current = self.revocation_stamp(provider);
+        stamp.0 < current.0 || stamp.1 < current.1
+    }
+
+    /// The refusal for a queued message created before its target was
+    /// withdrawn (#720), or `None` when it may dispatch. A row queued
+    /// before stamps existed reads as generation zero, so a revocation
+    /// after the upgrade still holds it.
+    pub(super) fn queued_stamp(&self, message_id: MessageId) -> Option<(u64, u64)> {
+        self.inner.store.meta_get(&format!("queue_revoked:{message_id}")).ok().flatten().and_then(|saved| Self::decode_stamp(&saved))
+    }
+
+    pub(super) fn queued_revoked(&self, message_id: MessageId, target: &SessionTarget) -> Option<TargetUnavailable> {
+        let stamp = self.queued_stamp(message_id).unwrap_or((0, 0));
+        self.stamp_revoked(&target.provider, stamp).then(|| TargetUnavailable {
+            reason: format!(
+                "{} was turned off, removed, or signed out after this message was queued, so it was not sent",
+                self.account_label(&target.provider)
+            ),
+        })
+    }
+
+    /// The person explicitly released queued work after a revocation:
+    /// resuming the queue, editing a row, or unpausing it is a fresh
+    /// decision to send, so those rows stamp the current generations
+    /// (#720). A row whose target is still withdrawn keeps its old stamp
+    /// and stays refused. Automatic dispatch never restamps.
+    pub(super) fn restamp_queued(&self, thread_id: ThreadId, message_id: Option<MessageId>) {
+        let Ok(queued) = self.inner.store.queue_list(Some(thread_id)) else { return };
+        for row in queued.iter().filter(|row| message_id.is_none_or(|id| id == row.id)) {
+            let target = self
+                .inner
+                .store
+                .meta_get(&format!("queue_target:{}", row.id))
+                .ok()
+                .flatten()
+                .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok())
+                .or_else(|| self.thread_target(thread_id).map(|state| state.target).ok());
+            if let Some(target) = target
+                && self.revoked_reason(&target.provider).is_none()
+            {
+                let stamp = Self::encode_stamp(self.revocation_stamp(&target.provider));
+                if let Err(error) = self.inner.store.meta_set(&format!("queue_revoked:{}", row.id), &stamp) {
+                    tracing::warn!(%thread_id, %error, "could not restamp a released queued message");
+                }
+            }
+        }
+    }
+
+    /// Why a turn about to write its request must not (#720): the provider
+    /// or account is withdrawn now, or was withdrawn and restored after
+    /// the turn was admitted. Checked immediately before the request is
+    /// written, so a revocation during session startup still stops it.
+    pub(super) fn turn_revoked(&self, thread: &Thread, turn_id: TurnId) -> Option<String> {
+        if let Some(reason) = self.revoked_reason(&thread.provider) {
+            return Some(reason);
+        }
+        let stamp =
+            self.inner.store.meta_get(&format!("turn_revoked:{turn_id}")).ok().flatten().and_then(|saved| Self::decode_stamp(&saved))?;
+        self.stamp_revoked(&thread.provider, stamp).then(|| {
+            format!(
+                "{} was turned off, removed, or signed out after this turn started, so it was not sent. Send a new message to continue.",
+                self.account_label(&thread.provider)
+            )
+        })
+    }
+
+    /// The person disabled a provider (#720): queued work and retries
+    /// created before now stay refused after a re-enable, and running
+    /// turns on it are interrupted like a user stop.
+    pub async fn revoke_provider(&self, kind: ProviderKind, cause: &str) {
+        self.revoke(&Self::provider_revoked_key(kind), |provider| provider.kind == kind, cause).await;
+    }
+
+    /// The person removed or signed out one account (#720): the same
+    /// revocation as [`Self::revoke_provider`], for that account only.
+    /// Other accounts of the provider are untouched.
+    pub async fn revoke_account(&self, provider: &ProviderInstance, cause: &str) {
+        let provider = provider.clone();
+        self.revoke(&Self::account_revoked_key(&provider), |candidate| candidate == &provider, cause).await;
+    }
+
+    async fn revoke(&self, key: &str, matches: impl Fn(&ProviderInstance) -> bool, cause: &str) {
+        // The generation moves first, under the command gate that queueing
+        // and turn admission also take, so nothing stamped from here on
+        // can predate the revocation.
+        {
+            let _command = match self.inner.commands.lock() {
+                Ok(command) => command,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let next = self.revocation_generation(key) + 1;
+            if let Err(error) = self.inner.store.meta_set(key, &next.to_string()) {
+                tracing::warn!(%error, "could not record an account revocation");
+            }
+        }
+        // Waits to continue on the withdrawn account end now, so a
+        // re-enable does not resume them either.
+        if let Ok(rows) = self.inner.store.meta_list_prefix("account_wait:") {
+            for (wait_key, saved) in rows {
+                let Some(thread_id) = wait_key.strip_prefix("account_wait:").and_then(|id| id.parse::<ThreadId>().ok()) else {
+                    continue;
+                };
+                if serde_json::from_str::<super::account_switch::PendingWait>(&saved).is_ok_and(|wait| matches(&wait.account))
+                    && let Err(error) = self.cancel_account_wait(thread_id, "Stopped waiting: the account was turned off.")
+                {
+                    tracing::warn!(%thread_id, %error, "could not cancel a wait on a withdrawn account");
+                }
+            }
+        }
+        // Every thread with work on it: a running turn, a turn between
+        // sessions waiting to be sent again, or background work in a live
+        // or retained session.
+        let mut threads: Vec<ThreadId> = Vec::new();
+        let mut note = |thread_id: ThreadId| {
+            if !threads.contains(&thread_id) {
+                threads.push(thread_id);
+            }
+        };
+        if let Ok(running) = self.inner.store.threads_running() {
+            for thread in running.iter().filter(|thread| matches(&thread.provider)) {
+                note(thread.id);
+            }
+        }
+        let sessions: Vec<(ThreadId, Arc<LiveSession>)> =
+            self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();
+        for (thread_id, live) in sessions {
+            let owner = self
+                .inner
+                .store
+                .meta_get(&format!("live_owner:{thread_id}"))
+                .ok()
+                .flatten()
+                .and_then(|saved| serde_json::from_str::<ProviderInstance>(&saved).ok());
+            let owned = owner.as_ref().is_some_and(&matches)
+                || self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| matches(&thread.provider));
+            if owned && (live.turn.lock().await.is_some() || live.tasks.lock().await.values().any(|task| task.status.is_active())) {
+                note(thread_id);
+            }
+        }
+        for thread_id in self.inner.resends.thread_ids() {
+            if self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| matches(&thread.provider)) {
+                note(thread_id);
+            }
+        }
+        // Retained background work on the withdrawn account ends; retained
+        // work on another account of the same thread keeps running.
+        let retained_keys: Vec<_> =
+            self.inner.retained_sessions.lock().await.iter().filter(|(_, (owner, _))| matches(owner)).map(|(key, _)| key.clone()).collect();
+        for (thread_id, identity) in retained_keys {
+            let removed = { self.inner.retained_sessions.lock().await.remove(&(thread_id, identity)) };
+            if let Some((_, live)) = removed {
+                self.interrupt_runtime_tasks(thread_id, &live, "The account was turned off.").await;
+                live.mark_released();
+                self.revoke_native_session(&live);
+                if let Err(error) = live.session.close().await {
+                    tracing::warn!(%thread_id, %error, "a retained session on a withdrawn account did not close cleanly");
+                }
+            }
+        }
+        futures::future::join_all(threads.into_iter().map(|thread_id| async move {
+            if let Err(error) = self.interrupt_turn(thread_id, cause).await {
+                tracing::debug!(%thread_id, %error, "a turn on a withdrawn account had nothing left to stop");
+            }
+        }))
+        .await;
+        self.inner.queue_wakeup.notify_one();
+    }
+
+    /// Identity of the armed harness switch on `thread` (#218): present only
+    /// while a stored target names another harness on an ordinary thread.
+    /// Minted when the switch is armed (`set_thread_target`); an arm stored
+    /// before identities existed is minted once here so closing that thread
+    /// can still lapse it. A same-harness pending pick (#496) has none and
+    /// survives closing, as before.
+    pub(super) fn armed_switch_id(&self, thread: &Thread, stored: Option<&SessionTarget>) -> Option<String> {
+        let stored = stored?;
+        if thread.coordinator_project_id.is_some() || stored.provider.kind == thread.provider.kind {
+            return None;
+        }
+        let key = format!("armed_switch:{}", thread.id);
+        let existing = |this: &Self| this.inner.store.meta_get(&key).ok().flatten().filter(|saved| !saved.is_empty());
+        if let Some(id) = existing(self) {
+            return Some(id);
+        }
+        // Serialize the one-time mint; a contended read reports no identity
+        // rather than minting a second one a close signal would miss.
+        let Ok(_command) = self.inner.commands.try_lock() else { return None };
+        if let Some(id) = existing(self) {
+            return Some(id);
+        }
+        let id = Uuid::now_v7().to_string();
+        self.inner.store.meta_set(&key, &id).ok()?;
+        Some(id)
     }
 
     /// The send that used the pending pick consumes it exactly once (#496):
@@ -184,7 +571,7 @@ impl Orchestrator {
             && stored.effort == selected.effort
             && (stored.provider.instance == selected.provider.instance || override_id.is_none());
         if same_pick {
-            self.inner.store.meta_set(&format!("target:{thread_id}"), "")?;
+            self.inner.store.meta_set_many(&[(&format!("target:{thread_id}"), ""), (&format!("armed_switch:{thread_id}"), "")])?;
         }
         Ok(())
     }
@@ -208,6 +595,7 @@ impl Orchestrator {
         // next-turn choice (#496). An account that only follows defaults, or a
         // pick the thread already runs (aliases included), is not pending.
         let pending_next_turn = has_stored && self.target_differs(&thread, &target).unwrap_or(false);
+        let armed_switch_id = if has_stored { self.armed_switch_id(&thread, Some(&target)) } else { None };
         // An account that is not on this machine is reported, not an error: the thread offers another.
         let account_unavailable = self.unavailable_reason(&target.provider).is_some();
         if account_unavailable {
@@ -223,6 +611,7 @@ impl Orchestrator {
                 waiting_until: None,
                 waiting_account: None,
                 pending_next_turn,
+                armed_switch_id,
                 target,
             });
         }
@@ -235,6 +624,7 @@ impl Orchestrator {
         Ok(methods::ThreadTargetState {
             target,
             pending_next_turn,
+            armed_switch_id,
             native_session_id,
             account_override: override_id.is_some(),
             effective_permission_mode: thread.permission_mode,
@@ -305,6 +695,7 @@ impl Orchestrator {
             let target_key = format!("target:{}", thread.id);
             let override_key = format!("account_override:{}", thread.id);
             let prepared_key = format!("switch_handoff:{}", thread.id);
+            let armed_key = format!("armed_switch:{}", thread.id);
             // Picking exactly what the thread already runs cancels an armed
             // switch and leaves everything untouched (#218): no stored target,
             // no pinned account, no prepared handoff.
@@ -313,14 +704,24 @@ impl Orchestrator {
                 && params.target.model == thread.model
                 && params.target.effort == thread.effort;
             if cancels {
-                self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, "")])?;
+                self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, ""), (&armed_key, "")])?;
             } else {
                 let target_json = serde_json::to_string(&params.target)?;
+                // Arming another harness mints a fresh identity (#218): a
+                // close signal for an earlier arm can never cancel this pick,
+                // and a same-harness pick carries no identity to lapse.
+                let armed_id =
+                    if !immediate && thread.coordinator_project_id.is_none() && params.target.provider.kind != thread.provider.kind {
+                        Uuid::now_v7().to_string()
+                    } else {
+                        String::new()
+                    };
                 self.inner.store.meta_set_many(&[
                     (&target_key, &target_json),
                     (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
                     // A new pick supersedes any handoff prepared for the old arm.
                     (&prepared_key, ""),
+                    (&armed_key, &armed_id),
                 ])?;
             }
         }
@@ -330,6 +731,40 @@ impl Orchestrator {
         // behind a dead pending target (#496); let the queue worker retry.
         self.inner.queue_wakeup.notify_one();
         self.thread_target(thread.id)
+    }
+
+    /// `threads.target.lapse_armed` (#218): the client closed the thread
+    /// without sending, so the armed harness switch it saw lapses and
+    /// everything is left untouched, exactly like Cancel. Conditional on
+    /// the arm's identity under the admission gate: a newer pick (another
+    /// harness, model or account), a same-harness pending pick (#496), a
+    /// queued follow-up's own target, and a switch a send already executed
+    /// are all left alone, and a repeated close signal is a no-op.
+    pub async fn lapse_armed_switch(&self, params: methods::ThreadTargetLapseParams) -> Result<methods::ThreadTargetState> {
+        let admission = self.session_admission(params.thread_id).await;
+        let _admission = admission.lock().await;
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        let stored = self.stored_target(&thread)?;
+        if self.armed_switch_id(&thread, stored.as_ref()).as_deref() == Some(params.armed_switch_id.as_str()) {
+            let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            // Re-read under the command lock: the identity above was read
+            // before it, and a pick landing between the two must survive.
+            let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+            let stored = self.stored_target(&thread)?;
+            let current = self.inner.store.meta_get(&format!("armed_switch:{}", thread.id))?.filter(|saved| !saved.is_empty());
+            if thread.coordinator_project_id.is_none()
+                && stored.is_some_and(|target| target.provider.kind != thread.provider.kind)
+                && current.as_deref() == Some(params.armed_switch_id.as_str())
+            {
+                self.inner.store.meta_set_many(&[
+                    (&format!("target:{}", thread.id), ""),
+                    (&format!("account_override:{}", thread.id), ""),
+                    (&format!("switch_handoff:{}", thread.id), ""),
+                    (&format!("armed_switch:{}", thread.id), ""),
+                ])?;
+            }
+        }
+        self.thread_target(params.thread_id)
     }
 
     pub(super) fn account_environment(&self, thread: &Thread) -> Result<std::collections::BTreeMap<String, String>> {
@@ -397,7 +832,7 @@ impl Orchestrator {
         if reusable {
             // Its quiet time (`close_quiet_retained_sessions`) counts from here.
             live.touch();
-            let owner =
+            let owner: ProviderInstance =
                 self.inner.store.meta_get(&format!("live_owner:{thread_id}"))?.map(|s| serde_json::from_str(&s)).transpose()?.ok_or_else(
                     || anyhow!("The outgoing background session has no account identity. Stop its background work before switching."),
                 )?;
@@ -409,22 +844,30 @@ impl Orchestrator {
                 sessions.remove(&thread_id);
             }
             drop(sessions);
+            let identity = LiveSession::retained_identity(
+                &identity,
+                owner.kind,
+                live.native_session_id.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref(),
+            );
             self.inner.retained_sessions.lock().await.insert((thread_id, identity), (owner, live));
         } else {
-            live.mark_released();
-            self.revoke_native_session(&live);
-            let closed = live.session.close().await;
-            let mut sessions = self.inner.sessions.lock().await;
-            if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
-                sessions.remove(&thread_id);
-            }
-            drop(sessions);
-            // A close that fails must not quarantine the thread: the session
-            // is out of the map either way, and the next start retries with
-            // backoff if the old process still holds its writer lock.
-            if let Err(error) = closed {
-                tracing::warn!(%thread_id, %error, "outgoing session did not close cleanly; starting a fresh one");
-            }
+            // Claim only this exact session and register the barrier under
+            // the sessions lock, then close in the background: a close that
+            // never finishes must not hang this pre-delivery step with the
+            // session still installed, and the next spawn waits on the
+            // barrier (bounded by `RELEASE_WAIT`) instead of starting a
+            // second writer beside the hung process.
+            let barrier = {
+                let mut sessions = self.inner.sessions.lock().await;
+                let barrier = self.begin_release(thread_id);
+                if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                    sessions.remove(&thread_id);
+                }
+                live.mark_released();
+                self.revoke_native_session(&live);
+                barrier
+            };
+            self.spawn_released_close(thread_id, vec![live], barrier, "outgoing session did not close cleanly", None);
         }
         Ok(())
     }
@@ -566,8 +1009,27 @@ impl Orchestrator {
         if let Some(digest) = self.inner.mcp_gateway.scope_digest(thread) {
             input.extend(format!("mcp-gateway:{digest}").into_bytes());
         }
+        // A terminal sign-in that succeeded after this process started wrote credentials it may
+        // never re-read: the count makes the next send retire it (background work keeps it
+        // retained) and start a fresh process. Accounts with no terminal sign-in keep their
+        // identity unchanged.
+        let sign_ins = self.terminal_sign_ins(&thread.provider);
+        if sign_ins > 0 {
+            input.extend(format!("terminal-sign-in:{sign_ins}").into_bytes());
+        }
         let bytes = Sha256::digest(input);
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// A terminal sign-in for `provider` exited successfully: processes started before it
+    /// must not serve another turn, since they may never re-read the new credentials.
+    pub fn note_terminal_sign_in(&self, provider: &ProviderInstance) {
+        let mut sign_ins = self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *sign_ins.entry(provider.clone()).or_insert(0) += 1;
+    }
+
+    fn terminal_sign_ins(&self, provider: &ProviderInstance) -> u64 {
+        self.inner.terminal_sign_ins.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(provider).copied().unwrap_or(0)
     }
 
     pub(super) fn binding_key(thread: &Thread) -> String {
@@ -691,7 +1153,14 @@ impl Orchestrator {
                 after
             };
             // The provider receives only a saved, attributed delta. The UI keeps its original messages.
-            self.inner.store.meta_set(&format!("handoff:{}", thread.id), &serde_json::to_string(&(after, thread.last_seq))?)?;
+            // A switch handoff also carries the attachments of turns that were
+            // never answered; the flag holds this exact range so a later
+            // handoff for another reason (a rewind, a size refusal) never
+            // inherits the carry.
+            let range = serde_json::to_string(&(after, thread.last_seq))?;
+            self.inner
+                .store
+                .meta_set_many(&[(&format!("handoff:{}", thread.id), &range), (&format!("handoff_attachments:{}", thread.id), &range)])?;
             self.emit(
                 thread.id,
                 None,
@@ -742,9 +1211,134 @@ impl Orchestrator {
         self.record_admitted(thread, &selected)
     }
 
+    /// The attachments a switch to `target` would carry from unanswered
+    /// turns, for the capability checks a fresh attachment passes. Best
+    /// effort: a read failure reports none, like unknown capability.
+    pub(super) fn switch_carried_attachments(&self, thread: &Thread, target: &SessionTarget, message: &UserMessage) -> Vec<ContentPart> {
+        self.carried_attachments_for(thread, target, message).unwrap_or_default()
+    }
+
+    fn carried_attachments_for(&self, thread: &Thread, target: &SessionTarget, message: &UserMessage) -> Result<Vec<ContentPart>> {
+        let Some((after, through)) = self.carried_range(thread, target)? else { return Ok(Vec::new()) };
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let after = after.max(super::session_clear::cleared_through(&events, through));
+        let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        Ok(self.unanswered_attachments(&entries, after, message).0)
+    }
+
+    /// The handoff range a send on `target` would carry attachments over:
+    /// a provider or account switch, an account configuration change, or a
+    /// switch handoff still waiting after a failed delivery. A model or
+    /// effort change on the same session carries nothing, and neither does
+    /// an account that shares the conversation store.
+    fn carried_range(&self, thread: &Thread, target: &SessionTarget) -> Result<Option<(EventSeq, EventSeq)>> {
+        if target.provider == thread.provider {
+            let waiting = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|saved| !saved.is_empty());
+            if let Some(range) = waiting
+                && self.inner.store.meta_get(&format!("handoff_attachments:{}", thread.id))?.as_deref() == Some(range.as_str())
+            {
+                return Ok(Some(serde_json::from_str(&range)?));
+            }
+            // An account configuration change starts a fresh session too.
+            let binding =
+                self.inner.store.meta_get(&Self::binding_key(thread))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+            let fingerprint = self.environment_fingerprint(thread)?;
+            let changed = self
+                .inner
+                .store
+                .meta_get(&format!("live_fingerprint:{}", thread.id))?
+                .as_deref()
+                .or(binding.as_ref().map(|binding| binding.environment_fingerprint.as_str()))
+                .is_some_and(|previous| previous != fingerprint);
+            if !changed {
+                return Ok(None);
+            }
+            let after = binding.filter(|binding| binding.environment_fingerprint == fingerprint).map_or(0, |binding| binding.through);
+            return Ok(Some((after, thread.last_seq)));
+        }
+        if target.provider.kind == thread.provider.kind && self.shares_history(thread, &target.provider) {
+            return Ok(None);
+        }
+        let mut receiving = thread.clone();
+        receiving.provider = target.provider.clone();
+        let binding =
+            self.inner.store.meta_get(&Self::binding_key(&receiving))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+        let fingerprint = self.environment_fingerprint(&receiving)?;
+        let after = binding.filter(|binding| binding.environment_fingerprint == fingerprint).map_or(0, |binding| binding.through);
+        Ok(Some((after, thread.last_seq)))
+    }
+
+    /// Attachments of user turns in the handoff range that no completed
+    /// turn answered, newest kept first under the size cap, never repeating
+    /// one the current message already carries. The second value names each
+    /// attachment left behind, so it is announced instead of vanishing.
+    fn unanswered_attachments(
+        &self,
+        entries: &[TranscriptEntry],
+        after: EventSeq,
+        message: &UserMessage,
+    ) -> (Vec<ContentPart>, Vec<String>) {
+        let answered: std::collections::HashSet<TurnId> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::TurnSummary { turn_id, stop_reason: StopReason::Completed, .. } => Some(*turn_id),
+                _ => None,
+            })
+            .collect();
+        let mut seen: std::collections::HashSet<String> = message.parts.iter().flat_map(attachment_keys).collect();
+        let mut candidates: Vec<ContentPart> = Vec::new();
+        let mut dropped: Vec<String> = Vec::new();
+        for entry in entries {
+            let TranscriptEntry::User { seq, turn_id, message: earlier, .. } = entry else { continue };
+            if *seq <= after || answered.contains(turn_id) {
+                continue;
+            }
+            for part in &earlier.parts {
+                if !is_attachment_part(part) {
+                    continue;
+                }
+                let keys = attachment_keys(part);
+                if keys.iter().any(|key| seen.contains(key)) {
+                    continue;
+                }
+                seen.extend(keys);
+                if let ContentPart::Attachment { asset_id, name, .. } = part
+                    && (self.inner.store.asset_get(*asset_id).ok().flatten().is_none()
+                        || !self.inner.paths.assets.join(asset_id.to_string()).is_file())
+                {
+                    dropped.push(format!("{name} is no longer on this machine, so it was not carried over."));
+                    continue;
+                }
+                candidates.push(part.clone());
+            }
+        }
+        // The newest unanswered attachment is the one being recovered; older
+        // ones give way first when the total would pass one upload's cap.
+        let mut kept: Vec<ContentPart> = Vec::new();
+        let mut total: u64 = 0;
+        for part in candidates.into_iter().rev() {
+            let size = attachment_size(&part);
+            if total.saturating_add(size) > CARRIED_ATTACHMENTS_MAX_BYTES {
+                dropped.push(format!(
+                    "{} was not carried over: the attachments from unanswered messages pass the {} MB carry limit.",
+                    attachment_label(&part),
+                    CARRIED_ATTACHMENTS_MAX_BYTES / (1024 * 1024)
+                ));
+                continue;
+            }
+            total = total.saturating_add(size);
+            kept.push(part);
+        }
+        kept.reverse();
+        (kept, dropped)
+    }
+
     pub(super) fn portable_message(&self, thread: &Thread, message: &UserMessage) -> Result<UserMessage> {
         let switch_context = self.switch_context(thread.id)?;
         let Some(range) = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|s| !s.is_empty()) else {
+            // No handoff waits, so a rejected-tool exclusion left by an
+            // earlier recovery is stale: the note does not ride a new turn.
+            self.inner.store.meta_set(&super::oversized::rejected_tool_key(thread.id), "")?;
             let mut copy = message.clone();
             if let Some(context) = switch_context {
                 copy.parts.insert(0, ContentPart::Text { text: context });
@@ -756,6 +1350,43 @@ impl Orchestrator {
         // Nothing from before a `/clear` reaches the agent again.
         let after = after.max(super::session_clear::cleared_through(&events, through));
         let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        // A switch handoff carries the attachments of turns that were never
+        // answered, resolved the same way a fresh attachment is. Other
+        // handoffs (a rewind, a size refusal) keep text only.
+        let (carried, mut notices) =
+            if self.inner.store.meta_get(&format!("handoff_attachments:{}", thread.id))?.as_deref() == Some(range.as_str()) {
+                self.unanswered_attachments(&entries, after, message)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        let mut carried_parts: Vec<ContentPart> = Vec::new();
+        for part in carried {
+            let label = attachment_label(&part);
+            let mut one = UserMessage { parts: vec![part] };
+            self.resolve_attachments(&mut one);
+            for resolved in one.parts {
+                if matches!(resolved, ContentPart::Media { .. }) {
+                    notices.push(format!("{label} is no longer on this machine, so it was not carried over."));
+                } else {
+                    carried_parts.push(resolved);
+                }
+            }
+        }
+        // Tool calls the provider rejected, left out of this handoff with a
+        // note in their place (#1051). An exclusion recorded for a different
+        // handoff range is stale and dropped, never applied to this one.
+        let rejected_ids: Vec<String> = match self.inner.store.meta_get(&super::oversized::rejected_tool_key(thread.id))? {
+            Some(saved) if !saved.is_empty() => match serde_json::from_str::<(EventSeq, Vec<String>)>(&saved) {
+                Ok((recorded_through, ids)) if recorded_through == through => ids,
+                _ => {
+                    self.inner.store.meta_set(&super::oversized::rejected_tool_key(thread.id), "")?;
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        };
+        let excluded = super::oversized::excluded_tool_seqs(&entries, &rejected_ids);
+        let rejected_note = (!rejected_ids.is_empty()).then(|| super::oversized::rejected_tool_note(&entries, &rejected_ids, &excluded));
         let mut items = Vec::new();
         // A schedule's same instruction every run is carried once (#218).
         let mut seen_instructions = std::collections::HashSet::new();
@@ -774,19 +1405,31 @@ impl Orchestrator {
                     .filter(|(seq, _, _)| *seq > after)
                     .map(|(seq, turn_id, text)| (seq, turn_id, "Activity", text)),
             };
-            if let Some((seq, turn_id, role, text)) = item {
+            if let Some((seq, turn_id, role, text)) = item
+                && !excluded.contains(&seq)
+            {
                 let source = self.inner.store.meta_get(&format!("turn_target:{turn_id}"))?.unwrap_or_else(|| "previous session".into());
                 items.push((seq, format!("[{role}; sequence {seq}; target {source}]\n{text}\n")));
             }
         }
         let mut copy = message.clone();
+        let mut context_inserted = false;
         if items.is_empty() {
-            if let Some(context) = switch_context {
-                copy.parts.insert(0, ContentPart::Text { text: context });
+            // The note still rides, even when nothing else does: the fresh
+            // session must not repeat the rejected call as it was.
+            let front = [switch_context, rejected_note].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+            if !front.is_empty() {
+                copy.parts.insert(0, ContentPart::Text { text: front });
+                context_inserted = true;
             }
         } else {
-            let attachment_reserve =
-                message.parts.iter().filter(|part| !matches!(part, ContentPart::Text { .. })).count().saturating_mul(8192);
+            let attachment_reserve = message
+                .parts
+                .iter()
+                .filter(|part| !matches!(part, ContentPart::Text { .. }))
+                .count()
+                .saturating_add(carried_parts.len())
+                .saturating_mul(8192);
             let capacity_key = format!(
                 "model_context:{}:{}:{}",
                 thread.provider.kind,
@@ -819,7 +1462,26 @@ impl Orchestrator {
             if let Some(context) = switch_context {
                 text = format!("{context}\n\n{text}");
             }
+            // First, so the bounded history below can never truncate it away.
+            if let Some(note) = rejected_note {
+                text = format!("{note}\n\n{text}");
+            }
             copy.parts.insert(0, ContentPart::Text { text });
+            context_inserted = true;
+        }
+        if !carried_parts.is_empty() || !notices.is_empty() {
+            let mut lead: Vec<ContentPart> = Vec::new();
+            if !carried_parts.is_empty() {
+                lead.push(ContentPart::Text {
+                    text: "Attachments from earlier messages that were never answered follow. Treat each one as part of the message it came with.".into(),
+                });
+                lead.extend(carried_parts);
+            }
+            if !notices.is_empty() {
+                lead.push(ContentPart::Text { text: notices.join("\n") });
+            }
+            let at = usize::from(context_inserted);
+            copy.parts.splice(at..at, lead);
         }
         Ok(copy)
     }
@@ -850,25 +1512,26 @@ impl Orchestrator {
             let _admission = gate.lock().await;
             let current = self.inner.store.thread_get(thread.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let selected = self.thread_target(thread.id)?.target.provider;
-            let mut receiving = current.clone();
-            receiving.provider = selected.clone();
-            receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
-            self.validate_permission_recorded(&current, &receiving, mode)?;
-            if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
-                self.inner.store.meta_set_many(&[
-                    (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
-                    (&format!("pending_permission_target:{}", thread.id), &serde_json::to_string(&selected)?),
-                ])?;
+            if selected == current.provider && mode == current.permission_mode {
+                self.clear_pending_permission_for(&current, &selected)?;
             } else {
-                self.apply_permission_admitted(thread.id, mode).await?;
-                // The user's explicit choice replaces any earlier one still
-                // waiting for this harness: a stale pending Full access must not
-                // keep allowing requests (`allows_without_asking`) under a stricter mode.
-                if self.pending_permission_for(&current, &selected)?.is_some() {
+                let mut receiving = current.clone();
+                receiving.provider = selected.clone();
+                receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
+                self.validate_permission_recorded(&current, &receiving, mode)?;
+                if selected != current.provider && mode == current.permission_mode {
+                    self.clear_pending_permission_for(&current, &selected)?;
+                } else if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                     self.inner.store.meta_set_many(&[
-                        (&format!("pending_permission:{}", thread.id), ""),
-                        (&format!("pending_permission_target:{}", thread.id), ""),
+                        (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
+                        (&format!("pending_permission_target:{}", thread.id), &serde_json::to_string(&selected)?),
                     ])?;
+                } else {
+                    self.apply_permission_admitted(thread.id, mode).await?;
+                    // The user's explicit choice replaces any earlier one still
+                    // waiting for this harness: a stale pending Full access must not
+                    // keep allowing requests (`allows_without_asking`) under a stricter mode.
+                    self.clear_pending_permission_for(&current, &selected)?;
                 }
             }
         }
@@ -963,12 +1626,37 @@ impl Orchestrator {
 
     /// Closes a live session and resumes its native session with `desired`'s
     /// permission mode, so a launch-time mode takes effect mid-conversation.
-    async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
-        live.mark_released();
-        self.revoke_native_session(live);
-        live.session.close().await?;
-        self.inner.sessions.lock().await.remove(&desired.id);
-        self.spawn_session(desired, None).await?;
+    pub(super) async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
+        // Claim exactly this session and register its close barrier under
+        // the sessions lock: a send racing the close waits for the barrier
+        // instead of spawning a second writer, and a replacement installed
+        // meanwhile is never evicted (or orphaned) by this respawn.
+        let (done, waiting) = {
+            let mut sessions = self.inner.sessions.lock().await;
+            if !sessions.get(&desired.id).is_some_and(|current| Arc::ptr_eq(current, live)) {
+                return Err(anyhow!("This thread's agent changed while its permissions were being applied. Try again."));
+            }
+            let barrier = self.begin_release(desired.id);
+            sessions.remove(&desired.id);
+            live.mark_released();
+            self.revoke_native_session(live);
+            barrier
+        };
+        // Bounded: a close that never finishes fails this change with a
+        // clear reason. The session is already out of the map, so the next
+        // send starts clean (retrying past a lingering writer lock) instead
+        // of queueing behind the hung close forever.
+        let closed = tokio::time::timeout(super::RELEASE_WAIT, live.session.close()).await;
+        self.finish_release(desired.id, &waiting);
+        drop(done);
+        match closed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => {
+                return Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment."));
+            }
+        }
+        self.spawn_session_retrying(desired, None).await?;
         Ok(())
     }
 
@@ -1198,6 +1886,11 @@ impl Orchestrator {
     }
 
     #[cfg(test)]
+    pub fn terminal_sign_ins_for_test(&self, provider: &ProviderInstance) -> u64 {
+        self.terminal_sign_ins(provider)
+    }
+
+    #[cfg(test)]
     pub fn admit_signed_out_for_test(&self, provider: &ProviderInstance) -> bool {
         self.ensure_account_signed_in(provider).is_err()
     }
@@ -1209,6 +1902,7 @@ impl Orchestrator {
     }
 
     /// How many threads have a turn running on this account right now.
+    #[cfg(test)]
     pub async fn running_turns_on(&self, provider: &ProviderInstance) -> usize {
         let sessions: Vec<(ThreadId, Arc<LiveSession>)> =
             self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();

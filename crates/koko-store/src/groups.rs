@@ -181,6 +181,8 @@ mod tests {
                 .map(|path| ProjectMember { path: path.to_string(), name: String::new(), status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: vec!["Makefile".into()],
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };

@@ -44,6 +44,7 @@ const APP_TOOL_NAMES = new Set([
   "koko_thread_read",
   "koko_thread_send",
   "koko_thread_rename",
+  "koko_schedule_list",
   "koko_schedule_propose",
   "koko_agent_capabilities",
   "koko_agent_delegate",

@@ -9,7 +9,9 @@
 // fading in and drifting 4px from the trigger in place of the desktop's 0.97
 // scale and blur); tooltips wait like Base UI's, then fade in over 150 ms
 // (`POPUP.tooltip`), at once when a neighbour's just closed (`data-instant`).
-// Dialogs fade their backdrop and card in over 250 ms. Everything closes at once.
+// Dialogs fade their backdrop and card in over 250 ms. Their exit takes 150 ms.
+// Dismissal follows the input that dismissed: Escape, or Enter/Space choosing
+// a menu item, unmounts at once; a pointer dismissal plays the exit.
 //
 // The tween runs on the `<anchored>` surface itself (the composer's `PopupLayer`):
 // GPUIX paints an opaque #1A1A1A backing under every anchored layer, so fading
@@ -34,20 +36,19 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, keyCaps, shortcutLabel, type KeyMods } from '../platform/keys.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { TOOLTIP_DELAY_MS, TOOLTIP_SKIP_MS } from '../kit/hoverController.ts'
+import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
 import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
 import { pointerNav } from './store.ts'
+import { noteDialogOpen, noteMenuOpen } from './overlayState.ts'
+export { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { observeElementBounds } from '../native/layout.ts'
 
 export { muted }
 
-// Open-surface counters for the stray-typing guard (#255): while a menu or a
-// dialog is open it owns the keyboard, so typing must not move to the composer.
-let openMenus = 0
-let openDialogs = 0
-export const navMenuOpen = () => openMenus > 0
-export const navDialogOpen = () => openDialogs > 0
+// Open-surface counters live in `overlayState.ts` (the stray-typing and
+// re-open focus guards read them without importing these components).
 
 // ---- menus ----
 //
@@ -80,7 +81,8 @@ interface ChildHandle {
 }
 
 interface MenuTree {
-  close: () => void
+  /** Close the root. `instant` is a keyboard dismissal: no exit, gone in the same frame. */
+  close: (instant?: boolean) => void
   /** The depth whose handlers get the keys. */
   owner: { current: number }
   levels: Map<number, { onKeyDown: (event: MenuKeyEvent) => void; panel: () => PublicInstance | null; closeChild: () => void; clearActive: () => void }>
@@ -99,7 +101,7 @@ interface MenuContextValue {
   /** A row was hovered. False when a submenu's safe path protects the pointer (the highlight stays put). */
   hover: (key: string, point?: PointerPayload) => boolean
   register: (entry: Entry) => () => void
-  pick: (key: string) => void
+  pick: (key: string, instant?: boolean) => void
   child: { current: ChildHandle | null }
   pending: { current: { key: string; cancel: () => void } | null }
   tree: MenuTree
@@ -112,16 +114,7 @@ export const MenuContext = createContext<MenuContextValue | null>(null)
 /** The root menu is leaving (its exit plays): its submenus leave with it instead of staying on screen at full opacity. */
 const MenuLeaving = createContext(false)
 
-/**
- * Whether the last input on a popup came from the keyboard (a key press) rather than the pointer (a press). A keyboard close (Escape, Enter on
- * an item) unmounts at once; a pointer close plays the exit. Updated by the handlers of the popup's panel and trigger.
- */
-function useInputKind() {
-  const key = useRef(false)
-  return { key, byKey: () => { key.current = true }, byPointer: () => { key.current = false } }
-}
-
-function useMenuTree(close: () => void): MenuTree {
+function useMenuTree(close: (instant?: boolean) => void): MenuTree {
   const { renderer } = useGpuix()
   const tree = useRef<MenuTree | null>(null)
   if (!tree.current) {
@@ -192,11 +185,11 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     }
   }, [])
   const pick = useCallback(
-    (key: string) => {
+    (key: string, instant = false) => {
       const entry = entries.current.find((e) => e.key === key)
       if (!entry || entry.disabled) return
       if (entry.openSub) return entry.openSub(false)
-      if (!entry.keepOpen) tree.close()
+      if (!entry.keepOpen) tree.close(instant)
       entry.onSelect()
     },
     [tree],
@@ -233,7 +226,7 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     if (el) renderer?.focusElement?.(el.id)
   }, [tree, depth, renderer])
   const onKeyDown = (e: MenuKeyEvent) => {
-    if (e.key === 'escape') return depth > 0 ? closeSelf() : tree.close()
+    if (e.key === 'escape') return depth > 0 ? closeSelf() : tree.close(true)
     // Only the bare arrows step between levels: a modified ←/→ is a navigation chord, not a submenu step.
     const bare = !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && !e.modifiers?.shift
     if (e.key === 'left' && depth > 0) return bare ? closeSelf() : undefined
@@ -245,7 +238,7 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
       sub.openSub?.(true)
     } else if (e.key === 'down' || (e.key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
     else if (e.key === 'up' || (e.key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
-    else if ((e.key === 'enter' || e.key === 'space') && activeRef.current) pick(activeRef.current)
+    else if ((e.key === 'enter' || e.key === 'space') && activeRef.current) pick(activeRef.current, true)
   }
   useLayoutEffect(() => {
     tree.levels.set(depth, { onKeyDown, panel: () => panelRef.current, closeChild: () => child.current?.close(), clearActive: () => setActive(null) })
@@ -260,13 +253,21 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
   return { context, route, panelRef }
 }
 
-function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128): StyleDesc {
+/**
+ * A menu panel never outgrows the window: its width caps at the window width less the layer's 8px snap margin on
+ * each side (the tooltip's cap), so at a narrow window the panel shrinks and its rows' labels truncate instead of
+ * the border and submenu chevrons sliding off screen. A panel that already fits keeps its width and minimum.
+ */
+function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128, windowWidth?: number): StyleDesc {
+  const cap = windowWidth ? Math.max(1, windowWidth - 16) : undefined
+  const capped = (value: number) => (cap === undefined ? value : Math.min(value, cap))
   return {
     ...popoverStyle(t),
     display: 'flex',
     flexDirection: 'column',
     padding: 4,
-    ...(width ? { width, minWidth: width } : { minWidth }),
+    ...(cap === undefined ? {} : { maxWidth: cap }),
+    ...(width ? { width: capped(width), minWidth: capped(width) } : { minWidth: capped(minWidth) }),
   }
 }
 
@@ -309,28 +310,26 @@ export function Menu({
   const { renderer } = useGpuix()
   const [ownOpen, setOwnOpen] = useState(false)
   const open = openProp ?? ownOpen
-  // The popup stays mounted through its exit (`leaving`) after a pointer close; a keyboard close unmounts it at once.
-  const input = useInputKind()
   const [present, setPresent] = useState(open)
-  const instantClose = useRef(false)
-  if (open) {
-    if (!present) setPresent(true)
-    instantClose.current = false
-  } else if (present && instantClose.current) setPresent(false)
+  if (open && !present) setPresent(true)
   const leaving = !open && present
   const triggerRef = useRef<PublicInstance | null>(null)
   const pressedWhileOpen = useRef(false)
   const dismissedByOutside = useRef(false)
   const setOpen = useCallback(
     (next: boolean) => {
-      if (!next) instantClose.current = input.key.current
       if (openProp === undefined) setOwnOpen(next)
       onOpenChange?.(next)
       if (!next && triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
     },
     [openProp, onOpenChange, renderer],
   )
-  const close = useCallback(() => setOpen(false), [setOpen])
+  const close = useCallback((instant = false) => {
+    setOpen(false)
+    // Keyboard dismissal: drop the panel now instead of keeping it for the exit.
+    // A controlled owner that declines the close keeps `open`, and `present` restores above.
+    if (instant) setPresent(false)
+  }, [setOpen])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
   // GPUI's own `switch` mirrors the popup around one point (the trigger edge plus the gap), which lands it
@@ -341,8 +340,7 @@ export function Menu({
   const shown = open || leaving
   useEffect(() => {
     if (!shown) return
-    openMenus++
-    return () => { openMenus-- }
+    return noteMenuOpen()
   }, [shown])
   useEffect(() => {
     if (!shown) { setFlipped(false); return }
@@ -366,7 +364,6 @@ export function Menu({
         testId={testId}
         tabIndex={0}
         onMouseDown={() => {
-          input.byPointer()
           pressedWhileOpen.current = open
         }}
         onClick={() => {
@@ -382,7 +379,6 @@ export function Menu({
           setOpen(!open)
         }}
         onKeyDown={(e) => {
-          input.byKey()
           if (e.key === 'enter' || e.key === 'space' || e.key === 'down') setOpen(true)
         }}
         style={{ display: 'flex', minWidth: 0, flexShrink: 1, flexGrow: 1 }}
@@ -405,18 +401,17 @@ export function Menu({
           onMouseDownOutside={(e) => {
             // A press inside a submenu panel is outside this one's element but inside the tree.
             if (e.x !== undefined && e.y !== undefined && tree.contains({ x: e.x, y: e.y })) return
-            input.byPointer()
             dismissedByOutside.current = true
             queueMicrotask(() => {
               dismissedByOutside.current = false
             })
             setOpen(false)
           }}
-          onKeyDown={(e) => { input.byKey(); menu.route(e) }}
+          onKeyDown={menu.route}
           onMouseMove={tree.note}
           onMouseLeave={(e) => tree.left(0, e)}
-          onMouseDown={() => { input.byPointer(); pointerNav() }}
-          style={panel ? { ...panelStyle(t, width, minWidth), ...panel } : panelStyle(t, width, minWidth)}
+          onMouseDown={pointerNav}
+          style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={leaving}>
             <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -434,27 +429,25 @@ export function ContextMenu({
   children,
   width = 192,
   testId,
+  priority = 2,
 }: {
   at: { x: number; y: number }
   onClose: () => void
   children: ReactNode
   width?: number
   testId?: string
+  /** Layer above dialogs (3/4) when a menu opens from inside one, as the field edit menu does. */
+  priority?: number
 }) {
   const t = useTheme()
-  // A pointer close (a pick, a press outside) plays the exit and then calls `onClose`; a keyboard close calls it at once.
-  const input = useInputKind()
+  const { renderer } = useGpuix()
   const [leaving, setLeaving] = useState(false)
-  const close = useCallback(() => {
-    if (input.key.current) onClose()
-    else setLeaving(true)
-  }, [onClose, input.key])
+  // Keyboard dismissal calls `onClose` at once; pointer keeps the exit, then `onLeft`.
+  // An owner that declines the instant close keeps the menu fully present.
+  const close = useCallback((instant = false) => { if (instant) onClose(); else setLeaving(true) }, [onClose])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
-  useEffect(() => {
-    openMenus++
-    return () => { openMenus-- }
-  }, [])
+  useEffect(() => noteMenuOpen(), [])
   // The layer carries the panel's radius, as `FloatingLayer` does, or it paints square corners.
   return (
     // It opens down and right from the pointer, so it grows from its top-left corner.
@@ -462,7 +455,7 @@ export function ContextMenu({
       ref={menu.panelRef}
       position={at}
       fit="switch"
-      priority={2}
+      priority={priority}
       testId={testId}
       tabIndex={0}
       autoFocus
@@ -470,14 +463,13 @@ export function ContextMenu({
       onLeft={onClose}
       onMouseDownOutside={(e) => {
         if (e.x !== undefined && e.y !== undefined && tree.contains({ x: e.x, y: e.y })) return
-        input.byPointer()
         close()
       }}
-      onKeyDown={(e) => { input.byKey(); menu.route(e) }}
+      onKeyDown={menu.route}
       onMouseMove={tree.note}
       onMouseLeave={(e) => tree.left(0, e)}
-      onMouseDown={() => { input.byPointer(); pointerNav() }}
-      style={panelStyle(t, undefined, width)}
+      onMouseDown={pointerNav}
+      style={panelStyle(t, undefined, width, renderer?.getWindowSize?.()?.width)}
     >
       <MenuLeaving.Provider value={leaving}>
         <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -501,6 +493,7 @@ export function menuDescription(description?: string): string | undefined {
 export function MenuItem({
   id,
   icon,
+  motion,
   iconNode,
   label,
   description,
@@ -516,6 +509,8 @@ export function MenuItem({
 }: {
   id: string
   icon?: string
+  /** Bespoke glyph micro-motion while this row is the active one. */
+  motion?: IconMotion
   iconNode?: ReactNode
   label: string
   /** After the label and detail: a small status glyph. It keeps the pointer, so a `Tip` around it can say what it means. */
@@ -533,6 +528,7 @@ export function MenuItem({
   testId?: string
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
@@ -541,16 +537,16 @@ export function MenuItem({
     [menu.register, id, disabled, keepOpen],
   )
   const active = menu.active === id && !disabled
-  const color = destructive ? t.red : t.text
+  const color = disabled ? t.textTertiary : destructive ? t.red : t.text
   const described = menuDescription(description)
   return (
     <div
       testId={testId}
-      {...(described
+      {...(described || checked !== undefined
         ? {
             role: checked === undefined ? 'menuitem' : keepOpen ? 'menuitemcheckbox' : 'menuitemradio',
             'aria-label': label,
-            'aria-description': described,
+            ...(described ? { 'aria-description': described } : {}),
             ...(checked !== undefined ? { 'aria-checked': checked } : {}),
             ...(disabled ? { 'aria-disabled': true } : {}),
           }
@@ -578,7 +574,7 @@ export function MenuItem({
         ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
       }}
     >
-      {iconNode ?? (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, t.variant === 'dark' ? 0.8 : 0.8)} style={described ? { marginTop: 2 } : undefined} />)}
+      {iconNode ? <div paintTransform={iconMotionTransform?.(motion, active)} style={{ display: 'flex', flexShrink: 0 }}>{iconNode}</div> : (icon && <Icon source={icon} size={16} color={disabled ? t.iconTertiary : destructive ? t.red : ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, active)} style={described ? { marginTop: 2 } : undefined} />)}
       {described ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
           <Label color={color} lineHeight={20} truncate>{label}</Label>
@@ -612,13 +608,16 @@ export function MenuItem({
 /**
  * `MenuSub` + `MenuSubTrigger` + `MenuSubPopup`: a row with a trailing chevron that opens a nested menu to its right
  * (to its left when there is no room). Hover opens after 100 ms (Base UI's submenu delay); ArrowRight/Enter open it
- * with the first item lit; ArrowLeft/Escape close it and return to the trigger. The popup sits at the trigger's
+ * with the first item lit; ArrowLeft/Escape close it and return to the trigger. On a translucent window it takes the
+ * near-opaque dense fill (`PopupLayer dense`), beside the parent as well as over it, so parent labels never show
+ * through its rows; root menus keep the frost. The popup sits at the trigger's
  * edge, 5px above its row (`alignOffset -5`: the popup's padding and border), 192px wide like the desktop's.
  */
 export function MenuSub({
   id,
   label,
   icon,
+  motion,
   hint,
   trailing,
   children,
@@ -630,6 +629,7 @@ export function MenuSub({
   id: string
   label: string
   icon?: string
+  motion?: IconMotion
   /** Muted text right after the label ("primary"). */
   hint?: string
   /** Before the chevron (a repository's branch in the composer's branch menu). */
@@ -642,6 +642,7 @@ export function MenuSub({
   maxHeight?: number
 }) {
   const t = useTheme()
+  const iconMotionTransform = useIconMotion()
   const parent = useContext(MenuContext)!
   // The root is closing with an exit: this panel leaves with it (together, not left on screen at full opacity).
   const parentLeaving = useContext(MenuLeaving)
@@ -754,7 +755,7 @@ export function MenuSub({
           ...(lit && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
         }}
       >
-        {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} />}
+        {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, lit && !disabled)} />}
         <Label color={t.text} truncate style={{ flexGrow: hint ? 0 : 1, flexShrink: 1, pointerEvents: 'none' }}>
           {label}
         </Label>
@@ -774,6 +775,7 @@ export function MenuSub({
           sideOffset={0}
           alignOffset={-5}
           fit="snap"
+          dense
           priority={parent.depth + 3}
           tabIndex={0}
           autoFocus={byKey}
@@ -787,7 +789,7 @@ export function MenuSub({
           }}
           onMouseLeave={(e) => parent.tree.left(parent.depth + 1, e)}
           onMouseDown={pointerNav}
-          style={panelStyle(t, width)}
+          style={panelStyle(t, width, 128, renderer?.getWindowSize?.()?.width)}
         >
           <MenuLeaving.Provider value={parentLeaving}>
             <MenuContext.Provider value={menu.context}>
@@ -804,6 +806,7 @@ export function MenuSub({
 export function MenuCheckboxItem({
   id,
   icon,
+  motion,
   label,
   checked,
   onCheckedChange,
@@ -812,13 +815,14 @@ export function MenuCheckboxItem({
 }: {
   id: string
   icon?: string
+  motion?: IconMotion
   label: string
   checked: boolean
   onCheckedChange: (checked: boolean) => void
   disabled?: boolean
   testId?: string
 }) {
-  return <MenuItem id={id} icon={icon} label={label} checked={checked} keepOpen disabled={disabled} testId={testId} onSelect={() => onCheckedChange(!checked)} />
+  return <MenuItem id={id} icon={icon} motion={motion} label={label} checked={checked} keepOpen disabled={disabled} testId={testId} onSelect={() => onCheckedChange(!checked)} />
 }
 
 /** `MenuGroupLabel`. */
@@ -1002,17 +1006,18 @@ export function Tip({
  * lift shadow. Escape and a click outside close. The scrim fades in over
  * `--duration-fast` smooth-out and the card grows from 0.96 with a 2 px blur
  * (`dialog.tsx:27,55`), both paint-only; the exit is 150 ms (the card to 0.98).
- * A pointer close (the X, a press outside) plays the exit and then calls
- * `onClose`; Escape, and `instant` (opened by a shortcut) close at once, and
- * `useDialogClose()` gives the dialog's own buttons the same pointer exit. A
+ * Escape calls `onClose` at once, with no exit: a busy dialog that declines
+ * stays fully present, never half-faded. The X, an outside press and the
+ * dialog's own buttons play the exit before calling `onClose`; `instant`
+ * skips both transitions, and `useDialogClose()` gives the dialog's own
+ * buttons the same exit. A
  * caller that unmounts the dialog itself (an action button's `setOpen(false)`)
  * closes at once. `palette` is the command dialog (`rounded-2xl`, raised by
  * `sm:pb-[15vh]`).
  */
 const DialogClose = createContext<((after?: () => void) => void) | null>(null)
 /**
- * Close the enclosing `Dialog` the way its X button does: the exit plays, then `after` (default: the dialog's `onClose`) runs. A
- * keyboard close should call the plain handler instead. `null` outside a `Dialog`.
+ * Close the enclosing `Dialog` the way its X button does: the exit plays, then `after` (default: the dialog's `onClose`) runs. `null` outside a `Dialog`.
  */
 export function useDialogClose(): ((after?: () => void) => void) | null {
   return useContext(DialogClose)
@@ -1048,10 +1053,7 @@ export function Dialog({
   const size = useWindowSize({ intervalMs: 250 })
   const { renderer } = useGpuix()
   const [returnFocus] = useState(() => renderer?.getFocusedElementId?.())
-  useEffect(() => {
-    openDialogs++
-    return () => { openDialogs-- }
-  }, [])
+  useEffect(() => noteDialogOpen(), [])
   const focusTarget = useRef(finalFocus)
   focusTarget.current = finalFocus
   useLayoutEffect(() => () => {
@@ -1069,11 +1071,12 @@ export function Dialog({
   const closeNow = useRef(onClose)
   closeNow.current = onClose
   const after = useRef<(() => void) | null>(null)
-  /** A pointer close: play the exit, then `after` or `onClose` (the card's `onLeft`). */
+  /** Play the exit, then `after` or `onClose` (the card's `onLeft`). */
   const closeWithExit = useCallback((then?: () => void) => {
-    after.current = then ?? null
-    if (still) (then ?? closeNow.current)()
-    else setLeaving(true)
+    if (still) return (then ?? closeNow.current)()
+    if (after.current) return
+    after.current = then ?? (() => closeNow.current())
+    setLeaving(true)
   }, [still])
   // The scrim is the content's own fill (black at `dim`), not the anchored surface's `backing`: it fades with the transform at its
   // true alpha, with no layout tween over the window. The card sits on another layer, its left-centre point placed so the card is
@@ -1100,7 +1103,13 @@ export function Dialog({
         appear="dialog"
         materialize={{ origin: [0.5, 0.5] }}
         leaving={leaving}
-        onLeft={() => (after.current ?? closeNow.current)()}
+        onLeft={() => {
+          // A busy dialog may decline to close. Restore it if the owner keeps it mounted.
+          const finish = after.current
+          after.current = null
+          setLeaving(false)
+          finish?.()
+        }}
         position={{ x: Math.round((size.width - cardWidth) / 2), y: pinTop !== undefined ? pinTop : Math.round((top + size.height - bottom) / 2) }}
         anchor={pinTop !== undefined ? 'topLeft' : 'leftCenter'}
         priority={4}
@@ -1113,7 +1122,7 @@ export function Dialog({
           if (!kitOverlayOpen()) closeWithExit()
         }}
         onKeyDown={(e) => {
-          if (e.key === 'escape' && !kitOverlayOpen()) closeNow.current()
+          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); closeNow.current() }
         }}
         style={{
           display: 'flex',

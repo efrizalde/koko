@@ -1,14 +1,17 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
 import { useImperativeHandle, useMemo, useRef, useEffect, useState, type Ref } from 'react'
 import { DecoratedTextarea } from '../native/decorated-input.tsx'
-import { nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
+import { decoratedInputCapabilities, nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
 import { useTheme } from '../ui.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { alpha, tinted } from '../transcript/kit.tsx'
 import { RichHistory, textEdit } from '../notes/rich-text.ts'
 import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffset, tokenSourceOffset, tokenText, type TokenReference, type TokenText } from './token-text.ts'
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
+import { pasteInk } from './token-icons.ts'
 import { chordKeys } from '../native/local-build.ts'
+import { sensitiveRanges } from '../privacy/mask.ts'
+import { useMaskSensitive } from '../privacy/setting.ts'
 
 export interface TokenTextareaHandle {
   selection(): InputSelection
@@ -24,8 +27,10 @@ interface Props extends TextareaProps {
   editorRef: Ref<TokenTextareaHandle>
   nativeRef: Ref<PublicInstance>
   onEditorError?: (message: string) => void
-  /** A source range painted with the accent wash (the run the secret catcher caught); ignored where it touches a chip. */
-  wash?: { start: number; end: number } | null
+  /** Source ranges painted with the accent wash (the runs the secret catcher holds); ignored where one touches a chip. */
+  wash?: readonly { start: number; end: number }[] | null
+  /** A click on a painted token chip, with the raw token (`@pasted1`). */
+  onTokenClick?: (token: string) => void
 }
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
 const EMPTY_DECORATIONS: InputDecoration[] = []
@@ -38,11 +43,20 @@ const EDITOR_KEYS = chordKeys(['mod+c', 'mod+x', 'mod+z', 'ctrl+y', 'backspace',
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
   const t = useTheme()
   const accent = t.v('--color-accent-blue')
+  const pasteColor = pasteInk(t)
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
   // then re-serializes. The value and references are unchanged on renders that only touch other composer state.
-  const projection = useMemo(() => tokenText(props.value, references), [props.value, references])
+  // `onChange` already projected the value it emitted, so the render that commits that value reuses it.
+  const projectionCache = useRef<{ value: string; references: readonly TokenReference[]; doc: TokenText } | null>(null)
+  const projection = useMemo(() => {
+    const cached = projectionCache.current
+    if (cached && cached.value === props.value && cached.references === references) return cached.doc
+    const doc = tokenText(props.value, references)
+    projectionCache.current = { value: props.value, references, doc }
+    return doc
+  }, [props.value, references])
   const live = useRef(projection)
   live.current = projection
   const [history] = useState(() => new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
@@ -91,7 +105,9 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     lastEmitted.current = value; uncommitted.current.push(value)
     if (uncommitted.current.length > 32) uncommitted.current.shift()
     caret.current = { start: at, end: at, reversed: false }
-    live.current = doc ?? tokenText(value, refs)
+    const nextDoc = doc ?? tokenText(value, refs)
+    live.current = nextDoc
+    if (refs === references) projectionCache.current = { value, references, doc: nextDoc }
     if (record) history.record({ doc: historyDoc(value), start: at, end: at }, typed)
     props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
   }
@@ -156,14 +172,24 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   }
   const ownKeys = props.interceptKeys?.join('\u0000') ?? ''
   const interceptKeys = useMemo(() => [...new Set([...(props.interceptKeys ?? []), ...EDITOR_KEYS])], [ownKeys])
+  const masking = useMaskSensitive()
   const decorations = useMemo(() => {
     const washMarks = washDecoration(projection, wash, accent)
-    if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
+    // Masking paints detected secrets in the draft as a redacted bar: the value, caret offsets,
+    // selection, and copied text are exactly what was typed.
+    const maskMarks = masking ? sensitiveRanges(projection.text).map(range => ({
+      start: range.start, end: range.end,
+      style: { color: 'rgba(0, 0, 0, 0)', backgroundColor: alpha(t.text, 0.55), borderRadius: 4, backgroundOutsetX: 1 },
+    })) : []
+    if (projection.spans.length === 0 && washMarks.length === 0 && maskMarks.length === 0) return EMPTY_DECORATIONS
     return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
-      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style: { color: accent, fontWeight: 500 }, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
-    }), ...washMarks]
-  }, [projection, references, wash, accent])
+      const style = /^@(?:image|file|audio|pasted)\d+$/.test(span.token)
+        ? { color: pasteColor, fontWeight: 500, backgroundColor: alpha(pasteColor, 0.14), borderRadius: 4, backgroundOutsetX: 1 }
+        : { color: accent, fontWeight: 500 }
+      return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
+    }), ...washMarks, ...maskMarks]
+  }, [projection, references, wash, accent, pasteColor, masking, t.text])
   return <DecoratedTextarea {...props} value={projection.text}
     ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
     decorations={decorations}
@@ -181,10 +207,20 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       composing.current = !!range?.composing
       caret.current = null
     }}
-    onClick={event => { adopt(event); rememberSelection(); props.onClick?.(event) }}
+    onClick={event => {
+      adopt(event); rememberSelection()
+      if (props.onTokenClick && node.current && event.x !== undefined && event.y !== undefined) {
+        try {
+          const hit = decoratedInputCapabilities(renderer).hitTestInputDecoration(node.current.id, event.x, event.y)
+          const token = hit && /^token:\d+:(.*)$/s.exec(hit)
+          if (token) props.onTokenClick(token[1]!)
+        } catch {}
+      }
+      props.onClick?.(event)
+    }}
     onKeyUp={event => {
       adopt(event)
-      if (!composing.current && references.length === 0 && !wash && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
+      if (!composing.current && references.length === 0 && !wash?.length && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
         props.onKeyUp?.(event)
         return
       }
@@ -228,10 +264,13 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   />
 }
 
-/** The wash behind a caught run (`acc .16`, radius 4), in display offsets; none when it would overlap a chip. */
-function washDecoration(doc: TokenText, range: { start: number; end: number } | null | undefined, accent: string) {
-  if (!range || range.end <= range.start || range.end > doc.source.length) return []
-  const start = tokenDisplayOffset(doc, range.start), end = tokenDisplayOffset(doc, range.end, true)
-  if (end <= start || doc.spans.some(span => start < span.end && span.start < end)) return []
-  return [{ start, end, id: 'secret-catch', style: { backgroundColor: alpha(accent, 0.16), borderRadius: 4 } }]
+/** The wash behind each caught run (`acc .16`, radius 4), in display offsets; none where one would overlap a chip. */
+function washDecoration(doc: TokenText, ranges: readonly { start: number; end: number }[] | null | undefined, accent: string) {
+  if (!ranges?.length) return []
+  return ranges.flatMap((range, index) => {
+    if (range.end <= range.start || range.end > doc.source.length) return []
+    const start = tokenDisplayOffset(doc, range.start), end = tokenDisplayOffset(doc, range.end, true)
+    if (end <= start || doc.spans.some(span => start < span.end && span.start < end)) return []
+    return [{ start, end, id: `secret-catch-${index}`, style: { backgroundColor: alpha(accent, 0.16), borderRadius: 4 } }]
+  })
 }

@@ -247,6 +247,62 @@ test("a live-only subscription expects no replay, so no progress bound cuts its 
   client.close();
 });
 
+test("a fast replay does not arm one timer per frame", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon, { replayProgressMs: 500, replayCapMs: 60_000 });
+  const socket = await opened(client, daemon);
+  const seen = [];
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1", after_seq: 0 }, (event) => seen.push(event.seq), () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const realSetTimeout = globalThis.setTimeout;
+  let armed = 0;
+  globalThis.setTimeout = (...args) => {
+    armed++;
+    return realSetTimeout(...args);
+  };
+  try {
+    for (let seq = 1; seq <= 1_000; seq++) socket.event("s1", seq);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(seen.length, 1_000);
+  assert.ok(armed <= 1, `feeding 1,000 replay frames armed ${armed} timers`);
+  assert.equal(client.status, "open");
+  client.close();
+});
+
+test("a burst of lagged notifications reissues one subscription", async () => {
+  const daemon = fakeDaemon();
+  const { client, statuses } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  await until(() => subscribed === 1, "the subscribe answer");
+  const before = socket.sent.length;
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the resubscribe answer");
+  const sent = socket.sent.slice(before);
+  assert.equal(sent.filter((f) => f.method === "events.subscribe").length, 1);
+  assert.equal(sent.filter((f) => f.method === "events.unsubscribe").length, 1);
+  assert.equal(client.status, "open");
+  assert.equal(statuses.includes("reconnecting"), false);
+  client.close();
+});
+
+test("a lag warning during subscribe retries once from the acknowledged cursor", async () => {
+  const daemon = fakeDaemon();
+  const { client } = connect(daemon);
+  const socket = await opened(client, daemon);
+  let subscribed = 0;
+  client.subscribeEvents({ thread_id: "t1" }, () => {}, () => subscribed++);
+  for (let i = 0; i < 50; i++) socket.notify("events.lagged", {});
+  await until(() => subscribed === 2, "the recovery subscribe answer");
+  const requests = socket.sent.filter((f) => f.method === "events.subscribe");
+  assert.deepEqual(requests.map((f) => f.params.after_seq), [undefined, 1000]);
+  client.close();
+});
+
 test("short-lived successful handshakes keep backing off until the connection stabilizes", async (t) => {
   const daemon = fakeDaemon();
   daemon.holdProbes = false;
@@ -276,4 +332,59 @@ test("short-lived successful handshakes keep backing off until the connection st
   } finally {
     client.close();
   }
+});
+
+test("a resume probe bounds a silent open socket at a few seconds and retries at once", async (t) => {
+  const daemon = fakeDaemon();
+  const { client, logs, statuses } = connect(daemon, { probeTimeoutMs: 60_000 });
+  const socket = await opened(client, daemon);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const probe = client.checkConnection("resume");
+    await new Promise(setImmediate);
+    assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 2, "the resume probe is sent");
+    t.mock.timers.tick(2_999);
+    await new Promise(setImmediate);
+    assert.equal(client.status, "open", "still inside the resume bound");
+    t.mock.timers.tick(1);
+    await probe;
+    assert.equal(statuses.includes("reconnecting"), true);
+    assert.match(logs.join("\n"), /resume silence bound fired/);
+    // The retry is immediate: a new socket without waiting out any backoff timer.
+    await new Promise(setImmediate);
+    assert.equal(daemon.sockets.length, 2);
+  } finally {
+    client.close();
+  }
+});
+
+test("a resume keeps a socket attempt that only just began and restarts a suspended one", async () => {
+  const sockets = [];
+  let now = 1_000_000;
+  const client = track(
+    new KokoClient(
+      { url: "ws://127.0.0.1:1/ws", token: "t" },
+      {
+        heartbeatMs: 60_000,
+        now: () => now,
+        // Sockets that never open: the attempt hangs, as one suspended in the background would.
+        createSocket: () => {
+          const socket = { readyState: 0, closeCalls: 0, close() { socket.closeCalls++; }, send() {} };
+          sockets.push(socket);
+          return socket;
+        },
+      },
+    ),
+  );
+  client.connect();
+  await until(() => sockets.length === 1, "the first attempt");
+  now += 1_000;
+  await client.checkConnection("resume");
+  assert.equal(sockets.length, 1, "a fresh attempt may still finish");
+  assert.equal(sockets[0].closeCalls, 0);
+  now += 2_000;
+  await client.checkConnection("resume");
+  await until(() => sockets.length === 2, "the suspended attempt to restart at once");
+  assert.equal(sockets[0].closeCalls, 1, "the suspended socket is dropped");
+  client.close();
 });

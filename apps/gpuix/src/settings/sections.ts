@@ -36,18 +36,24 @@ export const SETTINGS_SECTIONS = [
   section('theme', 'appearance', 'Theme', 'light dark system appearance color scheme'),
   section('light-theme', 'appearance', 'Light theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
   section('dark-theme', 'appearance', 'Dark theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
+  section('icons', 'appearance', 'Icons', 'icon set use animation motion line koko duotone current hugeicons duo solid bauhaus anime kawaii kubai clay glyphs'),
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
-  section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed'),
+  section('composer-style', 'appearance', 'Composer style', 'composer shape chat input attached flat legacy'),
+  section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed event lines wavy model changes new session rewind'),
   section('reading', 'appearance', 'Reading', 'typeset math latex formulas'),
+
+  section('privacy', 'appearance', 'Privacy', 'mask sensitive details hide secrets keys tokens emails pairing code share screen record privacy'),
   section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
-  section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock'),
+  section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
-  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
+  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader finishes fails input alerts sound'),
+  section('terminal-activity', 'notifications', 'Terminal', 'show terminal notifications command finishes fails program exits output stops alerts'),
+  section('pull-requests', 'notifications', 'Pull requests', 'follow new pull requests auto follow checks review conflicts merge updates'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
-  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat unassigned'),
+  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
@@ -86,6 +92,7 @@ export const SETTINGS_SECTIONS = [
   section('saved-machines', 'machines', 'Saved machines', 'saved remote machines remove'),
   section('machines-list', 'machines', 'Machines', 'machines status version pause remove glyph rename'),
   section('this-machine', 'machines', 'This machine', 'share clipboard automatically clipboard sync'),
+  section('machines-background-sync', 'machines', 'Background sync', 'other computers full light connected projects chats terminal alerts sync'),
   section('machines-new-threads', 'machines', 'New threads', 'balance across machines load balance new threads'),
   section('name-your-machines', 'machines', 'Name your machines', 'machine names glyphs rename'),
   section('connect-machines', 'machines', 'Connect your other machines', 'connect setup discover other machines check again'),
@@ -115,9 +122,74 @@ export interface SettingsTabEntry {
   keywords: string
 }
 
+export interface SettingsControlEntry {
+  /** Stable landing target, carried by the row's `searchId`. */
+  id: string
+  tab: SettingsTabId
+  /** The section holding the control; also the fallback landing when the row is hidden. */
+  section: SettingsSectionId
+  title: string
+  /** Description, option labels, aliases, and former names, space separated. */
+  keywords: string
+}
+
+const control = (id: string, tab: SettingsTabId, section: SettingsSectionId, title: string, keywords: string): SettingsControlEntry => ({ id, tab, section, title, keywords })
+
+/**
+ * Per-control search entries: a query for one control, one of its options, or
+ * a former name lands on the row itself (scroll, tint, focus), not the section
+ * top. Adding a control means giving its row a `searchId` and an entry here
+ * with the same title; the tests scan the source both ways, so an entry can
+ * never aim at a missing row, a row can never lack an entry, and the shown
+ * title and the searched title cannot drift apart. Rows that stay unindexed
+ * (dynamic or scoped lists landing on their section) are pinned per file in
+ * the test, so a new unindexed row fails until it is indexed or the pin is
+ * raised on purpose. A conditionally hidden row falls back to its section.
+ */
+export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
+  control('default-agent', 'general', 'general-new-threads', 'Default agent', 'new thread project agent provider'),
+  control('default-permissions', 'general', 'general-new-threads', 'Default permissions', 'permission mode supervised accept edits automatic full access ask before acting'),
+  control('worktree-default', 'general', 'general-new-threads', 'Use a worktree for new threads', 'branch folder isolated checkout'),
+  control('fetch-base-branch', 'general', 'general-worktrees', 'Fetch the base branch for new worktrees', 'remote newest commit behind'),
+  control('archived-worktree-cleanup', 'general', 'general-worktrees', 'Remove eligible archived worktrees', 'cleanup clean merged archive automatic'),
+  control('generate-titles', 'general', 'general-threads', 'Generate thread titles', 'names first message rename'),
+  control('title-agent', 'general', 'general-threads', 'Title agent', 'thread agent recaps summaries'),
+  control('tell-agents', 'general', 'general-threads', 'Tell agents about Koko', 'guide sessions images notes tasks'),
+  control('ask-before-closing', 'general', 'general-threads', 'Ask before closing while threads work', 'quit confirmation close window stop agents'),
+  control('wrap-lines', 'general', 'files', 'Wrap lines', 'file tabs editor sideways scroll soft wrap'),
+  control('interface-size', 'appearance', 'size', 'Interface size', 'zoom scale text bigger smaller actual size'),
+  control('panel-animation', 'appearance', 'motion', 'Panel animation', 'duration sidebar dock sheets instant reduce motion'),
+  control('tool-calls-density', 'appearance', 'transcript', 'Tool calls', 'density hide successful failed compact detailed'),
+  control('event-lines', 'appearance', 'transcript', 'Event lines', 'wavy lines between turns model permission changes new session rewind important none density'),
+  control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
+  control('open-last-message', 'appearance', 'reading', 'Open at your last message', 'thread start long reply scroll position'),
+  control('mask-sensitive', 'appearance', 'privacy', 'Mask sensitive details', 'hide secrets detected keys tokens emails pairing codes share record screen privacy'),
+  control('open-panels', 'appearance', 'panels', 'Open panels as work finishes', 'changes pull request tab dock proactive subagent'),
+  control('shared-panel-width', 'appearance', 'panels', 'Share panel width across threads', 'right panel width dock sidebar resize shared every thread window'),
+  control('autosave', 'appearance', 'editor', 'Autosave', 'save file typing editor automatic'),
+  control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
+  control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
+  control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
+  control('notifications-needs-you', 'notifications', 'agent-activity', 'Only when a thread needs you', 'skip finished turns approvals questions failures quiet done'),
+  control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
+  control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
+  control('skipped-shortcuts', 'keyboard', 'keyboard-shortcuts', 'Some saved shortcuts were skipped', 'keyboard shortcuts config file malformed invalid entries open config dismiss warning'),
+  control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
+  control('pull-quiet-hours', 'notifications', 'pull-requests', 'Quiet hours', 'quiet hours night pause pull request notices checks reviews comments conflicts ready merged closed'),
+  control('pull-quiet-from', 'notifications', 'pull-requests', 'Quiet from', 'quiet hours start night pull request notices'),
+  control('pull-quiet-until', 'notifications', 'pull-requests', 'Quiet until', 'quiet hours end morning pull request notices'),
+  control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
+  control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
+  control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
+  control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
+]
+
+export type SettingsControlId = typeof SETTINGS_CONTROLS[number]['id']
+
 export type SettingsSearchResult =
   | { kind: 'tab'; tab: SettingsTabId; tabLabel: string }
   | { kind: 'section'; tab: SettingsTabId; tabLabel: string; section: SettingsSectionId; title: string }
+  | { kind: 'control'; tab: SettingsTabId; tabLabel: string; section: SettingsSectionId; sectionTitle: string; control: string; title: string }
 
 /** How many results the sidebar lists; Enter always picks the first. */
 export const SETTINGS_RESULT_LIMIT = 16
@@ -145,6 +217,12 @@ export function searchSettings(query: string, tabs: readonly SettingsTabEntry[])
     if (description && matches(description)) return 5
     return -1
   }
+  SETTINGS_CONTROLS.forEach((entry, order) => {
+    const score = tier(entry.title, entry.keywords)
+    const tab = tabById.get(entry.tab)
+    const section = SETTINGS_SECTIONS.find((item) => item.id === entry.section)
+    if (score >= 0 && tab && section) scored.push({ result: { kind: 'control', tab: entry.tab, tabLabel: tab.label, section: entry.section, sectionTitle: section.title, control: entry.id, title: entry.title }, score, group: 0, order: order - SETTINGS_CONTROLS.length })
+  })
   SETTINGS_SECTIONS.forEach((entry, order) => {
     const score = tier(entry.title, entry.keywords)
     const tab = tabById.get(entry.tab)

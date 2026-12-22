@@ -154,22 +154,29 @@ pub fn validate(settings: &Settings) -> Result<()> {
     for (kind, provider) in &settings.providers {
         ensure!(*kind != ProviderKind::GrokBuild || provider.accounts.is_empty(), "{GROK_BUILD_ONE_ACCOUNT}");
         for (id, account) in &provider.accounts {
-            ensure!(
-                id != "default" && !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
-                "Invalid account identity."
-            );
-            ensure!(!account.name.trim().is_empty() && account.name.len() <= 120, "Enter an account name up to 120 characters.");
-            ensure!(PathBuf::from(&account.directory).is_absolute(), "{} account directory must be absolute.", kind.display_name());
-            if let Some(color) = &account.color {
-                validate_color(color)?;
-            }
-            if *kind == ProviderKind::Acp {
-                crate::acp_agents::validate(account)?;
-            }
+            validate_account(*kind, id, account)?;
         }
         for id in provider.default_account.iter().chain(provider.project_accounts.values()) {
             build_environment(provider, *kind, id)?;
         }
+    }
+    Ok(())
+}
+
+/// One account record's own rules, apart from the references to it (`validate`). Also used when
+/// settings load, to set aside a single unreadable record instead of refusing the file (#422).
+pub fn validate_account(kind: ProviderKind, id: &str, account: &ProviderAccount) -> Result<()> {
+    ensure!(
+        id != "default" && !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "Invalid account identity."
+    );
+    ensure!(!account.name.trim().is_empty() && account.name.len() <= 120, "Enter an account name up to 120 characters.");
+    ensure!(PathBuf::from(&account.directory).is_absolute(), "{} account directory must be absolute.", kind.display_name());
+    if let Some(color) = &account.color {
+        validate_color(color)?;
+    }
+    if kind == ProviderKind::Acp {
+        crate::acp_agents::validate(account)?;
     }
     Ok(())
 }
@@ -285,6 +292,12 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
         }
         std::iter::once(binary.to_string_lossy().into_owned()).chain(args).collect()
     };
+    // Pi signs in inside its interactive session, which stays open after
+    // `/login`: the credentials file it writes is the completion signal.
+    let pi_auth = (instance.kind == ProviderKind::Pi)
+        .then(|| terminal_env.get("PI_CODING_AGENT_DIR").map(|dir| PathBuf::from(dir).join("auth.json")))
+        .flatten();
+    let pi_auth_before = pi_auth.as_deref().and_then(auth_file_mark);
     let terminal = state.terminals.create_with_env(
         None,
         None,
@@ -297,7 +310,109 @@ pub fn sign_in(state: &AppState, instance: ProviderInstance) -> Result<TerminalI
     if instance.kind == ProviderKind::Pi {
         terminal.write(b"/login\r")?;
     }
+    match pi_auth {
+        Some(auth) => watch_pi_sign_in(state, instance, terminal.clone(), auth, pi_auth_before),
+        None if instance.kind != ProviderKind::Pi => watch_terminal_sign_in(state, instance, terminal.clone()),
+        None => {}
+    }
     Ok(terminal.info())
+}
+
+/// A terminal sign-in writes new credentials from its own process and exits. A running
+/// agent process may never re-read them, so a successful exit marks the account: the
+/// next chat starts a fresh process, while live chats keep the old one for their
+/// background work. No authenticate request is sent for the terminal method. A failed
+/// or cancelled sign-in changes nothing.
+fn watch_terminal_sign_in(state: &AppState, instance: ProviderInstance, terminal: std::sync::Arc<crate::terminal::Terminal>) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let (mut output, _) = terminal.subscribe_output(false);
+        let code = loop {
+            if !terminal.info().alive {
+                break terminal.info().exit_code;
+            }
+            match output.recv().await {
+                Ok(event) => {
+                    if let crate::terminal::TerminalEvent::Exited(code) = &*event {
+                        break *code;
+                    }
+                }
+                Err(_) => {
+                    if !terminal.info().alive {
+                        break terminal.info().exit_code;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        };
+        if code == Some(0) {
+            state.orchestrator.note_terminal_sign_in(&instance);
+            state.account_identities.invalidate(&instance);
+            state.provider_catalogs.invalidate().await;
+        }
+    });
+}
+
+/// Size and modification time of a credentials file, never its contents.
+type AuthFileMark = (u64, std::time::SystemTime);
+
+fn auth_file_mark(path: &Path) -> Option<AuthFileMark> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// A sign-in landed when the credentials file appears or changes and is not
+/// empty. An untouched or emptied file is a failed or cancelled sign-in.
+fn auth_file_signed_in(before: Option<AuthFileMark>, after: Option<AuthFileMark>) -> bool {
+    after.is_some_and(|(len, _)| len > 0) && after != before
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PiSignInPoll {
+    SignedIn,
+    KeepWatching,
+    Stop,
+}
+
+/// The file is checked before the terminal: `/login` can write `auth.json`
+/// and the terminal can close inside one poll interval, and that final
+/// write still counts.
+fn pi_sign_in_poll(before: Option<AuthFileMark>, after: Option<AuthFileMark>, terminal_alive: bool) -> PiSignInPoll {
+    if auth_file_signed_in(before, after) {
+        PiSignInPoll::SignedIn
+    } else if terminal_alive {
+        PiSignInPoll::KeepWatching
+    } else {
+        PiSignInPoll::Stop
+    }
+}
+
+/// Pi's `/login` writes `auth.json` and keeps its session open, so watch the
+/// file while the terminal lives instead of waiting for an exit that says
+/// nothing. Marking the account makes the next chat start a fresh process
+/// that reads the new credentials; live chats keep the old one.
+fn watch_pi_sign_in(
+    state: &AppState,
+    instance: ProviderInstance,
+    terminal: std::sync::Arc<crate::terminal::Terminal>,
+    auth: PathBuf,
+    before: Option<AuthFileMark>,
+) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            match pi_sign_in_poll(before, auth_file_mark(&auth), terminal.info().alive) {
+                PiSignInPoll::SignedIn => {
+                    state.orchestrator.note_terminal_sign_in(&instance);
+                    state.account_identities.invalidate(&instance);
+                    state.provider_catalogs.invalidate().await;
+                    return;
+                }
+                PiSignInPoll::Stop => return,
+                PiSignInPoll::KeepWatching => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+            }
+        }
+    });
 }
 
 /// Whether Koko created this folder, so removing the account may delete it.
@@ -543,13 +658,9 @@ async fn sign_out_terminal(state: &AppState, kind: ProviderKind) -> Result<Accou
         "{} can't sign out from Koko. Sign out in your terminal instead.",
         kind.display_name()
     );
-    let running = state.orchestrator.running_turns_on(&instance).await;
-    ensure!(
-        running == 0,
-        "The terminal login is running in {running} {}. Stop {}, then sign it out.",
-        if running == 1 { "thread" } else { "threads" },
-        if running == 1 { "it" } else { "them" }
-    );
+    // Signing out withdraws the account (#720): running turns stop like
+    // a user stop, and work queued before now stays refused.
+    state.orchestrator.revoke_account(&instance, "the terminal login was signed out").await;
     harness_sign_out(state, &instance).await.map_err(|error| anyhow!("Couldn't sign the terminal login out. {error}"))?;
     forget_account_caches(state, &instance);
     state.provider_catalogs.invalidate().await;
@@ -576,6 +687,9 @@ pub async fn sign_out(state: &AppState, params: AccountsSignOutParams) -> Result
         .and_then(|provider| provider.accounts.get(&instance.instance))
         .map(|account| account.name.clone())
         .ok_or_else(|| anyhow!("That account no longer exists. Refresh Settings › Accounts."))?;
+    // Signing out withdraws the account (#720): running turns stop like
+    // a user stop, and work queued before now stays refused.
+    state.orchestrator.revoke_account(&instance, "the account was signed out").await;
     harness_sign_out(state, &instance).await.map_err(|error| anyhow!("Couldn't sign {name} out. {error}"))?;
     forget_account_caches(&state.clone(), &instance);
     state.provider_catalogs.invalidate().await;
@@ -596,14 +710,11 @@ pub async fn remove(state: &AppState, instance: ProviderInstance) -> Result<()> 
         .and_then(|provider| provider.accounts.get(&instance.instance))
         .cloned()
         .ok_or_else(|| anyhow!("That account no longer exists. Refresh Settings › Accounts."))?;
-    let running = state.orchestrator.running_turns_on(&instance).await;
-    ensure!(
-        running == 0,
-        "{} is running in {running} {}. Stop {}, then remove it.",
-        account.name,
-        if running == 1 { "thread" } else { "threads" },
-        if running == 1 { "it" } else { "them" }
-    );
+    // Removing withdraws the account (#720): running turns stop like a
+    // user stop before the folder goes, and work queued before now
+    // stays refused. The thread keeps its history and can pick another
+    // account.
+    state.orchestrator.revoke_account(&instance, "the account was removed").await;
     let managed = is_managed(state.settings.dir(), &account.directory);
     if managed {
         // The harness may keep credentials outside the folder (macOS Keychain).
@@ -711,7 +822,9 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
         // Read as the usage monitor does, so both share one set of pauses and never start `agy`
         // twice for the same account. A named account's environment names its own home.
         ProviderKind::Antigravity => {
-            koko_drivers::antigravity::read_account_usage(&crate::usage::user_home(), context.binary.as_ref(), &context.env).await.ok()
+            koko_drivers::antigravity::read_account_usage(&crate::usage::user_home(), context.binary.as_ref(), &context.env, false)
+                .await
+                .ok()
         }
         _ => None,
     };
@@ -721,6 +834,23 @@ pub async fn usage(state: &AppState, instance: ProviderInstance) -> Result<Provi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pi_sign_in_is_the_credentials_file_changing() {
+        let then = std::time::SystemTime::UNIX_EPOCH;
+        let later = then + std::time::Duration::from_secs(1);
+        assert!(auth_file_signed_in(None, Some((10, then))), "a first login writes the file");
+        assert!(auth_file_signed_in(Some((10, then)), Some((12, later))), "signing in again rewrites it");
+        assert!(!auth_file_signed_in(Some((10, then)), Some((10, then))), "untouched is no sign-in");
+        assert!(!auth_file_signed_in(None, None), "a cancelled login writes nothing");
+        assert!(!auth_file_signed_in(Some((10, then)), Some((0, later))), "an emptied file is not a sign-in");
+    }
+    #[test]
+    fn pi_sign_in_poll_checks_the_file_before_the_terminal() {
+        let then = std::time::SystemTime::UNIX_EPOCH;
+        assert_eq!(pi_sign_in_poll(None, Some((10, then)), false), PiSignInPoll::SignedIn, "a write then a close still counts");
+        assert_eq!(pi_sign_in_poll(None, None, false), PiSignInPoll::Stop, "a close with no write stops");
+        assert_eq!(pi_sign_in_poll(None, None, true), PiSignInPoll::KeepWatching, "a live terminal keeps polling");
+    }
     #[test]
     fn precedence_and_default_isolation() {
         let mut p = ProviderSettings { default_account: Some("work".into()), ..Default::default() };

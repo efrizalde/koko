@@ -134,6 +134,28 @@ async fn retry_success_clears_a_transient_error_but_exhaustion_fails_the_turn() 
 }
 
 #[tokio::test]
+async fn automatic_manual_and_failed_compaction_read_differently_and_a_retry_folds() {
+    let mut harness = Harness::new(Flavor::Pi);
+    active_turn(&harness.session).await;
+    harness.session.handle_frame(json!({ "type": "compaction_start", "reason": "threshold" })).await;
+    assert!(matches!(harness.next_event().await, DriverEvent::Notice { text, .. } if text == "Automatically compacting context"));
+    harness.session.state.lock().await.manual_compacting = true;
+    harness.session.handle_frame(json!({ "type": "compaction_start", "reason": "manual" })).await;
+    assert!(matches!(harness.next_event().await, DriverEvent::Notice { text, .. } if text == "compacting context"));
+    harness.session.handle_frame(json!({ "type": "compaction_end", "errorMessage": "summary model refused" })).await;
+    assert!(matches!(
+        harness.next_event().await,
+        DriverEvent::Notice { level: NoticeLevel::Warning, text, .. } if text == "Context compaction failed: summary model refused"
+    ));
+    harness.session.handle_frame(json!({ "type": "auto_retry_start", "errorMessage": "rate limited" })).await;
+    assert!(matches!(
+        harness.next_event().await,
+        DriverEvent::Notice { text, data: Some(data), .. }
+            if text == "retrying (rate limited)" && data["kind"] == "provider_retry" && data["key"] == "rate limited"
+    ));
+}
+
+#[tokio::test]
 async fn late_compaction_invalidates_the_first_idle_probe_after_agent_settled() {
     let mut harness = Harness::new(Flavor::Pi);
     active_turn(&harness.session).await;
@@ -996,9 +1018,21 @@ async fn nothing_waits_behind_a_prompt_rejected_for_compaction() {
 
     // Stop reaches Pi and ends the wait, without compaction ending.
     tokio::time::timeout(DEADLINE, handle.interrupt()).await.expect("stop hung").unwrap();
-    for expected in ["clear_queue", "abort_retry", "abort"] {
-        harness.wire(expected).await;
-    }
+    // An idle probe may already be in flight. Answer it while still enforcing the stop sequence.
+    tokio::time::timeout(DEADLINE, async {
+        for expected in ["clear_queue", "abort_retry", "abort"] {
+            loop {
+                let request = harness.session.child.lines.lock().await.recv().await.expect("RPC process closed");
+                if request["type"] != "get_state" {
+                    assert_eq!(request["type"], expected, "unexpected RPC request: {request}");
+                    break;
+                }
+                harness.reply(&request, json!({ "isStreaming": false, "isCompacting": true, "pendingMessageCount": 0 })).await;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for stop requests");
     tokio::time::timeout(DEADLINE, sending).await.expect("send stayed blocked").unwrap().unwrap();
     // Pi aborts the compaction too, once Stop reaches it; only then can the stopped turn settle.
     harness.session.handle_frame(json!({ "type": "compaction_end", "aborted": true })).await;
@@ -1121,6 +1155,7 @@ async fn rewinding_to_a_turn_of_a_session_the_thread_left_is_refused_before_fork
         binary: None,
         env: HashMap::new(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     let session = harness.session.clone();
     let (_ready, ready_rx) = oneshot::channel();
@@ -1148,6 +1183,7 @@ async fn rewinding_to_a_turn_of_this_session_still_forks() {
         binary: None,
         env: HashMap::new(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     let session = harness.session.clone();
     let (_ready, ready_rx) = oneshot::channel();

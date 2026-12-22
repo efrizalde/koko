@@ -40,6 +40,44 @@ export interface Admission {
   usage: BudgetUsage;
 }
 
+export interface SeededAdmission<T> {
+  /** The parts that join the draft, in seed order. */
+  accepted: T[];
+  /** The attachment parts refused, each with the budget's reason. */
+  refused: { name: string; reason: string }[];
+  /** The draft's usage once the accepted attachments join it. */
+  usage: BudgetUsage;
+}
+
+/**
+ * Admit parts seeded into the composer from elsewhere (context added on
+ * another screen) beside `current`. Attachment parts count against the
+ * same budget as picked files and are refused by name when they do not
+ * fit; every other part joins as before.
+ */
+export function admitSeededParts<T extends { type: string; name?: string | null; size?: number }>(
+  current: BudgetUsage,
+  parts: readonly T[],
+): SeededAdmission<T> {
+  const accepted: T[] = [];
+  const refused: { name: string; reason: string }[] = [];
+  let usage = current;
+  for (const part of parts) {
+    if (part.type !== "attachment") {
+      accepted.push(part);
+      continue;
+    }
+    const verdict = checkBudget(usage, { count: 1, bytes: part.size ?? 0 });
+    if (verdict.ok) {
+      accepted.push(part);
+      usage = { count: usage.count + 1, bytes: usage.bytes + (part.size ?? 0) };
+    } else {
+      refused.push({ name: part.name ?? "Attachment", reason: verdict.reason });
+    }
+  }
+  return { accepted, refused, usage };
+}
+
 /** Admit picked files one by one beside `current`; a refused file does not stop the rest. */
 export function admitFiles(current: BudgetUsage, files: readonly PickedFile[]): Admission {
   const accepted: PickedFile[] = [];

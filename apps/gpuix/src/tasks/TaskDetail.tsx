@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import { relativeTime } from '@/lib/format'
 import { Icon } from '../icons.tsx'
+import { glyph } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
+const ADD_CRITERION = glyph('check-list'), LINK_NOTE = glyph('link-01')
 import { useSidebarWidth } from '../shell/layout.ts'
 import { notesTokens } from '../notes/kit.tsx'
 import { setDetailSequence } from './Header.tsx'
@@ -23,6 +25,7 @@ import { TaskDock } from './TaskDock.tsx'
 import { useGlass } from '../platform/glass.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { openTask, taskState, taskTyping, setTasks, updateTask } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 
 /** `width`: the task is a tab beside a chat (ADE-54) and lays out by its own width rather than the window's. */
@@ -127,7 +130,7 @@ export function TaskDetail({ task, sequence, width }: { task: TaskItem; sequence
             </div>
           ))}
           <div key="add-criterion" style={{ ...padding, display: 'flex', alignItems: 'center' }}>
-            <Button testId="task-add-criterion" variant="ghost" size="sm" icon="plus" onClick={() => { changeCriteria([...criteria, { checked: false, text: '' }], false); setFocusRow({ index: criteria.length, token: Date.now() }) }}>Add a criterion</Button>
+            <Button testId="task-add-criterion" variant="ghost" size="sm" icon={A.addCriterion} motion="addCriterion" onClick={() => { changeCriteria([...criteria, { checked: false, text: '' }], false); setFocusRow({ index: criteria.length, token: Date.now() }) }}>Add a criterion</Button>
           </div>
           <div key="notes-title" style={{ ...padding, paddingTop: 36, paddingBottom: 8, display: 'flex', alignItems: 'center' }}>
             <Label color={t.text} size={13} lineHeight={19.5} weight={600}>Linked notes</Label>
@@ -144,7 +147,7 @@ export function TaskDetail({ task, sequence, width }: { task: TaskItem; sequence
             </div>
           ))}
           <div key="link-note" style={padding}>
-            <Menu testId="task-attach-note" trigger={() => <Button variant="ghost" size="sm" icon="plus">Link a note</Button>}>
+            <Menu testId="task-attach-note" trigger={() => <Button variant="ghost" size="sm" icon={LINK_NOTE} motion="linkNote">Link a note</Button>}>
               {availableNotes.filter((note) => !note.deleted_at && !task.note_ids.includes(note.id) && noteRpc(note.id) === getClient()).map((note) => <MenuItem key={note.id} id={note.id} testId={`task-attach-${note.id}`} label={note.title || 'Untitled'} onSelect={() => void updateTask(task.id, { note_ids: [...task.note_ids, note.id] }).catch(() => {})} />)}
             </Menu>
           </div>

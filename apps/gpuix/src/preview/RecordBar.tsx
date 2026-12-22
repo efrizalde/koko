@@ -7,7 +7,6 @@ import { browserOwner } from './identity.ts'
 import { useEffect, useState } from 'react'
 import { useGpuix } from '@gpuix/react'
 import { fadeTo } from '../shell/motion.ts'
-import { RecordIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
@@ -18,8 +17,9 @@ import { resolveAction } from '../problems/actions.ts'
 import { getState } from '../state.ts'
 import { formatBytes, formatDuration } from './recordTimeline.ts'
 import { dismissRecording, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
-const recordIcon = glyph(RecordIcon)
+const recordIcon = glyph('record')
 
 function useElapsed(startedAt: number, active: boolean): number {
   const [now, setNow] = useState(Date.now)
@@ -60,7 +60,7 @@ export function RecordButton({ threadId }: { threadId: string }) {
   if (s.phase === 'exporting') {
     return <Tip label="Making the video"><div style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: 6, paddingRight: 6 }}><Label color={t.textSecondary} size={12}>Exporting…</Label></div></Tip>
   }
-  return <IconButton testId="preview-record" icon={recordIcon} size="md" label="Record this tab" onClick={() => startRecording(threadId)} />
+  return <IconButton testId="preview-record" icon={recordIcon} motion="recordPreview" size="md" label="Record this tab" onClick={() => startRecording(threadId)} />
 }
 
 /** Recording settings for the chrome's More menu. */
@@ -115,7 +115,7 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       </div>
       <div style={{ flexGrow: 1 }} />
       <Button size="sm" variant="ghost" testId="preview-record-save" onClick={() => void saveCopy()}>Save a copy…</Button>
-      <IconButton icon={N.x} size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
+      <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
     {s.phase === 'failed' && <>
       <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -125,7 +125,7 @@ export function RecordStrip({ threadId }: { threadId: string }) {
       <div style={{ flexGrow: 1 }} />
       {install && <Button size="sm" testId={install.testId} onClick={install.onClick}>{install.label}</Button>}
       {s.needsFfmpeg && <Button size="sm" variant="ghost" testId="preview-record-retry" onClick={() => void retryExport(threadId)}>Finish export</Button>}
-      <IconButton icon={N.x} size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
+      <IconButton icon={A.dismissRecording} motion="dismissRecording" size="sm" label="Dismiss" testId="preview-record-dismiss" onClick={() => dismissRecording(threadId)} />
     </>}
   </div>
 }

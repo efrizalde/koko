@@ -2,10 +2,6 @@
 // force pushes, review requests and state changes), filtered All / Comments / Reviews / Commits. Replaces the old
 // Comments / Reviews / Inline segmented switch. Selecting a comment, a review or an inline comment still feeds Send to agent.
 import { problemSentence } from '../../problems/sentence.ts'
-import {
-  CheckmarkCircle02Icon, Comment01Icon, File01Icon, GitCommitIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon,
-  GitPullRequestIcon, Message01Icon, MessageEdit01Icon, Refresh01Icon, UserAdd01Icon,
-} from '@hugeicons/core-free-icons'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
 import { toggleReviewFinding } from '@/state/prReviewModel'
@@ -33,11 +29,12 @@ import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pu
 import { commentEvents } from '../issues/model.ts'
 import { GithubImages, GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
 import { withoutFootnotes } from '../markdown/footnotes.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 const DOT = {
-  opened: glyph(GitPullRequestIcon), comment: glyph(Message01Icon), commented: glyph(Comment01Icon), approved: glyph(CheckmarkCircle02Icon), changes: glyph(MessageEdit01Icon),
-  commit: glyph(GitCommitIcon), force: glyph(Refresh01Icon), requested: glyph(UserAdd01Icon), draft: glyph(GitPullRequestDraftIcon), merged: glyph(GitMergeIcon),
-  closed: glyph(GitPullRequestClosedIcon), file: glyph(File01Icon),
+  opened: glyph('git-pull-request'), comment: glyph('message-01'), commented: glyph('comment-01'), approved: glyph('checkmark-circle-02'), changes: glyph('message-edit-01'),
+  commit: glyph('git-commit'), force: glyph('refresh-01'), requested: glyph('user-add-01'), draft: glyph('git-pull-request-draft'), merged: glyph('git-merge'),
+  closed: glyph('git-pull-request-closed'), file: glyph('file-01'),
 }
 const MAX_WIDTH = 780
 const COMMITS_SHOWN = 6
@@ -122,7 +119,7 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
         onFailed={id => change(held => held.filter(c => c.id !== id))} />}
       {pr && <div key="end" style={{ height: 32 }} />}
     </virtual-list>}
-    {selectable && selected.length > 0 && <div style={{ ...row, justifyContent: 'center', paddingBottom: 12, paddingTop: 4, flexShrink: 0 }}><Label color={t.text} size={13}>{`${selected.length} selected`}</Label><Button variant="ghost" size="sm" onClick={() => review.updateDraft({ selected: [], findings: {} })}>Clear</Button><Button size="sm" icon="bot" onClick={onSend}>Send to agent</Button></div>}
+    {selectable && selected.length > 0 && <div style={{ ...row, justifyContent: 'center', paddingBottom: 12, paddingTop: 4, flexShrink: 0 }}><Label color={t.text} size={13}>{`${selected.length} selected`}</Label><Button variant="ghost" size="sm" onClick={() => review.updateDraft({ selected: [], findings: {} })}>Clear</Button><Button size="sm" icon={A.sendAgent} motion="sendAgent" onClick={onSend}>Send to agent</Button></div>}
   </div></GithubImages>
 }
 
@@ -188,7 +185,7 @@ export const TimelineRow = memo(function TimelineRow({ item, requestName = 'pull
         {event && finding && <Body text={event.body!} />}
         {event?.kind === 'review' && inline && event.inline_comments?.map((c, i) => <InlineComment key={i} path={c.path} line={c.line} body={c.body} finding={selectable ? findingFor(event, i) : null} selected={selected} onToggle={onToggle} />)}
         {event?.kind === 'review' && inline && (event.inline_count ?? 0) > (event.inline_comments?.length ?? 0) && <Label color={t.textTertiary} size={12} lineHeight={16} style={{ marginTop: 6 }}>{`and ${(event.inline_count ?? 0) - (event.inline_comments?.length ?? 0)} more inline ${(event.inline_count ?? 0) - (event.inline_comments?.length ?? 0) === 1 ? 'comment' : 'comments'} on GitHub`}</Label>}
-        {event?.kind === 'review' && (event.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && onAddress && reviewFindings(event).length > 0 && <div style={{ ...row, gap: 6, marginTop: 8 }}><Button testId="pr-address-feedback" size="sm" icon="bot" onClick={() => onAddress(reviewFindings(event))}>Address feedback</Button></div>}
+        {event?.kind === 'review' && (event.state ?? '').toUpperCase() === 'CHANGES_REQUESTED' && onAddress && reviewFindings(event).length > 0 && <div style={{ ...row, gap: 6, marginTop: 8 }}><Button testId="pr-address-feedback" size="sm" icon={A.addressFeedback} motion="addressFeedback" onClick={() => onAddress(reviewFindings(event))}>Address feedback</Button></div>}
       </div>
     </div>
   </div>

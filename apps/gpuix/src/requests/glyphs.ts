@@ -1,22 +1,4 @@
 // Glyphs of the summoned request cards (sign-in, password prompt, macOS permission, deadline), at the kit stroke.
-import {
-  Camera01Icon,
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-  ComputerIcon,
-  ComputerVideoIcon,
-  Cursor01Icon,
-  FlashIcon,
-  HardDriveIcon,
-  Key01Icon,
-  Location01Icon,
-  Mic01Icon,
-  Notification01Icon,
-  PauseIcon,
-  Shield01Icon,
-  SquareLock01Icon,
-  Wifi01Icon,
-} from '@hugeicons/core-free-icons'
 import { glyph } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 
@@ -24,12 +6,12 @@ import { T } from '../transcript/glyphs.ts'
 const TRIANGLE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="M12 3 22.5 21h-21z"/></svg>'
 
 export const RG = {
-  lock: glyph(SquareLock01Icon),
-  key: glyph(Key01Icon),
-  shield: glyph(Shield01Icon),
-  clock: glyph(Clock01Icon),
-  pause: glyph(PauseIcon),
-  checkCircle: glyph(CheckmarkCircle02Icon),
+  lock: glyph('lock-keyhole'),
+  key: glyph('key-01'),
+  shield: glyph('shield-01'),
+  clock: glyph('clock-01'),
+  pause: glyph('pause'),
+  checkCircle: glyph('badge-check'),
   cross: T.close,
 } as const
 
@@ -38,7 +20,7 @@ export function serviceMark(cli: string): string {
   switch (cli) {
     case 'gh': return T.github
     case 'vercel': return TRIANGLE
-    case 'supabase': return glyph(FlashIcon)
+    case 'supabase': return glyph('flash')
     default: return T.terminal
   }
 }
@@ -46,14 +28,14 @@ export function serviceMark(cli: string): string {
 /** The pane's glyph: the permission card's tile (the daemon sends no app icon) and the well's pane label. */
 export function paneGlyph(pane: string): string {
   switch (pane) {
-    case 'camera': return glyph(Camera01Icon)
-    case 'microphone': return glyph(Mic01Icon)
-    case 'screen_recording': return glyph(ComputerVideoIcon)
-    case 'accessibility': return glyph(Cursor01Icon)
-    case 'local_network': return glyph(Wifi01Icon)
-    case 'full_disk_access': return glyph(HardDriveIcon)
-    case 'notifications': return glyph(Notification01Icon)
-    case 'location': return glyph(Location01Icon)
-    default: return glyph(ComputerIcon)
+    case 'camera': return glyph('camera-01')
+    case 'microphone': return glyph('mic-01')
+    case 'screen_recording': return glyph('computer-video')
+    case 'accessibility': return glyph('cursor-01')
+    case 'local_network': return glyph('wifi-01')
+    case 'full_disk_access': return glyph('hard-drive')
+    case 'notifications': return glyph('notification-01')
+    case 'location': return glyph('location-01')
+    default: return glyph('computer')
   }
 }

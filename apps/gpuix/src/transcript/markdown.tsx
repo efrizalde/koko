@@ -1,3 +1,5 @@
+import { InlineDiffHeader } from './InlineDiff.tsx'
+import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
 import { absoluteThreadFile, actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
@@ -12,14 +14,14 @@ import { openTabFromPane } from '../tabs/open.ts'
 import { isImageFile, resolveWorkspaceFile, underWorkspace } from './fileLinks.ts'
 import { DOCK_ICONS } from '../dock/icons.ts'
 import { changedFileFor, requestDiffFocus } from '../dock/diffFocus.ts'
-import { allowOutsideFile, useRefusedFileLinks } from './outsideFile.ts'
+import { allowOutsideFile, useBareFileLinks, useRefusedFileLinks } from './outsideFile.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 // Native GFM keeps prose, tables and syntax highlighting in single bounded
 // nodes. Code expansion contributes rows to the OUTER transcript virtual list.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
 import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
-import { fileRefCandidate, fileRefCandidates, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
+import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { absoluteFileLinks, unlinkFileLinks } from '../../../../packages/koko-client/src/outsideLinks.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { getFocusedPaneId, threadClient, threadClientOrNull, usePaneAccess } from '../state.ts'
@@ -56,13 +58,15 @@ import { SvgBlock } from './SvgBlock.tsx'
 import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
 import { ThreadImage, ThreadImagePreview } from './ThreadImage.tsx'
-import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, imageSource, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.ts'
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
+import { A } from '../motion/actionGlyphs.ts'
+import { openPromptLink } from './promptLinkOpen.ts'
 
-/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
+/** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
  *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
 export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; poster?: string; link?: string }
@@ -72,8 +76,7 @@ const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*
 // One own-line image token: inline `![alt](dest)`, full/collapsed reference `![alt][label]` / `![alt][]`, or shortcut `![label]`.
 const IMAGE_TOKEN = new RegExp(`${IMAGE.source}|!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]|!\\[([^\\]\\n]*)\\]`, 'g')
 const IMAGE_LINE = new RegExp(`^ {0,3}(?:(?:${IMAGE_TOKEN.source})[ \\t]*)+$`)
-/** Whether any line can be a standalone image or video link: the line splitters' entry conditions. */
-const MAY_BE_OWN_LINE = /^ {0,3}!\[/m
+/** Whether any line can be a standalone video link: the line splitter's entry condition when no image syntax is present. */
 const MAY_BE_LINK_LINE = /^ {0,3}\[/m
 /** Tables and inline math run per prose piece on every streaming tick; unchanged settled pieces reuse the result. */
 const repairTablesMemo = createBoundedMemo(repairTables, { limit: 256, maxWeight: 2_000_000, weigh: (key) => String(key).length })
@@ -264,23 +267,113 @@ export function withReferenceDefinitions(piece: string, definitions: string): st
 }
 export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string }
 const VIDEO_EXT_HINT = /\.(?:mp4|webm|mov|m4v)\b/i
-/** Split images (and HTML/standalone videos) that stand on their own lines out of Markdown text (outside fences), so they render as images: native
- *  Markdown paints them as links. Inline images inside a sentence stay where they are. Reference-style images
+/** The line with its inline code spans blanked (same length, so match positions hold): an image written inside
+ *  backticks is an example, not an image. An unmatched backtick run blanks to the end of the line, since the span
+ *  may close on a later line of the paragraph. */
+function maskCodeSpans(line: string): string {
+  if (!line.includes('`')) return line
+  const chars = line.split('')
+  let open = -1, openLength = 0
+  for (let i = 0; i < line.length;) {
+    if (line[i] === '\\') { i += 2; continue }
+    if (line[i] !== '`') { i++; continue }
+    let j = i
+    while (line[j] === '`') j++
+    if (open < 0) { open = i; openLength = j - i }
+    else if (j - i === openLength) { for (let k = open; k < j; k++) chars[k] = ' '; open = -1 }
+    i = j
+  }
+  if (open >= 0) for (let k = open; k < chars.length; k++) chars[k] = ' '
+  return chars.join('')
+}
+
+const TABLE_DELIMITER_LINE = /^ {0,3}\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/
+const STRUCTURAL_LINE = /^ {0,3}(?:>|#{1,6}(?:[ \t]|$)|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/
+
+/**
+ * The images embedded in one paragraph line, as text/image segments in reading order, or null when the line holds
+ * none that may split. Native Markdown has no inline image element, so an embedded image takes its own block
+ * between the prose before and after it (#26); contexts where that split would break the structure around it keep
+ * the native rendering instead: lists, quotes, headings, tables, HTML, indented code, a code span opened on an
+ * earlier line, a link wrapping the image (a badge), emphasis spanning it, and sources the image loader refuses
+ * (an unsafe scheme) or reads as a video. An unresolved reference image stays literal, as Markdown renders it.
+ */
+function inlineImages(line: string, nextLine: string, definitions: Map<string, ReferenceDefinition>, guard: { spanOpen: number; afterBlank: boolean; inTable: boolean }): TextSegment[] | null {
+  if (guard.spanOpen || guard.inTable || !line.includes('![')) return null
+  if (guard.afterBlank && /^(?: {4}|\t)/.test(line)) return null
+  if (STRUCTURAL_LINE.test(line) || /^ {0,3}<\/?[a-zA-Z!]/.test(line) || /^ {0,3}\[(?:\\.|[^\[\]\\])+\]:/.test(line)) return null
+  if (line.trimStart().startsWith('|')) return null
+  if (line.includes('|') && TABLE_DELIMITER_LINE.test(nextLine)) return null // a table header row
+  if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(nextLine)) return null // a setext heading
+  const masked = maskCodeSpans(line)
+  const accepted: { start: number; end: number; alt: string; source: string }[] = []
+  for (const m of masked.matchAll(IMAGE_TOKEN)) {
+    const start = m.index!, before = masked.slice(0, start)
+    // Escaped, or wrapped in a link (`[![alt](img)](url)`): the link is the point, so it stays whole.
+    if (/(?:^|[^\\])(?:\\\\)*\\$/.test(before) || before.endsWith('[')) continue
+    // Inside link text, or inside emphasis that spans the image: splitting would strand the markers.
+    let depth = 0
+    for (const c of before) { if (c === '[') depth++; else if (c === ']' && depth) depth-- }
+    if (depth) continue
+    if (['**', '__', '~~'].some(marker => before.split(marker).length % 2 === 0)) continue
+    let alt: string, source: string
+    if (m[1] !== undefined) { alt = m[1].trim(); source = (m[2] ?? m[3])! }
+    else {
+      alt = (m[4] ?? m[6])!
+      const label = m[4] !== undefined && m[5]!.trim() ? m[5]! : alt
+      const definition = definitions.get(normalizeReferenceLabel(label))
+      if (!definition) continue
+      alt = alt.trim(); source = definition.destination
+    }
+    // Only sources the existing loader shows split out; anything else (a refused scheme, a video embed, whose
+    // inline form keeps today's rendering) stays in the prose exactly as written.
+    if (!imageSource(source) || videoReference(source)) continue
+    accepted.push({ start, end: start + m[0].length, alt, source })
+  }
+  if (!accepted.length) return null
+  const segments: TextSegment[] = []
+  let last = 0
+  for (const image of accepted) {
+    if (image.start > last) segments.push({ kind: 'text', text: line.slice(last, image.start) })
+    segments.push({ kind: 'image', alt: image.alt, source: image.source })
+    last = image.end
+  }
+  if (last < line.length) segments.push({ kind: 'text', text: line.slice(last) })
+  // A sentence ending on its image (`Result ![shot](a.png).`) keeps its punctuation with the sentence, not as a
+  // lone prose block under the picture.
+  const tail = segments[segments.length - 1]!
+  if (tail.kind === 'text' && /^[\s.,;:!?\u2026)\]]+$/.test(tail.text)) {
+    const prior = [...segments].reverse().find(segment => segment.kind === 'text' && segment !== tail)
+    if (prior?.kind === 'text') { prior.text = prior.text.trimEnd() + tail.text.trim(); segments.pop() }
+  }
+  return segments
+}
+
+/** Split images (and HTML/standalone videos) out of Markdown text (outside fences), so they render as images:
+ *  native Markdown paints them as links. An image on its own line splits as before; one embedded in a paragraph
+ *  sentence splits between the prose around it (`inlineImages`, #26). Reference-style images
  *  (`![alt][label]`, `![alt][]`, `![label]`) resolve through the document's definitions (`definitions`, collected
  *  from `text` itself when not given); one whose label has no definition stays literal text, as Markdown renders it. */
 export function splitImages(text: string, definitions?: Map<string, ReferenceDefinition>): TextSegment[] {
   if (!text.includes('![') && !/<video\b/i.test(text) && !VIDEO_EXT_HINT.test(text)) return [{ kind: 'text', text }]
-  // Inline images and media mentions in prose never split: only a line that starts an image or a video link can.
-  if (!/<video\b/i.test(text) && !MAY_BE_OWN_LINE.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
+  if (!text.includes('![') && !/<video\b/i.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
   const defs = definitions ?? collectReferenceDefinitions(text)
   const out: TextSegment[] = []
-  let lines: string[] = [], fence = ''
+  let lines: string[] = [], fence = '', spanOpen = 0, afterBlank = true, inTable = false
   const flush = () => { const joined = lines.join('\n'); if (joined.trim()) out.push({ kind: 'text', text: joined }); lines = [] }
-  for (const rawLine of collapseVideoTagLines(text).split('\n')) {
+  const rawLines = collapseVideoTagLines(text).split('\n')
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i]!
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const nextLine = (rawLines[i + 1] ?? '').replace(/\r$/, '')
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-    if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; lines.push(line); continue }
-    if (marker) { fence = marker[1]!; lines.push(line); continue }
+    if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; lines.push(line); afterBlank = false; continue }
+    if (marker) { fence = marker[1]!; spanOpen = 0; lines.push(line); afterBlank = false; continue }
+    if (!line.trim()) { lines.push(line); spanOpen = 0; afterBlank = true; inTable = false; continue }
+    const guard = { spanOpen, afterBlank, inTable }
+    spanOpen = scanCodeSpans(line, spanOpen)
+    afterBlank = false
+    inTable = line.includes('|') && TABLE_DELIMITER_LINE.test(line) ? true : inTable && line.includes('|')
     const linkVideo = VIDEO_LINK_LINE.exec(line)
     if (linkVideo) {
       const dest = (linkVideo[2] ?? linkVideo[3] ?? '').trim()
@@ -313,9 +406,13 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
       }
     }
     const images = ownLineImages(line, defs)
-    if (!images) { lines.push(line); continue }
-    flush()
-    out.push(...images)
+    if (images) { flush(); out.push(...images); continue }
+    const inline = inlineImages(line, nextLine, defs, guard)
+    if (!inline) { lines.push(line); continue }
+    for (const segment of inline) {
+      if (segment.kind === 'text') lines.push(segment.text)
+      else { flush(); out.push(segment) }
+    }
   }
   flush()
   return out.length ? out : [{ kind: 'text', text }]
@@ -470,6 +567,22 @@ export const partGap = (before: MarkdownPart, after: MarkdownPart) => Math.max(e
  *  plain text; Markdown prose goes through `textChunks`. */
 const MARKDOWN_FILE = /\.(md|mdx|markdown)$/i
 
+export function codeMoreLabel(text: string, preview: string): string {
+  // A character limit can cut through a single line.
+  if (!preview.endsWith('\n')) return 'Show remaining code'
+  let lines = text.endsWith('\n') ? 0 : 1
+  for (let i = text.indexOf('\n', preview.length); i >= 0; i = text.indexOf('\n', i + 1)) lines++
+  return `Show ${lines} more ${lines === 1 ? 'line' : 'lines'}`
+}
+
+export function CodeMore({ text, preview, onExpand }: { text: string; preview: string; onExpand: () => void }) {
+  const t = useTheme()
+  const label = useMemo(() => codeMoreLabel(text, preview), [text, preview])
+  return <div style={{ display: 'flex', flexDirection: 'column', padding: 4, borderTopWidth: 1, borderColor: ink(t, 0.12), backgroundColor: t.codeSurface, borderBottomLeftRadius: CODE.radius, borderBottomRightRadius: CODE.radius }}>
+    <Button testId="code-more" variant="ghost" size="sm" onClick={onExpand} style={{ alignSelf: 'stretch' }}>{label}</Button>
+  </div>
+}
+
 export function lineChunks(text: string): string[] {
   const chunks: string[] = []
   let start = 0, lines = 0
@@ -564,16 +677,16 @@ export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExp
     <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
     {onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>{expanded ? 'Show less' : 'Show more'}</Button>}
     {runThreadId && <RunCodeAction text={part.text} language={part.language} threadId={runThreadId} />}
-    <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} glyph={13} size="sm" active={wrap} onClick={onWrap} />
-    <CopyAction text={part.text} testId="code-copy" />
+    <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} motion="wrapLines" glyph={13} size="sm" active={wrap} onClick={onWrap} />
+    <CopyAction code text={part.text} testId="code-copy" />
   </div>
 })
 
 /** `pre` is padded .5rem .6rem; the body continues the header's surface. */
-export const CodeChunk = memo(function CodeChunk({ text, language, wrap, first = true, last = true }: { text: string; language?: string; wrap: boolean; first?: boolean; last?: boolean }) {
+export const CodeChunk = memo(function CodeChunk({ text, language, wrap, first = true, last = true, start }: { start?: HunkCursor; text: string; language?: string; wrap: boolean; first?: boolean; last?: boolean }) {
   const t = useTheme()
   // `diff` and `patch` fences get the diff view's line styling (#294).
-  if (isDiffLanguage(language)) return <DiffChunk text={text} wrap={wrap} first={first} last={last} />
+  if (isDiffLanguage(language)) return <DiffChunk text={text} start={start} wrap={wrap} first={first} last={last} />
   return <div testId="code-body" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingTop: first ? 8 : 0, paddingBottom: last ? 8 : 0, backgroundColor: t.codeSurface, minWidth: 0, borderBottomLeftRadius: last ? CODE.radius : 0, borderBottomRightRadius: last ? CODE.radius : 0, overflow: 'hidden' }}>
     <code softWrap={wrap} code={text.replace(/\n$/, '')} language={language} theme={cachedCodeTheme(t, language)} style={{ minWidth: 0, userSelect: 'text' }} />
   </div>
@@ -665,6 +778,7 @@ export async function openMarkdownHref(
     }
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
+    if (link.kind === 'prompt') { openPromptLink(link); return }
     if (link.kind === 'thread') { openThread(link.threadId, link.machineId); return }
     if (link.kind === 'folder') {
       if (!threadId || !threadFilesAreLocal(threadId)) {
@@ -765,12 +879,12 @@ function useChatLinkHandler() {
   const overlays = (
     <>
       {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => { fileMenuCheck.current++; setFileMenu(null) }}>
-        <MenuItem id="open-diff" testId="reply-file-open-diff" label="Open diff" icon={DOCK_ICONS.changes}
+        <MenuItem id="open-diff" testId="reply-file-open-diff" label="Open diff" icon={DOCK_ICONS.changes} motion="openDiff"
           detail={fileMenu.diffPath === undefined ? '…' : fileMenu.diffPath === null ? 'No changes' : undefined}
           disabled={!fileMenu.diffPath}
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
-        <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
-        <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
+        <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}
@@ -782,7 +896,7 @@ function useChatLinkHandler() {
           {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
         </div>}
         <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} wiki={rendered} threadId={threadId} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
         </virtual-list>
       </Dialog>}
     </>
@@ -799,6 +913,10 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   // Inline code that names a workspace file reads as a link once the daemon confirms it.
   const candidates = useMemo(() => fileRefCandidates(text), [text])
   const fileOf = useFileRefs(threadId, candidates)
+  // A bare absolute path in prose links the same way once the daemon confirms
+  // it names a file this client can open; a missing or refused one stays plain.
+  const barePaths = useMemo(() => bareAbsolutePathCandidates(text), [text])
+  const bareFileOf = useBareFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), barePaths)
   const wikiResolve = useWikiResolver(text, threadId)
   // A link to a file this client cannot open (outside the workspace, on a machine that did not allow it) reads as plain text.
   const fileLinks = useMemo(() => absoluteFileLinks(text), [text])
@@ -810,10 +928,11 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
     const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
-    const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
+    const coded = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
+    const linked = barePaths.length ? linkifyBareAbsolutePaths(coded, bareFileOf) : coded
     const unlinked = linkifyBareUrls(unlinkFileLinks(linked, refused))
     return mathOn ? rewriteInlineMath(unlinked) : unlinked
-  }, [refs, notes, tasks, fileOf, refused, wikiResolve, mathOn])
+  }, [refs, notes, tasks, fileOf, barePaths, bareFileOf, refused, wikiResolve, mathOn])
   // Display formulas split out first (#75); alerts split inside each prose segment.
   const mathSegments = useMemo(() => (mathOn && hasMath(text) ? splitMath(text) : null), [text, mathOn])
   const source = useMemo(() => mathSegments
@@ -891,12 +1010,14 @@ const DiffFence = memo(function DiffFence({ text, raw = text, language }: { text
   const key = useMemo(() => `diff-fence:${language}:${text.length}:${contentHash(text)}`, [text, language])
   const [wrap, setWrap] = useRowState(`${key}:wrap`, true)
   const [expanded, setExpanded] = useRowState(`${key}:expanded`, false)
-  const part = useMemo<MarkdownPart>(() => ({ kind: 'code', text: raw, language, key: 'diff' }), [raw, language])
+  const [collapsed, setCollapsed] = useRowState(key + ':collapsed', false)
   const chunks = useMemo(() => lineChunks(text), [text])
-  const shown = expanded ? chunks : chunks.slice(0, 1)
+  const shown = collapsed ? [] : expanded ? chunks : chunks.slice(0, 1)
+  const offsets = useMemo(() => patchOffsets(chunks), [chunks])
   return <div testId="diff-fence" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-    <CodeHeader part={part} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
-    {shown.map((chunk, i) => <CodeChunk key={i} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === shown.length - 1} />)}
+    <InlineDiffHeader chunks={chunks} text={raw} collapsed={collapsed} onCollapse={() => setCollapsed(!collapsed)} expanded={expanded} wrap={wrap} onWrap={() => setWrap(!wrap)} onExpand={chunks.length > 1 ? () => setExpanded(!expanded) : undefined} />
+    {shown.map((chunk, i) => <CodeChunk key={i} start={offsets[i]} text={chunk} language={language} wrap={wrap} first={i === 0} last={i === chunks.length - 1} />)}
+    {!collapsed && !expanded && chunks.length > 1 && <CodeMore text={text} preview={chunks[0]!} onExpand={() => setExpanded(true)} />}
   </div>
 })
 
@@ -948,7 +1069,7 @@ export const SuggestionBlock = memo(function SuggestionBlock({ code, range }: { 
       <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>
         {range ? `Suggested change (${range})` : 'Suggested change'}
       </Label>
-      <CopyAction text={code} testId="code-copy" />
+      <CopyAction code text={code} testId="code-copy" />
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingTop: 6, paddingBottom: 8, minWidth: 0, ...(addTint ? { backgroundColor: addTint } : {}) }}>
       <code softWrap code={display || '+ '} theme={addTheme} style={{ minWidth: 0, userSelect: 'text' }} />
@@ -1083,13 +1204,20 @@ export function resolveCrossBlockFootnotes(text: string, definedLabels: Readonly
 /**
  * Drop-in for `<markdown>` (and, with `document`, a worker-parsed `DocumentMarkdown`) that also draws `diff` / `patch`,
  * `mermaid`, `svg`, `suggestion`, `<details>` blocks, tables, alerts, and typeset math (#75) across every Markdown surface.
+ * With `wiki`, `[[target]]` links also resolve against known notes, tasks, and workspace files (#55), as in the
+ * transcript; file previews opt in, other surfaces (PR bodies, release notes) keep the literal text.
  */
-export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; threadId?: string | null }) {
+export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, wiki = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; wiki?: boolean; threadId?: string | null }) {
   const defaultLinkClick = useCallback((e: LinkEvent) => {
     if (e.value) void openMarkdownHref(e.value, { threadId, browser: browserClick(e) })
   }, [threadId])
   const hostProps = props.onLinkClick ? props : { ...props, onLinkClick: defaultLinkClick }
-  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTablesMemo(props.source ?? ''))), [props.source, skipRepair])
+  const wikiResolve = useWikiResolver(wiki ? (props.source ?? '') : '', threadId ?? null)
+  const source = useMemo(() => {
+    const repaired = skipRepair ? (props.source ?? '') : repairTablesMemo(props.source ?? '')
+    const linked = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+    return skipRepair ? linked : linkifyBareUrls(linked)
+  }, [props.source, skipRepair, wikiResolve])
   const mathOn = useMathEnabled()
   const blocks = useMemo((): FencedBlock[] | null => {
     const special = splitSpecialBlocks(source)
@@ -1184,7 +1312,7 @@ function splitBoxStyle(style: MarkdownProps['style']): [Record<string, unknown>,
  *  agent-to-agent messages), never a cut here. */
 export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at, linkedVideos: showLinkedVideos = false }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string; linkedVideos?: boolean }) {
   const t = useTheme()
-  const { threadId, linkProps: linkHandlers, onMouseDown, overlays } = useChatLinkHandler()
+  const { threadId, pane, linkProps: linkHandlers, onMouseDown, overlays } = useChatLinkHandler()
   // The reply's reference definitions, carried into every piece so a definition resolves uses in earlier pieces
   // too. The carried text changes only when the definitions do, so settled pieces keep their identity while streaming.
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
@@ -1194,13 +1322,17 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   // resolved clip reference gets its player. Streaming text never asks the daemon.
   const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
   const fileOf = useFileRefs(threadId, fileCandidates)
+  // Bare absolute paths in the settled reply, confirmed like Prose's; streaming text never asks.
+  const barePaths = useMemo(() => showLinkedVideos && !stream ? bareAbsolutePathCandidates(text) : [], [showLinkedVideos, stream, text])
+  const bareFileOf = useBareFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), barePaths)
   const transform = useCallback((segment: string) => {
     const repaired = repairTablesMemo(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
-    const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const coded = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const linked = barePaths.length ? linkifyBareAbsolutePaths(coded, bareFileOf) : coded
     return linkifyBareUrls(linked)
-  }, [wikiResolve, showLinkedVideos, stream, fileOf])
-  // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
+  }, [wikiResolve, showLinkedVideos, stream, fileOf, barePaths, bareFileOf])
+  // Text pieces, the images split out of them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
     segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
       part.kind === 'alert' ? [{ kind: 'alert', alert: part.alert, body: transform(part.body) }] : textChunks(part.text).map(chunk => ({ kind: 'text', text: transform(chunk) })))), [text, definitions, transform])

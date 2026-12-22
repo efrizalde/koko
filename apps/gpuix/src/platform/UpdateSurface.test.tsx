@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,6 +8,7 @@ import { receive } from '../harnessUpdates/store.ts'
 import { controlsFor } from '../kit/controls.ts'
 import { materialFor, over, THEMES } from '../theme.ts'
 import { ThemeProvider, ThemeScope } from '../ui.tsx'
+import * as updates from './update.ts'
 import { RailUpdateButton } from './UpdateSurface.tsx'
 
 type Variant = keyof typeof THEMES
@@ -133,6 +134,22 @@ function mount(variant: Variant) {
 }
 
 describe('RailUpdateButton', () => {
+  test('explains a coordinated restart and disables repeat installs while waiting', () => {
+    const check = spyOn(updates, 'canCheckForUpdates').mockReturnValue(true)
+    const state = spyOn(updates, 'useAppUpdate').mockImplementation(select =>
+      select({ ...updates.getAppUpdate(), version: '0.3.11', phase: 'installing', waitingForIdle: true }))
+    try {
+      const h = mount('dark')
+      h.fire(h.find('rail-update')!, { eventType: 'keyDown', key: 'enter' })
+      const install = h.props(h.find('rail-update-install')!)
+      expect(install['aria-label']).toBe('Waiting for running tasks to finish…')
+      expect(install.tabIndex).toBe(-1)
+    } finally {
+      state.mockRestore()
+      check.mockRestore()
+    }
+  })
+
   test.each(['dark', 'light'] as const)('uses readable Direction C tokens in %s theme', (variant) => {
     seedUpdate()
     const h = mount(variant)
@@ -145,10 +162,9 @@ describe('RailUpdateButton', () => {
     expect(h.style(button!).backgroundColor).toBe(c.primary.bg)
     expect(h.style(button!).backgroundColor).not.toBe(theme.link)
 
-    const svgs = h.descendants(button!, 'svg')
-    expect(svgs).toHaveLength(1)
-    expect(h.style(svgs[0]!).color).toBe(c.primary.fg)
-    expect(h.style(svgs[0]!).color).not.toBe('#ffffff')
+    const glyphs = [...h.descendants(button!, 'svg'), ...h.descendants(button!, 'img')]
+    expect(glyphs).toHaveLength(1)
+    if (h.descendants(button!, 'svg').length) expect(h.style(glyphs[0]!).color).toBe(c.primary.fg)
 
     const surface = over(c.primary.bg, materialFor(variant, 'none', 100).frame)
     expect(contrastRatio(c.primary.fg, surface)).toBeGreaterThanOrEqual(3.5)

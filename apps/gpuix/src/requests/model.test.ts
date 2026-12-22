@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ApprovalRequest } from '../../../../packages/koko-client/src/types.ts'
-import { agentName, approvalCard, commandOf, diffLines, editDiff, forwardsDeclineReason, grantLines, listParts, rowForDigit, sessionLabel, shellQuote, stepHighlight, type CardModel, type Part } from './model.ts'
+import { agentName, answerFloorMs, approvalCard, commandOf, diffLines, editDiff, forwardsDeclineReason, grantLines, listParts, rowForDigit, sessionLabel, shellQuote, stepHighlight, type CardModel, type Part } from './model.ts'
 
 const base = { id: 'a1', thread_id: 't', turn_id: 'u', tool_call_id: 'c', created_at: '2026-10-23T00:00:00Z', summary: '' }
 const request = (tool_name: string, input: unknown, suggestions: unknown[] = [], summary = ''): ApprovalRequest => ({ ...base, tool_name, input: input as never, suggestions: suggestions as never, summary })
@@ -64,6 +64,15 @@ describe('session option', () => {
     const options = (kinds: string[]) => ({ title: 'Run ls', options: kinds.map((kind, i) => ({ id: String(i), name: kind === 'AllowAlways' ? 'allow always' : kind, kind })) })
     expect(plain(sessionLabel(request('execute', options(['AllowOnce', 'AllowAlways', 'RejectOnce'])), 'cursor', 'command'))).toBe('Allow always')
     expect(sessionLabel(request('execute', options(['AllowOnce', 'RejectOnce'])), 'cursor', 'command')).toBeNull()
+  })
+  test('a Plan read is one-time only, with no session row whatever the harness suggests', () => {
+    const r = request('Read', { file_path: '/tmp/fixture/src/date.ts', koko_plan_read_once: true }, [rule('session', 'src/**')])
+    expect(sessionLabel(r, 'claude-code', 'read')).toBeNull()
+    expect(sessionLabel(r, 'opencode', 'read')).toBeNull()
+    expect(sessionLabel(r, 'pi', 'read')).toBeNull()
+    const card = approvalCard(r, 'claude-code')
+    expect(card?.kind).toBe('read')
+    expect(rowLabels(card)).toEqual(['Allow once', 'Decline and tell Claude what to do instead'])
   })
   test('OpenCode names its always patterns', () => {
     expect(plain(sessionLabel(request('bash', {}, ['pnpm run *']), 'opencode', 'command'))).toBe('Allow `pnpm run` commands for this session')
@@ -157,6 +166,14 @@ describe('the rows of each card, in key order', () => {
   })
   test('questions and forms have no card here', () => {
     expect(approvalCard(request('AskUserQuestion', { questions: [] }), 'claude-code')).not.toBeNull
+  })
+})
+
+describe('answer floor', () => {
+  test('computer use cards ignore answers for 750 ms; other cards answer at once', () => {
+    expect(answerFloorMs(request('koko_computer_use', { app: 'Safari', mode: 'foreground' }))).toBe(750)
+    expect(answerFloorMs(request('Bash', {}))).toBe(0)
+    expect(answerFloorMs(request('koko_notes_tasks', { action: 'create_note' }))).toBe(0)
   })
 })
 

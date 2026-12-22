@@ -22,7 +22,6 @@
 // and closes; multiple: toggles a chip and keeps the list open). Escape closes the list (innermost overlay
 // first, `useEscapeLayer`), Tab closes it, Backspace in an empty chips input removes the last chip. Leaving a
 // single combobox restores the input to its selected value.
-import { Tick02Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { muted } from '../composer/Menu.tsx'
@@ -38,9 +37,10 @@ import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableF
 import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
+import { useEditMenu } from './EditMenu.tsx'
 
-const UNFOLD = glyph(UnfoldMoreIcon)
-const CHECK = glyph(Tick02Icon)
+const UNFOLD = glyph('unfold-more')
+const CHECK = glyph('tick-02')
 const ROW = 24
 const MAX_HEIGHT = 368
 
@@ -123,6 +123,7 @@ export function Combobox({
     setOpenState(next)
   }
   const focusInput = () => { if (inputRef.current) renderer?.focusElement?.(inputRef.current.id) }
+  const editMenu = useEditMenu({ value: input, disabled, testId, elementId: () => inputRef.current?.id ?? null, focus: focusInput })
   const pick = (item: string) => {
     if (multiple) {
       setValue(selectedList.includes(item) ? selectedList.filter((v) => v !== item) : [...selectedList, item])
@@ -278,6 +279,7 @@ export function Combobox({
       <div
         ref={(el) => { fieldRef.current = el }}
         testId={testId ? `${testId}-chips` : undefined}
+        onAuxClick={editMenu.onAuxClick}
         onClick={() => { if (!disabled) { focusInput(); if (!open) setOpen(true) } }}
         style={{
           display: 'flex',
@@ -301,6 +303,7 @@ export function Combobox({
         ))}
         {inputField(true)}
         {popup}
+        {editMenu.menu}
       </div>
     )
   }
@@ -308,6 +311,7 @@ export function Combobox({
   return (
     <div
       ref={(el) => { fieldRef.current = el }}
+      onAuxClick={editMenu.onAuxClick}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -324,6 +328,7 @@ export function Combobox({
       {inputField(false)}
       {showClear ? button('clear') : showTrigger ? button('trigger') : null}
       {popup}
+      {editMenu.menu}
     </div>
   )
 }

@@ -37,6 +37,8 @@ export interface MachineCardModel {
   behind: boolean
   canPause: boolean
   canRename: boolean
+  /** A manual attempt is on offer: another machine, not paused, not already connecting, and down or showing an error. */
+  canRetry: boolean
 }
 
 const OS_NAME: Record<string, string> = { macos: 'macOS', darwin: 'macOS', windows: 'Windows', linux: 'Linux' }
@@ -96,6 +98,7 @@ export function buildCards(input: {
       behind: !row.isLocal && isBehind(version, input.latest),
       canPause: row.member && !row.isLocal,
       canRename: row.member,
+      canRetry: !row.isLocal && !row.paused && !row.connecting && !reaching && (row.offline || !!row.error),
     }
   })
 }
@@ -121,4 +124,26 @@ export function reachableRow(status: KeepReachableStatus | null | undefined): { 
   if (problem) return { description: problem, problem: true, locked: false }
   if (!status.enabled) return { description: 'Your other machines reach this one only while Koko is open.', problem: false, locked: false }
   return { description: 'Koko starts in the background when you sign in, so your other machines reach this one with the app closed.', problem: false, locked: false }
+}
+
+/** The shape the Machines page last loaded in this session, for one environment: what to reserve while the
+ * member list is on its way again, so reopening the page does not move the controls below it (#786). */
+export interface MachinesShape {
+  machines: number
+  found: number
+  enabled: boolean
+}
+
+/** Reserved heights for the sections the member list gates, in page order. Null while nothing is known yet
+ * (first load, a context switch, a failed read): the page keeps its existing placeholder then. A network
+ * that is off reserves nothing, so a single-machine setup collapses cleanly once the list returns. */
+export function machinesReserve(shape: MachinesShape | null | undefined): { found: number; setup: number; network: number } | null {
+  if (!shape || !shape.enabled) return null
+  // Section title (36) + one row per found machine (~74) + the section's bottom padding (30).
+  const found = shape.found > 0 ? 66 + shape.found * 74 : 0
+  // "Connect your other machines": title, the intro line and its card padding.
+  const setup = 190
+  // "Your network": title, its switch rows and the bottom padding.
+  const network = shape.machines > 1 ? 396 : 322
+  return { found, setup, network }
 }

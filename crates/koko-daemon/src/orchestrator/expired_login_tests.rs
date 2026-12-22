@@ -17,6 +17,13 @@ struct ExpiredLoginFixture {
 /// whose `auth status` optionally rotates the login after `delay_secs`.
 #[cfg(unix)]
 async fn expired_login_fixture(refresh: bool, delay_secs: &str) -> ExpiredLoginFixture {
+    expired_login_fixture_failing_sends(refresh, delay_secs, None).await
+}
+
+/// The same fixture, with the provider's sends failing after `send_fails_after`
+/// successes (`None` never fails).
+#[cfg(unix)]
+async fn expired_login_fixture_failing_sends(refresh: bool, delay_secs: &str, send_fails_after: Option<usize>) -> ExpiredLoginFixture {
     let fixture = Fixture::new();
     let config_dir = fixture.root.join(format!("claude-config-{}", Uuid::now_v7()));
     std::fs::create_dir_all(&config_dir).unwrap();
@@ -52,7 +59,8 @@ async fn expired_login_fixture(refresh: bool, delay_secs: &str) -> ExpiredLoginF
     fixture.orchestrator.inner.settings.set(settings).unwrap();
 
     let thread = fixture.thread(ThreadStatus::Running);
-    let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+    let session = TestSession { send_fails_after, ..Default::default() };
+    let (live, _, messages) = fixture.park_recording_session(&thread, Instant::now(), session).await;
     let turn_id = Uuid::now_v7();
     *live.turn.lock().await = Some(ActiveTurn {
         response_id: Uuid::now_v7(),
@@ -71,6 +79,9 @@ async fn expired_login_fixture(refresh: bool, delay_secs: &str) -> ExpiredLoginF
         rotation_seed: None,
         login_recovery: None,
         login_recovery_attempted: false,
+        network_edge_attempts: 0,
+                tool_loop: Default::default(),
+                progress_watch: Default::default(),
     });
     *live.last_turn_id.lock().await = Some(turn_id);
     fixture
@@ -102,6 +113,7 @@ impl ExpiredLoginFixture {
                         usage: Usage { input_tokens, ..Default::default() },
                         cost_usd: Some(cost_usd),
                         duration_ms: 10,
+                        partial: true,
                     })),
                 },
             )
@@ -119,6 +131,25 @@ impl ExpiredLoginFixture {
 
     fn runs(&self) -> usize {
         std::fs::read_to_string(self.config_dir.join("runs")).map_or(0, |text| text.lines().count())
+    }
+
+    /// Steer real input into the turn while it waits for the refresh.
+    async fn steer(&self, text: &str) {
+        self.fixture
+            .orchestrator
+            .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: self.thread.id, message: UserMessage::text(text), paused: false })
+            .await
+            .unwrap();
+    }
+
+    fn queued_texts(&self) -> Vec<String> {
+        self.fixture.store.queue_list(Some(self.thread.id)).unwrap().iter().map(|queued| queued.message.plain_text()).collect()
+    }
+
+    fn noticed_recovery(&self) -> bool {
+        self.events().iter().any(|payload| {
+            matches!(payload, EventPayload::ProviderNotice { text, .. } if text == "Login token had expired; refreshed and continued")
+        })
     }
 
     async fn wait_for(&self, what: &str, mut done: impl FnMut(&Self) -> bool) {
@@ -166,6 +197,7 @@ async fn an_expired_login_refreshes_and_the_same_turn_continues_once() {
                 cost_usd: Some(0.25),
                 duration_ms: 20,
                 anchors: TurnAnchors::default(),
+                partial: false,
             },
         )
         .await
@@ -233,6 +265,7 @@ async fn real_input_during_the_wait_resumes_in_place_of_the_synthetic_prompt() {
             id: Uuid::now_v7(),
             thread_id: setup.thread.id,
             message: UserMessage::text("also check the tests"),
+            paused: false,
         })
         .await
         .unwrap();
@@ -264,4 +297,50 @@ async fn stop_during_the_wait_settles_the_retained_accounting() {
     assert!(setup.messages.lock().await.is_empty(), "no continuation after Stop");
     assert_eq!(setup.count("turn_failed"), 0);
     assert_eq!(setup.count("turn_completed"), 1, "settled exactly once");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_continuation_that_cannot_be_sent_shows_no_recovery_notice_and_queues_held_input() {
+    let setup = expired_login_fixture_failing_sends(true, "1", Some(0)).await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    setup.wait_for("the turn to fail", |s| s.count("turn_failed") == 1).await;
+    assert!(setup.messages.lock().await.is_empty(), "nothing reached the provider");
+    assert!(!setup.noticed_recovery(), "no notice claiming a continuation that never went out");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "held input queues instead of being lost");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_partial_continuation_queues_only_the_held_input_that_never_arrived() {
+    let setup = expired_login_fixture_failing_sends(true, "1", Some(1)).await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("first held input").await;
+    setup.steer("second held input").await;
+    setup.wait_for("the turn to fail", |s| s.count("turn_failed") == 1).await;
+    let messages = setup.messages.lock().await;
+    assert_eq!(messages.len(), 1, "only the first held input reached the provider");
+    assert_eq!(messages[0].plain_text(), "first held input");
+    drop(messages);
+    assert!(!setup.noticed_recovery(), "no notice for a continuation that failed partway");
+    assert_eq!(setup.queued_texts(), vec!["second held input"], "the delivered input is not queued again");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_provider_exit_during_the_wait_queues_held_input_instead_of_losing_it() {
+    let setup = expired_login_fixture(true, "1").await;
+    setup.fail_expired(10, 0.5).await;
+    setup.steer("also check the tests").await;
+    // The provider exits while the turn waits: the exit path claims the
+    // retained wait and fails the turn with the original error.
+    let mut turn = setup.live.turn.lock().await.take().expect("the held turn");
+    assert!(setup.fixture.orchestrator.fail_retained_login_recovery(setup.thread.id, &mut turn));
+    assert_eq!(setup.count("turn_failed"), 1, "the retained failure ends the turn");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "acknowledged input survives the exit");
+    // The refresh finishing later continues nothing and queues nothing twice.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(setup.messages.lock().await.is_empty(), "no continuation after the exit");
+    assert_eq!(setup.queued_texts(), vec!["also check the tests"], "queued exactly once");
 }

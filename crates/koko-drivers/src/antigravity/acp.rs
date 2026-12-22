@@ -272,6 +272,8 @@ impl AcpFlavor for AgyAcp {
     // agy answers `session/load` once it has replayed the conversation.
     const REPLAY_IDLE: Option<Duration> = None;
     const LOAD_TIMEOUT: Option<Duration> = Some(Duration::from_secs(180));
+    // agy starts as slowly as it reopens a conversation.
+    const STARTUP_TIMEOUT: Option<Duration> = Some(Duration::from_secs(180));
     // The guide rides on the first prompt unless the system prompt takes it.
     const CARRIES_GUIDE: bool = true;
     // agy stays in `default` (or its own `auto`) and Koko answers from the live mode.
@@ -295,11 +297,10 @@ impl AcpFlavor for AgyAcp {
         let mut command = crate::binary::command(bin).no_window();
         command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
         command.args(launch_args(&self.scratch.log_file(), &env));
-        for (key, value) in &config.env {
-            if key != BRIDGE_URL && key != BRIDGE_AUTHORIZATION {
-                command.env(key, value);
-            }
-        }
+        koko_protocol::process::apply_spawn_env(
+            &mut command,
+            config.env.iter().filter(|(key, _)| key.as_str() != BRIDGE_URL && key.as_str() != BRIDGE_AUTHORIZATION),
+        );
         super::account::session_home(&mut command, &env);
         // The bridge process agy starts inherits these; without them it serves no tools.
         command.env_remove(BRIDGE_URL).env_remove(BRIDGE_AUTHORIZATION);
@@ -702,6 +703,7 @@ pub(crate) fn prompt_usage(usage: Option<&Value>) -> Usage {
         output_tokens: number("outputTokens"),
         cache_read_tokens: number("cachedReadTokens"),
         cache_write_tokens: write,
+        ..Usage::default()
     }
 }
 
@@ -979,9 +981,9 @@ async fn exchange(
     let scratch = Scratch::new().ok()?;
     let mut command = crate::binary::command(bin).no_window();
     command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
+    koko_protocol::process::apply_spawn_env(&mut command, env);
     command
         .args(launch_args(&scratch.log_file(), env))
-        .envs(env)
         .current_dir(scratch.0.as_path())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

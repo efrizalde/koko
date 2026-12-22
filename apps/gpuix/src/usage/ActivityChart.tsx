@@ -77,7 +77,7 @@ export function ActivityChart({ emptyMessage, timeline, providers, period, now, 
   const { buckets, unknown, stride } = useMemo(() => activity(timeline, period, now, metric, provider), [timeline, period, now, metric, provider])
   const visible = useMemo(() => provider ? providers.filter(p => p.key === provider) : providers, [providers, provider])
   // Both columns use the same frame. Reserve one title row and one axis row in the plot.
-  const frame = Math.max(visible.length === 2 ? 300 : 278, 66 + 58 * visible.length) + (total.unmeasured_turns ? 18 : 0)
+  const frame = Math.max(visible.length === 2 ? 300 : 278, 66 + 58 * visible.length) + (total.unmeasured_turns ? 18 : 0) + (total.partial_turns ? 18 : 0)
   const height = frame - 66
   const transition = `${period}:${metric}:${provider}`
   const { lines, top } = useMemo(() => {
@@ -102,6 +102,7 @@ export function ActivityChart({ emptyMessage, timeline, providers, period, now, 
         <Label color={t.text} size={36} weight={600} lineHeight={44}>{headline}</Label>
         <Label color={t.textSecondary} size={12}>{emptyMessage ? '0 recorded turns' : `${metric === 'turns' ? `${tokensText(total, tokens)} tokens` : `${total.turns.toLocaleString()} turns`} · ${note}`}</Label>
         {!!total.unmeasured_turns && <Label color={t.warning} size={11}>{`${total.unmeasured_turns.toLocaleString()} turns without usage`}</Label>}
+        {!!total.partial_turns && <Label color={t.warning} size={11}>{`${total.partial_turns.toLocaleString()} partial turns`}</Label>}
       </div>
       {visible.map(p => {
         const n = amount(p, metric)
@@ -122,7 +123,7 @@ export function ActivityChart({ emptyMessage, timeline, providers, period, now, 
         </div>
       })}
       {visible.length < 3 && <div style={{ ...column, gap: 8, borderTopWidth: 1, borderColor: t.border, paddingTop: 12 }}>
-        {Object.entries({ Input: total.usage.input_tokens, Output: total.usage.output_tokens, 'Cache read': total.usage.cache_read_tokens, 'Cache write': total.usage.cache_write_tokens }).map(([name, count]) =>
+        {Object.entries({ Input: total.usage.input_tokens, Output: total.usage.output_tokens, 'Cache read': total.usage.cache_read_tokens, 'Cache write': total.usage.cache_write_tokens, ...(((total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0)) > 0 ? { 'Subagents and other': (total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0) } : {}) }).map(([name, count]) =>
           <div key={name} style={{ ...row, justifyContent: 'space-between' }}>
             <Label color={t.textSecondary} size={12}>{name}</Label>
             <Label color={t.text} size={12}>{missing(total, 'tokens') ? '—' : tokens(count)}</Label>

@@ -14,7 +14,7 @@ import { isElementPick, pickOverlayLabel, pickTitle } from '../../../../packages
 import { Icon, ICONS } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { captureWindow, uploadImage, uploadImageFile, type UploadedImage } from './attach.ts'
-import { clipboardAttachments } from '../composer/clipboard.ts'
+import { clipboardAttachments, EMPTY_IMAGE_NOTICE } from '../composer/clipboard.ts'
 import { DropHighlight } from '../motion/DropHighlight.tsx'
 import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -32,10 +32,10 @@ import { forgetPickUi, patchPickUi, usePickUi } from '../pick/store.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { KOKO_SCREEN_RECORDING, screenRecordingGranted } from '../pick/screenRecording.ts'
 import { openSystemSettings, systemSettingsFailure } from '../settings/external.ts'
-import { permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
+import { permissionRecoveryLine, permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
 import { agentFor } from './choices.tsx'
 import { paneGlyph } from './glyphs.ts'
-import { AppWell } from './Permission.tsx'
+import { AppWell, usePermissionStale } from './Permission.tsx'
 import { PhaseIn } from './summoned.tsx'
 import { isPrimary } from '../platform/keys.ts'
 
@@ -331,6 +331,8 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
   const paste = () => {
     try {
       const clip = clipboardAttachments(renderer)
+      // Empty even after the one re-read: refused in place, nothing held.
+      if (clip.emptyImage) { setError(EMPTY_IMAGE_NOTICE); return true }
       if (clip.paths[0]) { void addPath(clip.paths[0]); return true }
       if (clip.image) { void hold(clip.image.name ?? 'pasted-image.png', clip.image.mediaType, clip.image.data); return true }
     } catch (e) { setError(problemSentence(e, { action: 'paste that' })) }
@@ -389,6 +391,7 @@ function ScreenRecordingStep({ approval, input, badge, onReady }: { approval: Ap
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState('')
   const permission = KOKO_SCREEN_RECORDING
+  const stale = usePermissionStale(waiting)
   useEffect(() => {
     if (!waiting) return
     const timer = setInterval(() => { if (screenRecordingGranted() !== false) onReady(false) }, 2000)
@@ -407,7 +410,7 @@ function ScreenRecordingStep({ approval, input, badge, onReady }: { approval: Ap
         <AppWell input={permission} />
         {waiting && <StatusRow testId="pick-permission-status" label={permissionWaitingLine(permission)} />}
         <Hints
-          left={<HintText>{waiting ? 'If macOS offers Quit & Reopen, this card is still here after.' : 'Koko checks every 2 s once System Settings is open.'}</HintText>}
+          left={<HintText>{stale ? permissionRecoveryLine(permission) : waiting ? 'If macOS offers Quit & Reopen, this card is still here after.' : 'Koko checks every 2 s once System Settings is open.'}</HintText>}
           right={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <Button variant="ghost" size="sm" testId="pick-decline" onKeyboard={keyboardAnswer} onClick={() => void declinePick(approval)}>{DECLINE}</Button>

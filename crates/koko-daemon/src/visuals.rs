@@ -1242,46 +1242,80 @@ pub(crate) fn is_preview_tool(name: &str) -> bool {
     name == "koko_html_preview"
         || ["mcp__koko__", "mcp_koko_", "koko.", "koko/"].iter().any(|prefix| name.strip_prefix(prefix) == Some("koko_html_preview"))
 }
-pub(crate) fn persisted_output(name: Option<&str>, mut value: serde_json::Value) -> serde_json::Value {
-    if !name.is_some_and(is_preview_tool) {
-        return value;
+/// Store one bounded thumbnail outside the event, even when the provider
+/// serializes the whole preview as JSON inside a text block.
+pub(crate) fn preview_output(mut value: serde_json::Value, media: Option<&koko_store::MediaDir>) -> serde_json::Value {
+    use base64::Engine as _;
+    use serde_json::{Value, json};
+    fn thumbnail(data: &str, dir: &koko_store::MediaDir) -> Option<Value> {
+        if data.len() > 1800 * 1024 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        let png = crate::thumbnail::make(&bytes).ok()?;
+        let hash = dir.write(&png).ok()?;
+        let media = MediaRef { hash, mime: "image/png".into(), size: png.len() as u64, encoding: MediaEncoding::Base64 };
+        Some(json!({"type":"image", "mimeType":"image/png", "data":{(MEDIA_REF_KEY):media}}))
     }
-    fn strip(value: &mut serde_json::Value, budget: &mut usize) {
-        if *budget == 0 {
+    fn strip(value: &mut Value, capture: &mut Option<String>, budget: &mut usize, depth: usize) {
+        if *budget == 0 || depth > 32 {
+            *value = Value::Null;
             return;
         }
         *budget -= 1;
         match value {
             serde_json::Value::Object(object) => {
-                if object.get("type").and_then(serde_json::Value::as_str) == Some("image") && object.contains_key("data") {
-                    object.remove("data");
+                let mut image = None;
+                if object.get("type").and_then(Value::as_str) == Some("image") {
+                    image = object.remove("data").or_else(|| object.get_mut("source")?.as_object_mut()?.remove("data"));
+                } else if object.contains_key("content_height") || object.contains_key("contentHeight") {
+                    image = object.remove("screenshot");
+                }
+                if let Some(Value::String(data)) = image {
+                    capture.get_or_insert(data);
                     object.insert("omitted".into(), true.into());
                 }
-                if object.contains_key("content_height") && object.contains_key("screenshot") {
-                    object.remove("screenshot");
-                }
-                for child in object.values_mut() {
-                    strip(child, budget);
+                for (key, child) in object {
+                    if key != "arguments" {
+                        strip(child, capture, budget, depth + 1);
+                    }
                 }
             }
             serde_json::Value::Array(children) => {
                 for child in children {
-                    strip(child, budget);
+                    strip(child, capture, budget, depth + 1);
                 }
             }
-            serde_json::Value::String(text) if text.len() > 256 * 1024 => {
+            Value::String(text)
+                if text.contains("_koko_content")
+                    || text.contains("image/png")
+                    || text.contains("screenshot")
+                    || text.len() > 256 * 1024 =>
+            {
                 // Some harnesses serialize MCP content again as one JSON string.
-                if let Ok(mut nested) = serde_json::from_str::<serde_json::Value>(text) {
-                    strip(&mut nested, budget);
+                if let Ok(mut nested @ (Value::Object(_) | Value::Array(_))) = serde_json::from_str::<Value>(text) {
+                    strip(&mut nested, capture, budget, depth + 1);
                     *text = nested.to_string();
-                } else {
+                } else if text.len() > 256 * 1024 {
                     *text = "Preview image omitted from the saved tool log; screenshot was delivered to the agent.".into();
                 }
             }
             _ => {}
         }
     }
-    strip(&mut value, &mut 4096);
+    let mut capture = None;
+    strip(&mut value, &mut capture, &mut 4096, 0);
+    if let Some(image) = capture.and_then(|data| thumbnail(&data, media?)) {
+        match &mut value {
+            Value::Object(object) => {
+                object.insert("previewImage".into(), image);
+            }
+            _ => value = json!({"result":value, "previewImage":image}),
+        }
+    }
     value
 }
 #[cfg(test)]
@@ -1318,6 +1352,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -1392,6 +1428,8 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            roots: Vec::new(),
+            roots_revision: 0,
             worktree_seed: true,
             instructions_offer_dismissed: false,
         };
@@ -1588,9 +1626,27 @@ mod tests {
         }
     }
     #[test]
+    fn codex_preview_keeps_a_thumbnail_reference_even_for_small_images() {
+        use base64::Engine as _;
+        let dir = std::env::temp_dir().join(format!("koko-preview-{}", uuid::Uuid::now_v7()));
+        let media = koko_store::MediaDir::new(&dir);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(4, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        let result =
+            serde_json::json!({"_koko_content":[{"type":"image","mimeType":"image/png","data":data},{"type":"text","text":"checked"}]});
+        let value = serde_json::json!({"contentItems":[{"type":"inputText","text":result.to_string()}]});
+        let saved = preview_output(value, Some(&media));
+        assert!(!saved.to_string().contains(&data));
+        assert!(saved.to_string().contains("checked"));
+        let reference: MediaRef = serde_json::from_value(saved["previewImage"]["data"][MEDIA_REF_KEY].clone()).unwrap();
+        assert!(media.read(&reference).unwrap().starts_with(b"\x89PNG"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
     fn screenshot_bytes_do_not_enter_event_logs() {
         let value = serde_json::json!({"_koko_content":[{"type":"image","mimeType":"image/png","data":"huge bytes"},{"type":"text","text":"checked"}]});
-        let clean = persisted_output(Some("koko_html_preview"), value);
+        let clean = preview_output(value, None);
         assert!(!clean.to_string().contains("huge bytes"));
         assert!(clean.to_string().contains("checked"));
     }
@@ -1598,9 +1654,8 @@ mod tests {
     fn only_native_preview_outputs_lose_transient_images() {
         let image = serde_json::json!({"content":[{"type":"image","mimeType":"image/png","data":"image bytes"}]});
         for name in ["koko_computer_screenshot", "mcp__plugin__imagegen", "Image", "custom_koko_html_preview"] {
-            assert_eq!(persisted_output(Some(name), image.clone()), image);
+            assert!(!is_preview_tool(name));
         }
-        assert_eq!(persisted_output(None, image.clone()), image);
         for name in [
             "koko_html_preview",
             "mcp__koko__koko_html_preview",
@@ -1608,7 +1663,8 @@ mod tests {
             "koko.koko_html_preview",
             "koko/koko_html_preview",
         ] {
-            assert!(!persisted_output(Some(name), image.clone()).to_string().contains("image bytes"));
+            assert!(is_preview_tool(name));
+            assert!(!preview_output(image.clone(), None).to_string().contains("image bytes"));
         }
     }
 }

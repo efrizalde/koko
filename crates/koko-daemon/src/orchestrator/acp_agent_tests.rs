@@ -150,12 +150,13 @@ async fn an_acp_agent_runs_a_recorded_turn_and_its_requests_follow_the_permissio
         "--- /tmp/koko-acp-outside.txt\n+++ /tmp/koko-acp-outside.txt\n@@ -1,1 +1,1 @@\n-before\n+after\n",
         "{edit}"
     );
-    // A generic agent's prompt usage isn't trusted as the turn's (only GLM's is, below).
+    // A generic agent's standard prompt usage is the turn's, with no per-agent allowlist: ACP's
+    // input counts the 100 cached tokens Koko keeps apart.
     let usage = events.iter().find_map(|event| match &event.payload {
         EventPayload::TurnCompleted { usage, .. } => Some(usage.clone()),
         _ => None,
     });
-    assert_eq!(usage.map(|usage| usage.input_tokens), Some(0));
+    assert_eq!(usage.map(|usage| (usage.input_tokens, usage.cache_read_tokens, usage.output_tokens)), Some((20, 100, 30)));
 
     // Full access: nothing asks, and the agent gets "allow once", never a lasting grant.
     std::fs::remove_file(fixture.root.join("acp-received.jsonl")).unwrap();
@@ -177,7 +178,7 @@ async fn an_acp_agent_runs_a_recorded_turn_and_its_requests_follow_the_permissio
 #[cfg(unix)]
 #[tokio::test]
 async fn a_v1_glm_agent_records_its_prompts_usage_as_the_turns() {
-    // GLM reports each prompt's own usage (T3 Code's `reportsPerTurnPromptUsage`); the V1 types drop it.
+    // The prompt answer reports the prompt's own usage; the V1 types drop it, the wire keeps it.
     let (fixture, echo, cache) = acp_fixture(include_str!("acp_fixtures/echo-agent.json"), "glm-acp-agent");
     let thread = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::FullAccess)).await.unwrap();
     acp_turn(&fixture, &thread, "hello", false).await;
@@ -200,7 +201,7 @@ async fn a_v1_glm_agent_records_its_prompts_usage_as_the_turns() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_acp_v2_agent_runs_the_recorded_turn_through_the_same_session() {
-    // Named as GLM, the agent T3 Code trusts to report each prompt's own usage.
+    // A V2 agent: `idle` settles the turn with its usage.
     let (fixture, echo, cache) = acp_fixture(include_str!("acp_fixtures/echo-agent-v2.json"), "glm-acp-agent");
 
     let supervised = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::Supervised)).await.unwrap();
@@ -305,6 +306,40 @@ async fn an_acp_v2_whole_message_after_a_tool_call_replaces_only_its_own_text() 
         .collect();
     // The interrupted message is shown once, split where the tool sits (the shared client folds the same).
     assert_eq!(answers, ["Checking the README.", "It says: done", "Then ", "the notes."], "{transcript:#?}");
+    let _ = std::fs::remove_dir_all(&cache);
+    fixture.orchestrator.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_sign_in_starts_the_next_chat_on_a_fresh_agent_process() {
+    // The echo recording plus session/load, so the fresh process can resume the chat.
+    let recording: &'static str = Box::leak(
+        include_str!("acp_fixtures/echo-agent.json")
+            .replace("\"loadSession\": false", "\"loadSession\": true")
+            .replace("\"session/prompt\"", "\"session/load\": { \"echo-session-1\": [] }, \"session/prompt\"")
+            .into_boxed_str(),
+    );
+    let (fixture, echo, cache) = acp_fixture(recording, "replay.py");
+    let thread = fixture.orchestrator.create_thread(acp_create(&fixture.project, &echo, PermissionMode::FullAccess)).await.unwrap();
+    let initializes = |fixture: &Fixture| {
+        acp_received(&fixture.root).iter().filter(|message| message["method"] == "initialize").count()
+    };
+    acp_turn(&fixture, &thread, "hello", false).await;
+    acp_turn(&fixture, &thread, "again", false).await;
+    assert_eq!(initializes(&fixture), 1, "the idle process is reused while nothing changed");
+
+    // The terminal sign-in succeeded in its own process: the running agent may never
+    // re-read the credentials it wrote, so the next chat starts a fresh process and no
+    // authenticate request is sent for the terminal method.
+    fixture.orchestrator.note_terminal_sign_in(&echo);
+    acp_turn(&fixture, &thread, "after sign-in", false).await;
+    assert_eq!(initializes(&fixture), 2, "a fresh agent process started after the terminal sign-in");
+    let received = acp_received(&fixture.root);
+    assert!(
+        !received.iter().any(|message| matches!(message["method"].as_str(), Some("authenticate" | "auth/login"))),
+        "no authenticate request for a terminal sign-in: {received:?}"
+    );
     let _ = std::fs::remove_dir_all(&cache);
     fixture.orchestrator.shutdown().await;
 }

@@ -7,7 +7,6 @@ import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { memo, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { fadeTo } from '../shell/motion.ts'
-import { BrowserIcon, FlowchartIcon, Image01Icon } from '@hugeicons/core-free-icons'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
@@ -27,15 +26,16 @@ import { useFocusedPane, useGroup, useSplitRoot } from '../split/store.ts'
 import { ink, ProviderMark, useTheme } from '../ui.tsx'
 import { CHAT, tabKey, type Tab } from './model.ts'
 import { closeTabAction, fileTabBuffer, keepTab, openTab, selectTab } from './open.ts'
-import { useDirtyKeys } from '../dock/fileBuffers.ts'
+import { parseFileTabActivities, useDirtyKeys, useFileTabActivities } from '../dock/fileBuffers.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { MachinePill } from '../machines/ThreadMachine.tsx'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { terminalTooltip } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { beginTabsDrag, endTabsPress, releaseStrip, stripRegistry, trackTabsPress, unregisterTab, useTabsDrop } from './drag.tsx'
+import { A } from '../motion/actionGlyphs.ts'
 
-const ICONS = { browser: glyph(BrowserIcon), diagram: glyph(FlowchartIcon), image: glyph(Image01Icon) }
+const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
 
 /** The thread a group shows, from the lists, the child threads, or the open transcript. */
@@ -60,6 +60,8 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
   const attentionVersion = useSyncExternalStore(terminalAttention.subscribe, () => terminalAttention.version)
   const dirtyKeys = useDirtyKeys()
   const dirty = useMemo(() => new Set(dirtyKeys.split('\n')), [dirtyKeys])
+  const activitySnapshot = useFileTabActivities()
+  const activity = useMemo(() => parseFileTabActivities(activitySnapshot), [activitySnapshot])
   // A thread on another machine says which in its chat tab (`MachinePill`).
   const ownMachine = (thread as { machineId?: string } | null)?.machineId
   const remoteMachine = ownMachine && machineHub().machineCount > 1 && ownMachine !== machineHub().localMachineId ? ownMachine : undefined
@@ -69,7 +71,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
     switch (tab.kind) {
       // A dot on the chat while an approval waits there (it is hidden behind a document tab).
       case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', mark: thread?.provider.kind, testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
-      case 'file': { const unsaved = dirty.has(fileTabBuffer(threadId, tab) ?? ''); return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
+      case 'file': { const buffer = fileTabBuffer(threadId, tab); const unsaved = dirty.has(buffer ?? ''); const status = buffer ? activity.get(buffer) : undefined; return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, ...(status ? { status } : {}), tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
       case 'diff': return tab.path ? { ...common, label: base(tab.path), icon: DOCK_ICONS.changes, tooltip: `Changes in ${tab.path}` } : { ...common, label: 'Changes', icon: DOCK_ICONS.changes }
       case 'terminal': {
         const unseen = terminalAttention.unseenFor(tab.id)
@@ -79,8 +81,8 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return tab.cli ? { ...common, ...marker, label: tab.title || 'Terminal', mark: tab.cli, ...(unseen ? { tooltip: `${tab.title || 'Terminal'}${unseenNote}` } : {}) } : { ...common, ...marker, label: terminalTabLabel(tab.title), icon: DOCK_ICONS.terminal, ...(unseen ? { tooltip: `${terminalTabLabel(tab.title)}${unseenNote}` } : {}) }
       }
       case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
-      case 'review': return { ...common, label: 'Review', icon: N.pullRequest }
-      case 'recap': return { ...common, label: 'Recap', icon: N.clock, tooltip: 'Recap · a generated summary of this thread' }
+      case 'review': return { ...common, label: 'Review', icon: A.panelReview }
+      case 'recap': return { ...common, label: 'Recap', icon: N.recap, tooltip: 'Recap · a generated summary of this thread' }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
       case 'note': return { ...common, label: notes.find((n) => n.id === tab.id)?.title || tab.title || 'Note', icon: N.note }
       case 'task': { const task = tasks[tab.id]; return { ...common, label: task ? `${task.key} ${task.title}` : tab.title || 'Task', icon: N.tasks } }
@@ -96,7 +98,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return { ...common, label: child?.title || tab.title || 'Agent', mark: child?.provider.kind, ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId, recording, attentionVersion])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, activity, threadId, recording, attentionVersion])
 }
 
 /**
@@ -170,8 +172,8 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       <MenuItem id="preview" testId="tabs-add-preview" icon={ICONS.browser} label="Browser" shortcut="⌘L" onSelect={() => openTab(threadId, { kind: 'preview' }, { leaf: leafId })} />
       <MenuItem id="changes" testId="tabs-add-changes" icon={DOCK_ICONS.changes} label="All changes" onSelect={() => openTab(threadId, { kind: 'diff' }, { leaf: leafId })} />
       <MenuItem id="pull-request" testId="tabs-add-pr" icon={N.pullRequest} label="Open pull request…" onSelect={() => setPullPicker(true)} />
-      <MenuItem id="review" testId="tabs-add-review" icon={N.pullRequest} label="Review" onSelect={() => openTab(threadId, { kind: 'review' }, { leaf: leafId })} />
-      <MenuItem id="recap" testId="tabs-add-recap" icon={N.clock} label="Recap" onSelect={() => openTab(threadId, { kind: 'recap' }, { leaf: leafId })} />
+      <MenuItem id="review" testId="tabs-add-review" icon={A.panelReview} label="Review" onSelect={() => openTab(threadId, { kind: 'review' }, { leaf: leafId })} />
+      <MenuItem id="recap" testId="tabs-add-recap" icon={N.recap} label="Recap" onSelect={() => openTab(threadId, { kind: 'recap' }, { leaf: leafId })} />
     </Menu>
     {pullPicker && <OpenPullRequest onClose={() => setPullPicker(false)} onOpen={target => openTab(threadId, { kind: 'pr', ...target }, { leaf: leafId })} />}
     </>

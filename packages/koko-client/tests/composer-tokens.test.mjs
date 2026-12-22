@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStructuredTextParts, nextAttachmentLabel } from "../src/composerTokens.ts";
+import { buildStructuredTextParts, nextAttachmentLabel, nextPastedLabel } from "../src/composerTokens.ts";
 
 const attachment = (id) => ({ type: "attachment", asset_id: id, name: `${id}.png`, media_type: "image/png", size: 1 });
 
@@ -9,6 +9,12 @@ test("a mentioned attachment rides right after its first inline label", () => {
     { token: "@image1", part: attachment("a") },
     { token: "@image2", part: attachment("b") },
   ];
+  const pasted = { type: "attachment", asset_id: "p", name: "pasted-text.txt", media_type: "text/plain", size: 8 };
+  assert.deepEqual(buildStructuredTextParts("explain @pasted1 please", new Set(), [], [], [{ token: "@pasted1", part: pasted }]), [
+    { type: "text", text: "explain @pasted1" },
+    pasted,
+    { type: "text", text: " please" },
+  ]);
   const parts = buildStructuredTextParts("use @image1 as bg, @image2 as logo; keep @image1 soft. not @image10", new Set(), [], [], references);
   assert.deepEqual(parts, [
     { type: "text", text: "use @image1" },
@@ -22,6 +28,8 @@ test("a mentioned attachment rides right after its first inline label", () => {
 test("attachment labels fill the first free number per kind", () => {
   assert.equal(nextAttachmentLabel("image/png", ["image1", "image3"]), "image2");
   assert.equal(nextAttachmentLabel("application/pdf", ["image1"]), "file1");
+  assert.equal(nextPastedLabel(["pasted1", "pasted3"]), "pasted2");
+  assert.equal(nextPastedLabel([]), "pasted1");
 });
 
 import { createComposerMentionReference, structuredSegments } from "../src/composerTokens.ts";
@@ -189,6 +197,22 @@ test("a skill followed by a closing bracket or quote is recognized", () => {
     const parts = buildStructuredTextParts(text, new Set(), [skill]);
     assert.deepEqual(parts.map((part) => part.type), ["text", "skill", "text"], text);
   }
+});
+
+test("a skill after full-width punctuation or a CJK bracket is recognized", () => {
+  for (const text of ["你好，$review。", "你好。$review，谢谢", "（$review）", "「$review」"]) {
+    const parts = buildStructuredTextParts(text, new Set(), [skill]);
+    assert.deepEqual(parts.map((part) => part.type), ["text", "skill", "text"], text);
+  }
+});
+
+test("a mention and a pull reference after full-width punctuation are recognized", () => {
+  const note = createComposerMentionReference(noteMentionPart({ id: "n1", title: "Login plan" }), []);
+  const pull = createComposerPullReference(pullReferencePart(pr(42)), []);
+  const mention = buildStructuredTextParts(`你好，${note.token}。`, new Set(), [], [], [], [note]);
+  assert.deepEqual(mention.map((part) => part.type), ["text", "mention", "text"]);
+  const reference = buildStructuredTextParts(`你好。${pull.token}，谢谢`, new Set(), [], [], [], [], [pull]);
+  assert.deepEqual(reference.map((part) => part.type), ["text", "pull_request_reference", "text"]);
 });
 
 test("a typed slash skill inside a fence stays code", () => {

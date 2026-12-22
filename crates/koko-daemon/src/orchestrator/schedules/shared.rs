@@ -291,11 +291,11 @@ impl Orchestrator {
             updated_at: now,
             ..schedule
         };
-        if !self.inner.store.schedule_save(&approved)? {
+        // Approving is a person resuming it: the permission-block count starts over (#460), in
+        // the same transaction as the save.
+        if !self.inner.store.schedule_save_and_clear_meta(&approved, &Self::permission_blocks_key(approved.id))? {
             return Err(ScheduleError::NotFound.into());
         }
-        // Approving is a person resuming it: the permission-block count starts over (#460).
-        self.clear_permission_blocks(approved.id);
         self.publish_schedule(approved.id);
         Ok(self.stamp(self.inner.store.schedule_get(approved.id)?.ok_or(ScheduleError::NotFound)?))
     }
@@ -380,12 +380,15 @@ impl Orchestrator {
             None
         };
         let saved = Schedule { enabled, next_run_at, paused_reason: None, moved_thread: None, updated_at: now, ..schedule };
-        if !self.inner.store.schedule_save(&saved)? {
+        // A manual resume starts the permission-block count over (#460), in the same transaction
+        // as the save, so a restart cannot leave the old count behind.
+        let written = if enabled {
+            self.inner.store.schedule_save_and_clear_meta(&saved, &Self::permission_blocks_key(saved.id))?
+        } else {
+            self.inner.store.schedule_save(&saved)?
+        };
+        if !written {
             return Err(ScheduleError::NotFound.into());
-        }
-        if enabled {
-            // A manual resume starts the permission-block count over (#460).
-            self.clear_permission_blocks(saved.id);
         }
         self.publish_schedule(saved.id);
         self.inner.store.schedule_get(saved.id)?.ok_or_else(|| ScheduleError::NotFound.into())

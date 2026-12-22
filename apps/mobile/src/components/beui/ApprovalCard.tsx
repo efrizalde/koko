@@ -1,11 +1,16 @@
 // Native adaptation of BeUI ApprovalCard (MIT): https://beui.dev/r/approval-card/raw
 // Controlled answers, clamped step navigation, selection semantics, and progress.
-import { useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { Button, Field, Icon, T, Tap, styles } from "../../ui/primitives";
 import { haptics } from "../../ui/haptics";
 import { radius, space, useTheme } from "../../ui/theme";
+
+/** Scrolls the surrounding question sheet back to this card's top, provided by the sheet when it holds
+ *  this one card. Null outside a sheet (or with several cards, where the top is another card): the
+ *  reader's position stays where they put it. */
+export const QuestionScrollResetContext = createContext<(() => void) | null>(null);
 export function QuestionChoices({
   title,
   options,
@@ -68,7 +73,7 @@ export function QuestionChoices({
               selected.includes(option.label)
                 ? multiple
                   ? "checkmark.square.fill"
-                  : "checkmark.circle.fill"
+                  : "circle.inset.filled"
                 : multiple
                   ? "square"
                   : "circle"
@@ -116,6 +121,15 @@ export function ApprovalCard({
 }) {
   const [step, setStep] = useState(0);
   const current = Math.min(step, questions.length);
+  // Each step opens at its top: advancing, going back, and review alike. Only the step change
+  // resets, never a re-render within one question, and the first step opens where the sheet put it.
+  const resetScroll = useContext(QuestionScrollResetContext);
+  const shownStep = useRef(current);
+  useEffect(() => {
+    if (shownStep.current === current) return;
+    shownStep.current = current;
+    resetScroll?.();
+  }, [current, resetScroll]);
   const question = questions[current];
   const answer = question
     ? (answers[question.id] ?? { selected: [], custom: "" })

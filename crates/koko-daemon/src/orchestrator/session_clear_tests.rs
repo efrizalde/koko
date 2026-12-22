@@ -110,3 +110,64 @@ async fn a_settings_line_marks_only_a_real_model_or_effort_change() {
     settled_turn(&fixture, &thread, "still sonnet").await;
     assert_eq!(settings_changes(&fixture, &thread), [(None, Some("sonnet".to_string()))]);
 }
+
+#[tokio::test]
+async fn the_model_a_session_reports_for_its_selection_is_not_a_change() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let first = settled_turn(&fixture, &thread, "first").await;
+    // Claude Code names the model the selection resolved to, as it does for `opus`.
+    let current = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    let (live, _) = fixture.orchestrator.ensure_session(&current).await.unwrap();
+    let bound = DriverEvent::SessionBound { session_id: "fresh-session".into(), model: Some("claude-opus-5-5".into()) };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, bound).await.unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("claude-opus-5-5"));
+    settled_turn(&fixture, &thread, "same model").await;
+    assert!(settings_changes(&fixture, &thread).is_empty(), "{:?}", settings_changes(&fixture, &thread));
+    // A rewind to the first turn compares with the name it was corrected to.
+    let saved = fixture.store.meta_get(&format!("turn_settings:{first}")).unwrap().unwrap();
+    assert!(saved.contains("claude-opus-5-5"), "{saved}");
+}
+
+type ContextChange = (Option<PermissionMode>, Option<PermissionMode>, Option<String>, Option<String>);
+
+fn context_changes(fixture: &Fixture, thread: &Thread) -> Vec<ContextChange> {
+    fixture
+        .store
+        .events_for_thread(thread.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.payload {
+            EventPayload::TurnContextChanged { permission_mode, previous_permission_mode, branch, previous_branch } => {
+                Some((previous_permission_mode, permission_mode, previous_branch, branch))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_context_line_marks_only_a_real_permission_or_branch_change() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    settled_turn(&fixture, &thread, "first").await;
+    settled_turn(&fixture, &thread, "same context").await;
+    assert!(context_changes(&fixture, &thread).is_empty(), "no line for the first turn or an unchanged one");
+
+    let mut stored = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    stored.permission_mode = PermissionMode::FullAccess;
+    fixture.store.thread_upsert(&stored).unwrap();
+    settled_turn(&fixture, &thread, "with full access").await;
+    assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(["checkout", "-q", "-b", "feat/login"]).status().unwrap().success());
+    settled_turn(&fixture, &thread, "on a branch").await;
+    settled_turn(&fixture, &thread, "still on it").await;
+
+    let changes = context_changes(&fixture, &thread);
+    assert_eq!(changes.len(), 2, "one line per change: {changes:?}");
+    assert_eq!(changes[0], (Some(PermissionMode::Supervised), Some(PermissionMode::FullAccess), None, None));
+    assert_eq!((changes[1].0, changes[1].1), (None, None), "the branch line leaves the unchanged mode out");
+    assert!(changes[1].2.is_some(), "it names the branch it left");
+    assert_eq!(changes[1].3.as_deref(), Some("feat/login"));
+}

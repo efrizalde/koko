@@ -1,11 +1,11 @@
 // One connection per machine, merged by the app (design §3.4 and §5.1). The
 // machine set owns each machine's lifecycle: ordered routes with failover,
-// identity checks before any credential is sent, relay routes through a
-// member, lazily minted per-machine tokens, and each machine's last lists for
+// identity checks before the target's credential is sent, relay routes through
+// a member, lazily minted per-machine tokens, and each machine's last lists for
 // when it is offline. It is framework-agnostic: sockets, HTTP, storage, clocks
 // and Ed25519 are all injected, so GPUIX, React Native and the tests share it.
 import { httpBase, normalizeDaemonUrl } from "./address.ts";
-import { KokoClient, type ClientOptions } from "./client.ts";
+import { KokoClient, type ClientFailure, type ClientOptions } from "./client.ts";
 import { ItemCache, isItemRead, isItemEdit, mergeOfflineItems } from "./itemCache.ts";
 import { MachineCache } from "./machineCache.ts";
 import { MachineClientProxy, OfflineError, type MachineClient } from "./machineClient.ts";
@@ -21,6 +21,7 @@ import {
   type MergedThreads,
 } from "./machineMerge.ts";
 import { friendlyMachineName } from "./forkMachine.ts";
+import { replayThreadPositions, threadListChanged } from "./listReplay.ts";
 import { listsStayLive, nextPhaseChange, reconnectPhase, resumedDrop, type ReconnectPhase } from "./reconnectPhase.ts";
 import {
   IDENTITY_MISMATCH_MESSAGE,
@@ -80,6 +81,8 @@ export interface MachineRecord {
   allowLanCleartext?: boolean;
   /** Learned often-offline, as the member list last reported it: connecting does not block loading. */
   oftenOffline?: boolean;
+  /** The machine's local IANA time zone, as its presence last reported it (#732). */
+  timeZone?: string;
 }
 
 type MaybePromise<T> = T | Promise<T>;
@@ -113,20 +116,28 @@ export const RELAY_AUTH_HEADER = "X-Koko-Relay-Auth";
 
 export interface Clock {
   now(): number;
+  /** Monotonic reading for durations (the reconnect phase window); defaults to `now`. */
+  monotonic?(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
 }
 
 const systemClock: Clock = {
   now: () => Date.now(),
+  // Phase windows are durations: a wall-clock step must not stretch or shrink them.
+  monotonic: () => performance.now(),
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
 /** The effects a machine set needs. Every one has a default except the proof check. */
 export interface MachineTransport {
-  /** `GET` the identity document at `url`, with no credential. Throws when nothing answers in time. */
-  probe(url: string, options: { timeoutMs: number }): Promise<unknown>;
+  /**
+   * `GET` the identity document at `url`. `headers` is set only on a relay route, where it carries
+   * this device's token for the relay member (never the target's): the member refuses callers it
+   * cannot authenticate, the identity check included. Throws when nothing answers in time.
+   */
+  probe(url: string, options: { timeoutMs: number; headers?: Record<string, string> }): Promise<unknown>;
   /**
    * A client that, once `connect()`ed, talks to `route` with `token`. Called only after the route verified.
    * For a relay route `relayToken` is this device's token for the member the route goes through.
@@ -137,11 +148,15 @@ export interface MachineTransport {
 }
 
 /** `fetch` for the identity document: no redirects, a hard timeout. */
-export async function fetchProbe(url: string, options: { timeoutMs: number }): Promise<unknown> {
+export async function fetchProbe(url: string, options: { timeoutMs: number; headers?: Record<string, string> }): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
-    const response = await fetch(url, { redirect: "error", signal: controller.signal, headers: { accept: "application/json" } });
+    const response = await fetch(url, {
+      redirect: "error",
+      signal: controller.signal,
+      headers: { accept: "application/json", ...options.headers },
+    });
     if (!response.ok) throw new Error(`The machine answered ${response.status}`);
     return await response.json();
   } finally {
@@ -274,6 +289,10 @@ export type MachineErrorCode =
   | "no_route"
   /** No token for this machine and no member could mint one. */
   | "unpaired"
+  /** The machine runs a version that refuses this client, or its lists need a newer daemon. */
+  | "version_mismatch"
+  /** The machine refused this channel (origin or scope), not the credential. */
+  | "channel_refused"
   | "refresh_failed";
 
 export interface MachineError {
@@ -298,6 +317,8 @@ export interface MachineConnection {
   error?: MachineError;
   /** A connection attempt is running. */
   connecting: boolean;
+  /** Failed attempts since the machine last answered; diagnosis detail, never a row claim. */
+  attempts?: number;
   latencyMs?: number;
   /** When this machine last answered, in ms. Shown as "Offline · last seen 2 h ago". */
   lastSeenAt?: number;
@@ -349,6 +370,8 @@ export interface MachineSummary {
   offline: boolean;
   /** Learned often-offline by a member daemon: online less than about 22 hours on most recent days. */
   oftenOffline?: boolean;
+  /** The machine's local IANA time zone (#732), when its presence has reported one. */
+  timeZone?: string;
   lastSeenAt?: number;
   isLocal: boolean;
   glyph: MachineGlyph;
@@ -414,6 +437,41 @@ const ONLINE_RETRY_MAX_MS = 120_000;
 /** How long `reach` waits for a machine to connect before it gives up (default). */
 const REACH_TIMEOUT_MS = 20_000;
 const LIVE: ReadonlySet<MachineConnectionStatus> = new Set(["online", "relaying", "needs-update"]);
+/**
+ * How long background sync stays paused after a permanent refusal before one
+ * bounded fallback attempt, so a machine that gets fixed (updated, unblocked,
+ * reconfigured) recovers without anyone touching it, and never deadlocks.
+ */
+export const PERMANENT_REFUSAL_FALLBACK_MS = 15 * 60_000;
+/**
+ * The narrow, explicit permanent-refusal classes. Everything else (unproven
+ * identity, a stale clock, unreachable, no route yet, an ordinary mint refusal)
+ * is transient and keeps its backoff: pausing a recoverable machine hides its
+ * recovery, so a class only joins this set when retrying cannot change it.
+ */
+const PERMANENT_REFUSALS: ReadonlySet<MachineErrorCode> = new Set([
+  "identity_mismatch",
+  "unpinned",
+  "insecure_route",
+  "version_mismatch",
+  "channel_refused",
+]);
+/** The permanent class a stopped client reported, if any. `auth` is revocation, handled apart. */
+function refusalCodeOf(failure: ClientFailure | undefined): MachineErrorCode | undefined {
+  switch (failure) {
+    case "version": return "version_mismatch";
+    case "identity": return "identity_mismatch";
+    case "refused": return "channel_refused";
+    default: return undefined;
+  }
+}
+/** A list read the daemon refused as a version problem: the method itself is not there. */
+function isVersionRefusal(error: unknown): boolean {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (code === -32601) return true;
+  const message = error instanceof Error ? error.message : "";
+  return /^method not found:/i.test(message);
+}
 
 interface Opened {
   inner: MachineClient;
@@ -454,6 +512,10 @@ interface Slot {
   attempt?: Promise<void>;
   probing?: boolean;
   refreshing?: Promise<void>;
+  /** A change notice or a confirmed row arrived during the read: read once more after it. */
+  refreshAgain?: boolean;
+  /** Rows confirmed while a read is in flight, replayed over its snapshot (`listReplay.ts`). */
+  confirmedThreads?: Map<string, Thread>;
   /** Ids of the routes the last attempt looked at. */
   tried?: Set<string>;
   failures: number;
@@ -479,7 +541,27 @@ interface Slot {
    * reauthorizes it by hand. An ordinary refusal never sets this.
    */
   deauthorized?: boolean;
+  /**
+   * A permanent refusal (see `PERMANENT_REFUSALS`): every background entry point
+   * for this machine pauses behind this one state until a resume condition
+   * fires (manual retry or refresh, a verified transport, a new link from the
+   * app, or the bounded fallback timer). User-triggered work still attempts.
+   */
+  refusal?: { code: MachineErrorCode };
+  /** Fires the one bounded fallback attempt after a permanent refusal. */
+  refusalTimer?: unknown;
+  /** Bumped on every pause and resume, so a failure from before a resume cannot re-pause. */
+  refusalSeq?: number;
   lists?: { projects: Project[]; threads: MachineThread[]; activity?: ThreadActivitySummary[] };
+  /**
+   * Archive/restore receipts the host confirmed (#909), by thread id, until a
+   * list read that started after the receipt supersedes them. A snapshot read
+   * before the receipt folds under them instead of resurrecting (or dropping)
+   * the thread; ordering is by `last_seq`, never arrival guesswork.
+   */
+  confirmed?: Map<string, { archived: boolean; floorSeq: number; thread?: Thread; gen: number }>;
+  /** Bumped on every confirmed receipt, so a read can tell whether it started before one. */
+  receiptGen?: number;
   view?: MachineConnection;
   /** The set closes `inner` when it lets go of it. False for a connection the app owns. */
   owned: boolean;
@@ -503,6 +585,8 @@ export const MINT_MAX_INTERVAL_MS = 15 * 60_000;
 const MINT_LATER = Symbol("mint later");
 /** `token` was told by a member that this device's access is confirmed revoked: stop knocking. */
 const REVOKED = Symbol("revoked");
+/** No member is reachable to mint through, so a refusal cannot be confirmed or repaired by minting. */
+const NO_MEMBER = Symbol("no member");
 
 /**
  * Whether a mint refusal is a confirmed revocation, narrowly: the daemon's own words for a
@@ -564,6 +648,10 @@ function errorMessage(code: MachineErrorCode, machine: string): string {
       return `No address for ${machine} yet`;
     case "unpaired":
       return `Pair this device with ${machine}`;
+    case "version_mismatch":
+      return `${machine} runs a different version of Koko. Update Koko on both, then reconnect`;
+    case "channel_refused":
+      return `${machine} refused this connection`;
     case "refresh_failed":
       return `Could not read ${machine}'s lists`;
     default:
@@ -579,6 +667,8 @@ const ERROR_RANK: Record<MachineErrorCode, number> = {
   insecure_route: 4,
   unreachable: 3,
   no_route: 2,
+  version_mismatch: 9,
+  channel_refused: 9,
   unpaired: 1,
   refresh_failed: 0,
 };
@@ -609,6 +699,8 @@ export class MachineSet {
   private pushed: { slot: Slot; status: NetworkStatus } | undefined;
   private syncAgain = false;
   private disposed = false;
+  /** Machines this loading round dials in the background, decided before any dial starts. */
+  private backgroundDials = new Set<MachineId>();
   private _version = 0;
   private mergedView: MergedView | undefined;
   private owners: { version: number; threads: Map<string, MachineId[]>; projects: Map<string, MachineId[]> } | undefined;
@@ -716,10 +808,10 @@ export class MachineSet {
     await this.syncMembers();
     // A machine that had no token may be mintable now that a member is up. An often-offline one
     // is dialed without holding loading up, as in `connectAll`.
-    const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused && !slot.deauthorized);
-    for (const slot of unpaired) if (slot.record.oftenOffline) void this.connectSlot(slot);
+    const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused && !slot.deauthorized && !slot.refusal);
+    for (const slot of unpaired) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
     await mapLimit(
-      unpaired.filter((slot) => !slot.record.oftenOffline),
+      unpaired.filter((slot) => !this.dialsInBackground(slot)),
       4,
       (slot) => this.connectSlot(slot),
     );
@@ -772,6 +864,7 @@ export class MachineSet {
     }
     slot.record.paused = false;
     slot.deauthorized = undefined;
+    this.clearRefusal(slot);
     slot.gen++;
     slot.attempt = undefined;
     slot.external = true;
@@ -945,32 +1038,63 @@ export class MachineSet {
   }
 
   /**
-   * The app returned to the foreground: restart the grace for every machine that is not live (the
-   * suspended stretch does not count against it), then reconnect what dropped. A final state
-   * (revoked, paused, unpaired) shows at once however often the app resumes.
+   * The app returned to the foreground. A short absence (`probe`) only gives every live machine
+   * the short resume check, so a half-dead socket is replaced in seconds while a drop still
+   * inside its grace keeps that grace. A long absence (`full`) also restarts the grace for
+   * every machine that is not live (the suspended stretch does not count against it), then
+   * reconnects what dropped. A final state (revoked, paused, unpaired) shows at once however
+   * often the app resumes.
    */
-  async foreground(): Promise<void> {
-    const now = this.clock.now();
-    for (const slot of this.slots.values()) {
-      const before = this.phaseOf(slot);
-      const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
-      if (droppedAt === slot.droppedAt) continue;
-      slot.droppedAt = droppedAt;
-      this.armPhaseTimer(slot);
-      if (this.phaseOf(slot) !== before) this.touch(slot, "status");
+  async foreground(kind: "probe" | "full" = "full"): Promise<void> {
+    if (kind === "full") {
+      const now = this.monotonic();
+      for (const slot of this.slots.values()) {
+        const before = this.phaseOf(slot);
+        const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
+        if (droppedAt === slot.droppedAt) continue;
+        slot.droppedAt = droppedAt;
+        this.armPhaseTimer(slot);
+        if (this.phaseOf(slot) !== before) this.touch(slot, "status");
+      }
     }
-    await this.networkChanged();
+    const live = [...this.slots.values()].filter((slot) => slot.inner && LIVE.has(slot.status) && !slot.record.paused && !slot.refusal);
+    await Promise.all([
+      ...live.map((slot) => slot.inner!.checkConnection("resume").catch(() => {})),
+      ...(kind === "full" ? [this.networkChanged()] : []),
+    ]);
+  }
+
+  /**
+   * The person asked this machine to reconnect now (the offline screen's
+   * Reconnect): a manual attempt, so a machine whose background retries
+   * stopped after a revocation refusal is tried again instead of the
+   * action doing nothing. A paused machine stays paused and reads so.
+   */
+  async retry(machineId: MachineId): Promise<void> {
+    const slot = this.slots.get(machineId);
+    if (!slot) return;
+    if (this.phaseOf(slot) === "live") {
+      // Live but its lists permanently refused: a manual retry re-reads them.
+      if (slot.refusal) await this.refresh(machineId, { manual: true });
+      return;
+    }
+    slot.failures = 0;
+    this.cancelRetry(slot);
+    await this.connectSlot(slot, true);
   }
 
   /** The OS reported a network change: retry offline machines now and look for better routes. */
   async networkChanged(): Promise<void> {
     for (const slot of this.slots.values()) {
+      // A permanent refusal stays paused through a network change: only a
+      // resume condition (manual, verified, new link, fallback) restarts it.
+      if (slot.deauthorized || slot.refusal) continue;
       slot.failures = 0;
       this.cancelRetry(slot);
     }
     await Promise.all(
       [...this.slots.values()]
-        .filter((slot) => !slot.deauthorized)
+        .filter((slot) => !slot.deauthorized && !slot.refusal)
         .map((slot) => (this.phaseOf(slot) === "live" ? this.probeBetter(slot) : this.connectSlot(slot))),
     );
   }
@@ -978,7 +1102,11 @@ export class MachineSet {
   /**
    * Connect to a machine now, out of its backoff, and wait until it is up: what the app does when the user opens
    * something that lives there. Resolves true when the machine is connected (at once if it already is), false when
-   * it is paused, opened by the app itself, or still not connected after `timeoutMs`.
+   * it is paused, opened by the app itself, or still not connected after `timeoutMs`. Opening something is not a
+   * manual reconnect: automatic opens (a restored pane, a window shown again, the machines page) reach here too,
+   * so a machine whose access was confirmed revoked, or that permanently refused, is never dialed and its state
+   * is never cleared by this path. Only `retry`, a manual refresh, re-enabling, pairing again, a new app-owned
+   * link, or the bounded fallback clears that state.
    */
   async reach(machineId: MachineId, timeoutMs = REACH_TIMEOUT_MS): Promise<boolean> {
     await this.load();
@@ -986,7 +1114,7 @@ export class MachineSet {
     if (!slot) throw new UnknownMachineError(machineId);
     const live = () => !!slot.inner && LIVE.has(slot.status) && slot.droppedAt === undefined && this.slots.get(slot.record.machineId) === slot;
     if (live()) return true;
-    if (slot.external || slot.record.paused || this.disposed) return false;
+    if (slot.external || slot.record.paused || slot.deauthorized || slot.refusal || this.disposed) return false;
     let timer: unknown;
     let timedOut = false;
     const waited = new Promise<void>((resolve) => {
@@ -998,7 +1126,8 @@ export class MachineSet {
     try {
       // The attempt under way (or a new one), then one more if that one failed: the first can be an attempt that
       // started before the machine came back. A machine that is up sooner ends the wait at once.
-      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused; round++) {
+      // A round that confirms revocation or a permanent refusal ends the wait: the next round must not clear it and knock again.
+      for (let round = 0; round < 2 && !live() && !timedOut && !this.disposed && !slot.record.paused && !slot.deauthorized && !slot.refusal; round++) {
         slot.failures = 0;
         await Promise.race([this.connectSlot(slot, true), waited]);
       }
@@ -1014,11 +1143,14 @@ export class MachineSet {
    * machine (its port moved, or an old daemon still holds the address and refuses sessions): the app reopens it on one of
    * these. A member's routes pass the identity check before they are returned, so no credential goes to an address that
    * did not prove it is the machine. Relay and SSH routes are left out: the app's own client cannot use them.
+   * A paused machine, or one whose access was confirmed revoked, is not probed at all: handing the
+   * app a fresh address to reopen would restart the knocking both states exist to stop. A manual
+   * reconnect or re-enable clears the state first, and only then are alternates looked for again.
    */
   async alternateRoutes(machineId: MachineId, except: readonly string[] = []): Promise<Route[]> {
     await this.load();
     const slot = this.slots.get(machineId);
-    if (!slot || this.disposed) return [];
+    if (!slot || this.disposed || slot.record.paused || slot.deauthorized) return [];
     const skip = new Set(except.map((url) => baseUrl(url)));
     const routes = orderRoutes(slot.record.routes, slot.record.learned).filter(
       (route) =>
@@ -1029,9 +1161,12 @@ export class MachineSet {
     );
     const verified: Route[] = [];
     for (const route of routes) {
-      if (this.disposed || this.slots.get(machineId) !== slot) return [];
+      if (this.disposed || this.slots.get(machineId) !== slot || slot.record.paused || slot.deauthorized) return [];
       if ((await this.verifyRoute(slot, route)).ok) verified.push(route);
     }
+    // A route that proves it is this machine is a verified transport: the
+    // permanent-refusal pause ends and background sync may resume on it.
+    if (verified.length) this.clearRefusal(slot);
     return verified;
   }
 
@@ -1050,17 +1185,21 @@ export class MachineSet {
   ingest(
     machineId: MachineId,
     lists: { projects?: readonly Project[]; threads?: readonly Thread[]; activity?: readonly ThreadActivitySummary[] },
+    options: { readGen?: number } = {},
   ): void {
     const slot = this.slots.get(machineId);
     if (!slot) return;
     // Bounded in memory: the newest threads only, however many a machine has.
     const max = this.options.maxThreadsPerMachine ?? 2000;
     const projects = lists.projects ? lists.projects.slice(0, MAX_PROJECTS_PER_MACHINE) : (slot.lists?.projects ?? []);
-    const threads = lists.threads
+    const read = lists.threads
       ? lists.threads.length > max
         ? [...lists.threads].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)).slice(0, max)
         : [...lists.threads]
       : (slot.lists?.threads ?? []);
+    // A snapshot read before an archive/restore receipt folds under it (#909):
+    // the confirmed state wins over the stale rows, in the list and the cache.
+    const threads = lists.threads ? this.applyConfirmed(slot, read, options.readGen) : read;
     // The activity belongs to the threads it was read with: replaced with them, kept when only projects change.
     const activity = lists.threads ? lists.activity : slot.lists?.activity;
     slot.lists = { projects, threads, ...(activity ? { activity: [...activity] } : {}) };
@@ -1068,23 +1207,70 @@ export class MachineSet {
     this.touch(slot, "lists");
   }
 
+  /** Record a host-confirmed archive/restore receipt (#909), newest receipt per thread. */
+  private noteConfirmed(slot: Slot, threadId: string, archived: boolean, floorSeq: number, thread?: Thread) {
+    slot.confirmed ??= new Map();
+    slot.receiptGen = (slot.receiptGen ?? 0) + 1;
+    slot.confirmed.delete(threadId);
+    slot.confirmed.set(threadId, { archived, floorSeq, ...(thread ? { thread } : {}), gen: slot.receiptGen });
+    // Receipts normally clear on the next post-receipt read; bound a machine
+    // that stays away so the map cannot grow without limit.
+    while (slot.confirmed.size > 512) slot.confirmed.delete(slot.confirmed.keys().next().value!);
+  }
+
+  /**
+   * Fold confirmed receipts over a thread snapshot (#909). A read that started
+   * after a receipt (`readGen` at or past it) is the truth and clears it. A
+   * row newer than the receipt (`last_seq` past its floor) also supersedes
+   * it: restored or archived again since. Anything older is a stale pre-read
+   * snapshot and the confirmed state stands.
+   */
+  private applyConfirmed(slot: Slot, threads: Thread[], readGen?: number): Thread[] {
+    if (!slot.confirmed?.size) return threads;
+    let next = threads;
+    for (const [threadId, receipt] of [...slot.confirmed]) {
+      if (readGen !== undefined && readGen >= receipt.gen) {
+        slot.confirmed.delete(threadId);
+        continue;
+      }
+      const row = next.find((t) => t.id === threadId);
+      if (receipt.archived) {
+        if (row && row.status !== "archived" && row.last_seq > receipt.floorSeq) slot.confirmed.delete(threadId);
+        else if (row) next = next.filter((t) => t.id !== threadId);
+      } else if (receipt.thread) {
+        if (row && row.status === "archived" && row.last_seq > receipt.floorSeq) slot.confirmed.delete(threadId);
+        else if (!row) next = [receipt.thread, ...next];
+        else if (row.last_seq < receipt.thread.last_seq) next = next.map((t) => (t.id === threadId ? receipt.thread! : t));
+      }
+    }
+    return next;
+  }
+
   /**
    * A live event changed one thread of a machine (`thread_created`, `thread_updated`): replace its row in the
-   * machine's list, or add it, without another `threads.list`. An archived thread leaves the list. Stale events
-   * (an older `last_seq` than the listed row) and machines without lists yet change nothing. Not cached: the
-   * next list read is. Events carry no latest reply preview, so a listed row's preview survives a replacement
-   * that has none; an incoming preview always wins.
+   * machine's list, or add it, without another `threads.list`. An archived thread leaves the list and the
+   * startup cache at once (#909), and a restore past a confirmed archive puts it back in both; other updates
+   * are not cached, the next list read is. Stale events (an older `last_seq` than the listed row, or than a
+   * confirmed archive) and machines without lists yet change nothing. Events carry no latest reply preview,
+   * so a listed row's preview survives a replacement that has none; an incoming preview always wins.
    */
   patchThread(machineId: MachineId, thread: Thread): boolean {
     const slot = this.slots.get(machineId);
-    if (!slot?.lists) return false;
+    if (!slot) return false;
+    // A record thread only audits tool calls another machine made on that machine: list reads hide it,
+    // and a live event must never surface it either.
+    if (thread.inbound) return this.removeThread(machineId, thread.id, { confirm: false });
+    if (thread.status === "archived") return this.removeThread(machineId, thread.id, { seq: thread.last_seq });
+    const receipt = slot.confirmed?.get(thread.id);
+    if (receipt?.archived && thread.last_seq <= receipt.floorSeq) return false;
+    if (!slot.lists) {
+      // No lists yet, but a restore past a confirmed archive still lands in the cache (#909).
+      if (receipt?.archived) return this.confirmRestore(machineId, thread);
+      return false;
+    }
     const threads = slot.lists.threads;
     const index = threads.findIndex((t) => t.id === thread.id);
     if (index >= 0 && threads[index]!.last_seq > thread.last_seq) return false;
-    // A record thread only audits tool calls another machine made on that machine: list reads hide it,
-    // and a live event must never surface it either.
-    if (thread.inbound) return this.removeThread(machineId, thread.id);
-    if (thread.status === "archived") return this.removeThread(machineId, thread.id);
     const listed = index >= 0 ? threads[index]! : undefined;
     const row =
       listed && thread.latest_reply_preview == null && listed.latest_reply_preview != null
@@ -1092,15 +1278,79 @@ export class MachineSet {
         : thread;
     const next = index >= 0 ? threads.map((t, at) => (at === index ? row : t)) : [row, ...threads];
     slot.lists = { ...slot.lists, threads: next };
+    if (slot.refreshing && threadListChanged(listed, row)) {
+      (slot.confirmedThreads ??= new Map()).set(row.id, row);
+      slot.refreshAgain = true;
+    }
+    // Back from a confirmed archive (or an archived listed row): a restore
+    // receipt, so the startup cache holds it again before any list read.
+    if (receipt?.archived || listed?.status === "archived") {
+      this.noteConfirmed(slot, thread.id, false, row.last_seq, row);
+      this.cache.upsertThread(machineId, row, this.clock.now());
+    }
     this.touch(slot, "lists");
     return true;
   }
 
-  /** `thread_archived` on a machine: the thread leaves its list. */
-  removeThread(machineId: MachineId, threadId: string): boolean {
+  /**
+   * `thread_archived` on a machine: the thread leaves its list and the startup
+   * cache immediately (#909), confirmed so a stale snapshot cannot put it
+   * back. Returns whether anything changed; a repeat changes nothing.
+   */
+  removeThread(machineId: MachineId, threadId: string, options: { seq?: number; confirm?: boolean } = {}): boolean {
     const slot = this.slots.get(machineId);
-    if (!slot?.lists || !slot.lists.threads.some((t) => t.id === threadId)) return false;
-    slot.lists = { ...slot.lists, threads: slot.lists.threads.filter((t) => t.id !== threadId) };
+    if (!slot) return false;
+    const listed = slot.lists?.threads.find((t) => t.id === threadId);
+    const cached = this.cache.get(machineId)?.threads.find((t) => t.id === threadId);
+    const held = slot.confirmed?.get(threadId);
+    if (!listed && !cached && (options.confirm === false || held?.archived)) return false;
+    if (options.confirm !== false) {
+      const floorSeq = Math.max(options.seq ?? 0, listed?.last_seq ?? 0, cached?.last_seq ?? 0, held?.archived ? held.floorSeq : 0);
+      this.noteConfirmed(slot, threadId, true, floorSeq);
+    }
+    if (listed && slot.lists) slot.lists = { ...slot.lists, threads: slot.lists.threads.filter((t) => t.id !== threadId) };
+    const cacheChanged = this.cache.removeThread(machineId, threadId, this.clock.now());
+    if (slot.refreshing && options.confirm !== false) {
+      // The receipt above keeps a stale snapshot from restoring it; one
+      // follow-up read settles the change, and no position replay may
+      // speak for a thread confirmed gone during the read.
+      slot.confirmedThreads?.delete(threadId);
+      slot.refreshAgain = true;
+    }
+    if (listed || cacheChanged) this.touch(slot, "lists");
+    return !!(listed || cacheChanged || options.confirm !== false);
+  }
+
+  /**
+   * A local archive the host just confirmed (#909), children archived with it
+   * included: the startup cache drops them now, before the refresh that
+   * follows the write, so a force-close in between cannot resurrect them.
+   * Only call on the receipt; a failed or cancelled archive confirms nothing.
+   */
+  confirmArchive(machineId: MachineId, threadIds: readonly string[]): boolean {
+    let changed = false;
+    for (const threadId of threadIds) changed = this.removeThread(machineId, threadId) || changed;
+    return changed;
+  }
+
+  /**
+   * A local restore the host just confirmed (#909): the thread returns to the
+   * list and the startup cache now, the mirror of `confirmArchive`. Only call
+   * on the receipt; a failed or cancelled restore confirms nothing.
+   */
+  confirmRestore(machineId: MachineId, thread: Thread): boolean {
+    const slot = this.slots.get(machineId);
+    if (!slot || thread.status === "archived") return false;
+    this.noteConfirmed(slot, thread.id, false, thread.last_seq, thread);
+    if (slot.lists) {
+      const threads = slot.lists.threads;
+      const index = threads.findIndex((t) => t.id === thread.id);
+      slot.lists = {
+        ...slot.lists,
+        threads: index >= 0 ? threads.map((t, at) => (at === index ? thread : t)) : [thread, ...threads],
+      };
+    }
+    this.cache.upsertThread(machineId, thread, this.clock.now());
     this.touch(slot, "lists");
     return true;
   }
@@ -1115,31 +1365,49 @@ export class MachineSet {
    * cached copy. Reading one machine rejects with `RefreshTimeoutError` when its lists do not arrive in time,
    * leaving what it had; reading all of them never rejects.
    */
-  async refresh(machineId?: MachineId): Promise<void> {
-    const targets = [...this.slots.values()].filter(
+  async refresh(machineId?: MachineId, options: { manual?: boolean } = {}): Promise<void> {
+    const manual = options.manual === true;
+    const wanted = [...this.slots.values()].filter((slot) => (machineId ? slot.record.machineId === machineId : slot.autoRefresh));
+    if (manual) {
+      // A user-triggered refresh attempts even a permanently refusing machine:
+      // dial it first when it is down, then read. Success clears the pause in
+      // `refreshSlot`; a fresh permanent refusal pauses it again. A confirmed
+      // revocation is not a refresh's to clear: only `retry`, re-enabling,
+      // pairing again, or a new app-owned link dials that machine.
+      await mapLimit(wanted.filter((slot) => !LIVE.has(slot.status) && !slot.external && !slot.record.paused && !slot.deauthorized), 4, (slot) => this.connectSlot(slot, true));
+    }
+    const targets = wanted.filter(
       // `inner.status` is the socket itself: inside the status grace a machine still reads live, but its
       // lists cannot be read until the socket is back (the reopen reads them).
-      (slot) => (machineId ? slot.record.machineId === machineId : slot.autoRefresh) && slot.inner && LIVE.has(slot.status) && slot.inner.status === "open",
+      // Background reads skip a permanently refusing machine; manual ones attempt.
+      (slot) => (manual || !slot.refusal) && slot.inner && LIVE.has(slot.status) && slot.inner.status === "open",
     );
-    if (machineId) await Promise.all(targets.map((slot) => this.refreshSlot(slot)));
-    else await mapLimit(targets, 4, (slot) => this.refreshSlot(slot).catch(() => {}));
-    await mapLimit([...this.slots.values()].filter((s) => !machineId || s.record.machineId === machineId), 4, (s) => this.readOfflineLists(s));
+    if (machineId) await Promise.all(targets.map((slot) => this.refreshSlot(slot, manual)));
+    else await mapLimit(targets, 4, (slot) => this.refreshSlot(slot, manual).catch(() => {}));
+    const offlineWanted = [...this.slots.values()].filter((slot) => !machineId || slot.record.machineId === machineId);
+    await mapLimit(offlineWanted.filter((slot) => manual || !slot.refusal), 4, (s) => this.readOfflineLists(s, manual));
   }
 
-  private async readOfflineLists(slot: Slot): Promise<void> {
+  private async readOfflineLists(slot: Slot, manual = false): Promise<void> {
     // Locally disabling a machine, or a confirmed revocation, stops its mirror recovery and
     // background refresh too, not only its own connection, until it is re-enabled by hand.
-    if (slot.lists || LIVE.has(slot.status) || this.disposed || slot.record.paused || slot.deauthorized) return;
+    // A permanent refusal stops the background mirror read; a manual refresh may still ask
+    // a healthy member for the snapshot, since that sends nothing to the refusing machine.
+    if (slot.lists || LIVE.has(slot.status) || this.disposed || slot.record.paused || slot.deauthorized || (slot.refusal && !manual)) return;
     for (const source of this.slots.values()) {
       const inner = source.inner;
-      if (!inner || !LIVE.has(source.status) || inner.status !== "open") continue;
+      // A refusing machine is not asked to help either: the pause covers every
+      // background request to it, not only sync aimed at it.
+      if (!inner || source.refusal || !LIVE.has(source.status) || inner.status !== "open") continue;
       try {
         const { snapshot } = await inner.call("network.cached_lists", { machine_id: slot.record.machineId });
         if (!snapshot || snapshot.machine_id !== slot.record.machineId) continue;
         if (this.disposed || this.slots.get(slot.record.machineId) !== slot || slot.lists || LIVE.has(slot.status)) return;
         const savedAt = Date.parse(snapshot.fetched_at);
         if (!Number.isFinite(savedAt)) continue;
-        const cached = this.cache.put(slot.record.machineId, snapshot, savedAt);
+        // A member's snapshot can predate a confirmed receipt (#909): fold it under the receipt.
+        const folded = { projects: snapshot.projects, threads: this.applyConfirmed(slot, [...snapshot.threads]) };
+        const cached = this.cache.put(slot.record.machineId, folded, savedAt);
         slot.lists = { projects: cached.projects, threads: cached.threads };
         slot.lastSeenAt = savedAt;
         this.touch(slot, "lists");
@@ -1251,41 +1519,78 @@ export class MachineSet {
     this.refresh(machineId).catch(() => {});
   }
 
-  /** One read per machine at a time; a second caller waits for the first. */
-  private refreshSlot(slot: Slot): Promise<void> {
-    if (slot.refreshing) return slot.refreshing;
+  /**
+   * One read per machine at a time. A caller that arrives during a read (a
+   * change notice, say) does not join it: the read may predate the change,
+   * so one follow-up read runs after it, however many callers arrived.
+   * Rows confirmed during a read replay their position over its snapshot.
+   */
+  private refreshSlot(slot: Slot, manual = false): Promise<void> {
+    if (slot.refreshing) {
+      slot.refreshAgain = true;
+      const running = slot.refreshing;
+      if (!manual) return running;
+      // A manual refresh that joins a background read still attempts after it
+      // if that read paused the machine: joining alone is not an attempt.
+      return running.catch(() => {}).then(async () => {
+        if (slot.refusal && slot.inner && LIVE.has(slot.status) && slot.inner.status === "open") await this.refreshSlot(slot, true);
+      });
+    }
     const inner = slot.inner;
     if (!inner) return Promise.resolve();
     const run = (async () => {
-      let timer: unknown;
-      let timedOut = false;
-      try {
-        const reads = Promise.all([inner.call("projects.list", {}), inner.call("threads.list", {})]);
-        reads.catch(() => {});
-        const timeout = new Promise<never>((_, reject) => {
-          timer = this.clock.setTimeout(() => {
-            timedOut = true;
-            reject(new RefreshTimeoutError(slot.record.machineId, slot.record.name));
-          }, this.options.refreshTimeoutMs ?? 30_000);
-        });
-        const [projects, threads] = await Promise.race([reads, timeout]);
-        if (slot.inner !== inner) return;
-        this.ingest(slot.record.machineId, {
-          projects: projects.projects,
-          threads: threads.threads,
-          activity: threads.activity,
-        });
-      } catch (error) {
-        if (slot.inner === inner && !slot.error) {
-          slot.error = { code: "refresh_failed", message: errorMessage("refresh_failed", slot.record.name) };
-          this.touch(slot, "status");
+      do {
+        slot.refreshAgain = false;
+        const seq = slot.refusalSeq ?? 0;
+        slot.confirmedThreads = undefined;
+        let timer: unknown;
+        let timedOut = false;
+        try {
+          // Receipts confirmed after this read starts outrank its snapshot (#909).
+          const readGen = slot.receiptGen ?? 0;
+          const reads = Promise.all([inner.call("projects.list", {}), inner.call("threads.list", {})]);
+          reads.catch(() => {});
+          const timeout = new Promise<never>((_, reject) => {
+            timer = this.clock.setTimeout(() => {
+              timedOut = true;
+              reject(new RefreshTimeoutError(slot.record.machineId, slot.record.name));
+            }, this.options.refreshTimeoutMs ?? 30_000);
+          });
+          const [projects, threads] = await Promise.race([reads, timeout]);
+          if (slot.inner !== inner) return;
+          // A read that lands clears any permanent-refusal pause.
+          this.clearRefusal(slot);
+          const confirmed: Iterable<Thread> = (slot.confirmedThreads as Map<string, Thread> | undefined)?.values() ?? [];
+          this.ingest(
+            slot.record.machineId,
+            {
+              projects: projects.projects,
+              threads: replayThreadPositions(threads.threads, confirmed),
+              activity: threads.activity,
+            },
+            { readGen },
+          );
+        } catch (error) {
+          if (slot.inner === inner && isVersionRefusal(error)) {
+            // The daemon does not have the list methods: retrying on a beat
+            // cannot change that. Pause background sync for this machine
+            // (manual refresh still attempts) instead of flooding it.
+            slot.error = { code: "version_mismatch", message: errorMessage("version_mismatch", slot.record.name) };
+            this.pauseRefusal(slot, "version_mismatch", manual ? undefined : seq);
+            this.touch(slot, "status");
+          } else if (slot.inner === inner && !slot.error) {
+            slot.error = { code: "refresh_failed", message: errorMessage("refresh_failed", slot.record.name) };
+            this.touch(slot, "status");
+          }
+          if (timedOut && slot.inner === inner) throw error;
+        } finally {
+          this.clock.clearTimeout(timer);
         }
-        if (timedOut && slot.inner === inner) throw error;
-      } finally {
-        this.clock.clearTimeout(timer);
-      }
+      } while (slot.refreshAgain && slot.inner === inner && !this.disposed && !slot.refusal);
     })().finally(() => {
       if (slot.refreshing === run) slot.refreshing = undefined;
+      slot.refreshAgain = false;
+      slot.confirmedThreads = undefined;
     });
     slot.refreshing = run;
     return run;
@@ -1343,6 +1648,7 @@ export class MachineSet {
           phase: this.phaseOf(slot),
           offline: offline.has(machineId),
           ...(slot.record.oftenOffline ? { oftenOffline: true } : {}),
+          ...(slot.record.timeZone ? { timeZone: slot.record.timeZone } : {}),
           lastSeenAt: lastSeenAt.get(machineId),
           isLocal: machineId === this.localId,
           glyph: glyphs.get(machineId) ?? machineGlyph({ machineId, name: slot.record.name }),
@@ -1444,11 +1750,13 @@ export class MachineSet {
   private dropSlot(slot: Slot) {
     slot.gen++;
     this.cancelRetry(slot);
+    this.clearRefusal(slot);
     this.clock.clearTimeout(slot.graceTimer);
     this.clearPhase(slot);
     slot.offInner?.();
     slot.offInner = undefined;
     slot.proxy.attach(undefined);
+    slot.proxy.signInAttempt(false);
     if (slot.owned) slot.inner?.close("Machine removed");
     slot.inner = undefined;
   }
@@ -1487,13 +1795,17 @@ export class MachineSet {
     return this.owners;
   }
 
+  private monotonic(): number {
+    return this.clock.monotonic?.() ?? this.clock.now();
+  }
+
   /** How this machine's drop reads right now (`reconnectPhase.ts`). */
   private phaseOf(slot: Slot): ReconnectPhase {
     return reconnectPhase({
       live: LIVE.has(slot.status) && slot.droppedAt === undefined,
       final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
       droppedAt: slot.droppedAt,
-      now: this.clock.now(),
+      now: this.monotonic(),
       settlingMs: this.options.statusGraceMs,
       windowMs: this.options.reconnectWindowMs,
     });
@@ -1507,7 +1819,7 @@ export class MachineSet {
       live: LIVE.has(slot.status) && slot.droppedAt === undefined,
       final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
       droppedAt: slot.droppedAt,
-      now: this.clock.now(),
+      now: this.monotonic(),
       settlingMs: this.options.statusGraceMs,
       windowMs: this.options.reconnectWindowMs,
     });
@@ -1518,10 +1830,15 @@ export class MachineSet {
       const phase = this.phaseOf(slot);
       if (phase === "reconnecting" && LIVE.has(slot.status)) slot.status = "reconnecting";
       else if (phase === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
-      else if (phase !== "reconnecting" && phase !== "offline") return;
+      else if (phase !== "reconnecting" && phase !== "offline") {
+        // The timer fired before the boundary it was armed for (timer granularity, a clock step):
+        // arm it again for what is left, or no later phase change would ever land.
+        this.armPhaseTimer(slot);
+        return;
+      }
       this.touch(slot, "status");
       this.armPhaseTimer(slot);
-    }, Math.max(0, at - this.clock.now()));
+    }, Math.max(0, at - this.monotonic()));
   }
 
   private clearPhase(slot: Slot) {
@@ -1548,6 +1865,7 @@ export class MachineSet {
       phase: this.phaseOf(slot),
       features: new Set(info?.features ?? []),
       connecting: slot.attempt !== undefined,
+      ...(slot.failures > 0 ? { attempts: slot.failures } : {}),
       hasCache: this.hasCache(slot),
     };
     if (info) view.info = info;
@@ -1564,11 +1882,26 @@ export class MachineSet {
 
   // ---- connecting ----
 
+  /**
+   * Dialed without holding loading up: a machine learned often-offline, and, while another machine
+   * is already live, one with no cached threads. A sleeping second machine then cannot hold the
+   * list in a syncing state; it still connects, and its lists read when it answers. With nothing
+   * live yet the dial is awaited, so a first connection still completes loading.
+   */
+  private dialsInBackground(slot: Slot): boolean {
+    return slot.record.oftenOffline === true || this.backgroundDials.has(slot.record.machineId);
+  }
+
   private async connectAll(): Promise<void> {
-    const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !slot.deauthorized && !LIVE.has(slot.status));
-    // A machine learned often-offline is dialed in the background: loading does not wait for it.
-    const awaited = todo.filter((slot) => !slot.record.oftenOffline);
-    for (const slot of todo) if (slot.record.oftenOffline) void this.connectSlot(slot);
+    const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !slot.deauthorized && !slot.refusal && !LIVE.has(slot.status));
+    // Decided before any dial starts: a machine that comes up during this round does not turn the
+    // machines loading beside it into background work (their relay and token rounds still complete).
+    const anyLive = [...this.slots.values()].some((slot) => LIVE.has(slot.status));
+    this.backgroundDials = new Set(
+      todo.filter((slot) => slot.record.oftenOffline || (anyLive && !slot.lists?.threads.length)).map((slot) => slot.record.machineId),
+    );
+    const awaited = todo.filter((slot) => !this.dialsInBackground(slot));
+    for (const slot of todo) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
     await mapLimit(awaited, 4, (slot) => this.connectSlot(slot));
     // A machine only reachable through a member waits for that member to be up.
     // Only machines that now have a relay route they have not tried; the direct routes that failed are not probed again.
@@ -1578,7 +1911,9 @@ export class MachineSet {
         slot.status === "offline" &&
         this.candidates(slot).some((route) => !slot.tried?.has(routeId(route))),
     );
-    if (waiting.length) await mapLimit(waiting, 4, (slot) => this.connectSlot(slot));
+    for (const slot of waiting) if (this.dialsInBackground(slot)) void this.connectSlot(slot);
+    const awaitedWaiting = waiting.filter((slot) => !this.dialsInBackground(slot));
+    if (awaitedWaiting.length) await mapLimit(awaitedWaiting, 4, (slot) => this.connectSlot(slot));
   }
 
   /**
@@ -1587,8 +1922,10 @@ export class MachineSet {
    * there): only that, never background work, clears a confirmed revocation.
    */
   private connectSlot(slot: Slot, manual = false): Promise<void> {
-    if (manual) slot.deauthorized = undefined;
-    else if (slot.deauthorized) return Promise.resolve();
+    if (manual) {
+      slot.deauthorized = undefined;
+      this.clearRefusal(slot);
+    } else if (slot.deauthorized || slot.refusal) return Promise.resolve();
     if (slot.record.paused) {
       this.goOffline(slot, "paused");
       return Promise.resolve();
@@ -1599,6 +1936,8 @@ export class MachineSet {
     this.cancelRetry(slot);
     const gen = ++slot.gen;
     slot.attemptAt = this.clock.now();
+    // HTTP requests issued from here wait for this sign-in instead of failing early.
+    slot.proxy.signInAttempt(true);
     const attempt = (async () => {
       try {
         const result = await this.findRoute(slot, gen, {});
@@ -1609,6 +1948,9 @@ export class MachineSet {
         if (result.kind === "open") this.adopt(slot, result.opened);
         else {
           if (result.kind === "revoked") slot.deauthorized = true;
+          if (result.permanent) this.pauseRefusal(slot, result.permanent);
+          // Held HTTP requests fail once with this reason; they were never sent.
+          slot.proxy.signInAttempt(false, result.error?.message);
           // An often-offline machine being away is expected, not a failure: no error on its row.
           this.goOffline(slot, result.kind === "unpaired" || result.kind === "revoked" ? "unpaired" : "offline", slot.record.oftenOffline ? undefined : result.error);
         }
@@ -1617,6 +1959,7 @@ export class MachineSet {
         // An often-offline machine is the exception: away is its normal state, and its row says so.
         if (gen === slot.gen) {
           const detail = error instanceof Error && error.message ? error.message : String(error);
+          slot.proxy.signInAttempt(false, connectFailureMessage(slot.record.name, detail));
           this.goOffline(slot, "offline", slot.record.oftenOffline ? undefined : { code: "unreachable", message: connectFailureMessage(slot.record.name, detail) });
         }
       }
@@ -1639,6 +1982,7 @@ export class MachineSet {
       .filter(
         (other) =>
           other !== slot &&
+          !other.refusal &&
           other.record.member &&
           other.route &&
           other.route.kind !== "relay" &&
@@ -1662,13 +2006,13 @@ export class MachineSet {
     slot: Slot,
     gen: number,
     scope: { before?: string },
-  ): Promise<{ kind: "open"; opened: Opened } | { kind: "unpaired" | "revoked" | "none"; error?: MachineError }> {
+  ): Promise<{ kind: "open"; opened: Opened } | { kind: "unpaired" | "revoked" | "none"; error?: MachineError; permanent?: MachineErrorCode }> {
     const { record } = slot;
     const first = await this.token(slot, gen);
     if (gen !== slot.gen) return { kind: "none" };
     if (first === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
     if (first === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
-    if (!first)
+    if (first === NO_MEMBER || !first)
       return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
     let token: string = first;
     let routes = this.candidates(slot);
@@ -1678,7 +2022,13 @@ export class MachineSet {
       routes = at < 0 ? [] : routes.slice(0, at);
     }
     let worst: MachineError | undefined;
+    // Permanent only when every route tried refused permanently: one route
+    // that merely could not be reached may recover, so it keeps the backoff.
+    let triedRoutes = 0;
+    let permanentRoutes = 0;
     const note = (code: MachineErrorCode, route?: Route) => {
+      triedRoutes++;
+      if (PERMANENT_REFUSALS.has(code)) permanentRoutes++;
       if (!worst || ERROR_RANK[code] > ERROR_RANK[worst.code])
         worst = { code, message: errorMessage(code, record.name), ...(route ? { route } : {}) };
     };
@@ -1731,23 +2081,46 @@ export class MachineSet {
           const fresh = await this.token(slot, gen);
           if (gen !== slot.gen) return { kind: "none" };
           if (fresh === REVOKED) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
+          // The host itself refused this device's key and no member can mint a replacement
+          // or confirm a rotation: that refusal is terminal, not an unreachable route.
+          // The dead key is already discarded above; background retries stop until the
+          // person pairs again or reconnects by hand.
+          if (fresh === NO_MEMBER) return { kind: "revoked", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           if (fresh === MINT_LATER) return { kind: "none", error: mintLaterError(record.name) };
           if (!fresh) return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
           token = fresh;
           continue;
         }
-        note("unreachable", route);
+        if (outcome.kind === "revoked") {
+          // A freshly minted key was refused too. Drop it instead of holding a dead key,
+          // and read as unpaired (pair again), never as an unreachable route. The next
+          // attempt is governed by the mint rate limit, so two windows replacing each
+          // other's key still recover without knocking on every route in turn.
+          const { credentials } = this.options;
+          const current = await credentials.get(record.machineId);
+          if (gen !== slot.gen) return { kind: "none" };
+          if (current === token)
+            await (credentials.discard ? credentials.discard(record.machineId) : credentials.delete(record.machineId));
+          return { kind: "unpaired", error: { code: "unpaired", message: errorMessage("unpaired", record.name) } };
+        }
+        note(outcome.kind === "permanent" ? outcome.code : "unreachable", route);
         break;
       }
     }
-    return { kind: "none", ...(worst ? { error: worst } : {}) };
+    const permanent = worst && triedRoutes > 0 && permanentRoutes === triedRoutes && PERMANENT_REFUSALS.has(worst.code) ? worst.code : undefined;
+    return { kind: "none", ...(worst ? { error: worst } : {}), ...(permanent ? { permanent } : {}) };
   }
 
   /**
-   * The identity check of design §3.2. Nothing carrying a credential is sent to
-   * an address before this passes. A machine that is not a member (a daemon
-   * older than the network) has no identity document; it is left to the client's
-   * own environment id check.
+   * The identity check of design §3.2. The target's credential is never sent to
+   * an address before this passes. On a relay route the probe itself carries
+   * this device's token for the relay member, in the same header the socket
+   * upgrade uses: the member authenticates every caller, so without it the
+   * check is refused before it reaches the target. That token goes only to
+   * the connected member's own address, the machine that minted it; a relay
+   * route naming any other address is not probed at all. A machine that is
+   * not a member (a daemon older than the network) has no identity document;
+   * it is left to the client's own environment id check.
    */
   private async verifyRoute(
     slot: Slot,
@@ -1756,11 +2129,35 @@ export class MachineSet {
     const { record } = slot;
     if (!record.member) return { ok: true };
     if (this.options.pinPolicy === "require" && !record.signingKey) return { ok: false, code: "unpinned" };
+    let headers: Record<string, string> | undefined;
+    if (route.kind === "relay") {
+      const member = route.via ? this.slots.get(route.via) : undefined;
+      const mintedHere =
+        member?.record.member &&
+        !member.refusal &&
+        member.route &&
+        member.route.kind !== "relay" &&
+        (member.status === "online" || member.status === "needs-update") &&
+        routeId(relayRoute(member.route.url, member.record.machineId, record.machineId)) === routeId(route);
+      if (!mintedHere) return { ok: false, code: "unreachable" };
+      let relayToken: string | null | undefined;
+      try {
+        relayToken = await this.options.credentials.get(route.via!);
+      } catch {
+        return { ok: false, code: "unreachable" };
+      }
+      headers = relayHeadersFor(relayToken || undefined);
+      // No stored token for the member: unreachable without probing, as opening the route already is.
+      if (!headers) return { ok: false, code: "unreachable" };
+    }
     const nonce = this.transport.nonce();
     const started = this.clock.now();
     let answer: unknown;
     try {
-      answer = await this.transport.probe(wellKnownUrl(route, nonce), { timeoutMs: probeTimeoutMs(route) });
+      answer = await this.transport.probe(wellKnownUrl(route, nonce), {
+        timeoutMs: probeTimeoutMs(route),
+        ...(headers ? { headers } : {}),
+      });
     } catch {
       return { ok: false, code: "unreachable" };
     }
@@ -1798,7 +2195,7 @@ export class MachineSet {
     route: Route,
     token: string,
     latencyMs: number | undefined,
-  ): Promise<{ kind: "open"; opened: Opened } | { kind: "revoked" | "failed" }> {
+  ): Promise<{ kind: "open"; opened: Opened } | { kind: "revoked" | "failed" } | { kind: "permanent"; code: MachineErrorCode }> {
     let inner: MachineClient;
     // A relay route is authenticated twice: the target's token end to end, and the member's own
     // token for the relay itself (design §3.4).
@@ -1814,10 +2211,10 @@ export class MachineSet {
     } catch {
       return { kind: "failed" };
     }
-    const outcome = await new Promise<"open" | "revoked" | "failed">((resolve) => {
+    const outcome = await new Promise<"open" | "revoked" | "failed" | "permanent">((resolve) => {
       let settled = false;
       let timer: unknown;
-      const done = (value: "open" | "revoked" | "failed") => {
+      const done = (value: "open" | "revoked" | "failed" | "permanent") => {
         if (settled) return;
         settled = true;
         this.clock.clearTimeout(timer);
@@ -1826,7 +2223,8 @@ export class MachineSet {
       };
       const off = inner.onStatus((status) => {
         if (status === "open") done("open");
-        else if (status === "failed" || status === "closed") done(inner.failure === "auth" ? "revoked" : "failed");
+        else if (status === "failed" || status === "closed")
+          done(inner.failure === "auth" ? "revoked" : refusalCodeOf(inner.failure) ? "permanent" : "failed");
       });
       timer = this.clock.setTimeout(() => done("failed"), this.options.connectTimeoutMs ?? 15_000);
       inner.connect();
@@ -1834,6 +2232,7 @@ export class MachineSet {
     });
     if (outcome !== "open") {
       inner.close("Route did not open");
+      if (outcome === "permanent") return { kind: "permanent", code: refusalCodeOf(inner.failure) ?? "channel_refused" };
       return { kind: outcome };
     }
     return { kind: "open", opened: { inner, route, ...(latencyMs !== undefined ? { latencyMs } : {}) } };
@@ -1850,6 +2249,7 @@ export class MachineSet {
     this.clock.clearTimeout(slot.graceTimer);
     this.clearPhase(slot);
     this.cancelRetry(slot);
+    this.clearRefusal(slot);
     slot.inner = opened.inner;
     slot.route = opened.route;
     slot.latencyMs = opened.latencyMs ?? slot.latencyMs;
@@ -1860,6 +2260,7 @@ export class MachineSet {
     slot.status = live ? this.liveStatus(slot) : "offline";
     slot.offInner = opened.inner.onStatus((status) => this.onInnerStatus(slot, opened.inner, status));
     slot.proxy.attach(opened.inner);
+    slot.proxy.signInHandedOff();
     if (previous && previous !== opened.inner && previousOwned) previous.close("Moved to another route");
     this.touch(slot, "status");
     // What the cache holds for this machine is replaced with a fresh read.
@@ -1891,7 +2292,7 @@ export class MachineSet {
         // once (the proxy rejects them while the socket is down); only the reported status waits.
         // The drop is stamped once, so repeated reports cannot stretch the grace.
         slot.lastSeenAt = this.clock.now();
-        slot.droppedAt = this.clock.now();
+        slot.droppedAt = this.monotonic();
         this.armPhaseTimer(slot);
         this.touch(slot, "status");
       }
@@ -1906,12 +2307,18 @@ export class MachineSet {
       // problem shows at once, with no grace.
       this.clearPhase(slot);
       slot.final = true;
+      const refusal = refusalCodeOf(inner.failure);
+      if (refusal) {
+        slot.error = { code: refusal, message: errorMessage(refusal, slot.record.name) };
+        this.pauseRefusal(slot, refusal);
+      }
       slot.lastSeenAt = this.clock.now();
       if (LIVE.has(slot.status) || slot.status === "reconnecting") {
         slot.status = "offline";
       }
       this.touch(slot, "status");
-      if (!slot.external) void this.failover(slot);
+      if (refusal && !slot.external) this.goOffline(slot, "offline", slot.error);
+      else if (!slot.external) void this.failover(slot);
     }
   }
 
@@ -1937,6 +2344,7 @@ export class MachineSet {
     slot.inner = undefined;
     slot.route = undefined;
     slot.proxy.attach(undefined);
+    slot.proxy.signInAttempt(false, error?.message);
     if (slot.owned) inner?.close("Machine unreachable");
     slot.status = slot.record.paused ? "paused" : inWindow && phase === "reconnecting" ? "reconnecting" : inWindow ? slot.status : status;
     if (inWindow && !LIVE.has(slot.status) && slot.status !== "reconnecting") slot.status = "offline";
@@ -1944,11 +2352,45 @@ export class MachineSet {
     if (inWindow) this.armPhaseTimer(slot);
     if (status === "offline" && !inWindow) void this.readOfflineLists(slot);
     this.touch(slot, "status");
-    if (slot.record.paused || slot.deauthorized || slot.external || this.disposed) return;
+    if (slot.record.paused || slot.deauthorized || slot.refusal || slot.external || this.disposed) return;
     let delay = FAILURE_DELAYS_MS[Math.min(slot.failures++, FAILURE_DELAYS_MS.length - 1)]!;
     // The daemon the user is at reaches it: keep trying more often than for a machine nobody sees.
     if (slot.daemonSaw === "online") delay = Math.min(delay, ONLINE_RETRY_MAX_MS);
     this.retryIn(slot, delay);
+  }
+
+  /**
+   * Pause every background entry point for this machine after a permanent
+   * refusal. `seq` is the pause generation the failing work started in: a
+   * late failure from before a resume carries an older one and must not
+   * re-pause a recovered machine.
+   */
+  private pauseRefusal(slot: Slot, code: MachineErrorCode, seq?: number) {
+    if (seq !== undefined && seq !== (slot.refusalSeq ?? 0)) return;
+    slot.refusalSeq = (slot.refusalSeq ?? 0) + 1;
+    slot.refusal = { code };
+    this.cancelRetry(slot);
+    this.clock.clearTimeout(slot.refusalTimer);
+    slot.refusalTimer = this.clock.setTimeout(() => {
+      slot.refusalTimer = undefined;
+      if (this.disposed || this.slots.get(slot.record.machineId) !== slot || !slot.refusal) return;
+      // The bounded fallback: one background attempt, then it pauses again if
+      // the refusal is still permanent. A live machine re-reads its lists; an
+      // app-owned connection is left to the app, which adopts a new link.
+      this.clearRefusal(slot);
+      if (slot.record.paused || slot.deauthorized) return;
+      if (LIVE.has(slot.status) && slot.inner?.status === "open") this.refreshQuietly(slot.record.machineId);
+      else if (!slot.external) void this.connectSlot(slot);
+    }, PERMANENT_REFUSAL_FALLBACK_MS);
+  }
+
+  /** A resume condition fired: background work may try this machine again. */
+  private clearRefusal(slot: Slot) {
+    if (!slot.refusal && slot.refusalTimer === undefined) return;
+    slot.refusal = undefined;
+    slot.refusalSeq = (slot.refusalSeq ?? 0) + 1;
+    this.clock.clearTimeout(slot.refusalTimer);
+    slot.refusalTimer = undefined;
   }
 
   private cancelRetry(slot: Slot) {
@@ -1984,7 +2426,7 @@ export class MachineSet {
 
   /** Probe the routes ranked ahead of the one in use and move to the first that verifies, keeping subscriptions. */
   private async probeBetter(slot: Slot): Promise<void> {
-    if (slot.external || slot.attempt || slot.probing || !slot.route || !slot.inner || !LIVE.has(slot.status)) return;
+    if (slot.external || slot.attempt || slot.probing || slot.record.paused || slot.deauthorized || slot.refusal || !slot.route || !slot.inner || !LIVE.has(slot.status)) return;
     slot.probing = true;
     const gen = slot.gen;
     const current = slot.inner;
@@ -2024,7 +2466,7 @@ export class MachineSet {
   private networkSpeaker(): Slot | undefined {
     return [...this.slots.values()]
       // A connection the app owns is the machine the user is at (asked first, above), never a fallback.
-      .filter((slot) => slot.inner && !slot.external && !slot.record.paused && LIVE.has(slot.status) && slot.inner.info?.features?.includes(NETWORK_FEATURES.network))
+      .filter((slot) => slot.inner && !slot.external && !slot.record.paused && !slot.refusal && LIVE.has(slot.status) && slot.inner.info?.features?.includes(NETWORK_FEATURES.network))
       .sort((a, b) => (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity))[0];
   }
 
@@ -2035,6 +2477,7 @@ export class MachineSet {
         (slot) =>
           slot !== except &&
           slot.inner &&
+          !slot.refusal &&
           slot.record.member &&
           (slot.status === "online" || slot.status === "relaying") &&
           slot.inner.info?.features?.includes(NETWORK_FEATURES.network) !== false,
@@ -2049,11 +2492,14 @@ export class MachineSet {
    * This device's token for a machine: the saved one, else one minted through a member (§3.4), at most as often as
    * `MINT_MIN_INTERVAL_MS` and its backoff allow (`MINT_LATER` otherwise).
    */
-  private async token(slot: Slot, gen?: number): Promise<string | undefined | typeof MINT_LATER | typeof REVOKED> {
+  private async token(
+    slot: Slot,
+    gen?: number,
+  ): Promise<string | undefined | typeof MINT_LATER | typeof REVOKED | typeof NO_MEMBER> {
     const saved = await this.options.credentials.get(slot.record.machineId);
     if (saved) return saved;
     const member = this.bestMember(slot);
-    if (!member?.inner) return undefined;
+    if (!member?.inner) return NO_MEMBER;
     const now = this.clock.now();
     const wait = slot.mintWaitMs ?? MINT_MIN_INTERVAL_MS;
     if (slot.mintedAt !== undefined && now - slot.mintedAt < wait) return MINT_LATER;
@@ -2078,6 +2524,15 @@ export class MachineSet {
       this.persist();
       return grant.token;
     } catch (error) {
+      // A refusal that lands after a reauthorization saved a newer token
+      // describes the older trust state: the newer grant wins, so a stale
+      // revocation answer cannot mark the machine deauthorized. There was
+      // no saved token when this mint started, so any saved now is newer.
+      let savedNow: string | undefined;
+      try {
+        savedNow = (await this.options.credentials.get(slot.record.machineId)) || undefined;
+      } catch { /* The refusal below stands. */ }
+      if (savedNow) return savedNow;
       return isConfirmedRevocation(error) ? REVOKED : undefined;
     }
   }
@@ -2115,7 +2570,7 @@ export class MachineSet {
     // The authenticated primary may have enabled networking since it opened. Ask it even when
     // every saved record says member:false; only its answer can promote those records.
     const local = this.localId ? this.slots.get(this.localId) : undefined;
-    const source = local?.inner && LIVE.has(local.status) && local.inner.info?.features?.includes(NETWORK_FEATURES.network)
+    const source = local?.inner && !local.refusal && LIVE.has(local.status) && local.inner.info?.features?.includes(NETWORK_FEATURES.network)
       ? local : this.bestMember() ?? this.networkSpeaker();
     if (!source?.inner) return;
     // Only the machine the user is at, or one already known to be in the network, may forget machines. A saved
@@ -2172,6 +2627,7 @@ export class MachineSet {
           ...(card.signing_key ? { signingKey: card.signing_key } : {}),
           ...(card.ts_name ? { tsName: card.ts_name } : {}),
           ...(card.often_offline ? { oftenOffline: true } : {}),
+          ...(card.time_zone ? { timeZone: card.time_zone } : {}),
         });
         fresh.push(slot);
       } else {
@@ -2179,9 +2635,12 @@ export class MachineSet {
         const paused = card.status === "paused";
         const tsName = card.ts_name ?? undefined;
         const oftenOffline = card.often_offline ? true : undefined;
-        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName || record.oftenOffline !== oftenOffline;
+        const timeZone = card.time_zone ?? undefined;
+        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName || record.oftenOffline !== oftenOffline || record.timeZone !== timeZone;
         if (oftenOffline) record.oftenOffline = true;
         else delete record.oftenOffline;
+        if (timeZone) record.timeZone = timeZone;
+        else delete record.timeZone;
         record.name = card.name;
         if (tsName) record.tsName = tsName;
         else delete record.tsName;
@@ -2191,7 +2650,12 @@ export class MachineSet {
         if (!!record.paused !== paused) {
           record.paused = paused;
           if (paused) this.goOffline(slot, "paused");
-          else fresh.push(slot);
+          else {
+            // The machine was switched back on: a new link state, so a
+            // permanent-refusal pause from before it does not hold it down.
+            this.clearRefusal(slot);
+            fresh.push(slot);
+          }
         }
         if (changed) this.touch(slot, "records");
       }
@@ -2202,7 +2666,9 @@ export class MachineSet {
         if (!current() || this.syncAgain) return;
       }
     for (const slot of this.slots.values()) {
-      if (!slot.record.member || slot === source) continue;
+      // No background route refresh for a paused machine or one whose access was confirmed
+      // revoked: its addresses are learned again only after a manual reconnect or re-enable.
+      if (!slot.record.member || slot === source || slot.record.paused || slot.deauthorized || slot.refusal) continue;
       try {
         const result = await inner.call("network.routes", { machine_id: slot.record.machineId });
         if (!current() || this.syncAgain) return;
@@ -2247,7 +2713,7 @@ export class MachineSet {
 
 /** A machine the set dials itself that is not connected. One with an attempt under way joins it (`connectSlot`). */
 function wantsDial(slot: Slot): boolean {
-  return !slot.external && !slot.record.paused && !slot.deauthorized && !LIVE.has(slot.status) && slot.status !== "unpaired";
+  return !slot.external && !slot.record.paused && !slot.deauthorized && !slot.refusal && !LIVE.has(slot.status) && slot.status !== "unpaired";
 }
 
 /** A `network.changed` payload that is a whole `NetworkStatus` (older daemons send `{}`). */

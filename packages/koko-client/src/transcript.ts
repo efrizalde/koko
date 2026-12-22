@@ -1,6 +1,6 @@
 import type { ProviderUsage } from "./types.ts"
 import { mediaSource } from "./responseImages.ts"
-import { backgroundCompactionDiscardedText, backgroundCompactionText } from "./compaction.ts"
+import { backgroundCompactionDiscardedText, backgroundCompactionText, harnessCompaction } from "./compaction.ts"
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 import { applyMessagePinEvent, sortMessagePins } from "./messagePins.ts"
@@ -22,7 +22,10 @@ import type {
   HistoryItem,
   JsonValue,
   NoticeLevel,
+  OutsideEdits,
   OutsideRepoChange,
+  PermissionMode,
+  ProviderKind,
   PullRequestLink,
   RequestAnswerer,
   RewindConversation,
@@ -97,6 +100,11 @@ export type Block =
       costUsd: number | null
       durationMs: number
       terminalMessageId: string | null
+      /** A late report reopened this settled response as its own segment at
+       * this time; the segment's elapsed time counts from here. Live only:
+       * a reload derives the segment from the work after this end. */
+      resumedAt?: string
+      resumedSeq?: number
       error: string | null
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
@@ -154,8 +162,14 @@ export type Block =
     }
   /** The model or effort changed before the next turn, on the same account ("Opus 5.5 · High"). */
   | { kind: "settings_changed"; id: string; turnId: TurnId; at: string; seq: number; change: SettingsChange }
+  /** The permission mode or branch changed before the next turn; each pair only when that part changed. */
+  | { kind: "context_changed"; id: string; turnId: TurnId; at: string; seq: number; permissionMode: PermissionMode | null; previousPermissionMode: PermissionMode | null; branch: string | null; previousBranch: string | null }
+  /** A held send's agent finished updating before the next turn. */
+  | { kind: "agent_updated"; id: string; turnId: TurnId; at: string; seq: number; provider: ProviderKind }
   /** Deselected repositories of a group worktree thread changed outside its worktree during this turn. */
   | { kind: "outside_repo_changed"; id: string; turnId: TurnId; at: string; seq: number; repos: OutsideRepoChange[] }
+  /** This turn's tool records show edits outside the thread's folder, which its diff cannot show. */
+  | { kind: "outside_edits_detected"; id: string; turnId: TurnId; at: string; seq: number; edits: OutsideEdits }
   /** A pull request this turn created or pushed to: clients draw a live card under the turn. */
   | { kind: "pull_request"; id: string; turnId: TurnId; at: string; seq: number; link: PullRequestLink }
   | IdleCompactionBlock
@@ -187,6 +201,8 @@ export interface ThreadState {
   notes?: import("./types.ts").ThreadNotes
   /** Pinned messages in transcript order. */
   pins?: import("./types.ts").MessagePin[]
+  /** The thread's persistent goal (#114); `null` when none is set. */
+  goal?: import("./types.ts").ThreadGoal | null
   thread: Thread | null
   blocks: Block[]
   pendingQuestions?: import("./types.ts").AsyncQuestionRequest[]
@@ -194,6 +210,8 @@ export interface ThreadState {
   checkpoints: Checkpoint[]
   providerCommands?: import("./types.ts").ProviderCommand[]
   providerUsage?: ProviderUsage
+  /** The meter has no fresh figure: "unknown" after a compaction, "cleared" for a fresh session. Absent once the agent reports context again. */
+  contextMeter?: "unknown" | "cleared"
   subagentMessages?: import("./types.ts").SubagentMessage[]
   lastSeq: number
   loaded: boolean
@@ -205,6 +223,7 @@ export interface ThreadState {
 
 export const emptyThreadState = (): ThreadState => ({
   pins: [],
+  goal: null,
   thread: null,
   blocks: [],
   pendingApprovals: [],
@@ -220,11 +239,14 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     notes: res.notes,
     // A transcript-only page omits pins; keep what the open state folded.
     pins: res.pins !== undefined ? sortMessagePins(res.pins) : prev?.pins ?? [],
+    // A full page answers the goal explicitly (`null` for none); only an
+    // older daemon omits it, and then the folded state stands.
+    goal: res.goal !== undefined ? res.goal : prev?.goal ?? null,
     subagentMessages: prev?.subagentMessages,
     providerCommands: res.provider_commands ?? [],
     providerUsage: res.provider_usage ?? {},
     thread: res.thread,
-    blocks: settleIdleCompactions(foldAccountNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b)))),
+    blocks: settleIdleCompactions(foldCompactionNotices(foldAccountNotices(foldRetryNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b)))))),
     pendingApprovals: res.pending_approvals,
     pendingQuestions: res.pending_questions ?? [],
     checkpoints: prev?.checkpoints ?? [],
@@ -249,7 +271,7 @@ export function prependThreadHistory(base: ThreadState, page: ThreadsGetResult, 
   let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false, openingGap: openingGapFilled(gap, page.next_before_seq) ? null : gap ?? null }
   for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false, openingGap: next.openingGap }
   // A wait on the older page and its end on the newer one are one line.
-  next.blocks = foldAccountNotices(next.blocks)
+  next.blocks = foldCompactionNotices(foldRetryNotices(foldAccountNotices(next.blocks)))
   const currentById = new Map(visible.blocks.map((block) => [key(block), block]))
   next.blocks = next.blocks.map((block) => {
     const current = currentById.get(key(block))
@@ -271,10 +293,10 @@ export function applyBackgroundEvent(state: ThreadState, event: ThreadEvent): Th
   const compact = compactThreadState(state)
   switch (event.kind) {
     case "thread_created": case "thread_updated": case "thread_archived":
-    case "thread_notes_updated": case "message_pin_updated":
+    case "thread_notes_updated": case "message_pin_updated": case "thread_goal_updated":
     case "approval_requested": case "user_input_requested": case "approval_resolved":
     case "async_questions_requested": case "async_questions_answered":
-    case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared":
+    case "provider_commands_updated": case "provider_usage_updated": case "session_transitioned": case "context_rotated": case "session_cleared": case "provider_notice": case "background_compaction_switched": case "turn_completed": case "turn_failed":
     case "interaction_mode_changed":
     case "subagent_message_updated":
       return compactThreadState(applyEvent(compact, event))
@@ -360,6 +382,8 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       }
     case "outside_repo_changed":
       return { kind: "outside_repo_changed", id: `outside:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, repos: e.repos }
+    case "outside_edits_detected":
+      return { kind: "outside_edits_detected", id: `outside-edits:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, edits: e.edits }
     case "pull_request_linked":
       return { kind: "pull_request", id: pullRequestBlockId(e.turn_id, e.link), turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, link: e.link }
     case "session_cleared":
@@ -379,10 +403,14 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       }
     case "settings_changed":
       return { kind: "settings_changed", id: `settings:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, change: settingsChangeOf(e) }
+    case "context_changed":
+      return contextChangedBlock(e.turn_id, e.at, e.seq ?? 0, e)
+    case "agent_updated":
+      return { kind: "agent_updated", id: `agent-updated:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, provider: e.provider }
     case "turn_summary":
       return {
         kind: "turn_end",
-        id: `end:${e.turn_id}`,
+        id: `end:${e.turn_id}:${e.seq ?? 0}`,
         turnId: e.turn_id,
         at: e.at,
         seq: e.seq ?? 0,
@@ -425,21 +453,16 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   ) {
     return { ...state, lastSeq: ev.seq }
   }
-  // Older daemons settled the foreground result and emitted later root
-  // output without a turn id. Its terminal id is provisional, not the final
-  // answer. Restrict this repair to those unscoped historical events.
-  if (ev.turn_id == null && (isAssistantEvent(ev) || ev.kind === "tool_call_started") &&
-    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")) {
-    blocks = blocks.map((block) => block.kind === "turn_end" && block.turnId === turnId && block.terminalMessageId !== null
-      ? { ...block, terminalMessageId: null }
-      : block)
-  }
+  // Output after a settled response (a late background report, scoped or
+  // from an older daemon without a turn id) opens its own segment in
+  // `groupTurns`; the settled response keeps its answer and fold.
   let pendingQuestions = state.pendingQuestions ?? []
   let pending = state.pendingApprovals
   let checkpoints = state.checkpoints
   let thread = state.thread
   let notes = state.notes
   let pins = state.pins ?? []
+  let goal = state.goal ?? null
 
   switch (ev.kind) {
     case "message_pin_updated":
@@ -447,6 +470,10 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     case "thread_notes_updated":
       if (!notes || ev.notes.revision >= notes.revision) notes = ev.notes
+      break
+    case "thread_goal_updated":
+      // Whole-record replace; a clear carries no goal. No transcript row.
+      goal = ev.goal ?? null
       break
     case "message_steered":
       if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
@@ -471,9 +498,19 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       pendingQuestions = pendingQuestions.filter((request) => request.id !== ev.request_id)
       if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
       break
-    case "turn_resumed":
-      blocks = blocks.filter((block) => block.kind !== "turn_end" || block.turnId !== turnId)
+    case "turn_resumed": {
+      // The settled response stays settled; the report opens its own
+      // segment, timed from the resume.
+      let lastEnd = -1
+      blocks.forEach((block, index) => {
+        if (block.kind === "turn_end" && block.turnId === turnId) lastEnd = index
+      })
+      if (lastEnd >= 0) {
+        const end = blocks[lastEnd]!
+        if (end.kind === "turn_end") blocks = replaceAt(blocks, lastEnd, { ...end, resumedAt: at, resumedSeq: ev.seq })
+      }
       break
+    }
     case "turn_started": {
       // A retried user message that was already written, written again
       // under its own id: the new copy supersedes the old one and the
@@ -577,7 +614,12 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
           text: recovered.text, thinking: recovered.thinking ?? "", thinkingComplete: true, complete: true }
         blocks = [...blocks.slice(0, index), block, ...blocks.slice(index)]
       }
-      blocks = blocks.map(block => block.kind === "turn_end" && block.turnId === turnId ? { ...block, terminalMessageId: ev.terminal_message_id } : block)
+      blocks = blocks.map((block, index) =>
+        block.kind === "turn_end" && block.turnId === turnId &&
+          !blocks.slice(index + 1).some((later) => later.kind === "turn_end" && later.turnId === turnId)
+          ? { ...block, terminalMessageId: ev.terminal_message_id }
+          : block,
+      )
       break
     }
     case "tool_call_started":
@@ -675,46 +717,45 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       if (b && b.kind === "approval") blocks = replaceAt(blocks, idx, { ...b, decision: ev.decision, ...(ev.answered_by ? { answeredBy: ev.answered_by } : {}) })
       break
     }
-    case "turn_completed":
-      // A turn settles once: a repeated settlement replaces its ending
-      // instead of stacking a second one under the same question.
-      blocks = [
-        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
-        {
-          kind: "turn_end",
-          id: `end:${turnId}`,
-          turnId,
-          at,
-          seq: ev.seq,
-          stopReason: ev.stop_reason,
-          usage: ev.usage,
-          costUsd: ev.cost_usd,
-          durationMs: ev.duration_ms,
-          terminalMessageId: ev.terminal_message_id ?? null,
-          error: null,
-        },
-      ]
+    case "turn_completed": {
+      // Each response segment settles once: a repeated settlement replaces
+      // its ending, while a late report's segment earns its own.
+      blocks = settleSegment(finishTurn(blocks, turnId), {
+        kind: "turn_end",
+        id: `end:${turnId}:${ev.seq}`,
+        turnId,
+        at,
+        seq: ev.seq,
+        stopReason: ev.stop_reason,
+        usage: ev.usage,
+        costUsd: ev.cost_usd,
+        durationMs: ev.duration_ms,
+        terminalMessageId: ev.terminal_message_id ?? null,
+        error: null,
+      })
+      const idleAt = findIdleCompaction(blocks, turnId)
+      const idleBlock = idleAt >= 0 ? blocks[idleAt] as IdleCompactionBlock : null
       blocks = finishIdleCompaction(blocks, turnId, at, ev.stop_reason !== "completed")
+      if (idleBlock && !idleBlock.finishedAt && ev.stop_reason === "completed")
+        return { ...state, blocks, ...afterCompaction(state, idleBlock.contextAfter), lastSeq: ev.seq }
       break
+    }
     case "turn_failed":
-      // The latest error is the one that shows.
-      blocks = [
-        ...finishTurn(blocks, turnId).filter((block) => block.kind !== "turn_end" || block.turnId !== turnId),
-        {
-          kind: "turn_end",
-          id: `end:${turnId}`,
-          turnId,
-          at,
-          seq: ev.seq,
-          stopReason: "error",
-          usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-          costUsd: null,
-          durationMs: 0,
-          terminalMessageId: null,
-          error: ev.error,
-          ...(ev.problem ? { problem: ev.problem } : {}),
-        },
-      ]
+      // The latest error is the one that shows for its segment.
+      blocks = settleSegment(finishTurn(blocks, turnId), {
+        kind: "turn_end",
+        id: `end:${turnId}:${ev.seq}`,
+        turnId,
+        at,
+        seq: ev.seq,
+        stopReason: "error",
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+        costUsd: null,
+        durationMs: failedTurnDuration(blocks, turnId, at),
+        terminalMessageId: null,
+        error: ev.error,
+        ...(ev.problem ? { problem: ev.problem } : {}),
+      })
       blocks = finishIdleCompaction(blocks, turnId, at, true)
       break
     case "subagent_message_updated": {
@@ -727,16 +768,16 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       return { ...state, providerCommands: ev.commands, lastSeq: ev.seq }
     case "session_transitioned":
       // No text: an account switch whose accounts share the conversation; its "Switched to" line stands alone.
-      if (!ev.text) return { ...state, providerUsage: undefined, providerCommands: [], lastSeq: ev.seq }
+      if (!ev.text) return { ...state, providerUsage: undefined, contextMeter: undefined, providerCommands: [], lastSeq: ev.seq }
       // A harness switch's record carries its handoff summary and the facts
       // Koko carried, expandable on the row: visible, not hidden prompt text.
       const data = ev.handoff_summary ? { kind: "harness_switch", from: ev.from, to: ev.to, summary: ev.handoff_summary, source: ev.handoff_source ?? null, facts: ev.carried_facts ?? null } : undefined
-      return { ...state, providerUsage: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text, ...(data ? { data } : {}) }], lastSeq: ev.seq }
+      return { ...state, providerUsage: undefined, contextMeter: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text, ...(data ? { data } : {}) }], lastSeq: ev.seq }
     case "provider_usage_updated": {
       const after = ev.usage.context?.used_tokens
       const idle = after === undefined ? -1 : findIdleCompaction(blocks, turnId)
       const next = idle < 0 ? blocks : replaceAt(blocks, idle, { ...(blocks[idle] as IdleCompactionBlock), contextAfter: after ?? null })
-      return { ...state, blocks: next, providerUsage: mergeProviderUsage(state.providerUsage, ev.usage), lastSeq: ev.seq }
+      return { ...state, blocks: next, providerUsage: mergeProviderUsage(state.providerUsage, ev.usage), contextMeter: ev.usage.context ? undefined : state.contextMeter, lastSeq: ev.seq }
     }
     case "idle_compaction_started":
       // The notice stands for the turn: its `/compact` message is Koko's, not the user's.
@@ -756,7 +797,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
           cost_usd: ev.cost_usd ?? null,
         }, null),
       )
-      break
+      return { ...state, blocks, ...afterCompaction(state, ev.context_tokens_after ?? null), lastSeq: ev.seq }
     case "background_compaction_discarded": {
       // Recorded between turns: it belongs to the latest one.
       const owner = turnId || latestTurnId(blocks)
@@ -777,6 +818,11 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       blocks = [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId, at, seq: ev.seq, level: "info", text: "Session resumed. Earlier messages are shown above." }]
       break
     case "provider_notice": {
+      // A recovered stream clears its reconnect warning: no leftover row.
+      if (noticeKind(ev.data) === "stream_reconnect_cleared") {
+        blocks = blocks.filter((block) => !(block.kind === "notice" && noticeKind(block.data) === "stream_reconnect"))
+        break
+      }
       const idle = ev.level === "info" ? findIdleCompaction(blocks, turnId) : -1
       if (idle >= 0) {
         // The harness's own compaction notices fold into the idle compaction's row.
@@ -785,6 +831,8 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         break
       }
       blocks = appendNotice(blocks, noticeBlock(turnId, at, ev.seq, ev.level, ev.text, ev.data, ev.problem))
+      const compacted = ev.level === "info" ? harnessCompaction(ev.text, ev.data) : null
+      if (compacted?.state === "done") return { ...state, blocks, ...afterCompaction(state, compacted.after), lastSeq: ev.seq }
       break
     }
     case "checkpoint_updated": {
@@ -801,6 +849,13 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       if (owner) blocks = [...blocks, { kind: "outside_repo_changed", id: `outside:${ev.seq}`, turnId: owner, at, seq: ev.seq, repos: ev.repos }]
       break
     }
+    case "outside_edits_detected": {
+      // Recorded after the turn ends; it belongs to that turn.
+      const owner = turnId || latestTurnId(blocks)
+      if (owner && !blocks.some((block) => block.id === `outside-edits:${ev.seq}`))
+        blocks = [...blocks, { kind: "outside_edits_detected", id: `outside-edits:${ev.seq}`, turnId: owner, at, seq: ev.seq, edits: ev.edits }]
+      break
+    }
     case "pull_request_linked": {
       // Recorded after the turn ends; the card belongs to that turn. One card per pull request per turn.
       const owner = turnId || latestTurnId(blocks)
@@ -813,7 +868,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       // commands until it reports its own; plan limits are the account's and stay.
       const owner = turnId || latestConversationTurnId(blocks)
       if (owner && !blocks.some((block) => block.id === `cleared:${ev.seq}`)) blocks = [...blocks, { kind: "session_cleared", id: `cleared:${ev.seq}`, turnId: owner, at, seq: ev.seq }]
-      return { ...state, providerUsage: withoutContext(state.providerUsage), blocks, lastSeq: ev.seq }
+      return { ...state, providerUsage: withoutContext(state.providerUsage), contextMeter: "cleared", blocks, lastSeq: ev.seq }
     }
     case "turn_settings_changed": {
       const owner = turnId || latestConversationTurnId(blocks)
@@ -842,10 +897,21 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       }
       break
     }
+    case "turn_context_changed": {
+      const owner = turnId || latestConversationTurnId(blocks)
+      if (owner && !blocks.some((block) => block.id === `context:${ev.seq}`)) blocks = [...blocks, contextChangedBlock(owner, at, ev.seq, ev)]
+      break
+    }
+    case "send_agent_update_wait_ended": {
+      // The pending bubble carries the wait (`pendingSends.ts`); a finished update is also a line after the turn
+      // it followed, as the daemon's replay shows it (`agent_updated`).
+      const owner = ev.outcome === "succeeded" ? turnId || latestConversationTurnId(blocks) : null
+      const id = `agent-updated:${ev.seq}`
+      if (owner && !blocks.some((block) => block.id === id)) blocks = [...blocks, { kind: "agent_updated", id, turnId: owner, at, seq: ev.seq, provider: ev.provider }]
+      break
+    }
     case "send_waiting_for_agent_update":
-    case "send_agent_update_wait_ended":
-      // The pending bubble carries this state (`pendingSends.ts`); it is
-      // never a transcript row, so history replay shows nothing for it.
+      // The pending bubble carries this state (`pendingSends.ts`); it is never a transcript row.
       break
     case "provider_session_bound":
       break
@@ -881,7 +947,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         blocks = [...blocks, { kind: "rotation", id, turnId: turnId || latestConversationTurnId(blocks), at, seq: ev.seq, rotationId: ev.rotation_id, usedTokens: 0, windowTokens: null, edited: false, ...settled }]
       }
       const providerUsage = ev.session_kept ? state.providerUsage : withoutContext(state.providerUsage)
-      return { ...state, providerUsage, blocks, lastSeq: ev.seq }
+      return { ...state, providerUsage, contextMeter: ev.session_kept ? state.contextMeter : "cleared", blocks, lastSeq: ev.seq }
     }
     case "handoff_edited": {
       const index = blocks.findIndex((block) => block.id === `rotation:${ev.rotation_id}`)
@@ -908,7 +974,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     default:
       break
   }
-  return { subagentMessages: state.subagentMessages, notes, pins, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
+  return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, contextMeter: state.contextMeter, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
 }
 
 /** A model or effort change between turns: what it was and what it is now (absent: the harness default). */
@@ -924,17 +990,71 @@ function settingsChangeOf(source: { provider: import("./types.ts").ProviderInsta
   return { provider: source.provider, model: source.model ?? null, effort: source.effort ?? null, previousModel: source.previous_model ?? null, previousEffort: source.previous_effort ?? null }
 }
 
+/** A change as the event line shows it: "Effort: Medium → High". `before` is null when nothing was recorded before. */
+export interface ChangeParts {
+  label?: string
+  before: string | null
+  after: string
+}
+
+export const changeText = (parts: ChangeParts): string =>
+  `${parts.label ? `${parts.label}: ` : ""}${parts.before ? `${parts.before} → ` : ""}${parts.after}`
+
 /**
- * The line a settings change shows: "Opus 5.5 · High" when the model changed, "Effort: High" when only the
- * effort did. `modelName` and `effortName` turn ids into the words the client's pickers use.
+ * Before and after of a settings change: "Sonnet 5.5 → Opus 5.5" when only the model changed, "Sonnet 5.5 · Medium →
+ * Opus 5.5 · High" when both did, "Effort: Medium → High" when only the effort did. `modelName` and `effortName` turn
+ * ids into the words the client's pickers use.
  */
+export function settingsChangeParts(change: SettingsChange, modelName: (model: string) => string, effortName: (effort: string) => string): ChangeParts {
+  const model = (id: string | null) => (id ? modelName(id) : "Default model")
+  const effort = (id: string | null) => (id ? effortName(id) : "Default")
+  if (change.model === change.previousModel) return { label: "Effort", before: effort(change.previousEffort), after: effort(change.effort) }
+  if (change.effort === change.previousEffort) return { before: model(change.previousModel), after: model(change.model) }
+  return { before: `${model(change.previousModel)} · ${effort(change.previousEffort)}`, after: `${model(change.model)} · ${effort(change.effort)}` }
+}
+
+/** The settings change as one line of text (`settingsChangeParts`). */
 export function settingsChangeText(change: SettingsChange, modelName: (model: string) => string, effortName: (effort: string) => string): string {
-  const effort = change.effort ? effortName(change.effort) : null
-  if (change.model !== change.previousModel) {
-    const model = change.model ? modelName(change.model) : "Default model"
-    return effort ? `${model} · ${effort}` : model
+  return changeText(settingsChangeParts(change, modelName, effortName))
+}
+
+function contextChangedBlock(
+  turnId: TurnId,
+  at: string,
+  seq: number,
+  e: { permission_mode?: PermissionMode | null; previous_permission_mode?: PermissionMode | null; branch?: string | null; previous_branch?: string | null },
+): Extract<Block, { kind: "context_changed" }> {
+  return {
+    kind: "context_changed", id: `context:${seq}`, turnId, at, seq,
+    permissionMode: e.permission_mode ?? null, previousPermissionMode: e.previous_permission_mode ?? null,
+    branch: e.branch ?? null, previousBranch: e.previous_branch ?? null,
   }
-  return `Effort: ${effort ?? "Default"}`
+}
+
+/** The picker's words for a permission mode. */
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+  supervised: "Ask before acting",
+  "accept-edits": "Allow edits",
+  auto: "Automatic",
+  "full-access": "Full access",
+}
+
+/** "Ask before acting → Full access" for a permission change; null when the mode did not change. */
+export function permissionChangeParts(block: Extract<Block, { kind: "context_changed" }>): ChangeParts | null {
+  if (!block.permissionMode) return null
+  const after = PERMISSION_MODE_LABELS[block.permissionMode] ?? block.permissionMode
+  const before = block.previousPermissionMode ? PERMISSION_MODE_LABELS[block.previousPermissionMode] ?? block.previousPermissionMode : null
+  return { before, after }
+}
+
+export function permissionChangeText(block: Extract<Block, { kind: "context_changed" }>): string | null {
+  const parts = permissionChangeParts(block)
+  return parts ? changeText(parts) : null
+}
+
+/** "Now on feat/login" for a branch change; null when the branch did not change. */
+export function branchChangeText(block: Extract<Block, { kind: "context_changed" }>): string | null {
+  return block.branch ? `Now on ${block.branch}` : null
 }
 
 type NoticeBlock = Extract<Block, { kind: "notice" }>
@@ -967,12 +1087,63 @@ const HOOK_ROW_SCAN = 24
 /** Add a notice, folding a hook warning into the row before it: the same turn, and either the same call or nothing but that row
  * since. Claude Code sends one warning per hook, so eight failing hooks are one row of eight, not eight rows. */
 function appendNotice(blocks: Block[], block: NoticeBlock): Block[] {
+  const compaction = foldCompaction(blocks, block)
+  if (compaction) return compaction
+  // Retry and reconnect repeats merge into the row before them under their
+  // stable identity, showing the latest attempt; a changed reason is new.
+  const identity = retryIdentity(block.data)
+  const last = blocks[blocks.length - 1]
+  if (identity && last?.kind === "notice" && last.turnId === block.turnId && retryIdentity(last.data) === identity) {
+    return replaceAt(blocks, blocks.length - 1, { ...last, level: block.level, text: block.text, at: block.at, data: block.data })
+  }
   const hook = block.hooks?.length === 1 ? block.hooks[0]! : null
   const target = hook ? findHookRow(blocks, block.turnId, hook.toolUseId) : -1
   if (target < 0) return [...blocks, block]
   const row = blocks[target] as NoticeBlock
   const hooks = [...(row.hooks ?? []), hook!]
   return replaceAt(blocks, target, { ...row, hooks, text: hookWarningTitle(hooks.length) })
+}
+
+/** How far back a finished compaction looks for the row of its start. */
+const COMPACTION_ROW_SCAN = 24
+
+/** The open "Compacting context…" row of `turnId`: the latest compaction row of the turn, if it has not finished. */
+function findRunningCompaction(blocks: readonly Block[], turnId: TurnId): number {
+  for (let i = blocks.length - 1; i >= 0 && blocks.length - i <= COMPACTION_ROW_SCAN; i--) {
+    const block = blocks[i]!
+    if (block.turnId !== turnId) return -1
+    if (block.kind !== "notice") continue
+    const compaction = harnessCompaction(block.text, block.data)
+    if (compaction) return compaction.state === "running" ? i : -1
+  }
+  return -1
+}
+
+/** A harness compaction is one row: its finish replaces its start in place (keeping the row's identity, so the row
+ * settles rather than a second one appearing), and a repeated start is dropped. `null` for any other notice. */
+function foldCompaction(blocks: Block[], block: NoticeBlock): Block[] | null {
+  const compaction = harnessCompaction(block.text, block.data)
+  if (!compaction) return null
+  const open = findRunningCompaction(blocks, block.turnId)
+  if (open < 0) return [...blocks, block]
+  if (compaction.state === "running") return blocks
+  const start = blocks[open] as NoticeBlock
+  const started = harnessCompaction(start.text, start.data)
+  const done = (jsonObject(block.data) ?? {}) as Record<string, JsonValue>
+  const data: Record<string, JsonValue> = {
+    ...done,
+    compaction_started_at: start.at,
+    ...(done.trigger === undefined && started?.trigger ? { trigger: started.trigger } : {}),
+  }
+  return replaceAt(blocks, open, { ...start, level: block.level, text: block.text, at: block.at, data })
+}
+
+/** `foldCompaction` over a list of rows, for a transcript read in one piece. */
+export function foldCompactionNotices(blocks: readonly Block[]): Block[] {
+  if (!blocks.some((block) => block.kind === "notice" && harnessCompaction(block.text, block.data))) return blocks as Block[]
+  let out: Block[] = []
+  for (const block of blocks) out = block.kind === "notice" ? foldCompaction(out, block) ?? [...out, block] : [...out, block]
+  return out
 }
 
 /** `appendNotice` over a list of rows, for a transcript read in one piece. Blocks with no hook warning are returned as they are. */
@@ -988,6 +1159,35 @@ export function foldHookNotices(blocks: readonly Block[]): Block[] {
       const hooks = [...(row.hooks ?? []), hook!]
       out[target] = { ...row, hooks, text: hookWarningTitle(hooks.length) }
     }
+  }
+  return out
+}
+
+function noticeKind(data: JsonValue | null | undefined): string | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null
+  const kind = (data as Record<string, JsonValue>).kind
+  return typeof kind === "string" ? kind : null
+}
+
+/** The stable identity a retry or reconnect warning merges under, when it carries one. */
+function retryIdentity(data: JsonValue | null | undefined): string | null {
+  const kind = noticeKind(data)
+  if (kind !== "provider_retry" && kind !== "stream_reconnect") return null
+  const key = (data as Record<string, JsonValue>).key
+  return typeof key === "string" ? `${kind}:${key}` : null
+}
+
+/** `appendNotice`'s retry merge over a list of rows, for a transcript read in
+ * one piece (a page boundary can split repeats the projection merged). */
+export function foldRetryNotices(blocks: readonly Block[]): Block[] {
+  if (!blocks.some((block) => block.kind === "notice" && retryIdentity(block.data))) return blocks as Block[]
+  const out: Block[] = []
+  for (const block of blocks) {
+    const identity = block.kind === "notice" ? retryIdentity(block.data) : null
+    const last = out[out.length - 1]
+    if (identity && block.kind === "notice" && last?.kind === "notice" && last.turnId === block.turnId && retryIdentity(last.data) === identity) {
+      out[out.length - 1] = { ...last, level: block.level, text: block.text, at: block.at, data: block.data }
+    } else out.push(block)
   }
   return out
 }
@@ -1108,6 +1308,7 @@ export function isHiddenBetweenText(
     case "visual":
     case "browser_open":
     case "outside_repo_changed":
+    case "outside_edits_detected":
     case "pull_request":
       return true
     default:
@@ -1293,10 +1494,58 @@ export function settleIdleCompactions(blocks: Block[]): Block[] {
   })
 }
 
+type TurnEndBlock = Extract<Block, { kind: "turn_end" }>
+
+/** Work that belongs to a response segment, as opposed to lines recorded
+ * after a turn (markers, cards) that stay with the settled segment. */
+function isResponseBlock(block: Block): boolean {
+  return (
+    block.kind === "assistant" ||
+    block.kind === "tool" ||
+    block.kind === "approval" ||
+    block.kind === "image" ||
+    block.kind === "visual" ||
+    block.kind === "browser_open" ||
+    block.kind === "runtime_task" ||
+    block.kind === "user"
+  )
+}
+
+/** Settle one segment: replace the last end only when nothing reopened or
+ * worked after it, else append this segment's own end. */
+function settleSegment(blocks: Block[], end: TurnEndBlock): Block[] {
+  let lastEnd = -1
+  blocks.forEach((block, index) => {
+    if (block.kind === "turn_end" && block.turnId === end.turnId) lastEnd = index
+  })
+  if (lastEnd >= 0) {
+    const previous = blocks[lastEnd]!
+    const reopened = previous.kind === "turn_end" && previous.resumedSeq !== undefined
+    const worked = blocks
+      .slice(lastEnd + 1)
+      .some((block) => block.turnId === end.turnId && isResponseBlock(block))
+    if (!reopened && !worked) return replaceAt(blocks, lastEnd, end)
+  }
+  return [...blocks, end]
+}
+
 function finishTurn(blocks: Block[], turnId: TurnId): Block[] {
   return blocks.map((b) =>
     b.turnId === turnId && (b.kind === "assistant" || b.kind === "tool") && !b.complete ? { ...b, complete: true } : b,
   )
+}
+
+/** `turn_failed` carries no duration: time it as the daemon's stored transcript does, from the turn's first
+ *  message, or from its latest reopening when a settled turn resumed. */
+function failedTurnDuration(blocks: Block[], turnId: string, at: string): number {
+  let start: string | undefined
+  for (const block of blocks) {
+    if (block.turnId !== turnId) continue
+    if (block.kind === "turn_end" && block.resumedAt) start = block.resumedAt
+    else if (block.kind === "user" && start === undefined) start = block.at
+  }
+  const ms = start === undefined ? NaN : Date.parse(at) - Date.parse(start)
+  return Number.isFinite(ms) && ms > 0 ? ms : 0
 }
 
 function findLast(blocks: Block[], id: string): number {
@@ -1314,6 +1563,15 @@ function replaceAt<T>(arr: T[], idx: number, value: T): T[] {
 
 export interface TurnGroup {
   turnId: TurnId
+  /** Identity of this response segment: the turn id for its first response,
+   * `turnId@seq` for a late report's segment. Row state and fold expansion
+   * key on this; daemon operations keep using `turnId`. */
+  key: string
+  /** When this segment started: the prompt, or the late report that reopened
+   * the turn. Elapsed time counts from here, never across the idle wait. */
+  startedAt: string
+  /** A late report's segment of an already settled turn. */
+  continuation: boolean
   user: Extract<Block, { kind: "user" }> | null
   /** Tool calls, thinking, notices and intermediate assistant text, in order. */
   images: Extract<Block, { kind: "image" }>[]
@@ -1346,10 +1604,12 @@ export interface TurnGroup {
   rewound: boolean
   /** Group worktree threads: repositories that changed outside the worktree during this turn. */
   outside?: Extract<Block, { kind: "outside_repo_changed" }>[]
+  /** Edits this turn's tool records show outside the thread's folder, in the order they were recorded. */
+  outsideEdits?: Extract<Block, { kind: "outside_edits_detected" }>[]
   /** Pull requests this turn created or pushed to, in the order they were linked. */
   pulls?: Extract<Block, { kind: "pull_request" }>[]
   /** Lines after this turn: "New session" (`/clear`) and model/effort changes, in order. */
-  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" }>[]
+  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" | "context_changed" | "agent_updated" }>[]
   running: boolean
 }
 
@@ -1441,7 +1701,9 @@ export function shouldRevealLiveText(text: string, complete: boolean): boolean {
   const trimmed = text.trim()
   if (!trimmed) return false
   if (complete) return true
-  return /\s/u.test(text) || Array.from(trimmed).length >= 12
+  // Eleven code points occupy at most 22 UTF-16 units. Only count the
+  // ambiguous short strings, especially for long unbroken code or URLs.
+  return trimmed.length > 22 || /\s/u.test(text) || (trimmed.length >= 12 && Array.from(trimmed).length >= 12)
 }
 
 function splitAssistantForPresentation(block: AssistantBlock): {
@@ -1623,14 +1885,17 @@ function joinHiddenSplits(work: Block[]): Block[] {
 /** Keep unchanged turns referentially stable while another turn streams.
  * Each transcript owns its cache; rewinds and thread switches release old entries. */
 export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
-  type Entry = { blocks: Block[]; group: TurnGroup; groupIndex: number }
+  type Entry = { blocks: Block[]; groups: TurnGroup[] }
   let cache = new Map<TurnId, Entry>()
   let previousBlocks: Block[] | null = null
   let previousGroups: TurnGroup[] = []
+  let hasReverts = false
 
   const rebuild = (blocks: Block[]): TurnGroup[] => {
     const byTurn = new Map<TurnId, Block[]>()
+    hasReverts = false
     for (const block of blocks) {
+      if (block.kind === "reverted") hasReverts = true
       const turn = byTurn.get(block.turnId)
       if (turn) turn.push(block)
       else byTurn.set(block.turnId, [block])
@@ -1642,13 +1907,12 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       let entry: Entry
       if (previous && previous.blocks.length === turnBlocks.length &&
         turnBlocks.every((block, index) => block === previous.blocks[index])) {
-        previous.groupIndex = groups.length
         entry = previous
       } else {
-        entry = { blocks: turnBlocks, group: groupTurns(turnBlocks)[0]!, groupIndex: groups.length }
+        entry = { blocks: turnBlocks, groups: groupTurns(turnBlocks) }
       }
       next.set(turnId, entry)
-      groups.push(entry.group)
+      groups.push(...entry.groups)
     }
     // Discarded and rewound are cross-turn facts (a revert on an earlier turn discards this one), so the
     // per-turn grouping above cannot see them. Recompute over every block; a cached group whose flags flip
@@ -1660,8 +1924,10 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       const rewoundFlag = rewound.has(group.turnId)
       if (group.discarded === discardedFlag && group.rewound === rewoundFlag) return
       const entry = next.get(group.turnId)!
-      entry.group = { ...group, discarded: discardedFlag, rewound: rewoundFlag }
-      groups[index] = entry.group
+      const updated = { ...group, discarded: discardedFlag, rewound: rewoundFlag }
+      const at = entry.groups.findIndex((candidate) => candidate.key === group.key)
+      if (at >= 0) entry.groups[at] = updated
+      groups[index] = updated
     })
     cache = next
     previousBlocks = blocks
@@ -1691,14 +1957,16 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       const after = blocks[changedIndex]!
       const entry = before.turnId === after.turnId ? cache.get(after.turnId) : undefined
       const turnIndex = entry?.blocks.indexOf(before) ?? -1
-      const workIndex = entry?.group.running ? entry.group.work.indexOf(before) : -1
-      if (entry && turnIndex !== -1 && workIndex !== -1 && before.kind === after.kind) {
+      const segmentIndex = entry?.groups.findIndex((group) => group.running && group.work.includes(before)) ?? -1
+      const segment = segmentIndex >= 0 ? entry!.groups[segmentIndex]! : undefined
+      const workIndex = segment ? segment.work.indexOf(before) : -1
+      if (entry && segment && turnIndex !== -1 && workIndex !== -1 && before.kind === after.kind) {
         // `entry.blocks` is private cache state. Updating it in place avoids a
         // second large pointer array; exposed group arrays remain immutable.
         entry.blocks[turnIndex] = after
-        const work = entry.group.work.slice()
+        const work = segment.work.slice()
         work[workIndex] = after
-        const group = { ...entry.group, work }
+        const group = { ...segment, work }
         if (after.kind === "approval") {
           const approvalIndex = group.approvals.indexOf(before as Extract<Block, { kind: "approval" }>)
           if (approvalIndex !== -1) {
@@ -1707,12 +1975,29 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
           }
         }
         Object.assign(group, liveTailIds(work))
-        entry.group = group
+        entry.groups[segmentIndex] = group
         const groups = previousGroups.slice()
-        groups[entry.groupIndex] = group
+        groups[previousGroups.indexOf(segment)] = group
         previousBlocks = blocks
         previousGroups = groups
         return groups
+      }
+    }
+    // A new block on the final turn can only change that turn's groups.
+    // Rewinds are cross-turn, and any changed prefix requires a full rebuild.
+    if (previousBlocks && !hasReverts && blocks.length === previousBlocks.length + 1) {
+      const tail = blocks[blocks.length - 1]!
+      const entry = cache.get(tail.turnId)
+      if (tail.kind !== "reverted" && entry?.groups.length && previousGroups.at(-1) === entry.groups.at(-1)) {
+        for (let i = 0; i < previousBlocks.length; i++) {
+          if (blocks[i] !== previousBlocks[i]) return rebuild(blocks)
+        }
+        const turn = [...entry.blocks, tail]
+        const groups = groupTurns(turn)
+        cache.set(tail.turnId, { blocks: turn, groups })
+        previousBlocks = blocks
+        previousGroups = previousGroups.slice(0, -entry.groups.length).concat(groups)
+        return previousGroups
       }
     }
     return rebuild(blocks)
@@ -1802,19 +2087,51 @@ export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
 
 export function groupTurns(blocks: Block[]): TurnGroup[] {
   const groups: TurnGroup[] = []
-  const byId = new Map<string, TurnGroup>()
-  const get = (turnId: TurnId) => {
-    let g = byId.get(turnId)
-    if (!g) {
-      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, discarded: false, rewound: false, running: false }
-      byId.set(turnId, g)
-      groups.push(g)
+  const currentByTurn = new Map<TurnId, TurnGroup>()
+  const segmentsByTurn = new Map<TurnId, number>()
+  const newSegment = (turnId: TurnId, first: Block | null, startedAt: string, keySeq: number): TurnGroup => {
+    const segment = segmentsByTurn.get(turnId) ?? 0
+    segmentsByTurn.set(turnId, segment + 1)
+    const g: TurnGroup = {
+      turnId,
+      key: segment === 0 ? turnId : `${turnId}@${keySeq}`,
+      startedAt: startedAt || first?.at || "",
+      continuation: segment > 0,
+      user: null,
+      images: [],
+      work: [],
+      answer: null,
+      liveTextId: null,
+      liveThinkingId: null,
+      approvals: [],
+      end: null,
+      reverted: null,
+      discarded: false,
+      rewound: false,
+      running: false,
     }
+    currentByTurn.set(turnId, g)
+    groups.push(g)
     return g
+  }
+  // Work after a settled segment is a late report's own response, with its
+  // own fold and elapsed time. Lines recorded after a turn (markers, cards)
+  // stay with the settled segment unless a resume already reopened it.
+  const get = (b: Block): TurnGroup => {
+    const current = currentByTurn.get(b.turnId)
+    if (!current) return newSegment(b.turnId, b, b.at, b.seq)
+    if (current.end && b.seq > current.end.seq) {
+      const resumedSeq = current.end.resumedSeq
+      const afterResume = resumedSeq !== undefined && b.seq > resumedSeq
+      if (isResponseBlock(b) || b.kind === "turn_end" || (afterResume && b.kind === "notice")) {
+        return newSegment(b.turnId, b, current.end.resumedAt ?? b.at, resumedSeq ?? b.seq)
+      }
+    }
+    return current
   }
   for (const b of blocks) {
     if (b.kind === "assistant" && b.complete && !b.text.trim() && !b.thinking.trim()) continue
-    const g = get(b.turnId)
+    const g = get(b)
     if (b.kind === "tool" && b.mcpApp && b.origin.kind === "root") {
       (g.apps ??= []).push(b)
       continue
@@ -1847,11 +2164,16 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
       case "outside_repo_changed":
         (g.outside ??= []).push(b)
         break
+      case "outside_edits_detected":
+        (g.outsideEdits ??= []).push(b)
+        break
       case "pull_request":
         (g.pulls ??= []).push(b)
         break
       case "session_cleared":
       case "settings_changed":
+      case "context_changed":
+      case "agent_updated":
       case "forked":
         (g.markers ??= []).push(b)
         break
@@ -1859,12 +2181,22 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         g.work.push(b)
     }
   }
+  // A resume with no work yet still opens the segment, so its working header
+  // counts from the report instead of the original prompt.
+  for (const current of [...currentByTurn.values()]) {
+    if (!current.end?.resumedAt) continue
+    const at = groups.indexOf(current)
+    const g = newSegment(current.turnId, null, current.end.resumedAt, current.end.resumedSeq ?? current.end.seq)
+    groups.splice(groups.indexOf(g), 1)
+    groups.splice(at + 1, 0, g)
+  }
   const discarded = discardedTurnIds(blocks)
   const rewound = rewoundTurnIds(blocks)
   for (const g of groups) {
     g.discarded = discarded.has(g.turnId)
     g.rewound = rewound.has(g.turnId)
-    g.running = !g.end && !!g.user
+    if (g.user) g.startedAt = g.user.at
+    g.running = !g.end && (!!g.user || g.continuation)
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter
     // this gallery and remain inside their originating tool.
@@ -1930,12 +2262,25 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
 type Limit = NonNullable<ProviderUsage["limits"]>[number]
 const sameLimit = (old: Limit, next: Limit) => old.window_minutes != null && next.window_minutes != null ? old.window_minutes === next.window_minutes : old.name === next.name
 
+/**
+ * The daemon's `UsageLimit::take_reset_from`: a reported time wins, reported text
+ * replaces a time that passed but not one still ahead, and silence keeps what was known.
+ */
+function mergedReset(old: Limit | undefined, next: Limit, now = Date.now()): Pick<Limit, "resets_at" | "resets_text"> {
+  // Text rides along only when there is some, as it does on the wire.
+  const reset = (resets_at: number | null, resets_text?: string | null) => (resets_text ? { resets_at, resets_text } : { resets_at })
+  if (next.resets_at != null) return reset(next.resets_at)
+  if (next.resets_text) return old?.resets_at != null && old.resets_at * 1000 > now ? reset(old.resets_at) : reset(null, next.resets_text)
+  return reset(old?.resets_at ?? null, old?.resets_text)
+}
+
 function mergeProviderUsage(previous: ProviderUsage | undefined, next: ProviderUsage): ProviderUsage {
   const limits = [...(previous?.limits ?? [])]
-  for (const limit of next.limits ?? []) {
+  for (const reported of next.limits ?? []) {
+    const { resets_text: _, ...limit } = reported
     const index = limits.findIndex((old) => sameLimit(old, limit))
     const old = index >= 0 ? limits[index] : undefined
-    const merged = { ...limit, window_minutes: limit.window_minutes ?? old?.window_minutes ?? null, resets_at: limit.resets_at ?? old?.resets_at ?? null }
+    const merged = { ...limit, window_minutes: limit.window_minutes ?? old?.window_minutes ?? null, ...mergedReset(old, reported) }
     if (index >= 0) limits[index] = merged
     else limits.push(merged)
   }
@@ -1946,4 +2291,12 @@ function mergeProviderUsage(previous: ProviderUsage | undefined, next: ProviderU
 function withoutContext(usage: ProviderUsage | undefined): ProviderUsage | undefined {
   if (!usage?.limits?.length) return undefined
   return { limits: usage.limits }
+}
+
+/** After a compaction: a reported size is the fresh figure; without one the meter
+ * reads unknown instead of keeping the pre-compaction count. */
+function afterCompaction(state: ThreadState, after: number | null): Pick<ThreadState, "providerUsage" | "contextMeter"> {
+  const window = state.providerUsage?.context?.window_tokens
+  if (after !== null && after >= 0 && window) return { providerUsage: { ...state.providerUsage, context: { used_tokens: after, window_tokens: window } }, contextMeter: undefined }
+  return { providerUsage: withoutContext(state.providerUsage), contextMeter: "unknown" }
 }

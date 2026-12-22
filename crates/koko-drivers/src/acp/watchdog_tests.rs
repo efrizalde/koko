@@ -65,6 +65,7 @@ def housekeeping(sid):
         send({"method": "session/update", "params": {"sessionId": sid, "update": updates[i % len(updates)]}})
         i += 1
 prompts = 0
+wedged_id = None
 for line in sys.stdin:
     msg = json.loads(line)
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
@@ -75,10 +76,12 @@ for line in sys.stdin:
         send({"id": mid, "result": {"sessionId": "s1"}})
     elif method == "session/cancel":
         stop.set()
+        send({"id": wedged_id, "result": {"stopReason": "cancelled"}})
     elif method == "session/prompt":
         prompts += 1
         sid = params["sessionId"]
         if prompts == 1:
+            wedged_id = mid
             threading.Thread(target=housekeeping, args=(sid,), daemon=True).start()
         else:
             send({"method": "session/update", "params": {"sessionId": sid, "update":
@@ -127,6 +130,7 @@ async fn a_wedged_prompt_fails_at_the_budget_despite_housekeeping_and_the_sessio
         binary: Some(binary),
         env: [(turn::INACTIVITY_ENV.to_string(), "1".to_string())].into_iter().collect(),
         compaction: Default::default(),
+        additional_dirs: Vec::new(),
     };
     // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
     let mut attempts = 0;

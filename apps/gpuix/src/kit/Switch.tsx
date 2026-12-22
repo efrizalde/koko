@@ -12,6 +12,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { over } from '../theme.ts'
 import { useTheme } from '../ui.tsx'
 import { useControls } from './controls.ts'
+import { focusVisibleOutline } from './focusOutline.ts'
 
 /** CSS `ease-out` (the keyword, not the `--ease-out` token). */
 const CSS_EASE_OUT: [number, number, number, number] = [0, 0, 0.58, 1]
@@ -125,7 +126,7 @@ export function Switch({ checked: checkedProp, defaultChecked = false, onChecked
       onBlur={focus.handlers.onBlur}
       onClick={toggle}
       onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { focus.keyed(); toggle() } }}
-      style={{ position: 'relative', width: 32, height: 20, flexShrink: 0, borderRadius: 10, cursor: disabled ? 'not-allowed' : 'pointer', ...(disabled ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }), ...style }}
+      style={{ position: 'relative', width: 32, height: 20, flexShrink: 0, borderRadius: 10, cursor: disabled ? 'not-allowed' : 'pointer', ...(disabled ? {} : { focusVisible: focusVisibleOutline(c.focus, checked) }), ...style }}
     >
       <div style={{ ...layer, backgroundColor: d(c.switch.off) }} />
       {PATCHED_NATIVE

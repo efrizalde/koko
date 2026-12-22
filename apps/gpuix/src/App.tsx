@@ -67,8 +67,11 @@ import { startAgentToasts } from './shell/agentToasts.ts'
 import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
+import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
+import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
-import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
+import { startFollowWatch } from './pulls/follow.ts'
+import { ConnectionShield, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
 import { MemoryBanner } from './shell/MemoryBanner.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
@@ -208,7 +211,9 @@ function Workspace() {
     startTerminalNotifications()
     startProactivePanels()
     startOsBadge()
+    startTurnAnnouncer()
     startRequestProgress()
+    startFollowWatch()
     installWindowSurface()
   }, [connectionStatus])
 
@@ -293,7 +298,6 @@ function Workspace() {
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
             <PageArea page={page} settingsOpen={settingsOpen} welcome={welcome} />
             <MemoryBanner />
-            <ConnectionBanner />
             </div>
             {/* Settings covers the workspace, dock included, as on the desktop. */}
             {!settingsOpen && <Dock sidebarOpen={panelOpen} />}
@@ -307,6 +311,7 @@ function Workspace() {
       </>}
       <OnboardingLayer show={onboarding} />
       <HandoffController />
+      <TurnAnnouncer />
       <Palette />
       <ThreadSwitcher />
       <NewChatFromSelectionOverlay />
@@ -323,6 +328,8 @@ function Workspace() {
       <GhSetupSheet />
       <Toaster />
       <ZoomPill />
+      {/* While the daemon connection is lost, nothing in the window takes a click (`shell/Connection.tsx`). */}
+      <ConnectionShield paused={onboarding && !releasing} />
       <AppUpdateSurface />
       <WhatsNewSurface />
       <HarnessUpdatesFollower />

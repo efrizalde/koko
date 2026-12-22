@@ -300,6 +300,7 @@ impl Orchestrator {
             None => {
                 self.create_thread_with_id(
                     methods::ThreadsCreateParams {
+                        roots: None,
                         pin_account: false,
                         project_id: Some(project_id),
                         provider: params.provider,
@@ -566,6 +567,7 @@ impl Orchestrator {
         let thread = self
             .create_thread_with_id(
                 methods::ThreadsCreateParams {
+                    roots: None,
                     pin_account: false,
                     project_id: Some(project_id),
                     provider: params.provider.clone(),
@@ -719,7 +721,7 @@ impl Orchestrator {
         match route {
             Route::Saved(task) => Ok(TaskItemsFollowupResult { task: *task, sent_to: None }),
             Route::Queue(thread_id) => {
-                self.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message })?;
+                self.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id, message, paused: false })?;
                 self.task_with_sent_to(params.id, thread_id)
             }
             Route::Send(thread_id) => {
@@ -1730,6 +1732,7 @@ mod tests {
         fn manual_run(&self, task: &TaskItem) -> Thread {
             let now = Utc::now();
             let thread = Thread {
+                roots: Vec::new(),
                 id: Uuid::now_v7(),
                 project_id: self.project.id,
                 title: task.title.clone(),
@@ -1755,6 +1758,7 @@ mod tests {
                 snoozed_until: None,
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
+                last_turn_attention: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),

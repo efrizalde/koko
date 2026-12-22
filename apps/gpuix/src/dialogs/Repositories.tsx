@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   GROUP_COPY,
   canRemoveMember,
+  cloneProgressLabel,
   instructionsCreatedText,
   memberMissingError,
   memberMissingLabel,
@@ -41,6 +42,7 @@ import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { openQuietly, osLabels, revealQuietly } from '../platform/os.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 const UNDO_MS = 8000
 
@@ -67,6 +69,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const t = useTheme()
   const c = useControls()
   const { renderer } = useGpuix()
+  const window = useWindowSize({ intervalMs: 250 })
   const exit = useDialogClose()
   const local = activeEnvironment().local
   const status = useMemberStatus(project.id)
@@ -83,17 +86,27 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   const adding = pending.some((m) => !m.problem)
   useEffect(() => {
     if (!adding) return
-    const timer = setInterval(() => void loadMemberStatus(project.id, true), 3000)
+    const timer = setInterval(() => void loadMemberStatus(project.id, true), 1000)
     return () => clearInterval(timer)
   }, [adding, project.id])
   const [retrying, setRetrying] = useState(false)
-  const retryPending = async (copyLarge: boolean) => {
+  const retryPending = async (copyLarge: boolean, shallow = false) => {
     if (retrying) return
     setRetrying(true); setError('')
     try {
-      await requireProjectClient(project.id).call('projects.members.retry', { project_id: project.id, ...(copyLarge ? { copy_large: true } : {}) })
+      await requireProjectClient(project.id).call('projects.members.retry', { project_id: project.id, ...(copyLarge ? { copy_large: true } : {}), ...(shallow ? { shallow: true } : {}) })
       await loadMemberStatus(project.id, true)
     } catch (e) { setError(problemLine(e, { action: 'add the repositories' })) } finally { setRetrying(false) }
+  }
+
+  const [cancelling, setCancelling] = useState('')
+  const cancelPending = async (path: string) => {
+    if (cancelling) return
+    setCancelling(path); setError('')
+    try {
+      await requireProjectClient(project.id).call('projects.members.cancel', { project_id: project.id, path })
+      await loadMemberStatus(project.id, true)
+    } catch (e) { setError(problemLine(e, { action: 'cancel the clone' })) } finally { setCancelling('') }
   }
 
   const members = project.members ?? []
@@ -167,7 +180,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               onOwnProject={() => void addProjectToCurrentSpace(absolute(member.path)).catch((e) => setError(problemLine(e, { action: 'add this project' })))}
             />
           ))}
-          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} />)}
+          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} />)}
         </div>
         {pending.filter((m) => m.problem).map((member) => {
           const view = describe({ data: { problem: member.problem } }, { action: `add ${member.name}` })
@@ -178,6 +191,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               title={view.title}
               body={view.body}
               primary={{ label: view.action?.label ?? 'Try again', busy: retrying, onClick: () => void retryPending(view.action?.params?.copy_large === true), testId: `repositories-pending-retry-${member.path}` }}
+              secondary={{ label: GROUP_COPY.shallowClone, busy: retrying, onClick: () => void retryPending(false, true), testId: `repositories-pending-shallow-${member.path}` }}
               detail={view.detail}
               testId={`repositories-pending-problem-${member.path}`}
             />
@@ -249,7 +263,7 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
 }
 
 /** A repository another machine added to this group: cloning here, or waiting for Try again. Never first in the list. */
-function PendingRow({ member }: { member: PendingMember }) {
+function PendingRow({ member, compact, cancelling, onCancel }: { member: PendingMember; compact: boolean; cancelling: boolean; onCancel: () => void }) {
   const t = useTheme()
   return (
     <div testId={`repositories-pending-${member.path}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 50, paddingLeft: 12, paddingRight: 12, paddingTop: 7, paddingBottom: 7, borderTopWidth: 1, borderColor: t.borderLight }}>
@@ -261,7 +275,8 @@ function PendingRow({ member }: { member: PendingMember }) {
       {!member.problem && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Spinner size={12} color={t.textTertiary} />
-          <Label color={t.textTertiary} size={12} lineHeight={16}>{GROUP_COPY.addingHere}</Label>
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress, compact)}</Label>
+          <Button testId={`repositories-pending-cancel-${member.path}`} variant="ghost" size="sm" busy={cancelling} onClick={onCancel}>{GROUP_COPY.cancelClone}</Button>
         </div>
       )}
     </div>
@@ -313,7 +328,7 @@ function MemberRow({ member, state, primary, first, folder, local, atMinimum, on
         </div>
       ) : null}
       <div style={{ display: 'flex', opacity: hover || menuOpen ? 1 : 0 }}>
-        <Menu open={menuOpen} onOpenChange={setMenuOpen} priority={7} align="end" width={224} testId={`repositories-menu-${member.path}`} trigger={() => <IconButton tabIndex={-1} size="sm" icon={N.ellipsis} label={`Actions for ${member.name}`} active={menuOpen} />}>
+        <Menu open={menuOpen} onOpenChange={setMenuOpen} priority={7} align="end" width={224} testId={`repositories-menu-${member.path}`} trigger={() => <IconButton tabIndex={-1} size="sm" icon={A.memberActions} label={`Actions for ${member.name}`} active={menuOpen} />}>
           {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} disabled={missing} onSelect={onReveal} />}
           <MenuItem id="own" icon={N.plus} label={GROUP_COPY.addAsOwnProject} disabled={missing} onSelect={onOwnProject} />
           <MenuSeparator />

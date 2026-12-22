@@ -10,6 +10,7 @@ mod acp;
 pub mod acp_agent;
 pub mod antigravity;
 pub mod binary;
+pub mod catastrophic;
 pub mod coordinator_mcp;
 #[cfg(test)]
 mod test_process;
@@ -156,6 +157,8 @@ pub struct TurnAccounting {
     pub usage: Usage,
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
+    /// The attempt ended early or was refused, so these figures are partial.
+    pub partial: bool,
 }
 
 impl DriverEvent {
@@ -216,6 +219,24 @@ pub struct SessionConfig {
     pub env: HashMap<String, String>,
     /// Koko's compaction settings for this session, mapped to the harness's own.
     pub compaction: CompactionLaunch,
+    /// Folders outside `cwd` the session may use (#997). The daemon only sends these to a
+    /// harness [`supports_additional_dirs`] names, and never a read-only one in Full access.
+    pub additional_dirs: Vec<AdditionalDir>,
+}
+
+/// One additional folder of a session: readable always, writable only when `writable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdditionalDir {
+    pub path: PathBuf,
+    pub writable: bool,
+}
+
+/// Whether a harness can be handed folders outside its working directory and keep a
+/// read-only one read-only: Claude Code (`--add-dir` plus edit deny rules) and Codex
+/// (extra sandbox writable roots; its sandbox reads anywhere). Every other harness
+/// would either not see the folders or write to all of them.
+pub fn supports_additional_dirs(kind: ProviderKind) -> bool {
+    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex)
 }
 
 /// Compaction settings a driver applies at launch, through the harness's own
@@ -240,12 +261,61 @@ pub struct CompactionLaunch {
 /// trigger line (floored, at least 1K once the trigger allows it) keeps the
 /// latest tool result in the retained tail while older history summarizes.
 /// `None` when the trigger clears the default: large windows are unchanged.
+/// The explanation a model refusal block carries. A refusal is assistant
+/// prose the person can act on, so every translation path delivers it
+/// through the normal text channel, in source order, exactly like a text
+/// block; the wording rides in `refusal`, or in `text` on paths that
+/// normalize the field name. `None` for any other block.
+pub(crate) fn refusal_block_text(block: &Value) -> Option<&str> {
+    if block.get("type").and_then(Value::as_str) != Some("refusal") {
+        return None;
+    }
+    block.get("refusal").and_then(Value::as_str).or_else(|| block.get("text").and_then(Value::as_str))
+}
+
+/// The prose an assistant content block carries: ordinary text, or a
+/// refusal's explanation ([`refusal_block_text`]).
+pub(crate) fn assistant_block_text(block: &Value) -> Option<&str> {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block.get("text").and_then(Value::as_str),
+        _ => refusal_block_text(block),
+    }
+}
+
+/// The identity a retry notice merges under when the harness reports a
+/// reason but no attempt or wait: repeats of the same reason fold into one
+/// row, a changed reason starts a new one. Nothing is guessed.
+pub(crate) fn retry_notice_data(reason: &str) -> Value {
+    let key: String = reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(reason).chars().take(120).collect();
+    serde_json::json!({ "kind": "provider_retry", "key": key })
+}
+
 pub(crate) fn scaled_keep_recent(trigger_tokens: u64, default_keep_tokens: u64) -> Option<u64> {
     if trigger_tokens == 0 || trigger_tokens > default_keep_tokens {
         return None;
     }
     let half = trigger_tokens / 2;
     Some(if trigger_tokens >= 4096 { half.max(1024) } else { half }.min(default_keep_tokens))
+}
+
+#[cfg(test)]
+mod refusal_block_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_refusal_block_carries_its_explanation_as_prose() {
+        assert_eq!(
+            super::assistant_block_text(&json!({ "type": "refusal", "refusal": "I can't help with that." })),
+            Some("I can't help with that.")
+        );
+        assert_eq!(
+            super::assistant_block_text(&json!({ "type": "refusal", "text": "Try asking another way." })),
+            Some("Try asking another way.")
+        );
+        assert_eq!(super::assistant_block_text(&json!({ "type": "text", "text": "hello" })), Some("hello"));
+        assert_eq!(super::assistant_block_text(&json!({ "type": "thinking", "thinking": "hm" })), None);
+        assert_eq!(super::refusal_block_text(&json!({ "type": "text", "refusal": "no" })), None);
+    }
 }
 
 #[cfg(test)]
@@ -663,6 +733,8 @@ pub enum DriverEvent {
         cost_usd: Option<f64>,
         duration_ms: u64,
         anchors: TurnAnchors,
+        /// The turn ended early or a model refused it: `usage` is partial.
+        partial: bool,
     },
     TurnFailed {
         error: String,
@@ -687,6 +759,31 @@ pub enum DriverEvent {
         code: Option<i32>,
         error: Option<String>,
     },
+}
+
+/// Admission counters for a session whose driver admits provider events
+/// synchronously into a bounded queue before the daemon's event pump
+/// (#149). Drivers that hand events over an awaited channel return `None`
+/// from [`AgentSession::event_ingress`]: their backpressure blocks the
+/// producer instead of shedding, so there is nothing to count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventIngressSnapshot {
+    pub queued: usize,
+    pub queued_bytes: usize,
+    pub accepted: u64,
+    pub coalesced: u64,
+    pub dropped: u64,
+    pub evicted: u64,
+    pub terminal_overflow: u64,
+}
+
+impl EventIngressSnapshot {
+    /// Events that never reached the pump: shed normal events, normal
+    /// events evicted for a terminal one, and terminal events that could
+    /// not be queued at all.
+    pub fn lost(&self) -> u64 {
+        self.dropped + self.evicted + self.terminal_overflow
+    }
 }
 
 #[async_trait]
@@ -786,6 +883,11 @@ pub trait AgentSession: Send + Sync {
     /// (Cursor's per-account host) or a process started per turn. Koko keeps this process and its process group out
     /// of "what a thread started": they stop with the session.
     fn pid(&self) -> Option<u32> {
+        None
+    }
+    /// Bounded-ingress admission counters, for sessions whose driver
+    /// admits events synchronously into a budgeted queue (#149).
+    fn event_ingress(&self) -> Option<EventIngressSnapshot> {
         None
     }
 }
@@ -973,6 +1075,7 @@ mod lifecycle_tests {
                     std::collections::HashMap::new()
                 },
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             };
             let driver = registry.get(kind).unwrap();
             let mut startup = Box::pin(driver.spawn(config.clone()));

@@ -2,8 +2,8 @@
 // Review opens a sheet; Check out and Send to agent pick a worktree conversation in a sheet;
 // comments can be selected and sent to an agent that repairs the branch.
 import * as Clipboard from "expo-clipboard";
-import { router, Stack, useLocalSearchParams } from "expo-router";
-import { useMemo, useState } from "react";
+import { router, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useCallback, useMemo, useState } from "react";
 import { Linking, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -39,6 +39,7 @@ import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/th
 import { Working } from "../src/ui/Working";
 import { useWindowDimensions } from "react-native";
 import { useLists } from "../src/state/useLists";
+import { registerFocusedPullPage } from "../src/state/pullNavigation";
 
 const CHECKS_SHOWN = 5;
 const BUCKET_WORD = { passed: "Passed", failed: "Failing", pending: "Running", skipped: "Skipped" } as const;
@@ -46,6 +47,10 @@ const BUCKET_WORD = { passed: "Passed", failed: "Failing", pending: "Running", s
 export default function PullRequestScreen() {
   const { projectId = "", number: raw = "0", repo, threadId } = useLocalSearchParams<{ projectId: string; number: string; repo?: string; threadId?: string }>();
   const number = Number(raw);
+  // While focused, this page is the one on top: tapping its badge or row
+  // again updates it instead of stacking a duplicate (#776). A sheet over
+  // it blurs it, so opening it from there still pushes.
+  useFocusEffect(useCallback(() => registerFocusedPullPage({ projectId, repo, number }), [projectId, repo, number]));
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
@@ -121,12 +126,12 @@ export default function PullRequestScreen() {
       (e) => showToast(String((e as Error).message ?? e)),
     );
   const menu: MenuItem[] = [
-    ...(open && queue ? [{ title: "Remove from queue", icon: "xmark.circle" as const, onPress: removeFromQueue }] : []),
+    ...(open && queue ? [{ title: "Remove from queue", icon: "minus.circle" as const, onPress: removeFromQueue }] : []),
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
-    { title: "Check out…", icon: "arrow.triangle.branch", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
+    { title: "Check out…", icon: "square.and.arrow.down.on.square", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
     { title: "Open on GitHub", icon: "arrow.up.right", disabled: !p, onPress: () => p && void Linking.openURL(p.url) },
-    { title: "Copy link", icon: "link", disabled: !p, onPress: copyLink },
-    ...(open ? [{ title: "Close pull request…", icon: "xmark.circle" as const, destructive: true, onPress: close }] : []),
+    { title: "Copy link", icon: "doc.on.doc", disabled: !p, onPress: copyLink },
+    ...(open ? [{ title: "Close pull request…", icon: "octagon" as const, destructive: true, onPress: close }] : []),
   ];
 
   return (

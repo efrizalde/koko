@@ -3,7 +3,6 @@
 // the header: the card first, the rest behind one disclosure row.
 import { useState } from 'react'
 import { FILL_ISLAND } from '../../MatrixLoader.tsx'
-import { Copy01Icon } from '@hugeicons/core-free-icons'
 import { Icon, glyph } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Avatar } from '../../kit/Avatar.tsx'
@@ -22,6 +21,7 @@ import { VerdictCard } from './VerdictCard.tsx'
 import { G } from './glyphs.ts'
 import { barSegments, checksSummaryLine, foldChecks, foldedWords, groupSubtitle, labelColor, REVIEWER_WORDS, reviewerRows, type ActionRequest, type ReviewerState } from './model.ts'
 import { useFlash } from './useFlash.ts'
+import { A } from '../../motion/actionGlyphs.ts'
 
 /** Auto-merge's method in words, not GitHub's enum. */
 const AUTO_METHOD: Record<string, string> = { squash: 'Squash', merge: 'Merge commit', rebase: 'Rebase' }
@@ -51,7 +51,7 @@ function ChecksBar({ summary }: { summary: NonNullable<PrDetailResult['pull_requ
 function CheckRow({ group, canAgent, onFix, onOpenCheck }: { group: CheckGroup; canAgent: boolean; onFix: (group: CheckGroup) => void; onOpenCheck?: (url: string) => Promise<boolean> }) {
   const t = useTheme()
   const subtitle = groupSubtitle(group)
-  // A GitHub Actions check opens its run in Koko; any other check, or one that cannot be placed, opens in the browser.
+  // A check Koko can place opens in Koko; any other check opens in the browser.
   const open = group.url ? () => { const url = group.url!; void (onOpenCheck?.(url) ?? Promise.resolve(false)).then(done => { if (!done) openUrl(url) }) } : undefined
   return (
     <div testId="pr-check-row" style={{ display: 'flex', flexDirection: 'column', marginLeft: -6, marginRight: -6 }}>
@@ -135,7 +135,7 @@ function Details({ detail, onTimeline }: { detail: PrDetailResult; onTimeline: (
       </InspectorRow>
       <InspectorRow label="Head" testId="pr-head">
         <Label color={t.text} size={12} lineHeight={20} font={FONT_MONO}>{detail.head_sha.slice(0, 7)}</Label>
-        <IconButton icon={glyph(Copy01Icon)} size="sm" glyph={12} label="Copy head commit" onClick={() => { copy(detail.head_sha); flashHead() }}><SwapOnChange kind="icon" active={headCopied ? 'done' : 'copy'} style={{ width: 12, height: 12 }}>{headCopied ? <Icon source={N.check} size={12} color={t.green} /> : <Icon source={glyph(Copy01Icon)} size={12} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton icon={A.copyCommit} motion="copyCommit" size="sm" glyph={12} label={headCopied ? 'Copied' : 'Copy head commit'} onClick={() => { copy(detail.head_sha); flashHead() }}><SwapOnChange kind="icon" active={headCopied ? 'done' : 'copy'} style={{ width: 12, height: 12 }}>{headCopied ? <Icon source={N.check} size={12} color={t.green} /> : <Icon source={glyph('copy-01')} size={12} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </InspectorRow>
       {detail.comment_count !== undefined && <InspectorRow label="Comments" testId="pr-comments" onClick={onTimeline}>
         <Label color={detail.comment_count ? t.text : t.textSecondary} size={13} lineHeight={20}>{detail.comment_count ? `${detail.comment_count} ${detail.comment_count === 1 ? 'comment' : 'comments'}` : 'None yet'}</Label>
@@ -161,7 +161,7 @@ export function Sidebar({ detail, assessment, groups, compact, pending, error, c
   onTimeline: () => void
   /** The checks' link to this branch's runs in the Actions tab (ADE-97). */
   onOpenActions?: () => void
-  /** Opens a check's link inside Koko; false when it is not a run of this repository's Actions. */
+  /** Opens a check's link inside Koko; false when it is not a run of this repository. */
   onOpenCheck?: (url: string) => Promise<boolean>
 }) {
   const t = useTheme()

@@ -3,7 +3,7 @@
 // follow the visible order and Decline is always the last number.
 import { locationPaths, toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { basename } from '../shared/lib/format.ts'
-import { computerConsent, connectorApproval, connectorApprovalResponse, notesTasksConsent, record, string, array, type ConnectorApproval, type NotesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
+import { computerConsent, connectorApproval, connectorApprovalResponse, notesTasksConsent, planReadOnce, record, string, array, type ConnectorApproval, type NotesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue } from '../../../../packages/koko-client/src/types.ts'
 
 /** A run of a row's label: plain words or a command in the inline code chip. */
@@ -153,6 +153,9 @@ const piNoun = (noun: Noun) => (noun === 'command' ? 'this exact command' : noun
  * own "always" option. Pi's other permission prompts and a Cursor request without that option only approve once.
  */
 export function sessionLabel(approval: ApprovalRequest, provider: string | undefined, noun: Noun, subject = ''): Part[] | null {
+  // A Plan read approves once only: no remembered row, whatever the harness
+  // would allow beyond this call.
+  if (planReadOnce(approval)) return null
   const lead = (scope: Scope): Part[] => scope.session ? [text('Allow '), ...scope.names, text(' for this session')] : [text('Always allow '), ...scope.names]
   switch (provider) {
     case 'claude-code': {
@@ -404,4 +407,11 @@ export const digitRange = (count: number): string => (count > 1 ? `1–${count}`
 export function forwardsDeclineReason(approval: ApprovalRequest, provider: string | undefined): boolean {
   if (computerConsent(approval) || notesTasksConsent(approval)) return true
   return provider === 'claude-code'
+}
+
+/** How long a card ignores answers after it appears (#219): computer use consent hands over the cursor, so a click meant for something else, landing as the card shows up, must not approve it. The daemon enforces the same floor and refuses an early answer. */
+export const COMPUTER_ANSWER_FLOOR_MS = 750
+
+export function answerFloorMs(approval: ApprovalRequest): number {
+  return computerConsent(approval) ? COMPUTER_ANSWER_FLOOR_MS : 0
 }

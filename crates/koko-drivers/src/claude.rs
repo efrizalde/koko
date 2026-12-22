@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-use crate::binary::{at_least, resolve, version_of};
+use crate::binary::{at_least, auto_mode_refusal, resolve, version_of};
 use crate::claude_catalog::{CatalogKey, CatalogModel, ModelCatalog};
 use crate::claude_config::ClaudeConfig;
 use crate::ndjson::NdjsonChild;
@@ -32,6 +32,9 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (2, 1, 0);
+/// The first release whose Auto permission mode needs no extra enable flag
+/// Koko never passes; older ones refuse Auto instead of running another mode.
+const AUTO_MIN_VERSION: (u64, u64, u64) = (2, 1, 111);
 const ULTRACODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 284);
 const ULTRACODE_SUFFIX: &str = "[ultracode]";
 
@@ -160,38 +163,33 @@ impl AgentDriver for ClaudeDriver {
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
         let bin = resolve(ProviderKind::ClaudeCode, binary)?;
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            crate::process_tree::output(
-                crate::binary::command(&bin)
-                    .no_window()
-                    .current_dir(cwd)
-                    .args([
-                        "-p",
-                        "--output-format",
-                        "text",
-                        "--model",
-                        "haiku",
-                        "--max-turns",
-                        "1",
-                        "--no-session-persistence",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--disallowedTools",
-                        "*",
-                        // `--disallowedTools` is variadic: without the
-                        // terminator it swallows the prompt as deny rules.
-                        "--",
-                    ])
-                    .arg(prompt)
-                    .envs(env)
-                    .env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)))
-                    .env_remove("NODE_OPTIONS")
-                    .stdin(std::process::Stdio::null()),
-            ),
-        )
-        .await
-        .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
+        let mut command = crate::binary::command(&bin).no_window();
+        command
+            .current_dir(cwd)
+            .args([
+                "-p",
+                "--output-format",
+                "text",
+                "--model",
+                "haiku",
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--permission-mode",
+                "dontAsk",
+                "--disallowedTools",
+                "*",
+                // `--disallowedTools` is variadic: without the
+                // terminator it swallows the prompt as deny rules.
+                "--",
+            ])
+            .arg(prompt)
+            .stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, env);
+        command.env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)));
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command))
+            .await
+            .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
         if !out.status.success() {
             return Err(DriverError::Protocol(format!(
                 "claude exited with {}: {}",
@@ -255,6 +253,7 @@ impl AgentDriver for ClaudeDriver {
             }
         }
         cmd.args(["--permission-mode", mode_arg(config.permission_mode)]);
+        cmd.args(additional_dir_args(&config.additional_dirs));
         if let Some(native_mcp_config) = &native_mcp_config {
             cmd.args(["--mcp-config", native_mcp_config.path.to_string_lossy().as_ref()]);
         }
@@ -295,6 +294,11 @@ impl AgentDriver for ClaudeDriver {
             cmd.arg("--allow-dangerously-skip-permissions");
         }
         let version = self.cli_version(&bin).await;
+        if config.permission_mode == PermissionMode::Auto
+            && let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION)
+        {
+            return Err(refusal);
+        }
         let supports_ultracode = version.as_deref().is_some_and(|v| at_least(v, ULTRACODE_MIN_VERSION));
         let mut ultracode = false;
         let mut settings = serde_json::Map::new();
@@ -333,7 +337,6 @@ impl AgentDriver for ClaudeDriver {
         if version.as_deref().is_some_and(|v| at_least(v, HOOK_EVENTS_MIN_VERSION)) {
             cmd.arg("--include-hook-events");
         }
-        cmd.env_remove("NODE_OPTIONS");
         // stream-json makes Claude Code an `sdk-cli` session, where the
         // Artifact tools are off unless explicitly enabled. Session env may
         // still turn them off.
@@ -344,9 +347,7 @@ impl AgentDriver for ClaudeDriver {
         if let Some(tokens) = config.compaction.auto_compact_tokens {
             cmd.env(AUTO_COMPACT_WINDOW_ENV, tokens.to_string());
         }
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(ENTRYPOINT_ENV, entrypoint(config.env.get(ENTRYPOINT_ENV)));
         // A resumed session's first request otherwise goes out before its MCP servers connect, and Claude
         // Code tells the agent they disconnected. A value the account or the daemon sets still wins.
@@ -390,12 +391,27 @@ impl AgentDriver for ClaudeDriver {
             events: tx,
             pending_control: Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
-            state: Mutex::new(TurnState { cli_version: version, ultracode, ..TurnState::default() }),
+            state: Mutex::new(TurnState {
+                cli_version: version,
+                ultracode,
+                selected_model: config.model.clone(),
+                model_usage_baseline: config.resume_session_id.is_none().then(Usage::default),
+                // A resumed session's first total already includes earlier
+                // turns, so it has no known baseline. A fresh one starts at zero.
+                last_total_cost: config.resume_session_id.is_none().then_some(0.0),
+                ..TurnState::default()
+            }),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new(session_id.clone()),
             catalog,
             decline_resume_prompt: config.compaction.decline_resume_prompt,
             background_opted_out,
+            delete_scope: crate::catastrophic::DeleteScope {
+                cwd: config.cwd.to_string_lossy().into_owned(),
+                home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|home| !home.is_empty()),
+                workspace: Some(config.cwd.to_string_lossy().into_owned()),
+            },
             _native_mcp_config: native_mcp_config,
         });
 
@@ -438,6 +454,7 @@ impl ClaudeDriver {
                     description: None,
                     provider: None,
                     efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
+                    efforts_reported: true,
                     default_effort: None,
                     is_default: false,
                     parameters: Vec::new(),
@@ -452,6 +469,7 @@ impl ClaudeDriver {
                     description: None,
                     provider: None,
                     efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
+                    efforts_reported: true,
                     default_effort: None,
                     is_default: false,
                     parameters: Vec::new(),
@@ -543,6 +561,7 @@ impl ClaudeDriver {
                     audio_input: None,
                     default_effort: Some(config.effort_for(&id)),
                     efforts: status.supported_efforts.clone(),
+                    efforts_reported: true,
                     provider: None,
                     id,
                 }
@@ -601,6 +620,7 @@ fn catalog_models(catalog: &[CatalogModel], config: &ClaudeConfig, fallback_effo
                 provider: None,
                 default_effort: (!efforts.is_empty()).then(|| config.effort_for(&model.value)),
                 efforts,
+                efforts_reported: model.efforts_reported,
                 is_default: model.value == config.model,
                 parameters: Vec::new(),
                 variants: Vec::new(),
@@ -632,6 +652,7 @@ fn insert_configured_model(status: &mut ProviderStatus, config: &ClaudeConfig, c
             description: None,
             provider: None,
             efforts: status.supported_efforts.clone(),
+            efforts_reported: true,
             default_effort: Some(config.effort.clone()),
             is_default: true,
             parameters: Vec::new(),
@@ -805,7 +826,8 @@ pub(crate) fn contextual_command(binary: &std::path::Path, context: &ProbeContex
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.env_remove("NODE_OPTIONS").envs(&context.env).env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
     command
 }
 
@@ -828,7 +850,25 @@ fn usage_unavailable(detail: impl Into<String>) -> UsageUnread {
     UsageUnread { reason: koko_protocol::methods::LimitsStale::Unavailable, retry_at: None, detail: detail.into() }
 }
 
+fn login_refresh_due() -> UsageUnread {
+    UsageUnread {
+        reason: koko_protocol::methods::LimitsStale::LoginRefresh,
+        retry_at: None,
+        detail: "Claude Code's login is due for a refresh; the next Claude Code session renews it, so usage was not read".into(),
+    }
+}
+
 fn native_usage_unread(text: Option<&str>) -> UsageUnread {
+    // A temporary network-edge block is transient: keep the last values,
+    // refresh or re-authenticate nothing, and retry after a cooldown.
+    if text.is_some_and(crate::failure::is_network_edge_block) {
+        return UsageUnread {
+            reason: koko_protocol::methods::LimitsStale::NetworkEdge,
+            retry_at: Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+            detail: "Claude Code's native /usage was temporarily blocked by the network; the login is fine and the last limits stand"
+                .into(),
+        };
+    }
     let lower = text.unwrap_or_default().to_ascii_lowercase();
     if ["expired", "refresh token", "oauth token"].iter().any(|marker| lower.contains(marker)) {
         return UsageUnread {
@@ -867,32 +907,50 @@ pub async fn read_account_limits(
 ) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     let bin = resolve(ProviderKind::ClaudeCode, binary).map_err(|_| usage_unavailable("Claude Code executable is unavailable"))?;
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
+    // A login due for refresh must never meet this short-lived, timed `/usage` process: it can
+    // redeem the single-use refresh token and exit before saving the replacement, signing the
+    // account out (#410). Start nothing; the caller keeps the last limits and shows the reason,
+    // and the next real session performs the refresh. The context environment names a named
+    // account's own config directory, so named accounts and the machine login take the same
+    // guard. Only the stored expiry is read, as the identity probe does; no credential is
+    // read out or logged. A direct credential never touches the stored login, so it reads
+    // as before.
+    if crate::claude_config::login_due_for_refresh(&context).await.is_some() && !crate::login_refresh::has_direct_credential(&context) {
+        return Err(login_refresh_due());
+    }
     let mut cmd = contextual_command(&bin, &context);
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     if cfg!(windows) {
         cmd.args(["--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]);
     }
     let child = NdjsonChild::spawn(cmd).map_err(|_| usage_unavailable("Claude Code native /usage could not start"))?;
-    child
-        .write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } }))
-        .await
-        .map_err(|_| usage_unavailable("Claude Code native /usage could not receive its request"))?;
+    let wrote = child.write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } })).await.is_ok();
     let _ = child.close_stdin().await;
-    let text = tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        loop {
-            let frame = {
-                let mut lines = child.lines.lock().await;
-                lines.recv().await?
-            };
-            if frame.get("type").and_then(Value::as_str) == Some("result") {
-                return frame.get("result").and_then(Value::as_str).map(str::to_string);
+    let text = if wrote {
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                let frame = {
+                    let mut lines = child.lines.lock().await;
+                    lines.recv().await?
+                };
+                if frame.get("type").and_then(Value::as_str) == Some("result") {
+                    return frame.get("result").and_then(Value::as_str).map(str::to_string);
+                }
             }
-        }
-    })
-    .await
-    .ok()
-    .flatten();
-    tokio::spawn(async move { child.close().await });
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    // Wait for the process to finish before returning, on every path: a login it refreshed
+    // while answering must be saved before anything else starts against the account, never
+    // stopped mid-save. `close` ends input and waits, then stops the tree with its grace.
+    child.close().await;
+    if !wrote {
+        return Err(usage_unavailable("Claude Code native /usage could not receive its request"));
+    }
     let Some(text) = text else {
         return Err(usage_unavailable("Claude Code native /usage timed out or exited without a result"));
     };
@@ -917,10 +975,29 @@ fn parse_usage_limits(text: &str) -> Vec<koko_protocol::UsageLimit> {
             continue;
         };
         let (name, window_minutes) = classify_usage_limit(label.trim());
-        let resets_at = rest.to_ascii_lowercase().split_once("resets").and_then(|(_, after)| parse_reset_local(after));
-        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at });
+        let (resets_at, resets_text) = match reset_phrase(rest) {
+            Some(phrase) => match parse_reset_local(phrase) {
+                Some(at) => (Some(at), None),
+                // A wording this parser does not know yet: keep Claude's own words so the reset still shows.
+                None => {
+                    crate::diagnostics::record_unrecognized("claude-code", "usage_reset_format", &json!({ "line": line }));
+                    (None, Some(phrase.to_string()))
+                }
+            },
+            None => (None, None),
+        };
+        out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at, resets_text });
     }
     out
+}
+
+/// The words after "resets" in one `/usage` row, up to the next `·` segment,
+/// in their original case: `Dec 19, 3:10am (Asia/Jakarta)`.
+fn reset_phrase(rest: &str) -> Option<&str> {
+    // ASCII lowercasing keeps byte offsets, so the index points into `rest` too.
+    let start = rest.to_ascii_lowercase().find("resets")? + "resets".len();
+    let phrase = rest[start..].split('·').next()?.trim();
+    (!phrase.is_empty()).then_some(phrase)
 }
 
 /// Map a `/usage` row label to a stable name + window so it lines up with the
@@ -943,7 +1020,8 @@ fn classify_usage_limit(label: &str) -> (String, Option<u64>) {
 /// if the date already passed.
 fn parse_reset_local(text: &str) -> Option<i64> {
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
-    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ");
+    // Older releases write "Dec 19 at 3:10am"; 2.1.3xx writes "Dec 19, 3:10am".
+    let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ").replace(',', " ");
     let mut parts = cleaned.split_whitespace().peekable();
     let now = Local::now();
     // `/usage` omits the date for a window that resets today ("resets 3:20pm") and the minutes on the hour ("resets Dec 11 at 3pm").
@@ -1068,7 +1146,10 @@ struct TurnState {
     /// PreToolUse hooks that failed without refusing a call, oldest first, until the
     /// `hook_no_verdict` warning that stands for each of them arrives.
     hook_failures: VecDeque<HookFailure>,
-    last_total_cost: f64,
+    /// The running session total last reported. `None` when no baseline is
+    /// known, as on the first result after a resume: that turn's cost is
+    /// unknown unless the result carries its own figure, never the total.
+    last_total_cost: Option<f64>,
     last_bound: Option<(String, Option<String>)>,
     /// `system/init` listed every capability MCP Apps need (`mcp_apps::CLAUDE_MCP_APP_CAPABILITIES`).
     mcp_apps: bool,
@@ -1081,7 +1162,21 @@ struct TurnState {
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
-    queued_cost: f64,
+    queued_partial: bool,
+    /// A model refused this turn and Claude Code retried on a fallback: the
+    /// refused attempt's tokens ride in the result ledger, and the turn is
+    /// marked partial.
+    refused_this_turn: bool,
+    /// The cumulative per-model ledger at the last result, so the next
+    /// result's growth is this turn's whole-tree spend. `None` when the
+    /// baseline is unknown (a resumed session before its first result):
+    /// the ledger then already holds earlier turns and must not be charged
+    /// again, so only a per-result segment can widen the main figures.
+    model_usage_baseline: Option<Usage>,
+    queued_cost: Option<f64>,
+    /// A queued notification result had no known cost, so the merged turn
+    /// cost stays unknown instead of silently dropping that part.
+    queued_cost_unknown: bool,
     queued_duration_ms: u64,
     /// Claude Code never answered `initialize` and Koko stopped it; its exit is no fault of its own.
     startup_stalled: bool,
@@ -1089,6 +1184,20 @@ struct TurnState {
     context_window: Option<u64>,
     /// Usage limits already announced as reached this turn (`type:resetsAt`).
     announced_limits: std::collections::HashSet<String>,
+    /// The selector the person picked for this session (spawn `--model`, then each
+    /// live switch); `None` is Claude Code's own default. A safeguard reroute
+    /// never changes it.
+    selected_model: Option<String>,
+    /// Selector to put back on the live session when the rerouted turn ends.
+    pending_model_restore: Option<String>,
+    /// Fallback model a safeguard reroute moved the session to: an `init`
+    /// re-announcing it must not rebind the thread's selection to it, or a
+    /// later resume would start on the fallback.
+    rerouted_fallback: Option<String>,
+    /// The root assistant frame's API error label (`authentication_failed`)
+    /// for the result that follows it, so a failure whose text carries a
+    /// 403 challenge keeps the label it was reported under.
+    last_api_error: Option<String>,
 }
 
 /// How long Claude Code may go without answering `initialize` and without writing a line before its turn
@@ -1201,6 +1310,18 @@ fn hook_no_verdict_notice(frame: &Value, failure: Option<HookFailure>) -> Option
     Some((text.to_string(), json!({ "hook_no_verdict": warning })))
 }
 
+/// The notice for a `permission_denied` frame: the tool, then why it was denied. The decision
+/// reason is the reviewer's own words, so it wins over the frame message. With neither, say so
+/// plainly instead of leaving a trailing colon.
+fn permission_denied_text(frame: &Value) -> String {
+    let tool = frame.get("tool_name").and_then(Value::as_str).unwrap_or("tool");
+    let reason = ["decision_reason", "message"]
+        .into_iter()
+        .find_map(|key| frame.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()))
+        .unwrap_or("the automatic permission reviewer denied the action.");
+    format!("{tool} denied: {reason}")
+}
+
 /// The notice for an `informational` frame, or `None` for one only Claude Code's transcript view shows:
 /// `info` lines, and the summary a Stop hook leaves after every turn without stopping it.
 fn informational_notice(frame: &Value) -> Option<(NoticeLevel, String)> {
@@ -1212,6 +1333,158 @@ fn informational_notice(frame: &Value) -> Option<(NoticeLevel, String)> {
     }
     let level = if level == Some("warning") { NoticeLevel::Warning } else { NoticeLevel::Info };
     Some((level, text.to_string()))
+}
+
+/// System subtypes that report lost or incomplete session data, as the warning a person reads in the
+/// thread: what was lost, in plain language, once per frame. `None` for every other subtype. The
+/// frame's own detail rides in the notice's data, without its ids, like `api_retry_data`.
+fn data_loss_notice(frame: &Value) -> Option<(String, Value)> {
+    let subtype = frame.get("subtype").and_then(Value::as_str).unwrap_or("");
+    let int = |key: &str| frame.get(key).and_then(Value::as_u64);
+    let (text, detail) = match subtype {
+        // A transcript-mirror batch was dropped after retrying, so the synced copy is incomplete.
+        "mirror_error" => {
+            let error = frame.get("error").and_then(Value::as_str).map(|error| bounded(error, 200)).unwrap_or_default();
+            (
+                "Part of this session's transcript could not be synced, so the saved copy may be incomplete.".to_string(),
+                json!({ "error": error }),
+            )
+        }
+        // The session's instruction files together pass the recommended size limit.
+        "instruction_size_warning" => {
+            let text = match (int("total_chars"), int("total_limit_chars")) {
+                (Some(total), Some(limit)) if int("file_count") == Some(1) => format!(
+                    "An instruction file for this session is {} characters, over the {}-character limit. Shortening it helps the agent follow it.",
+                    grouped(total),
+                    grouped(limit)
+                ),
+                (Some(total), Some(limit)) => format!(
+                    "Instruction files for this session add up to {} characters, over the {}-character limit. Shortening them helps the agent follow them.",
+                    grouped(total),
+                    grouped(limit)
+                ),
+                _ => "Instruction files for this session are over the size limit. Shortening them helps the agent follow them.".to_string(),
+            };
+            let mut detail = serde_json::Map::new();
+            for key in ["total_chars", "total_limit_chars", "file_count", "largest_chars"] {
+                if let Some(value) = frame.get(key) {
+                    detail.insert(key.into(), value.clone());
+                }
+            }
+            (text, Value::Object(detail))
+        }
+        // Session writes were lost, usually as the process exits: the results already received stand,
+        // but a resumed session may miss part of its conversation.
+        "session_writes_lost" => {
+            let lost: Vec<&str> =
+                frame.get("lost").and_then(Value::as_array).map(|lost| lost.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let cause = match frame.get("error_code").and_then(Value::as_str) {
+                Some("ENOSPC") => "the disk is full",
+                Some("EDQUOT") => "the disk quota is used up",
+                _ => "there was no room to save it",
+            };
+            let text = match (lost.contains(&"transcript"), lost.contains(&"global_config")) {
+                (true, true) => format!(
+                    "Part of this session and some session settings could not be saved because {cause}, so resuming it may miss some of the conversation."
+                ),
+                (true, false) => {
+                    format!("Part of this session could not be saved because {cause}, so resuming it may miss some of the conversation.")
+                }
+                (false, true) => format!("Some session settings could not be saved because {cause}."),
+                (false, false) => format!("Some session data could not be saved because {cause}."),
+            };
+            (text, json!({ "error_code": frame.get("error_code").cloned().unwrap_or(Value::Null), "lost": lost }))
+        }
+        // Files a message attached by reference never arrived; the turn runs on without them.
+        "file_attachments_missing" => {
+            let missing = frame.get("missing").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            if missing == 0 {
+                return None;
+            }
+            let reasons: Vec<&str> = frame
+                .get("missing")
+                .and_then(Value::as_array)
+                .map(|entries| entries.iter().filter_map(|entry| entry.get("reason").and_then(Value::as_str)).collect())
+                .unwrap_or_default();
+            let files = if missing == 1 { "1 attached file".to_string() } else { format!("{missing} attached files") };
+            let of = int("sent_count").filter(|sent| *sent > missing as u64).map(|sent| format!(" of {sent}")).unwrap_or_default();
+            (
+                format!(
+                    "{files}{of} did not reach the agent, so this turn is running without {}. Attach {} again if {} matter{}.",
+                    if missing == 1 { "it" } else { "them" },
+                    if missing == 1 { "it" } else { "them" },
+                    if missing == 1 { "it" } else { "they" },
+                    if missing == 1 { "s" } else { "" }
+                ),
+                json!({ "missing_count": missing, "sent_count": int("sent_count"), "reasons": reasons }),
+            )
+        }
+        _ => return None,
+    };
+    Some((text, json!({ "kind": "provider_data_loss", "subtype": subtype, "detail": detail })))
+}
+
+/// A count with thousands grouped, as a person reads a size: `157,300`.
+fn grouped(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A safeguard reroute (`system/model_refusal_fallback`): Claude Code refused the
+/// selected model and re-ran the turn on another one. The notice names both
+/// models; `local` scope is a subagent or side request, whose fallback leaves
+/// the session model unchanged, so nothing is restored for it. The frame's own
+/// detail rides in the notice's data, without its ids.
+fn model_refusal_fallback(frame: &Value) -> (String, Value, Option<String>, Option<String>, bool) {
+    let text = |key: &str| frame.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    let original = text("original_model");
+    let fallback = text("fallback_model");
+    let local = frame.get("scope").and_then(Value::as_str) == Some("local");
+    let notice = match (&original, &fallback, local) {
+        (Some(original), Some(fallback), false) => format!(
+            "Claude Code's safeguards switched this turn from {} to {}. Your selected model is restored for the next turn.",
+            claude_model_name(original, None),
+            claude_model_name(fallback, None)
+        ),
+        (Some(original), Some(fallback), true) => format!(
+            "Claude Code's safeguards switched part of this turn from {} to {}.",
+            claude_model_name(original, None),
+            claude_model_name(fallback, None)
+        ),
+        _ => match text("content") {
+            Some(content) => bounded(&content, HOOK_TEXT_CHARS),
+            None if local => "Claude Code's safeguards switched part of this turn to a different model.".into(),
+            None => "Claude Code's safeguards switched this turn to a different model. Your selected model is restored for the next turn."
+                .into(),
+        },
+    };
+    let mut data = serde_json::Map::new();
+    data.insert("kind".into(), json!("provider_model_fallback"));
+    for key in ["original_model", "fallback_model", "scope", "trigger", "api_refusal_category"] {
+        if let Some(value) = frame.get(key).filter(|value| value.is_string()) {
+            data.insert(key.into(), value.clone());
+        }
+    }
+    (notice, Value::Object(data), original, fallback, local)
+}
+
+/// System subtypes Koko knows and deliberately leaves quiet: notifications, memory recall, session
+/// state changes and interface chatter, plus the high-frequency hook and thinking progress frames.
+/// Anything else the driver does not map is recorded by name, so the next data-loss subtype is
+/// discoverable instead of invisible.
+fn quiet_system_subtype(subtype: &str) -> bool {
+    subtype.starts_with("ui_")
+        || matches!(
+            subtype,
+            "" | "notification" | "memory_recall" | "session_state_changed" | "hook_started" | "hook_progress" | "thinking_tokens"
+        )
 }
 
 /// What a retried API request means, in the words a person reads: what failed, when the next try goes out
@@ -1246,7 +1519,15 @@ fn api_retry_data(frame: &Value) -> Value {
             data.insert(key.into(), value.clone());
         }
     }
-    json!({ "api_retry": data })
+    // A stable identity for the failure, so repeats of the same retry merge
+    // into one transcript entry and a changed reason starts a new one.
+    let key = frame
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| frame.get("error_status").and_then(Value::as_u64).map(|status| format!("status:{status}")))
+        .unwrap_or_else(|| if frame.get("no_response").is_some_and(Value::is_object) { "no_response".into() } else { "connect".into() });
+    json!({ "kind": "provider_retry", "key": key, "api_retry": data })
 }
 
 /// The usage row a `rate_limit_event` window feeds, with the names `/usage` gives the same window
@@ -1405,12 +1686,41 @@ fn child_message_context(message: &UserMessage) -> Result<String> {
     Ok(text)
 }
 
+/// `--add-dir` for each additional folder, and for a read-only one a deny rule on every
+/// built-in edit tool under it (Claude Code applies `Edit(...)` rules to Edit, Write,
+/// MultiEdit and NotebookEdit, and keeps deny rules in every permission mode).
+fn additional_dir_args(dirs: &[crate::AdditionalDir]) -> Vec<String> {
+    let mut args = Vec::new();
+    for dir in dirs {
+        args.push("--add-dir".to_string());
+        args.push(dir.path.to_string_lossy().into_owned());
+    }
+    for dir in dirs.iter().filter(|dir| !dir.writable) {
+        args.push("--disallowedTools".to_string());
+        args.push(format!("Edit({}/**)", claude_absolute_rule_path(&dir.path)));
+    }
+    args
+}
+
+/// An absolute path in Claude Code's rule syntax: `//` then the POSIX form, with a Windows
+/// drive written as its lowercase letter (`C:\src` is `//c/src`).
+fn claude_absolute_rule_path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let bytes = text.as_bytes();
+    let posix = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        format!("/{}{}", (bytes[0] as char).to_ascii_lowercase(), &text[2..])
+    } else {
+        text
+    };
+    format!("/{}", posix.trim_end_matches('/'))
+}
+
 #[cfg(test)]
 mod child_message_tests {
     use super::*;
 
     #[tokio::test]
-    async fn native_child_callback_routes_once_and_never_drains_root_or_another_child() {
+    async fn a_catastrophic_recursive_delete_is_held_for_confirmation_and_reported_first() {
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
         let (events, mut rx) = mpsc::channel(32);
         let session = Arc::new(ClaudeSession {
@@ -1424,6 +1734,53 @@ mod child_message_tests {
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            model_generation: Default::default(),
+            delete_scope: crate::catastrophic::DeleteScope {
+                cwd: "/home/ana/code/app".into(),
+                home: Some("/home/ana".into()),
+                workspace: Some("/home/ana/code/app".into()),
+            },
+            _native_mcp_config: None,
+        });
+        let hook = |command: &str, cwd: &str| {
+            json!({"request_id":"hook", "request":{"subtype":"hook_callback", "callback_id":CHILD_MESSAGE_HOOK, "tool_use_id":"toolu-1",
+                "input":{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":cwd,"tool_input":{"command":command}}}})
+        };
+        // The shell's own folder, as Claude Code reports it, resolves the target: `cd /` happened in an earlier call.
+        session.handle_control_request(&hook("rm -rf *", "/")).await;
+        let notice = rx.try_recv().expect("the held call is reported before the hook answers");
+        let DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) } = notice else { panic!("{notice:?}") };
+        assert!(text.contains("recursively deletes /"), "{text}");
+        assert_eq!(data[crate::catastrophic::NOTICE_KEY], json!({"tool_call_id":"toolu-1","target":"/"}));
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
+        let output = frame.pointer("/response/response/hookSpecificOutput").cloned().unwrap_or_default();
+        assert_eq!(output["permissionDecision"], "ask", "{frame}");
+        assert_eq!(output["hookEventName"], "PreToolUse");
+        assert!(output["permissionDecisionReason"].as_str().is_some_and(|reason| reason.contains("recursively deletes /")), "{frame}");
+        // An ordinary delete in the workspace is left to the permission mode.
+        session.handle_control_request(&hook("rm -rf node_modules", "/home/ana/code/app")).await;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), child.lines.lock().await.recv()).await.unwrap().unwrap();
+        assert_eq!(frame.pointer("/response/response"), Some(&json!({"continue": true})), "{frame}");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn native_child_callback_routes_once_and_never_drains_root_or_another_child() {
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("native-session".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -1473,10 +1830,12 @@ mod child_message_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         };
         session.child_inbox.lock().await.active.insert("child".into());
@@ -1518,6 +1877,9 @@ struct ClaudeSession {
     pending_permissions: Mutex<HashMap<String, (Value, Vec<Value>)>>,
     state: Mutex<TurnState>,
     child_inbox: Mutex<ChildInbox>,
+    /// Bumped by every person-initiated model switch, so a restore answer that
+    /// lands after one stays quiet: the person's switch wins.
+    model_generation: Arc<std::sync::atomic::AtomicU64>,
     session_id: Mutex<String>,
     /// Where this session's `initialize` catalog is recorded, keeping the
     /// probe's cached catalog fresh without a separate process.
@@ -1527,6 +1889,8 @@ struct ClaudeSession {
     /// "Compact in the background" is on, but the user's Claude Code settings turn
     /// background summaries off (`precomputeCompactionEnabled: false`).
     background_opted_out: bool,
+    /// The session's folder and the user's home, for spotting a recursive delete no mode may run unasked (#746).
+    delete_scope: crate::catastrophic::DeleteScope,
     _native_mcp_config: Option<NativeMcpConfig>,
 }
 
@@ -1713,6 +2077,9 @@ impl ClaudeSession {
                     if let Some((_, used)) = st.last_context.as_mut() {
                         *used = 0;
                     }
+                    // The running ledger and cost total start over with the conversation.
+                    st.model_usage_baseline = Some(Usage::default());
+                    st.last_total_cost = Some(0.0);
                     st.context_window
                 };
                 if let Some(window_tokens) = window {
@@ -1741,6 +2108,7 @@ impl ClaudeSession {
                     used_percent: utilization * 100.0,
                     window_minutes,
                     resets_at: info.get("resetsAt").and_then(Value::as_i64),
+                    resets_text: None,
                 }]),
                 prompt_cache: None,
             }))
@@ -1844,11 +2212,34 @@ impl ClaudeSession {
                 && inbox.active.contains(*id)
         });
         let pending = target.and_then(|id| inbox.pending.get(id)).cloned().unwrap_or_default();
-        let response = if pending.is_empty() {
+        let catastrophic = self.catastrophic_delete(req);
+        let mut output = serde_json::Map::new();
+        if !pending.is_empty() {
+            let text = pending.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
+            output.insert(
+                "additionalContext".into(),
+                json!(format!("The user sent this message to you while you were working. Follow it within your task:\n\n{text}")),
+            );
+        }
+        if let Some(target) = &catastrophic {
+            // Claude Code asks even under bypassPermissions when a hook says "ask"; the notice comes first so the
+            // daemon knows this call's permission request is one Full access must not answer for the person.
+            let reason = crate::catastrophic::confirmation_reason(target);
+            output.insert("permissionDecision".into(), json!("ask"));
+            output.insert("permissionDecisionReason".into(), json!(reason));
+            let tool_call_id = req.pointer("/input/tool_use_id").or_else(|| req.get("tool_use_id")).and_then(Value::as_str);
+            self.emit(DriverEvent::Notice {
+                level: NoticeLevel::Warning,
+                text: format!("Asking before this command runs: it recursively deletes {target}."),
+                data: Some(json!({ crate::catastrophic::NOTICE_KEY: { "tool_call_id": tool_call_id, "target": target } })),
+            })
+            .await;
+        }
+        let response = if output.is_empty() {
             json!({"continue": true})
         } else {
-            let text = pending.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n\n");
-            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": format!("The user sent this message to you while you were working. Follow it within your task:\n\n{text}")}})
+            output.insert("hookEventName".into(), json!("PreToolUse"));
+            json!({ "hookSpecificOutput": output })
         };
         // Successful write to this actual native callback is the acknowledgment boundary.
         // If it fails, keep pending until the daemon settles the ended session.
@@ -1864,6 +2255,23 @@ impl ClaudeSession {
                 self.emit(DriverEvent::SubagentMessageDelivered { task_id: task_id.into(), message_id }).await;
             }
         }
+    }
+
+    /// The catastrophic target a PreToolUse call to the shell tool recursively deletes, resolved from the shell's
+    /// current folder as Claude Code reports it.
+    fn catastrophic_delete(&self, req: &Value) -> Option<String> {
+        let input = &req["input"];
+        if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse")
+            || !matches!(input.get("tool_name").and_then(Value::as_str), Some("Bash" | "PowerShell"))
+        {
+            return None;
+        }
+        let command = input.pointer("/tool_input/command").and_then(Value::as_str)?;
+        let mut scope = self.delete_scope.clone();
+        if let Some(cwd) = input.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+            scope.cwd = cwd.to_string();
+        }
+        crate::catastrophic::catastrophic_delete(command, &scope)
     }
 
     async fn respond_control(&self, request_id: &str, result: std::result::Result<Value, String>) -> Result<()> {
@@ -1885,12 +2293,24 @@ impl ClaudeSession {
     }
 
     async fn handle_system(&self, v: &Value) {
-        match v.get("subtype").and_then(|s| s.as_str()).unwrap_or("") {
+        let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
+        match subtype {
             "init" => {
                 let session_id = v.get("session_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
                 let mut st = self.state.lock().await;
                 // The native model name omits the switch. Keep the selected variant on the thread.
-                let model = v.get("model").and_then(Value::as_str).filter(|_| !st.ultracode).map(str::to_string);
+                let mut model = v.get("model").and_then(Value::as_str).filter(|_| !st.ultracode).map(str::to_string);
+                // A safeguard reroute re-announces the session on the fallback model. That is not a
+                // selection: binding it would move the thread (and a later resume) to the fallback.
+                if st.last_bound.as_ref().is_some_and(|(previous, _)| *previous != session_id) {
+                    st.rerouted_fallback = None;
+                    st.pending_model_restore = None;
+                }
+                if model.is_some() && model == st.rerouted_fallback {
+                    model = None;
+                } else if model.is_some() {
+                    st.rerouted_fallback = None;
+                }
                 st.mcp_apps = crate::mcp_apps::claude_supports_mcp_apps(v);
                 let bound = (session_id.clone(), model.clone());
                 if st.last_bound.as_ref() != Some(&bound) {
@@ -1933,16 +2353,7 @@ impl ClaudeSession {
                 .await;
             }
             "permission_denied" => {
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!(
-                        "{} denied: {}",
-                        v.get("tool_name").and_then(|s| s.as_str()).unwrap_or("tool"),
-                        v.get("message").and_then(|s| s.as_str()).unwrap_or("")
-                    ),
-                    data: None,
-                })
-                .await;
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: permission_denied_text(v), data: None }).await;
             }
             "hook_response" => {
                 if let Some(failure) = hook_failure(v) {
@@ -1968,6 +2379,40 @@ impl ClaudeSession {
             "api_retry" => {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: api_retry_text(v), data: Some(api_retry_data(v)) })
                     .await;
+            }
+            // Lost session data is a warning in the thread, never a turn failure: the turn carries on,
+            // and the person can re-attach, shorten, or restart while it is still cheap.
+            "mirror_error" | "instruction_size_warning" | "session_writes_lost" | "file_attachments_missing" => {
+                if let Some((text, data)) = data_loss_notice(v) {
+                    self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
+                }
+            }
+            "model_refusal_fallback" => {
+                let (text, data, original, fallback, local) = model_refusal_fallback(v);
+                let mut corrective = None;
+                if !local {
+                    let mut st = self.state.lock().await;
+                    st.refused_this_turn = true;
+                    // The person's selector is what goes back; without one, the model the frame
+                    // says was refused. A person-initiated switch clears this before it lands.
+                    st.pending_model_restore = st.selected_model.clone().or_else(|| original.clone());
+                    st.rerouted_fallback = fallback.clone();
+                    // The fallback `init` may already have rebound the thread to the fallback
+                    // before this frame arrived: bind the refused model back, so the selection
+                    // (and a resume) never sits on the fallback. UltraCode binds no model.
+                    if !st.ultracode
+                        && let (Some(original), Some(fallback)) = (&original, &fallback)
+                        && st.last_bound.as_ref().is_some_and(|(_, bound)| bound.as_deref() == Some(fallback.as_str()))
+                    {
+                        let session_id = st.last_bound.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
+                        st.last_bound = Some((session_id.clone(), Some(original.clone())));
+                        corrective = Some((session_id, original.clone()));
+                    }
+                }
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
+                if let Some((session_id, model)) = corrective {
+                    self.emit(DriverEvent::SessionBound { session_id, model: Some(model) }).await;
+                }
             }
             "task_started" => {
                 if let Some(mut task) = claude_task_started(v) {
@@ -2019,7 +2464,13 @@ impl ClaudeSession {
                     }
                 }
             }
-            _ => {}
+            // Routine subtypes stay quiet exactly as before. A subtype Koko does not map is recorded
+            // by name (and logged), with no user-facing noise, so it is discoverable instead of invisible.
+            other if quiet_system_subtype(other) => {}
+            other => {
+                tracing::debug!(subtype = other, "unmapped system subtype from claude");
+                crate::diagnostics::record_unrecognized("claude-code", &format!("system/{other}"), v);
+            }
         }
     }
 
@@ -2077,8 +2528,12 @@ impl ClaudeSession {
                     None => return,
                 };
                 match delta.get("type").and_then(|t| t.as_str()) {
-                    Some("text_delta") => {
-                        if let Some(text) = delta.get("text").and_then(|t| t.as_str()) {
+                    // A refusal streams like text: its explanation is the
+                    // prose the person acts on, shown as it arrives.
+                    Some("text_delta") | Some("refusal_delta") => {
+                        if let Some(text) =
+                            delta.get("text").and_then(|t| t.as_str()).or_else(|| delta.get("refusal").and_then(|t| t.as_str()))
+                        {
                             self.emit(DriverEvent::TextDelta { message_id, origin, delta: text.to_string() }).await;
                         }
                     }
@@ -2120,12 +2575,15 @@ impl ClaudeSession {
         // An API error Koko can name (signed out, rate limited, offline) ends the turn as a failure with a
         // problem; the synthetic reply that quotes it ("Invalid API key · Please run /login") and its notice
         // would only repeat the failure in the harness's words.
+        if parent.is_none() {
+            self.state.lock().await.last_api_error = v.get("error").and_then(|e| e.as_str()).map(str::to_string);
+        }
         let named_error = v.get("error").and_then(|e| e.as_str()).is_some_and(|err| {
             crate::failure::classify(ProviderKind::ClaudeCode, err).is_some()
                 || msg.get("content").and_then(|c| c.as_array()).is_some_and(|blocks| {
                     blocks
                         .iter()
-                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                        .filter_map(crate::assistant_block_text)
                         .any(|t| crate::failure::classify(ProviderKind::ClaudeCode, t).is_some())
                 })
         });
@@ -2142,8 +2600,12 @@ impl ClaudeSession {
         };
         for block in blocks {
             match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "text" => {
-                    let text = block.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                // A refusal block completes like a text block, in place:
+                // the accumulated message keeps source order around tool
+                // calls, and the projection fills in only the suffix the
+                // streamed fragments had not already shown.
+                "text" | "refusal" => {
+                    let text = crate::assistant_block_text(block).unwrap_or("");
                     if named_error {
                         continue;
                     }
@@ -2218,6 +2680,57 @@ impl ClaudeSession {
         }
     }
 
+    /// Put the selected model back after a safeguard reroute, before the turn's
+    /// completion is emitted: the request is on Claude Code's stdin ahead of any
+    /// next user message, and ahead of a person-initiated switch the daemon
+    /// applies once the turn completes, so that switch still wins. The answer
+    /// is watched off the read loop, which must keep reading to receive it.
+    async fn restore_selected_model(&self) {
+        let (selector, version) = {
+            let mut st = self.state.lock().await;
+            match st.pending_model_restore.take() {
+                Some(selector) => (selector, st.cli_version.clone()),
+                None => return,
+            }
+        };
+        let model = match claude_selector(&selector, version.as_deref()) {
+            Ok(model) => model.to_string(),
+            Err(error) => {
+                tracing::warn!(%error, selector, "could not restore the selected model after a safeguard reroute");
+                return;
+            }
+        };
+        let generation = self.model_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let answer = match self.send_control_watched("set_model", json!({ "model": model })).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(%error, selector, "could not restore the selected model after a safeguard reroute");
+                return;
+            }
+        };
+        let events = self.events.clone();
+        let generations = self.model_generation.clone();
+        tokio::spawn(async move {
+            let ControlAnswer { mut answer, .. } = answer;
+            let failed = match tokio::time::timeout(std::time::Duration::from_secs(30), &mut answer).await {
+                Ok(Ok(Ok(reply))) => reply.get("model").and_then(Value::as_str).is_some_and(|applied| !model_applied(&model, applied)),
+                // The process ending reports itself; it is not a refused restore.
+                Ok(Ok(Err(error))) => error != "process exited",
+                Ok(Err(_)) => false,
+                Err(_) => true,
+            };
+            if failed && generations.load(std::sync::atomic::Ordering::SeqCst) == generation {
+                let _ = events
+                    .send(DriverEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        text: "Claude Code couldn't restore your selected model after the safeguard switch, so this session may still be on the fallback model. Pick a model to continue on it.".into(),
+                        data: Some(json!({ "kind": "provider_model_fallback", "restore_failed": true })),
+                    })
+                    .await;
+            }
+        });
+    }
+
     async fn handle_result(&self, v: &Value) {
         let (context, prompt_cache) = {
             let st = self.state.lock().await;
@@ -2239,13 +2752,35 @@ impl ClaudeSession {
         }
 
         let subtype = v.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
-        let mut usage = v.get("usage").map(parse_usage).unwrap_or_default();
+        let main_usage = v.get("usage").map(parse_usage).unwrap_or_default();
         let mut duration_ms = v.get("duration_ms").and_then(|d| d.as_u64()).unwrap_or(0);
-        let total_cost = v.get("total_cost_usd").and_then(|c| c.as_f64()).unwrap_or(0.0);
-        let (cost_usd, anchors) = {
+        // `total_cost_usd` is a running session total, restored on resume.
+        // `cost_usd`, when a version reports it, is this result's own cost.
+        // No figure at all is no reported cost, not a reported zero, so the
+        // turn stores no cost and its tokens can price from the model rate.
+        let reported = |key: &str| v.get(key).and_then(Value::as_f64).filter(|cost| cost.is_finite() && *cost >= 0.0);
+        let total_cost = reported("total_cost_usd");
+        let result_cost = reported("cost_usd");
+        let (usage, cost_usd, anchors, partial) = {
             let mut st = self.state.lock().await;
-            let delta = (total_cost - st.last_total_cost).max(0.0);
-            st.last_total_cost = total_cost;
+            // `usage` counts only the main loop. The per-model ledger counts
+            // subagents, compaction, and side requests too: widen the main
+            // figures by that segment and keep the excess apart as other.
+            let (mut usage, baseline) = result_usage(v, main_usage, st.model_usage_baseline.as_ref());
+            if baseline.is_some() {
+                st.model_usage_baseline = baseline;
+            }
+            let partial = std::mem::take(&mut st.refused_this_turn) || subtype != "success";
+            let growth = match (total_cost, st.last_total_cost) {
+                (Some(total), Some(baseline)) if total >= baseline => Some(total - baseline),
+                // A reported zero total holds no earlier spend to recount.
+                (Some(0.0), None) => Some(0.0),
+                _ => None,
+            };
+            if let Some(total) = total_cost {
+                st.last_total_cost = Some(total);
+            }
+            let delta = result_cost.or(growth);
             st.announced_limits.clear();
             st.text.clear();
             st.thinking.clear();
@@ -2256,17 +2791,29 @@ impl ClaudeSession {
                 && st.current_user_uuid.is_some()
             {
                 st.queued_usage.add(&usage);
-                st.queued_cost += delta;
+                st.queued_partial |= partial;
+                match delta {
+                    Some(delta) => *st.queued_cost.get_or_insert(0.0) += delta,
+                    None => st.queued_cost_unknown = true,
+                }
                 st.queued_duration_ms = st.queued_duration_ms.saturating_add(duration_ms);
                 drop(st);
+                self.restore_selected_model().await;
                 self.emit(DriverEvent::ResponseBoundary).await;
                 return;
             }
             usage.add(&std::mem::take(&mut st.queued_usage));
+            let partial = partial || std::mem::take(&mut st.queued_partial);
             duration_ms = duration_ms.saturating_add(std::mem::take(&mut st.queued_duration_ms));
-            let cost = delta + std::mem::take(&mut st.queued_cost);
+            let queued_cost = st.queued_cost.take();
+            let queued_unknown = std::mem::take(&mut st.queued_cost_unknown);
+            let cost = match (delta, queued_cost) {
+                (Some(delta), Some(queued)) if !queued_unknown => Some(delta + queued),
+                (Some(delta), None) if !queued_unknown => Some(delta),
+                _ => None,
+            };
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
-            (Some(cost), anchors)
+            (usage, cost, anchors, partial)
         };
         let terminal = v.get("terminal_reason").and_then(|t| t.as_str()).unwrap_or("");
         let errors = v
@@ -2280,23 +2827,40 @@ impl ClaudeSession {
             && v.get("result")
                 .and_then(Value::as_str)
                 .is_some_and(|text| crate::failure::classify(ProviderKind::ClaudeCode, text).is_some());
+        // The result text alone may carry only the 403 challenge; the
+        // authentication-failed label it was reported under rides along so
+        // the daemon can tell the retryable shape from an unlabelled block.
+        let api_error_label = self.state.lock().await.last_api_error.take();
+        let failure_text = |text: &str| match &api_error_label {
+            Some(label)
+                if crate::failure::is_network_edge_block(text)
+                    && !crate::failure::is_network_edge_auth_failure(text)
+                    && (label == "authentication_failed" || label == "authentication failed") =>
+            {
+                format!("{label}: {text}")
+            }
+            _ => text.to_string(),
+        };
         let ev = match subtype {
             _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
-                v.get("result").and_then(Value::as_str).unwrap_or_default(),
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                failure_text(v.get("result").and_then(Value::as_str).unwrap_or_default()),
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
-            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
-            "error_max_turns" => DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors },
+            "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors, partial },
+            "error_max_turns" => {
+                DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors, partial: true }
+            }
             _ if terminal == "aborted_streaming" || terminal == "aborted" => {
-                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors }
+                DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors, partial: true }
             }
             _ => DriverEvent::turn_failed_with_accounting(
                 ProviderKind::ClaudeCode,
                 if errors.is_empty() { format!("claude: {subtype}") } else { errors },
-                crate::TurnAccounting { usage, cost_usd, duration_ms },
+                crate::TurnAccounting { usage, cost_usd, duration_ms, partial: true },
             ),
         };
+        self.restore_selected_model().await;
         self.emit(ev).await;
     }
 }
@@ -2366,6 +2930,7 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
     }
 }
 
+/// Basis: `input_tokens` is fresh input; cache reads and writes are apart.
 fn parse_usage(u: &Value) -> Usage {
     let g = |k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     Usage {
@@ -2373,7 +2938,83 @@ fn parse_usage(u: &Value) -> Usage {
         output_tokens: g("output_tokens"),
         cache_read_tokens: g("cache_read_input_tokens"),
         cache_write_tokens: g("cache_creation_input_tokens"),
+        // Reasoning reported apart stays a subset of output, never added.
+        reasoning_tokens: g("thinking_tokens").max(g("reasoning_tokens")).min(g("output_tokens")),
+        ..Usage::default()
     }
+}
+
+/// Sum a per-model ledger (`modelUsage` cumulative, or
+/// `model_usage_since_last_result` for one result) across models. The shape
+/// varies by agent version, so anything unreadable reads as no ledger and
+/// the caller keeps the main-only figures rather than dropping the turn.
+fn parse_model_ledger(value: Option<&Value>) -> Option<Usage> {
+    let models = value?.as_object()?;
+    if models.is_empty() {
+        return None;
+    }
+    let mut total = Usage::default();
+    let mut saw_tokens = false;
+    for entry in models.values() {
+        let entry = entry.as_object()?;
+        let get = |keys: &[&str]| keys.iter().find_map(|key| entry.get(*key).and_then(Value::as_u64));
+        let fields = [
+            get(&["inputTokens", "input_tokens"]),
+            get(&["outputTokens", "output_tokens"]),
+            get(&["cacheReadInputTokens", "cache_read_input_tokens"]),
+            get(&["cacheCreationInputTokens", "cache_creation_input_tokens"]),
+        ];
+        if fields.iter().all(Option::is_none) {
+            continue;
+        }
+        saw_tokens = true;
+        total.input_tokens = total.input_tokens.saturating_add(fields[0].unwrap_or(0));
+        total.output_tokens = total.output_tokens.saturating_add(fields[1].unwrap_or(0));
+        total.cache_read_tokens = total.cache_read_tokens.saturating_add(fields[2].unwrap_or(0));
+        total.cache_write_tokens = total.cache_write_tokens.saturating_add(fields[3].unwrap_or(0));
+        total.reasoning_tokens = total
+            .reasoning_tokens
+            .saturating_add(get(&["thinkingTokens", "thinking_tokens", "reasoningTokens", "reasoning_tokens"]).unwrap_or(0));
+    }
+    saw_tokens.then_some(total)
+}
+
+/// This result's whole-tree usage: the main loop figures widened by the
+/// per-model ledger segment, with the excess kept apart as other tokens.
+/// Returns the usage and the cumulative ledger to baseline the next result
+/// on, when the result carried one.
+fn result_usage(v: &Value, main: Usage, baseline: Option<&Usage>) -> (Usage, Option<Usage>) {
+    let cumulative = parse_model_ledger(v.get("modelUsage"));
+    let segment = parse_model_ledger(v.get("model_usage_since_last_result")).or_else(|| {
+        let (cumulative, baseline) = (cumulative.as_ref()?, baseline?);
+        // Growth since the last result. A ledger that shrank (a reset the
+        // driver did not see) cannot be differenced: fail soft to main only.
+        let grown = |now: u64, before: u64| now.checked_sub(before);
+        Some(Usage {
+            input_tokens: grown(cumulative.input_tokens, baseline.input_tokens)?,
+            output_tokens: grown(cumulative.output_tokens, baseline.output_tokens)?,
+            cache_read_tokens: grown(cumulative.cache_read_tokens, baseline.cache_read_tokens)?,
+            cache_write_tokens: grown(cumulative.cache_write_tokens, baseline.cache_write_tokens)?,
+            reasoning_tokens: grown(cumulative.reasoning_tokens, baseline.reasoning_tokens).unwrap_or(0),
+            ..Usage::default()
+        })
+    });
+    let Some(segment) = segment else {
+        return (main, cumulative);
+    };
+    let mut usage = Usage {
+        input_tokens: main.input_tokens.max(segment.input_tokens),
+        output_tokens: main.output_tokens.max(segment.output_tokens),
+        cache_read_tokens: main.cache_read_tokens.max(segment.cache_read_tokens),
+        cache_write_tokens: main.cache_write_tokens.max(segment.cache_write_tokens),
+        ..Usage::default()
+    };
+    usage.other_input_tokens = usage.input_tokens - main.input_tokens;
+    usage.other_output_tokens = usage.output_tokens - main.output_tokens;
+    usage.other_cache_read_tokens = usage.cache_read_tokens - main.cache_read_tokens;
+    usage.other_cache_write_tokens = usage.cache_write_tokens - main.cache_write_tokens;
+    usage.reasoning_tokens = segment.reasoning_tokens.max(main.reasoning_tokens).min(usage.output_tokens);
+    (usage, cumulative)
 }
 
 fn claude_task_started(value: &Value) -> Option<DriverRuntimeTask> {
@@ -2700,6 +3341,13 @@ impl AgentSession for SessionHandle {
     }
 
     async fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        if mode == PermissionMode::Auto {
+            // Refuse before anything reaches the running session, so it stays usable as it was.
+            let version = self.0.state.lock().await.cli_version.clone();
+            if let Some(refusal) = auto_mode_refusal(ProviderKind::ClaudeCode, version.as_deref(), AUTO_MIN_VERSION) {
+                return Err(refusal);
+            }
+        }
         if mode == PermissionMode::FullAccess {
             // bypassPermissions can only be enabled at spawn time with the explicit flag.
             return Err(DriverError::Unsupported("switch to Full access requires restarting the session".into()));
@@ -2708,6 +3356,14 @@ impl AgentSession for SessionHandle {
     }
 
     async fn set_model(&self, selector: &str) -> Result<()> {
+        // A person-initiated switch wins over a pending safeguard restore, even
+        // one whose answer has not landed yet.
+        self.0.model_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut state = self.0.state.lock().await;
+            state.pending_model_restore = None;
+            state.rerouted_fallback = None;
+        }
         let state = self.0.state.lock().await;
         let previous = state.ultracode;
         let model = claude_selector(selector, state.cli_version.as_deref())?;
@@ -2725,6 +3381,7 @@ impl AgentSession for SessionHandle {
             self.0.send_control("apply_flag_settings", json!({ "settings": { "ultracode": enabled } })).await?;
             self.0.state.lock().await.ultracode = enabled;
         }
+        self.0.state.lock().await.selected_model = Some(selector.to_string());
         Ok(())
     }
 
@@ -2834,6 +3491,69 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn result_usage_counts_subagents_apart_from_the_main_loop() {
+        // Recorded shape: main usage counts the main loop, the cumulative
+        // per-model ledger also counts the subagent it launched.
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5},
+            "modelUsage": {
+                "main-model": {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 10, "cacheCreationInputTokens": 5},
+                "sub-model": {"inputTokens": 900, "outputTokens": 400, "cacheReadInputTokens": 90, "cacheCreationInputTokens": 45}
+            }
+        });
+        let main = super::parse_usage(&result["usage"]);
+        let (usage, baseline) = super::result_usage(&result, main, Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens), (1000, 450));
+        assert_eq!((usage.other_input_tokens, usage.other_output_tokens), (900, 400));
+        assert_eq!((usage.other_cache_read_tokens, usage.other_cache_write_tokens), (90, 45));
+        assert!(baseline.is_some());
+        // The next result only charges its own growth, not the subagent again.
+        let next = serde_json::json!({
+            "usage": {"input_tokens": 20, "output_tokens": 10},
+            "modelUsage": {"main-model": {"inputTokens": 1020, "outputTokens": 460, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 50}}
+        });
+        let (usage, _) = super::result_usage(&next, super::parse_usage(&next["usage"]), baseline.as_ref());
+        assert_eq!((usage.input_tokens, usage.other_input_tokens), (20, 0));
+    }
+
+    #[test]
+    fn compaction_result_records_ledger_tokens_instead_of_zero() {
+        let result = serde_json::json!({
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "modelUsage": {"main-model": {"inputTokens": 8000, "outputTokens": 600, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+        });
+        let (usage, _) = super::result_usage(&result, super::parse_usage(&result["usage"]), Some(&koko_protocol::Usage::default()));
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.other_input_tokens), (8000, 600, 8000));
+    }
+
+    #[test]
+    fn unreadable_or_resumed_ledger_fails_soft_to_main_figures() {
+        let main = koko_protocol::Usage { input_tokens: 7, output_tokens: 3, ..Default::default() };
+        let odd = serde_json::json!({"modelUsage": {"main-model": {"contextWindow": 200000}}});
+        let (usage, _) = super::result_usage(&odd, main.clone(), Some(&koko_protocol::Usage::default()));
+        assert_eq!(usage, main);
+        // A resumed session has no baseline: its first ledger already holds
+        // earlier turns and must not be charged to this one.
+        let resumed = serde_json::json!({"modelUsage": {"main-model": {"inputTokens": 9999, "outputTokens": 9999}}});
+        let (usage, baseline) = super::result_usage(&resumed, main.clone(), None);
+        assert_eq!(usage, main);
+        assert!(baseline.is_some());
+    }
+    #[test]
+    fn additional_folders_are_added_and_read_only_ones_refuse_edits() {
+        use crate::AdditionalDir;
+        let dirs =
+            [AdditionalDir { path: "/work/api".into(), writable: true }, AdditionalDir { path: "/refs/specs/".into(), writable: false }];
+        assert_eq!(
+            super::additional_dir_args(&dirs),
+            ["--add-dir", "/work/api", "--add-dir", "/refs/specs/", "--disallowedTools", "Edit(//refs/specs/**)"]
+        );
+        assert!(super::additional_dir_args(&[]).is_empty());
+        assert_eq!(super::claude_absolute_rule_path(std::path::Path::new(r"C:\Users\ef\docs")), "//c/Users/ef/docs");
+    }
+
     #[test]
     fn usage_output_reset_times_parse_with_or_without_date_and_minutes() {
         let limits = crate::claude::parse_usage_limits(
@@ -2841,6 +3561,27 @@ mod tests {
         );
         assert_eq!(limits.len(), 3);
         assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_reset_times_parse_the_comma_date_format() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · 19m of 5h · resets Dec 19, 3:10am (Asia/Jakarta)\nCurrent week (all models): 4% used · day 1 of 7 · resets Dec 25, 4pm (Asia/Jakarta)",
+        );
+        assert_eq!(limits.len(), 2);
+        assert_eq!((limits[0].used_percent, limits[1].window_minutes), (4.0, Some(10080)));
+        assert!(limits.iter().all(|l| l.resets_at.is_some() && l.resets_text.is_none()), "{limits:?}");
+    }
+
+    #[test]
+    fn usage_output_keeps_reset_wording_it_cannot_read() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 4% used · Resets in about 2 hours · 19m of 5h\nCurrent week (all models): 4% used · resets tomorrow at noon (Asia/Jakarta)\nSonnet only: 1% used",
+        );
+        let reset = |i: usize| (limits[i].resets_at, limits[i].resets_text.as_deref());
+        assert_eq!(reset(0), (None, Some("in about 2 hours")), "stops at the next segment");
+        assert_eq!(reset(1), (None, Some("tomorrow at noon (Asia/Jakarta)")));
+        assert_eq!(reset(2), (None, None), "a row without a reset says nothing");
     }
 
     #[test]
@@ -2947,10 +3688,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -2972,6 +3715,95 @@ mod tests {
         assert!(rx.try_recv().is_err(), "no notice or message besides the failure");
     }
 
+    /// A network-edge challenge reported as `authentication_failed`: the
+    /// failure keeps its label beside the 403 challenge text (so the daemon
+    /// can retry it in place) and its problem is a temporary block with no
+    /// sign-in action, never signed out.
+    #[tokio::test]
+    async fn an_edge_challenge_keeps_its_auth_label_and_is_not_signed_out() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("m1", &UserMessage::text("hello")).await.unwrap();
+        let text = "API Error: 403 Attention Required! Please complete the security check";
+        session
+            .handle_frame(json!({"type":"assistant", "error":"authentication_failed", "message":{"id":"msg","model":"<synthetic>",
+            "content":[{"type":"text","text":text}]}}))
+            .await;
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "is_error":true, "result":text,
+            "total_cost_usd":0, "duration_ms":1, "usage":{}}))
+            .await;
+        let Some(DriverEvent::TurnFailed { error, problem, .. }) = rx.recv().await else { panic!("the turn must fail") };
+        assert!(crate::failure::is_network_edge_auth_failure(&error), "{error}");
+        let problem = problem.expect("a temporary-block problem");
+        assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::Offline, Some("network_edge")));
+        assert_eq!(problem.action.map(|action| action.id).as_deref(), Some("retry"), "no sign-in action");
+    }
+
+    #[test]
+    fn native_usage_edge_block_is_transient_with_a_cooldown() {
+        use koko_protocol::methods::LimitsStale;
+        let unread = super::native_usage_unread(Some("authentication failed: 403 Just a moment..."));
+        assert_eq!(unread.reason, LimitsStale::NetworkEdge);
+        assert!(unread.retry_at.is_some_and(|at| at > chrono::Utc::now()), "retry waits out a cooldown");
+        assert!(unread.detail.contains("login is fine"), "{}", unread.detail);
+        // A bare 403 and a real sign-out keep their current readings.
+        assert_eq!(super::native_usage_unread(Some("403 Forbidden")).reason, LimitsStale::Unavailable);
+        assert_eq!(super::native_usage_unread(Some("Please sign in")).reason, LimitsStale::SignedOut);
+    }
+
+    #[tokio::test]
+    async fn missing_total_cost_is_no_cost_and_reported_zero_stays_zero() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "duration_ms":1,
+            "usage":{"input_tokens":10, "cache_read_input_tokens":900}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens), (10, 900));
+        assert_eq!(cost_usd, None, "no reported cost is not a reported zero");
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "total_cost_usd":0, "duration_ms":1,
+            "usage":{"input_tokens":10}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+        assert_eq!(cost_usd, Some(0.0), "a reported zero stays zero");
+    }
+
     #[tokio::test]
     async fn notification_result_does_not_finish_a_queued_user_request() {
         use super::*;
@@ -2984,10 +3816,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
@@ -3058,6 +3892,84 @@ mod tests {
         child.kill().await;
     }
 
+    /// A resumed session's first total includes earlier turns. With a per
+    /// result figure only that figure is charged; without one the cost is
+    /// unknown, not zero and not the total, and the next turn charges the
+    /// exact growth. A clear starts the total over.
+    #[tokio::test]
+    async fn resumed_result_never_recounts_earlier_turn_cost() {
+        use super::*;
+        fn resumed_session() -> (Arc<ClaudeSession>, Arc<NdjsonChild>, mpsc::Receiver<DriverEvent>) {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, rx) = mpsc::channel(32);
+            let session = Arc::new(ClaudeSession {
+                child: child.clone(),
+                events,
+                pending_control: Mutex::new(HashMap::new()),
+                pending_permissions: Mutex::new(HashMap::new()),
+                // No baseline, as spawn leaves a resumed session.
+                state: Mutex::new(TurnState::default()),
+                child_inbox: Mutex::new(ChildInbox::default()),
+                model_generation: Default::default(),
+                session_id: Mutex::new("test".into()),
+                catalog: None,
+                decline_resume_prompt: false,
+                background_opted_out: false,
+                delete_scope: Default::default(),
+                _native_mcp_config: None,
+            });
+            (session, child, rx)
+        }
+        async fn turn_cost(session: &ClaudeSession, rx: &mut mpsc::Receiver<DriverEvent>, frame: Value) -> (Usage, Option<f64>) {
+            session.handle_frame(frame).await;
+            let Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) = rx.recv().await else { panic!("missing result") };
+            (usage, cost_usd)
+        }
+
+        let (session, child, mut rx) = resumed_session();
+        let (_, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02, "cost_usd":0.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert!((cost.unwrap() - 0.02).abs() < 1e-10, "only this turn, not the restored total: {cost:?}");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+        child.kill().await;
+
+        // An older result with only the running total: unknown first, exact next.
+        let (session, child, mut rx) = resumed_session();
+        let (usage, cost) = turn_cost(
+            &session,
+            &mut rx,
+            json!({"type":"result", "subtype":"success", "total_cost_usd":5.02,
+            "duration_ms":1, "usage":{"input_tokens":10}}),
+        )
+        .await;
+        assert_eq!(cost, None, "no baseline is unknown, not zero and not the session total");
+        assert_eq!(usage.input_tokens, 10, "tokens still record so they can price from the model rate");
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":5.05, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.03).abs() < 1e-10, "exact growth from the new baseline: {cost:?}");
+
+        // A clear starts a fresh baseline, so the next turn is not charged
+        // for pre clear work.
+        session
+            .handle_frame(json!({"type":"conversation_reset","new_conversation_id":"n","uuid":"n","session_id":"s","trigger":"clear"}))
+            .await;
+        while rx.try_recv().is_ok() {}
+        let (_, cost) =
+            turn_cost(&session, &mut rx, json!({"type":"result", "subtype":"success", "total_cost_usd":0.04, "duration_ms":1, "usage":{}}))
+                .await;
+        assert!((cost.unwrap() - 0.04).abs() < 1e-10, "only the post clear turn: {cost:?}");
+        child.kill().await;
+    }
+
     /// Frames recorded from Claude Code 2.1.327 (`--include-hook-events`) for two settings.json
     /// hooks that use `${CLAUDE_PLUGIN_ROOT}`: each hook's failure, then one `hook_no_verdict`
     /// warning per hook. The warning names no hook, so each takes the next failure in order.
@@ -3073,10 +3985,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-hook-no-verdict.ndjson").lines() {
@@ -3130,6 +4044,31 @@ mod tests {
         assert!(hook_no_verdict_notice(&other, None).is_none(), "an ordinary warning stays an ordinary notice");
     }
 
+    #[test]
+    fn a_denied_tool_call_always_says_why_it_was_denied() {
+        use super::*;
+        let frame = |extra: Value| {
+            let mut frame = json!({"type":"system","subtype":"permission_denied","tool_name":"Bash"});
+            frame.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            frame
+        };
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"Deletes files outside the project."}))),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(
+                json!({"decision_reason":"  Deletes files outside the project.  ","message":"Bash was denied."})
+            )),
+            "Bash denied: Deletes files outside the project."
+        );
+        assert_eq!(
+            permission_denied_text(&frame(json!({"decision_reason":"  ","message":"  "}))),
+            "Bash denied: the automatic permission reviewer denied the action."
+        );
+        assert_eq!(permission_denied_text(&frame(json!({"message":"Bash was denied."}))), "Bash denied: Bash was denied.");
+    }
+
     /// Frames recorded from Claude Code 2.1.290 (haiku, `--include-partial-messages`) while a
     /// background Agent read a file: lifecycle plus the subagent's own tool call, result and
     /// answer, all stamped with `parent_tool_use_id`. The CLI sent no `stream_event` for them.
@@ -3145,10 +4084,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         for line in include_str!("../tests/fixtures/claude-subagent-frames.ndjson").lines() {
@@ -3209,10 +4150,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let frame = |parent: Option<&str>, event: Value| json!({"type":"stream_event", "parent_tool_use_id":parent, "event":event});
@@ -3253,10 +4196,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(session.child.clone()));
@@ -3428,6 +4373,7 @@ mod tests {
                     binary: Some(binary),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3499,6 +4445,7 @@ mod tests {
                     binary: Some(binary),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3544,6 +4491,7 @@ mod tests {
                     binary: Some(binary.clone()),
                     env: Default::default(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3565,6 +4513,46 @@ mod tests {
         }
     }
 
+    /// A resumed session starts on the thread's selected model, named on the
+    /// launch line beside `--resume`, never on a model a reroute left behind.
+    #[tokio::test]
+    async fn a_resumed_session_starts_on_the_selected_model() {
+        use crate::{AgentDriver, SessionConfig};
+        let root = tempfile::tempdir().unwrap();
+        let binary = crate::test_process::binary().to_path_buf();
+        let spawned = super::ClaudeDriver::default()
+            .spawn(SessionConfig {
+                cwd: root.path().into(),
+                model: Some("claude-opus-5-5".into()),
+                effort: None,
+                permission_mode: koko_protocol::PermissionMode::Supervised,
+                native_tool_bridge: None,
+                resume_session_id: Some("native-session".into()),
+                resume_lacks_instructions: false,
+                fork: false,
+                rewind: None,
+                binary: Some(binary),
+                env: Default::default(),
+                compaction: Default::default(),
+                additional_dirs: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let argv_path = root.path().join("argv.json");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !argv_path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let args: Vec<String> = serde_json::from_slice(&std::fs::read(argv_path).unwrap()).unwrap();
+        spawned.session.close().await.unwrap();
+        assert!(args.iter().any(|arg| arg == "--resume=native-session"), "{args:?}");
+        let model = args.iter().position(|arg| arg == "--model").map(|index| args[index + 1].as_str());
+        assert_eq!(model, Some("claude-opus-5-5"), "{args:?}");
+    }
+
     /// Claude Code still asks under bypassPermissions when one of its own
     /// safety checks fires (here, `rm` on a possibly-empty variable path). The
     /// request reaches the daemon like any other, which allows it in Full access.
@@ -3580,10 +4568,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         };
         let command = "for d in a; do rm -f $P/$d/*-[0-9].png; done";
@@ -3628,6 +4618,7 @@ mod tests {
                     binary: Some(binary),
                     env: env.map(|value| ("CLAUDE_CODE_ARTIFACT".to_string(), value.to_string())).into_iter().collect(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3645,6 +4636,58 @@ mod tests {
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }
+    }
+
+    #[tokio::test]
+    async fn auto_refuses_an_old_claude_before_starting_and_live() {
+        use crate::{AgentDriver, SessionConfig};
+        use koko_protocol::PermissionMode;
+        let spawn = |version: &'static str, mode: PermissionMode| async move {
+            let root = tempfile::tempdir().unwrap();
+            let binary = root.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(crate::test_process::binary(), &binary).unwrap();
+            std::fs::write(binary.with_extension("version"), version).unwrap();
+            let result = super::ClaudeDriver::default()
+                .spawn(SessionConfig {
+                    cwd: root.path().into(),
+                    model: None,
+                    effort: None,
+                    permission_mode: mode,
+                    native_tool_bridge: None,
+                    resume_session_id: None,
+                    resume_lacks_instructions: false,
+                    fork: false,
+                    rewind: None,
+                    binary: Some(binary),
+                    env: Default::default(),
+                    compaction: Default::default(),
+                    additional_dirs: Vec::new(),
+                })
+                .await;
+            (root, result)
+        };
+        // Below the minimum Auto refuses before any session process starts.
+        let (root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Auto).await;
+        let error = result.err().expect("old Claude must refuse Auto").to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        assert!(!root.path().join("argv.json").exists(), "no session process started");
+        // At the minimum, unreadable, and other modes on an old binary all start.
+        for (version, mode) in [
+            ("2.1.111 (Claude Code)", PermissionMode::Auto),
+            ("custom build", PermissionMode::Auto),
+            ("2.1.110 (Claude Code)", PermissionMode::Supervised),
+            ("2.1.110 (Claude Code)", PermissionMode::AcceptEdits),
+            ("2.1.110 (Claude Code)", PermissionMode::FullAccess),
+        ] {
+            let (_root, result) = spawn(version, mode).await;
+            result.unwrap().session.close().await.unwrap();
+        }
+        // Switching a live old session to Auto refuses and leaves it usable.
+        let (_root, result) = spawn("2.1.110 (Claude Code)", PermissionMode::Supervised).await;
+        let spawned = result.unwrap();
+        let error = spawned.session.set_permission_mode(PermissionMode::Auto).await.unwrap_err().to_string();
+        assert!(error.contains("2.1.110") && error.contains("2.1.111"), "{error}");
+        spawned.session.close().await.unwrap();
     }
 
     /// Start the driver with a stand-in `claude` that reports `version` and return the arguments it was started with.
@@ -3678,6 +4721,7 @@ mod tests {
                 binary: Some(binary),
                 env: env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
                 compaction: Default::default(),
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
@@ -3737,6 +4781,7 @@ mod tests {
                 binary: Some(binary),
                 env: [("CLAUDE_CONFIG_DIR".to_string(), config_dir.to_string_lossy().to_string())].into_iter().collect(),
                 compaction: crate::CompactionLaunch { background: true, ..Default::default() },
+                additional_dirs: Vec::new(),
             })
             .await
             .unwrap();
@@ -3850,10 +4895,12 @@ mod tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         let launch = |id: &str, role: Option<&str>| {
@@ -3941,37 +4988,98 @@ mod tests {
         assert!(!background.capabilities.background);
     }
 
-    /// Usage reads go through Claude Code's native harness, even when a stale
-    /// credential file exists. No consumer OAuth endpoint is contacted.
+    /// Usage reads go through Claude Code's native harness. No consumer OAuth
+    /// endpoint is contacted, and a login due for refresh starts no process at
+    /// all: the short-lived probe could redeem the single-use refresh token
+    /// and lose the login, so it reports the login-refresh stale reason and
+    /// the caller keeps the last values until a real session refreshes.
     #[tokio::test]
     async fn native_usage_reads_limits_and_reports_login_states() {
         use koko_protocol::methods::LimitsStale;
         let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("config");
+        // A named account's own config directory: the guard reads the login the
+        // context environment names, the same as for the machine login.
+        let config = temp.path().join("accounts/claude_code/work");
         std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join(".credentials.json"),
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1}}"#,
-        )
-        .unwrap();
+        let credentials = config.join(".credentials.json");
+        let write_login = |oauth: &str| std::fs::write(&credentials, format!(r#"{{"claudeAiOauth":{{{oauth}}}}}"#)).unwrap();
         let binary = crate::test_process::binary().to_path_buf();
+        let started = temp.path().join("started");
+        let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
+        // Due for refresh and holding a refresh token: no process starts, even
+        // though the fake CLI would happily answer with limits.
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1"#);
+        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
+        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
+        assert!(!started.exists(), "a due login must start no usage process");
+        assert!(!format!("{unread:?}").contains("must-not"));
+
+        // Due without a refresh token to lose, and not due: the read runs as today.
+        write_login(r#""accessToken":"must-not-be-extracted","expiresAt":1"#);
         let (limits, plan) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.iter().map(|limit| limit.name.as_str()).collect::<Vec<_>>(), ["Current session", "This week"]);
         assert_eq!(limits[0].used_percent, 7.0);
         assert_eq!(plan, None);
+        assert!(started.exists());
 
+        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":9999999999999"#);
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
-            env.insert("KOKO_TEST_CLAUDE_USAGE".into(), mode.into());
+            env.insert("FIXTURE_CLAUDE_USAGE".into(), mode.into());
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
+
+        // A read that does run lets the process finish saving before returning:
+        // the exit marker, written after the result, is already there.
+        env.insert("FIXTURE_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
+        assert_eq!(limits.len(), 2);
+        assert!(finished.exists(), "the usage process must finish before the read returns");
+    }
+
+    /// A login inside the refresh margin that holds a refresh token starts no
+    /// `/usage` process (#410): the fake CLI would answer with limits, so a
+    /// login-refresh answer proves nothing ran. A direct credential, and a due
+    /// login with no refresh token to lose, still read live.
+    #[tokio::test]
+    async fn native_usage_never_starts_claude_while_a_login_is_due_for_refresh() {
+        use koko_protocol::methods::LimitsStale;
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let binary = crate::test_process::binary().to_path_buf();
+        let mut env = std::collections::BTreeMap::from([
+            ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
+        ]);
+        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            env.entry(key.to_string()).or_default();
+        }
+        let credentials = config.join(".credentials.json");
+        std::fs::write(
+            &credentials,
+            r#"{"claudeAiOauth":{"accessToken":"must-not-be-read","refreshToken":"must-not-be-used","expiresAt":1}}"#,
+        )
+        .unwrap();
+        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
+        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
+        assert!(!unread.detail.contains("must-not"));
+
+        let mut direct = env.clone();
+        direct.insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
+        assert!(super::read_account_usage(temp.path(), Some(&binary), &direct).await.is_ok());
+
+        std::fs::write(&credentials, r#"{"claudeAiOauth":{"accessToken":"a","expiresAt":1}}"#).unwrap();
+        assert!(super::read_account_usage(temp.path(), Some(&binary), &env).await.is_ok());
     }
 }
 
@@ -4034,13 +5142,56 @@ mod compaction_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         (session, child, rx)
+    }
+
+    #[tokio::test]
+    async fn a_refusal_streams_and_completes_as_text_in_source_order() {
+        let (claude, child, mut rx) = session(false);
+        claude.handle_frame(json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})).await;
+        for delta in ["I can't help with that. ", "Try rephrasing."] {
+            claude
+                .handle_frame(json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,
+                    "delta":{"type":"refusal_delta","refusal":delta}}}))
+                .await;
+        }
+        // The complete reply repeats the explanation after ordinary text and
+        // a tool call; it completes once, in order, with the full text.
+        claude
+            .handle_frame(json!({"type":"assistant","message":{"id":"m1","content":[
+                {"type":"text","text":"Let me check. "},
+                {"type":"tool_use","id":"t1","name":"Read","input":{}},
+                {"type":"refusal","refusal":"I can't help with that. Try rephrasing."}
+            ]}}))
+            .await;
+        let mut shape = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::TextDelta { delta, .. } => shape.push(format!("delta:{delta}")),
+                DriverEvent::ToolStarted(call) => shape.push(format!("tool:{}", call.name)),
+                DriverEvent::MessageCompleted { text, .. } => shape.push(format!("done:{text}")),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            shape,
+            [
+                "delta:I can't help with that. ",
+                "delta:Try rephrasing.",
+                "done:Let me check. ",
+                "tool:Read",
+                "done:Let me check. I can't help with that. Try rephrasing."
+            ]
+        );
+        child.close().await;
     }
 
     fn usage(one_hour: u64, five_minutes: u64) -> Value {
@@ -4178,6 +5329,7 @@ mod compaction_tests {
                     binary: Some(crate::test_process::binary().to_path_buf()),
                     env: account.map(|value| (AUTO_COMPACT_WINDOW_ENV.to_string(), value.to_string())).into_iter().collect(),
                     compaction: CompactionLaunch { auto_compact_tokens: threshold, ..CompactionLaunch::default() },
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -4209,10 +5361,12 @@ pub(crate) mod harness_gap_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         (session, rx)
@@ -4319,7 +5473,14 @@ pub(crate) mod harness_gap_tests {
             exit_error(ProcessEnd::Signal { signal: 11, requested: false }, "").as_deref(),
             Some("Claude Code was stopped by SIGSEGV")
         );
+        // An external SIGTERM names itself, so the daemon can end the turn
+        // interrupted instead of failed (#1083); Koko's own stays silent.
+        assert_eq!(
+            exit_error(ProcessEnd::Signal { signal: 15, requested: false }, "").as_deref(),
+            Some("Claude Code was stopped by SIGTERM")
+        );
         assert_eq!(exit_error(ProcessEnd::Signal { signal: 15, requested: true }, "bye"), None, "Koko stopped it");
+        assert_eq!(exit_error(ProcessEnd::Code(143), "").as_deref(), Some("exit code 143"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "").as_deref(), Some("exit code 1"));
         assert_eq!(exit_error(ProcessEnd::Code(1), "No conversation found").as_deref(), Some("No conversation found"));
         assert_eq!(exit_error(ProcessEnd::Code(0), "noise"), None);
@@ -4349,6 +5510,11 @@ pub(crate) mod harness_gap_tests {
                 (NoticeLevel::Warning, "Claude Code's request got no answer. Retrying in 2 min (attempt 2)."),
             ]
         );
+        // Each retry carries the stable identity its repeats merge under; a
+        // changed reason is a different identity.
+        let keys: Vec<_> = seen.iter().map(|(_, _, data)| data.as_ref().unwrap()["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["overloaded_error", "ECONNRESET", "timeout"]);
+        assert!(seen.iter().all(|(_, _, data)| data.as_ref().unwrap()["kind"] == "provider_retry"));
         let data = seen[0].2.as_ref().unwrap();
         assert_eq!(
             data["api_retry"],
@@ -4389,6 +5555,218 @@ pub(crate) mod harness_gap_tests {
                 (NoticeLevel::Info, "Run /compact to save tokens".to_string()),
             ]
         );
+        child.close().await;
+    }
+
+    /// Each data-loss subtype is one warning naming what was lost; routine subtypes and an unknown
+    /// subtype produce no notice, and the unknown one is recorded by name for diagnostics.
+    #[tokio::test]
+    async fn data_loss_subtypes_warn_once_and_routine_subtypes_stay_quiet() {
+        let (session, child, mut rx) = echo_session();
+        for frame in [
+            json!({"type":"system","subtype":"mirror_error","error":"store append timed out",
+                   "key":{"projectKey":"p","sessionId":"s"},"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"instruction_size_warning","total_chars":157_300,"total_limit_chars":150_000,
+                   "file_count":4,"largest_chars":129_600,"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"instruction_size_warning","total_chars":179_000,"total_limit_chars":150_000,
+                   "file_count":1,"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_writes_lost","error_code":"ENOSPC","lost":["transcript","global_config"],
+                   "transcript_session_ids":["s"],"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_writes_lost","error_code":"EDQUOT","lost":["global_config"],
+                   "uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":3,
+                   "missing":[{"file_uuid":"a","reason":"not_found"},{"file_uuid":"b","reason":"too_large"}],
+                   "uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":1,
+                   "missing":[{"file_uuid":"a","reason":"download"}],"uuid":"u","session_id":"s"}),
+            // Nothing missing is not a warning, however the frame is worded.
+            json!({"type":"system","subtype":"file_attachments_missing","message_uuid":"m","sent_count":1,
+                   "missing":[],"uuid":"u","session_id":"s"}),
+            // Routine subtypes look exactly as today: no notice at all.
+            json!({"type":"system","subtype":"notification","key":"k","text":"hi","priority":"low","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"memory_recall","mode":"select","memories":[],"uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"session_state_changed","state":"running","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"ui_toast","op":"show","uuid":"u","session_id":"s"}),
+            json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":10,"estimated_tokens_delta":2,"uuid":"u","session_id":"s"}),
+            // An unknown subtype is logged and recorded, never shown.
+            json!({"type":"system","subtype":"some_future_loss","uuid":"u","session_id":"s"}),
+        ] {
+            session.handle_frame(frame).await;
+        }
+        let seen = notices(&mut rx);
+        let texts: Vec<_> = seen.iter().map(|(level, text, _)| (*level, text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                (NoticeLevel::Warning, "Part of this session's transcript could not be synced, so the saved copy may be incomplete."),
+                (
+                    NoticeLevel::Warning,
+                    "Instruction files for this session add up to 157,300 characters, over the 150,000-character limit. Shortening them helps the agent follow them."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "An instruction file for this session is 179,000 characters, over the 150,000-character limit. Shortening it helps the agent follow it."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "Part of this session and some session settings could not be saved because the disk is full, so resuming it may miss some of the conversation."
+                ),
+                (NoticeLevel::Warning, "Some session settings could not be saved because the disk quota is used up."),
+                (
+                    NoticeLevel::Warning,
+                    "2 attached files of 3 did not reach the agent, so this turn is running without them. Attach them again if they matter."
+                ),
+                (
+                    NoticeLevel::Warning,
+                    "1 attached file did not reach the agent, so this turn is running without it. Attach it again if it matters."
+                ),
+            ]
+        );
+        // Detail rides in data without ids, so no file or session identifier reaches the thread.
+        assert!(seen.iter().all(|(_, _, data)| data.as_ref().unwrap()["kind"] == "provider_data_loss"));
+        assert_eq!(seen[0].2.as_ref().unwrap()["detail"], json!({ "error": "store append timed out" }));
+        assert_eq!(
+            seen[5].2.as_ref().unwrap()["detail"],
+            json!({ "missing_count": 2, "sent_count": 3, "reasons": ["not_found", "too_large"] })
+        );
+        let recorded = crate::diagnostics::unrecognized_snapshot();
+        assert!(
+            recorded.iter().any(|entry| entry.harness == "claude-code" && entry.native_type == "system/some_future_loss"),
+            "the unknown subtype is recorded by name: {recorded:?}"
+        );
+        assert!(
+            !recorded.iter().any(|entry| entry.native_type.starts_with("system/ui_") || entry.native_type == "system/notification"),
+            "routine subtypes are not recorded as unrecognized: {recorded:?}"
+        );
+        child.close().await;
+    }
+
+    fn fallback_frame(scope: &str) -> Value {
+        json!({"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","scope":scope,
+               "original_model":"claude-opus-5-5","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber",
+               "content":"Switched to Opus 4.8.","uuid":"u","session_id":"s"})
+    }
+
+    /// The next frame the session wrote to Claude Code, as the echo returns it.
+    async fn written(child: &Arc<NdjsonChild>) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.lines.lock().await.recv()).await.unwrap().unwrap()
+    }
+
+    /// A safeguard reroute is one warning naming both models, the fallback never
+    /// rebinds the thread's selection, and the selected selector goes back on the
+    /// live session when the rerouted turn ends.
+    #[tokio::test]
+    async fn a_safeguard_reroute_warns_and_restores_the_selected_model() {
+        let (session, child, mut rx) = echo_session();
+        session.state.lock().await.selected_model = Some("opus[1m]".into());
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"})).await;
+        session.handle_frame(fallback_frame("session")).await;
+        // Claude Code re-announces the session on the fallback model.
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-4-8"})).await;
+        session.handle_frame(json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}})).await;
+        let mut bound = Vec::new();
+        let mut seen_notices = Vec::new();
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                DriverEvent::SessionBound { model, .. } => bound.push(model),
+                DriverEvent::Notice { level, text, data } => seen_notices.push((level, text, data)),
+                DriverEvent::TurnCompleted { .. } => completed = true,
+                _ => {}
+            }
+        }
+        assert!(completed);
+        assert_eq!(bound, [Some("claude-opus-5-5[1m]".into()), None], "the fallback never binds as the selection");
+        assert_eq!(seen_notices.len(), 1, "{seen_notices:?}");
+        assert_eq!(seen_notices[0].0, NoticeLevel::Warning);
+        assert_eq!(
+            seen_notices[0].1,
+            "Claude Code's safeguards switched this turn from Claude Opus 5.5 to Claude Opus 4.8. Your selected model is restored for the next turn."
+        );
+        let data = seen_notices[0].2.as_ref().unwrap();
+        assert_eq!(data["kind"], "provider_model_fallback");
+        assert_eq!(data["original_model"], "claude-opus-5-5");
+        assert_eq!(data["fallback_model"], "claude-opus-4-8");
+        assert!(data.get("uuid").is_none() && data.get("session_id").is_none(), "no ids ride in the notice: {data}");
+        // The restore request was written before the turn completed, with the
+        // person's selector, so its context variant survives the reroute.
+        let frame = written(&child).await;
+        assert_eq!(frame["request"], json!({"subtype":"set_model","model":"opus[1m]"}));
+        // Answering it and re-announcing binds the selected model again.
+        session
+            .handle_frame(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"model":"claude-opus-5-5[1m]"}}}))
+            .await;
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"})).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::SessionBound { model: Some(model), .. }) if model == "claude-opus-5-5[1m]"));
+        assert!(
+            !crate::diagnostics::unrecognized_snapshot()
+                .iter()
+                .any(|entry| entry.harness == "claude-code" && entry.native_type == "system/model_refusal_fallback"),
+            "the mapped frame is not unrecognized"
+        );
+        child.close().await;
+    }
+
+    /// When the fallback `init` lands before the reroute frame, the frame binds
+    /// the refused model back, so a resume cannot start on the fallback.
+    #[tokio::test]
+    async fn a_fallback_binding_before_the_reroute_frame_is_bound_back() {
+        let (session, child, mut rx) = echo_session();
+        session.handle_frame(json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-4-8"})).await;
+        session.handle_frame(fallback_frame("session")).await;
+        let mut bound = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let DriverEvent::SessionBound { model, .. } = event {
+                bound.push(model);
+            }
+        }
+        assert_eq!(bound, [Some("claude-opus-4-8".into()), Some("claude-opus-5-5".into())]);
+        child.close().await;
+    }
+
+    /// No reroute, no restore request; a local reroute (a subagent or side
+    /// request) warns without touching the session model.
+    #[tokio::test]
+    async fn no_reroute_and_a_local_reroute_send_no_restore() {
+        let (session, child, mut rx) = echo_session();
+        for frame in [
+            json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}}),
+            fallback_frame("local"),
+            json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}}),
+        ] {
+            session.handle_frame(frame).await;
+            // A sentinel request: anything written before it would be read first.
+            session.send_control_watched("initialize", json!({})).await.unwrap();
+            assert_eq!(written(&child).await["request"]["subtype"], "initialize", "no model-restore request was written");
+        }
+        let seen = notices(&mut rx);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].1, "Claude Code's safeguards switched part of this turn from Claude Opus 5.5 to Claude Opus 4.8.");
+        child.close().await;
+    }
+
+    /// A person-initiated switch after a reroute wins: the pending restore is
+    /// dropped, so the turn ending does not switch back over their choice.
+    #[tokio::test]
+    async fn a_person_model_switch_wins_over_the_pending_restore() {
+        let (session, child, mut rx) = echo_session();
+        session.state.lock().await.selected_model = Some("opus".into());
+        session.handle_frame(fallback_frame("session")).await;
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        let respond = async {
+            let frame = written(&child).await;
+            assert_eq!(frame["request"], json!({"subtype":"set_model","model":"sonnet"}));
+            session
+                .handle_frame(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"model":"claude-sonnet-5-5"}}}))
+                .await;
+        };
+        let (result, ()) = tokio::join!(handle.set_model("sonnet"), respond);
+        result.unwrap();
+        session.handle_frame(json!({"type":"result","subtype":"success","total_cost_usd":0,"duration_ms":1,"usage":{}})).await;
+        session.send_control_watched("initialize", json!({})).await.unwrap();
+        assert_eq!(written(&child).await["request"]["subtype"], "initialize", "the restore did not override the person's switch");
+        assert_eq!(session.state.lock().await.selected_model.as_deref(), Some("sonnet"));
+        let _ = notices(&mut rx);
         child.close().await;
     }
 
@@ -4573,6 +5951,7 @@ pub(crate) mod harness_gap_tests {
                     binary: Some(crate::test_process::binary().to_path_buf()),
                     env: account.map(|value| (MCP_NONBLOCKING_ENV.to_string(), value.to_string())).into_iter().collect(),
                     compaction: Default::default(),
+                    additional_dirs: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -4700,10 +6079,12 @@ mod live_target_tests {
             pending_permissions: Mutex::new(HashMap::new()),
             state: Mutex::new(TurnState::default()),
             child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
             session_id: Mutex::new("test".into()),
             catalog: None,
             decline_resume_prompt: false,
             background_opted_out: false,
+            delete_scope: Default::default(),
             _native_mcp_config: None,
         });
         tokio::spawn(answer_like_claude(session.clone(), child.clone(), "ultra"));

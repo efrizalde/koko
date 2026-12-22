@@ -23,6 +23,23 @@ pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long one startup step (`initialize`, `session/new`, the first mode/model) may go
+/// unanswered before the start fails: a process that starts but never reaches its ready
+/// state is the spawn-stall shape of a silent agent, and must not hold the thread forever.
+/// Generous, so a slow first start is not killed; `authenticate` is not bounded by it,
+/// because signing in waits on the person.
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `future`'s answer, or `None` when `limit` passes with no answer (`None` waits as long
+/// as the agent takes). Dropping the future on expiry is the caller's cue to end the
+/// connection, which kills the stalled process with it.
+pub(crate) async fn within<T>(limit: Option<Duration>, future: impl Future<Output = T>) -> Option<T> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
 /// How long a prompt may make no real progress before it fails: no assistant output, no tool
 /// activity and nothing waiting on the user. Generous, so a slow model thinking in silence is
 /// not killed; housekeeping updates do not count as progress (see the update handler).
@@ -49,6 +66,8 @@ pub(crate) struct Timings {
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
     pub(crate) cancel_grace: Duration,
+    /// The longest one startup step may go unanswered; `None` waits as long as the agent takes.
+    pub(crate) startup: Option<Duration>,
     /// The provider default a prompt's idle-bound setting resolves against: fail a prompt
     /// that makes no real progress for this long unless the setting names a fixed bound or
     /// turns the watchdog off; `None` never fails it for silence on the default.
@@ -59,6 +78,8 @@ pub(crate) struct Timings {
 pub(crate) const TEST_REPLAY_IDLE_MS: &str = "KOKO_TEST_ACP_REPLAY_IDLE_MS";
 #[cfg(test)]
 pub(crate) const TEST_CANCEL_GRACE_MS: &str = "KOKO_TEST_ACP_CANCEL_GRACE_MS";
+#[cfg(test)]
+pub(crate) const TEST_STARTUP_MS: &str = "KOKO_TEST_ACP_STARTUP_MS";
 
 impl Timings {
     pub(crate) fn for_session<F: crate::acp::AcpFlavor>(config: &SessionConfig) -> Self {
@@ -69,6 +90,7 @@ impl Timings {
             replay_idle: F::REPLAY_IDLE,
             load_timeout: F::LOAD_TIMEOUT,
             cancel_grace: CANCEL_GRACE,
+            startup: F::STARTUP_TIMEOUT,
             inactivity: inactivity_override(idle.as_deref(), F::INACTIVITY_LIMIT),
         };
         #[cfg(test)]
@@ -79,6 +101,7 @@ impl Timings {
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
+                startup: ms(TEST_STARTUP_MS).map(Some).unwrap_or(timings.startup),
                 inactivity: timings.inactivity,
             }
         };
@@ -180,12 +203,50 @@ impl Watch<'_> {
     }
 }
 
-/// `event` with `extra` added to its usage, when it is a turn's completion.
-fn with_usage(mut event: DriverEvent, extra: &Usage) -> DriverEvent {
-    if let DriverEvent::TurnCompleted { usage, .. } = &mut event {
+/// Whether a prompt reported usage: any counter, or a cost. All zero reads as not reported, so a
+/// turn no prompt reported on stays unavailable instead of reading as a measured zero.
+fn reported(usage: &Usage, cost_usd: Option<f64>) -> bool {
+    *usage != Usage::default() || cost_usd.is_some()
+}
+
+/// Note one replaced prompt's coverage beside the turn's running `extra`.
+fn note_prompt(usage: &Usage, cost_usd: Option<f64>, missing: &mut bool, seen: &mut bool) {
+    if reported(usage, cost_usd) {
+        *seen = true;
+    } else {
+        *missing = true;
+    }
+}
+
+/// `event` with the replaced prompts' `extra` added to its usage, when it is a turn's completion.
+/// A steered turn only some prompts reported usage for is partial: the figures cover part of it.
+/// No prompt reporting at all leaves the turn unavailable, not partial.
+fn with_usage(mut event: DriverEvent, extra: &Usage, extra_missing: bool, extra_seen: bool) -> DriverEvent {
+    if let DriverEvent::TurnCompleted { usage, cost_usd, partial, .. } = &mut event {
+        let missing = extra_missing || !reported(usage, *cost_usd);
+        let seen = extra_seen || reported(usage, *cost_usd);
         usage.add(extra);
+        if missing && seen {
+            *partial = true;
+        }
     }
     event
+}
+
+/// A turn the agent never settled, ended as interrupted with the usage in hand.
+fn interrupted(started: std::time::Instant, extra: &Usage, held: Option<&DriverEvent>) -> DriverEvent {
+    let mut usage = extra.clone();
+    if let Some(DriverEvent::TurnCompleted { usage: held, .. }) = held {
+        usage.add(held);
+    }
+    DriverEvent::TurnCompleted {
+        stop_reason: StopReason::Interrupted,
+        usage,
+        cost_usd: None,
+        duration_ms: started.elapsed().as_millis() as u64,
+        anchors: Default::default(),
+        partial: true,
+    }
 }
 
 /// What a session handle asks its worker to do.
@@ -259,7 +320,9 @@ impl<F: FnMut()> PromptControl<'_> for F {
 /// How a prompt's wait ended.
 pub(crate) struct Settled {
     pub(crate) event: DriverEvent,
-    /// Koko closed the session (or dropped its handle) meanwhile: stop once this turn has ended.
+    /// Stop once this turn has ended: Koko closed the session (or dropped its handle)
+    /// meanwhile, or the agent ignored the watchdog's cancel and cannot be trusted with
+    /// the next prompt, so ending the session lets the next message restart it.
     pub(crate) close: bool,
     /// A prompt sent while the agent was replying by itself: it ends that reply and is sent
     /// next, with the idle-bound setting it was sent with.
@@ -288,7 +351,10 @@ pub(crate) async fn settle_prompt<'a, C: Completion>(
 
 /// [`settle_prompt`], and what `watch` adds: a completed prompt stays open while work that outlives it
 /// runs, a prompt whose agent goes silent fails, and a turn can start held (a reply the agent began by
-/// itself). The answers of prompts a steer replaced still count their usage towards the turn.
+/// itself). A silent prompt is cancelled first and given `grace` to settle: an agent that answers
+/// keeps its session, one that ignores the cancel ends it, so the next message restarts the agent
+/// instead of queueing behind a wedged process. The answers of prompts a steer replaced still count
+/// their usage towards the turn.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn settle_watched<'a, C: Completion>(
     answer: impl Future<Output = DriverEvent> + Send + 'a,
@@ -304,6 +370,10 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
     let mut prompt_id = prompt_id.to_owned();
     let mut close = false;
     let mut cancelled = false;
+    // The watchdog fired and cancelled the prompt: how long the agent had been silent.
+    // The turn fails either way; whether the session survives depends on the agent
+    // settling its prompt within the cancel grace.
+    let mut silent_for: Option<Duration> = None;
     let mut deadline = std::pin::pin!(tokio::time::sleep(grace));
     // A reply the agent started by itself: there is no prompt to answer, and a prompt ends it.
     let background = watch.as_ref().is_some_and(|watch| watch.held.is_some());
@@ -314,6 +384,8 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
     // Answers of prompts a steer replaced: they still cost tokens.
     let mut superseded = futures::stream::FuturesUnordered::<PromptAnswer<'a>>::new();
     let mut extra = Usage::default();
+    let mut extra_missing = false;
+    let mut extra_seen = false;
     let watching = watch.as_ref().is_some_and(|watch| watch.holds || watch.inactivity.is_some());
     let mut tick = tokio::time::interval(WATCH_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -321,6 +393,11 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
     loop {
         tokio::select! {
             event = &mut answer, if held.is_none() => {
+                // The agent settled its prompt after the watchdog's cancel: the turn
+                // still fails as silent, but the session can be trusted again.
+                if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
+                    return Settled { event: (watch.silent)(silent_for), close, next: None };
+                }
                 let hold = watch.as_ref().filter(|watch| watch.holds).is_some_and(|watch| {
                     let mut activity = watch.lock();
                     // The answer closes the agent's reply; what it says after this is its reply to the work.
@@ -332,17 +409,21 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     answer = Box::pin(std::future::pending());
                     continue;
                 }
-                return Settled { event: with_usage(event, &extra), close, next: None };
+                return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
             }
             Some(event) = superseded.next(), if !superseded.is_empty() => {
-                if let DriverEvent::TurnCompleted { usage, .. } = &event {
+                if let DriverEvent::TurnCompleted { usage, cost_usd, .. } = &event {
+                    note_prompt(usage, *cost_usd, &mut extra_missing, &mut extra_seen);
                     extra.add(usage);
                 }
             }
             Some(complete) = completions.recv() => {
                 if held.is_none() && complete.prompt_id() == Some(prompt_id.as_str()) {
+                    if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
+                        return Settled { event: (watch.silent)(silent_for), close, next: None };
+                    }
                     let event = complete.event(started.elapsed().as_millis() as u64);
-                    return Settled { event: with_usage(event, &extra), close, next: None };
+                    return Settled { event: with_usage(event, &extra, extra_missing, extra_seen), close, next: None };
                 }
             }
             now = tick.tick(), if watching && !cancelled => {
@@ -360,7 +441,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                 if let Some(event) = held.as_ref() {
                     if activity.released(now) {
                         drop(activity);
-                        let mut event = with_usage(event.clone(), &extra);
+                        let mut event = with_usage(event.clone(), &extra, extra_missing, extra_seen);
                         if let DriverEvent::TurnCompleted { duration_ms, .. } = &mut event {
                             *duration_ms = started.elapsed().as_millis() as u64;
                         }
@@ -369,30 +450,33 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                 } else if let Some(limit) = watch.inactivity
                     && now.saturating_duration_since(activity.last_progress) >= limit
                 {
-                    let silent_for = now.saturating_duration_since(activity.last_progress);
+                    silent_for = Some(now.saturating_duration_since(activity.last_progress));
                     drop(activity);
                     tracing::warn!(idle_secs = limit.as_secs(), "failing a turn that made no progress");
                     control.cancel();
-                    return Settled { event: (watch.silent)(silent_for), close, next: None };
+                    cancelled = true;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + grace);
                 }
             }
             () = &mut deadline, if cancelled => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                let mut usage = extra.clone();
-                if let Some(DriverEvent::TurnCompleted { usage: held, .. }) = &held {
-                    usage.add(held);
+                // The agent ignored the watchdog's cancel too: fail the turn and end
+                // the session, so the next message restarts the agent (the daemon
+                // resumes the conversation) instead of prompting a wedged process
+                // whose previous prompt is still open.
+                if let (Some(silent_for), Some(watch)) = (silent_for, watch.as_ref()) {
+                    return Settled { event: (watch.silent)(silent_for), close: true, next: None };
                 }
-                let event = DriverEvent::TurnCompleted {
-                    stop_reason: StopReason::Interrupted,
-                    usage,
-                    cost_usd: None,
-                    duration_ms,
-                    anchors: Default::default(),
-                };
+                let event = interrupted(started, &extra, held.as_ref());
                 return Settled { event, close, next: None };
             }
             command = commands.recv(), if !close => {
                 match command {
+                    // Stop while the watchdog's cancel is still pending is honored at
+                    // once; the session still ends, since the agent has not settled.
+                    Some(SessionCommand::Cancel) if silent_for.is_some() => {
+                        let event = interrupted(started, &extra, held.as_ref());
+                        return Settled { event, close: true, next: None };
+                    }
                     Some(SessionCommand::Cancel) => control.cancel(),
                     Some(SessionCommand::Close) | None => {
                         control.cancel();
@@ -400,7 +484,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     }
                     // The agent's own reply ends here; the prompt goes next as a turn of its own.
                     Some(SessionCommand::Prompt { blocks, idle_limit }) if background && held.is_some() && !cancelled => {
-                        let event = held.take().map(|event| with_usage(event, &extra)).expect("held");
+                        let event = held.take().map(|event| with_usage(event, &extra, extra_missing, extra_seen)).expect("held");
                         return Settled { event, close, next: Some((blocks, idle_limit)) };
                     }
                     Some(SessionCommand::Prompt { .. }) => continue,
@@ -413,7 +497,10 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                                 let replaced = std::mem::replace(&mut answer, next);
                                 match held.take() {
                                     // The held prompt already answered: its usage is in hand.
-                                    Some(DriverEvent::TurnCompleted { usage, .. }) => extra.add(&usage),
+                                    Some(DriverEvent::TurnCompleted { usage, cost_usd, .. }) => {
+                                        note_prompt(&usage, cost_usd, &mut extra_missing, &mut extra_seen);
+                                        extra.add(&usage);
+                                    }
                                     Some(_) => {}
                                     None => superseded.push(replaced),
                                 }
@@ -500,12 +587,14 @@ mod tests {
             cost_usd: None,
             duration_ms,
             anchors: Default::default(),
+            partial: false,
         }
     }
 
     struct Steering<'s> {
         steered: &'s std::cell::Cell<u32>,
         next: Option<oneshot::Receiver<()>>,
+        next_usage: u64,
     }
 
     impl<'a> PromptControl<'a> for Steering<'_> {
@@ -513,11 +602,16 @@ mod tests {
         fn steer(&mut self, _blocks: Vec<ContentBlock>) -> Option<(String, PromptAnswer<'a>)> {
             self.steered.set(self.steered.get() + 1);
             let next = self.next.take()?;
+            let next_usage = self.next_usage;
             Some((
                 "koko-steer".into(),
                 Box::pin(async move {
                     let _ = next.await;
-                    turn_end(9)
+                    let mut event = turn_end(9);
+                    if let DriverEvent::TurnCompleted { usage, .. } = &mut event {
+                        usage.input_tokens = next_usage;
+                    }
+                    event
                 }),
             ))
         }
@@ -531,7 +625,7 @@ mod tests {
         let (done_tx, done_rx) = oneshot::channel();
         commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
         let steered = std::cell::Cell::new(0);
-        let control = Steering { steered: &steered, next: Some(done_rx) };
+        let control = Steering { steered: &steered, next: Some(done_rx), next_usage: 0 };
         let started = std::time::Instant::now();
         // The first prompt would answer at once, but the steer replaced it.
         let first = async {
@@ -546,6 +640,40 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { duration_ms: 9, .. }), "{:?}", settled.event);
         assert_eq!(steered.get(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steered_turn_reads_partial_only_when_some_prompts_reported_usage() {
+        // (first prompt, steered prompt, recorded, partial): mixed coverage is partial, no
+        // coverage stays unavailable (zero, not partial), full coverage sums and is complete.
+        for (first_usage, next_usage, recorded, partial) in [(5, 0, 5, true), (0, 7, 7, true), (0, 0, 0, false), (5, 7, 12, false)] {
+            let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+            let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+            let (steer_tx, steer_rx) = oneshot::channel();
+            let (done_tx, done_rx) = oneshot::channel();
+            commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
+            let steered = std::cell::Cell::new(0);
+            let control = Steering { steered: &steered, next: Some(done_rx), next_usage };
+            let started = std::time::Instant::now();
+            let first = async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                completed(first_usage)
+            };
+            let wait = settle_prompt(first, "koko-first", started, &mut completions, &mut commands, CANCEL_GRACE, control);
+            let mut wait = std::pin::pin!(wait);
+            assert!(tokio::time::timeout(Duration::from_secs(10), &mut wait).await.is_err(), "the steered prompt ends the turn");
+            assert!(matches!(steer_rx.await, Ok(Ok(()))));
+            done_tx.send(()).unwrap();
+            let settled = wait.await;
+            assert!(
+                matches!(
+                    &settled.event,
+                    DriverEvent::TurnCompleted { usage, partial: got, .. } if usage.input_tokens == recorded && *got == partial
+                ),
+                "first {first_usage}, next {next_usage}: {:?}",
+                settled.event
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -565,7 +693,7 @@ mod tests {
         commands_tx.send(SessionCommand::Cancel).await.unwrap();
         commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
         let steered = std::cell::Cell::new(0);
-        let control = Steering { steered: &steered, next: None };
+        let control = Steering { steered: &steered, next: None, next_usage: 0 };
         let settled =
             settle_prompt(std::future::pending(), "koko-now", started, &mut completions, &mut commands, CANCEL_GRACE, control).await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. }));
@@ -580,6 +708,7 @@ mod tests {
             cost_usd: None,
             duration_ms: 0,
             anchors: Default::default(),
+            partial: false,
         }
     }
 
@@ -752,6 +881,57 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(&settled.event, DriverEvent::TurnFailed { error, .. } if error == "silent"));
         assert_eq!(cancels.get(), 1);
+        assert!(settled.close, "an agent that ignores the cancel loses its session");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_agent_that_settles_after_the_cancel_keeps_its_session() {
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+        let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+        let activity = std::sync::Mutex::new(Activity::new());
+        let cancels = std::cell::Cell::new(0);
+        // Silent past the 60s bound, then answers the cancel inside the grace.
+        let wait = settle_watched(
+            async {
+                tokio::time::sleep(Duration::from_secs(62)).await;
+                completed(0)
+            },
+            "p",
+            std::time::Instant::now(),
+            &mut completions,
+            &mut commands,
+            CANCEL_GRACE,
+            || cancels.set(cancels.get() + 1),
+            watch(&activity, Some(Duration::from_secs(60)), None),
+        );
+        let settled = wait.await;
+        assert!(matches!(&settled.event, DriverEvent::TurnFailed { error, .. } if error == "silent"), "{:?}", settled.event);
+        assert_eq!(cancels.get(), 1);
+        assert!(!settled.close, "the agent settled, so the session stays usable");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_during_the_watchdog_cancel_ends_the_turn_and_the_session() {
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
+        let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
+        let activity = std::sync::Mutex::new(Activity::new());
+        let wait = settle_watched(
+            std::future::pending(),
+            "p",
+            std::time::Instant::now(),
+            &mut completions,
+            &mut commands,
+            CANCEL_GRACE,
+            || {},
+            watch(&activity, Some(Duration::from_secs(60)), None),
+        );
+        let mut wait = std::pin::pin!(wait);
+        // The watchdog fires at the bound; Stop lands inside the cancel grace.
+        assert!(tokio::time::timeout(Duration::from_secs(62), &mut wait).await.is_err(), "waiting out the grace");
+        commands_tx.send(SessionCommand::Cancel).await.unwrap();
+        let settled = wait.await;
+        assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. }), "{:?}", settled.event);
+        assert!(settled.close, "the agent never settled, so the session ends");
     }
 
     #[tokio::test(start_paused = true)]
@@ -782,6 +962,30 @@ mod tests {
         }
         let settled = wait.await;
         assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }), "{:?}", settled.event);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_startup_step_that_never_answers_gives_up_at_its_bound() {
+        let limit = Some(Duration::from_secs(120));
+        assert_eq!(within(limit, async { 7 }).await, Some(7), "an answered step is untouched");
+        assert_eq!(
+            within(limit, async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                7
+            })
+            .await,
+            None,
+            "a stalled step gives up at the bound instead of holding the start forever"
+        );
+        assert_eq!(
+            within(None, async {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                7
+            })
+            .await,
+            Some(7),
+            "no bound waits as long as the agent takes"
+        );
     }
 
     #[test]

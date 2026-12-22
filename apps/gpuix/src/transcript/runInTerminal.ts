@@ -1,15 +1,16 @@
-// Run a shell code block in the thread's terminal (#254). The block's exact text goes to a shell terminal
+// Run or insert a shell code block in the thread's terminal (#254, #104). The block's exact text goes to a shell terminal
 // of the thread on the thread's own machine: an open shell terminal tab is reused, else a fresh terminal
 // opens in the thread's working directory. Nothing runs without the click that calls this.
-import { isShellLanguage, terminalInputText } from '../../../../packages/koko-client/src/shellCode.ts'
+import { isShellLanguage, suggestedCommandText, terminalInputText } from '../../../../packages/koko-client/src/shellCode.ts'
 import type { TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import { getFocusedPaneId, requireThreadClient } from '../state.ts'
 import { getGroup, groupsOfThread } from '../split/store.ts'
 import { openTerminalTab } from '../tabs/open.ts'
+import { noteInsertedSuggestion } from '../terminal/suggestion.ts'
 import { tabKey, type Group, type Tab } from '../tabs/model.ts'
 import type { MarkdownPart } from './markdown.tsx'
 
-export { isShellLanguage, terminalInputText }
+export { isShellLanguage, suggestedCommandText, terminalInputText }
 
 /**
  * Whether a code part may offer Run: a shell language, a closed fence (the text is the whole command, not a
@@ -79,27 +80,44 @@ const defaultDeps: RunDeps = {
   awaitPrompt,
 }
 
-/**
- * Send `text` (the fence body, byte-identical, plus a trailing newline when missing) to the thread's
- * terminal and bring that terminal forward. Returns the terminal id used.
- */
+/** Send the prepared `payload` to the thread's terminal and bring that terminal forward. Returns the terminal id used. */
 export async function runInTerminal(threadId: string, text: string, deps: RunDeps = defaultDeps): Promise<string> {
+  return sendToThreadTerminal(threadId, terminalInputText(text), deps)
+}
+
+/**
+ * Insert a suggested command at the thread terminal's prompt without running
+ * it (#104): the sanitized single line, no trailing newline, terminal brought
+ * forward so the person sees exactly what is waiting and presses Enter
+ * themselves. Refuses before touching any terminal when the text is not one
+ * safe line.
+ */
+export async function insertInTerminal(threadId: string, text: string, deps: RunDeps = defaultDeps): Promise<string> {
+  const line = suggestedCommandText(text)
+  if (!line) throw new Error('Only a single-line command can be inserted at the prompt without running it.')
+  const id = await sendToThreadTerminal(threadId, line, deps)
+  // Mark it in that terminal until the person edits or runs the line (#104).
+  noteInsertedSuggestion(id, line)
+  return id
+}
+
+async function sendToThreadTerminal(threadId: string, payload: string, deps: RunDeps): Promise<string> {
   const client = deps.client(threadId)
   const { terminals } = (await client.call('terminals.list', { thread_id: threadId })) as { terminals: TerminalInfo[] }
   const alive = new Set(terminals.filter((t) => t.alive).map((t) => t.id))
   const reuse = reusableTerminal(deps.groups(threadId), deps.focusedLeaf(), alive)
-  return sendCommand(threadId, text, client, deps, reuse)
+  return sendCommand(threadId, payload, client, deps, reuse)
 }
 
 /** A project script must not type into an existing process or a shell whose directory has changed. */
 export async function runInFreshTerminal(threadId: string, text: string, machineId?: string, deps: RunDeps = defaultDeps) {
-  return sendCommand(threadId, text, deps.client(threadId, machineId), deps, null)
+  return sendCommand(threadId, terminalInputText(text), deps.client(threadId, machineId), deps, null)
 }
 
-async function sendCommand(threadId: string, text: string, client: RunTerminalClient, deps: RunDeps, reuse: string | null) {
+async function sendCommand(threadId: string, payload: string, client: RunTerminalClient, deps: RunDeps, reuse: string | null) {
   const id = reuse ?? (await client.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 }) as TerminalInfo).id
   deps.openTab(threadId, { id })
   if (!reuse) await deps.awaitPrompt(client, id)
-  await client.call('terminals.input', { terminal_id: id, data: b64(terminalInputText(text)) })
+  await client.call('terminals.input', { terminal_id: id, data: b64(payload) })
   return id
 }

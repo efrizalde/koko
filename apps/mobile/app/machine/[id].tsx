@@ -88,10 +88,11 @@ export default function MachineDetail() {
             subtitle={status}
             subtitleLines={3}
             leading={summary ? <MachineGlyph glyph={summary.glyph} size={28} /> : "laptopcomputer"}
-            trailing={<StatusDot status={connection.status} connecting={connection.connecting} />}
+            trailing={<StatusDot status={connection.status} connecting={connection.connecting} phase={connection.phase} />}
             label={`${connection.record.name}, ${status}`}
           />
           {connection.info?.version ? <ListRow title="Koko" value={connection.info.version} /> : null}
+          {!live && connection.attempts ? <ListRow title="Failed attempts" value={String(connection.attempts)} /> : null}
         </Section>
         {rows.length ? (
           <Section title="Specs">

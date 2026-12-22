@@ -32,6 +32,7 @@ import { muted, PickerItem, PickerLabel, PickerMenu } from './Menu.tsx'
 import { useMachineTarget } from './machineTarget.ts'
 import { groupPathsKey } from './groupPaths.ts'
 import { patchDraft, useComposer } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 /** The draft's group choice for this project (a fresh one when the draft holds another project's). */
 export function useGroupChoice(projectId: string, machineId?: string) {
@@ -84,14 +85,14 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
       trigger={(open) => (
         // A repository missing on disk turns the count to the warning colour; its row in the menu says where it went.
         missing.length && extra ? (
-          <PickerChip bare icon={G.branch} open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} label={`${label} ${extra}`}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{label}</Label>
               <Label color={t.warning} size={13} lineHeight={18} weight={500}>{extra}</Label>
             </div>
           </PickerChip>
         ) : (
-          <PickerChip bare icon={G.branch} open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
+          <PickerChip bare icon={A.branchPicker} motion="branchPicker" open={open} truncate maxWidth={256} secondary={extra}>{label}</PickerChip>
         )
       )}
     >
@@ -104,6 +105,7 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
             id={`repo:${member.path}`}
             testId={`tray-branch-repo-${member.path}`}
             icon={N.repo}
+            motion="repoPicker"
             label={member.name}
             hint={i === 0 ? GROUP_COPY.primary.toLowerCase() : undefined}
             width={232}
@@ -115,7 +117,7 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
         )
       })}
       {missing.map((member) => (
-        <MenuItem key={member.path} id={`missing:${member.path}`} icon={N.alert} label={member.name} description={memberMissingLabel(folder)} disabled onSelect={() => {}} />
+        <MenuItem key={member.path} id={`missing:${member.path}`} icon={N.alert} motion="memberAlert" label={member.name} description={memberMissingLabel(folder)} disabled onSelect={() => {}} />
       ))}
       <MenuSeparator />
       <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 4 }}>
@@ -129,16 +131,26 @@ export function GroupBranchChip({ project, useWorktree, still = false, machineId
 function BranchList({ project, repo, selected, onPick, machineId }: { project: Project; machineId?: string; repo: string; selected: string | null; onPick: (name: string) => void }) {
   const t = useTheme()
   const [branches, setBranches] = useState<GitBranchesResult | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [reload, setReload] = useState(0)
   const live = useProjectLive(project.id, machineId)
   useEffect(() => {
     const client = projectClientOrNull(project.id, machineId)
-    if (!client) return
+    if (!client) { setBranches({ current: null, branches: [] }); setFailed(true); return }
     let live = true
-    client.call('git.branches', { project_id: project.id, repo }).then((result) => { if (live) setBranches(result) }, () => { if (live) setBranches({ current: null, branches: [] }) })
+    client.call('git.branches', { project_id: project.id, repo }).then(
+      (result) => { if (live) { setBranches(result); setFailed(false) } },
+      () => { if (live) { setBranches({ current: null, branches: [] }); setFailed(true) } },
+    )
     return () => { live = false }
-  }, [project.id, repo, machineId, live])
+  }, [project.id, repo, machineId, live, reload])
   if (!branches) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>Loading branches…</Label></div>
-  if (!branches.branches.length) return <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>No branches yet. Make a first commit.</Label></div>
+  if (!branches.branches.length) return (
+    <>
+      <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13}>{failed ? "Couldn't load branches." : 'No branches found.'}</Label></div>
+      <MenuItem id="branch-refresh" label={failed ? 'Retry' : 'Refresh'} keepOpen onSelect={() => { setBranches(null); setReload((n) => n + 1) }} />
+    </>
+  )
   return (
     <>
       {branches.branches.map((b) => (
@@ -169,7 +181,7 @@ export function ReposChip({ project, still = false, machineId, choiceProjectId =
       align="start"
       sideOffset={8}
       width={300}
-      trigger={(open) => <PickerChip bare icon={N.repo} open={open} truncate maxWidth={200}>{reposChipLabel(included.map((m) => m.name), available.length)}</PickerChip>}
+      trigger={(open) => <PickerChip bare icon={N.repo} motion="repoPicker" open={open} truncate maxWidth={200}>{reposChipLabel(included.map((m) => m.name), available.length)}</PickerChip>}
     >
       <PickerLabel>{GROUP_COPY.reposMenuTitle}</PickerLabel>
       {available.map((member) => {

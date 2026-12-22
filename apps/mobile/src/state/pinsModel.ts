@@ -45,5 +45,5 @@ export function pinRowIndex(rows: readonly TurnRow[], pin: MessagePin): number {
 
 /** Whether the pinned message sits in this turn's folded work (expand before scrolling). */
 export function pinNeedsExpand(rows: readonly TurnRow[], pin: MessagePin): boolean {
-  return pinRowIndex(rows, pin) < 0 && rows.some((row) => row.kind === "work" && row.turnId === pin.turn_id && !row.expanded);
+  return pinRowIndex(rows, pin) < 0 && rows.some((row) => row.kind === "work" && (row.turnId === pin.turn_id || row.turnId.startsWith(`${pin.turn_id}@`)) && !row.expanded);
 }

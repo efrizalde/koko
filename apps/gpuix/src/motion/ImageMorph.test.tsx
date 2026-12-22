@@ -13,7 +13,7 @@ mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onW
 // Spread the real module: its other exports (BACKDROP_BLUR, …) are read by modules this file imports.
 const localBuild = await import('../native/local-build.ts')
 mock.module('../native/local-build.ts', () => ({ ...localBuild, PATCHED_NATIVE: true }))
-const { fallbackTo, ImageViewer, LANDED, lightboxArea, lightboxLayout, lightboxRect, morphFrom, onScreen, MORPH_OPEN, MORPH_CLOSE } = await import('./ImageMorph.tsx')
+const { BAR, EDGE, FIT_PAD, GAP, fallbackTo, ImageViewer, LANDED, lightboxArea, lightboxBar, lightboxRect, morphFrom, onScreen, MORPH_OPEN, MORPH_CLOSE } = await import('./ImageMorph.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -210,30 +210,42 @@ function pngOfSize(width: number, height: number) {
   return file
 }
 
-test('a very tall image fills the room fitted to its width; a normal one keeps its old rect', () => {
-  const tall = lightboxLayout(WINDOW, { width: 3240, height: 6432 })
-  expect(tall.long).toBe(true)
-  expect(tall.rect).toEqual(tall.area)
-  expect(tall.area).toMatchObject({ width: 1000, y: 104 })
-  const normal = lightboxLayout(WINDOW, { width: 256, height: 256 })
-  expect(normal.long).toBe(false)
-  expect(normal.rect).toEqual(lightboxRect(WINDOW, { width: 256, height: 256 }))
-  // The room ends 48 px above the window's bottom edge, as the old rect did for a full-height image.
-  expect(lightboxRect(WINDOW, { width: 10, height: 100000 }).y + lightboxRect(WINDOW, { width: 10, height: 100000 }).height).toBe(tall.area.y + tall.area.height)
+test('every image opens whole, centred in the window under a toolbar pinned to its top', () => {
+  // The zoom room is the whole window under the toolbar, edge to edge: a zoomed picture is never boxed in the middle.
+  const area = lightboxArea(WINDOW)
+  expect(area).toEqual({ x: 0, y: EDGE + BAR + GAP, width: 1200, height: 800 - (EDGE + BAR + GAP) })
+  // A tall sheet and a wide screenshot both show all of themselves, inside the fit margin.
+  const tall = lightboxRect(WINDOW, { width: 3240, height: 6432 })
+  expect(tall.height).toBe(area.height - 2 * FIT_PAD)
+  expect(Math.abs(tall.x + tall.width / 2 - 600)).toBeLessThanOrEqual(1)
+  const wide = lightboxRect(WINDOW, { width: 6000, height: 900 })
+  expect(wide.width).toBe(1200 - 2 * FIT_PAD)
+  expect(Math.abs(wide.y + wide.height / 2 - (area.y + area.height / 2))).toBeLessThanOrEqual(1)
+  // A small picture keeps its own size.
+  const small = lightboxRect(WINDOW, { width: 256, height: 256 })
+  expect(small).toMatchObject({ width: 256, height: 256 })
+  // The toolbar sits at the top, centred, never narrower than its controls need nor wider than 720.
+  expect(lightboxBar(WINDOW, small)).toEqual({ x: 380, y: EDGE, width: 440, height: BAR })
+  expect(lightboxBar(WINDOW, wide).width).toBe(720)
 })
 
-test('a tall image opens without a morph, at the top; scroll pans, ⌘-scroll zooms, a double click toggles 100%, ⌘0 fits', () => {
+test('a tall image opens whole with the morph; ⌘-scroll zooms, scroll then pans, a double click toggles 100%, ⌘0 fits', () => {
   const h = harness()
   const from = { rect: { x: 40, y: 600, width: 64, height: 64 }, radius: 11, fit: 'cover' as const }
   h.render(<ImageViewer testId="viewer" src={pngOfSize(1620, 3240)} label="sheet.png" from={from} source={() => from} onClose={() => {}} />)
-  // A fade, not a morph: the thumbnail only matches the whole picture.
-  expect(h.props('viewer-image').paintTransform).toMatchObject({ initial: { opacity: 0 }, animate: { opacity: 1 } })
+  // It opens whole, so the thumbnail matches it: a morph, not a fade.
+  expect(h.props('viewer-image').paintTransform).toMatchObject({ animate: LANDED.outer, transition: MORPH_OPEN })
   const stage = () => h.props('viewer-zoom-surface-stage').paintTransform.animate
   expect(stage()).toMatchObject({ scale: 1, translateX: 0, translateY: 0 })
+  // Fitted, all of it is on screen: there is nothing to pan.
   h.fire('viewer-zoom-surface', { eventType: 'scroll', x: 600, y: 300, deltaX: 0, deltaY: -200, precise: true, modifiers: {} })
-  expect(stage().translateY).toBe(-200)
+  expect(stage().translateY).toBe(0)
   h.fire('viewer-zoom-surface', { eventType: 'scroll', x: 600, y: 300, deltaX: 0, deltaY: 40, precise: true, modifiers: { cmd: true } })
   expect(stage().scale).toBeGreaterThan(1)
+  // Zoomed past the room, a scroll pans down the sheet.
+  const before = stage().translateY
+  h.fire('viewer-zoom-surface', { eventType: 'scroll', x: 600, y: 300, deltaX: 0, deltaY: -200, precise: true, modifiers: {} })
+  expect(stage().translateY).toBeLessThan(before)
   h.fire('viewer', { eventType: 'keyDown', key: '0', modifiers: { cmd: true } })
   expect(stage()).toMatchObject({ scale: 1, translateY: 0 })
   // Reduce Motion is off here: a discrete change eases; a wheel step does not.

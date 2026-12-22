@@ -25,6 +25,7 @@ fn project(host: &Host, name: &str) -> Project {
 fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> Thread {
     let at = chrono::Utc::now() - chrono::Duration::minutes(minutes_ago);
     let thread = Thread {
+        roots: Vec::new(),
         id: Uuid::now_v7(),
         project_id: project.id,
         title: title.into(),
@@ -50,6 +51,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         snoozed_until: None,
         snoozed_indefinitely: false,
         snooze_woke_at: None,
+        last_turn_attention: None,
         archived_with: None,
         diff_layout: None,
         interaction_mode: Default::default(),
@@ -305,6 +307,7 @@ async fn a_large_gap_answers_with_a_snapshot_through_head_and_live_events_contin
             after_seq: Some(first.seq),
             include_tool_output: Some(false),
             gap_snapshot: Some(ThreadsGetParams { thread_id: thread.id, include_tool_output: Some(false), ..Default::default() }),
+            shared_live_tool_output_deltas: None,
         })
         .await
         .unwrap();
@@ -483,6 +486,43 @@ async fn since_seq_returns_only_changed_rows_archived_ones_and_parents_of_change
     let full = client.call::<ThreadsList>(ThreadsListParams { project_id: Some(project.id), ..Default::default() }).await.unwrap();
     assert_eq!(full.threads.len(), 4, "edited, pinned, quiet and the parent");
     assert!(full.omitted.is_empty());
+}
+
+#[tokio::test]
+async fn a_waiting_request_on_an_archived_thread_stays_out_of_activity_and_approvals() {
+    let host = Host::start().await;
+    let project = project(&host, "archived-pending");
+    let live = thread_in(&host, &project, "Live", 5);
+    let mut archived = thread_in(&host, &project, "Archived", 5);
+    archived.status = ThreadStatus::Archived;
+    host.state.store.thread_upsert(&archived).unwrap();
+    for thread in [&live, &archived] {
+        host.state
+            .store
+            .approval_insert(&ApprovalRequest {
+                id: Uuid::now_v7(),
+                thread_id: thread.id,
+                turn_id: Uuid::now_v7(),
+                tool_call_id: None,
+                tool_name: "AskUserQuestion".into(),
+                input: json!({}),
+                summary: "a question".into(),
+                suggestions: Vec::new(),
+                created_at: chrono::Utc::now(),
+                questions: Vec::new(),
+            })
+            .unwrap();
+    }
+    let client = host.client().await;
+    let list = client
+        .call::<ThreadsList>(ThreadsListParams { project_id: Some(project.id), include_archived: true, ..Default::default() })
+        .await
+        .unwrap();
+    let pending: BTreeSet<ThreadId> =
+        list.activity.iter().filter(|summary| summary.pending_request.is_some()).map(|summary| summary.thread_id).collect();
+    assert_eq!(pending, [live.id].into_iter().collect(), "only the live thread needs attention");
+    let approvals = client.call::<ApprovalsList>(ApprovalsListParams::default()).await.unwrap();
+    assert_eq!(approvals.approvals.iter().map(|approval| approval.thread_id).collect::<Vec<_>>(), [live.id]);
 }
 
 fn reply(host: &Host, thread: ThreadId, origin: EventOrigin, text: &str) -> ThreadEvent {

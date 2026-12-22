@@ -44,9 +44,11 @@ export function combine(rows: UsageRow[], provider: string, keyOf = (r: UsageRow
     if (sum.provider !== r.provider) sum.provider = undefined
     sum.turns += r.turns
     sum.unmeasured_turns = (sum.unmeasured_turns ?? 0) + (r.unmeasured_turns ?? 0)
+    sum.partial_turns = (sum.partial_turns ?? 0) + (r.partial_turns ?? 0)
     sum.cost_usd += r.cost_usd
     sum.cost_estimated ||= r.cost_estimated
     sum.unpriced ||= r.unpriced
+    if (r.cache_saved_usd !== undefined) sum.cache_saved_usd = (sum.cache_saved_usd ?? 0) + r.cache_saved_usd
     sum.usage.input_tokens += r.usage.input_tokens
     sum.usage.output_tokens += r.usage.output_tokens
     sum.usage.cache_read_tokens += r.usage.cache_read_tokens

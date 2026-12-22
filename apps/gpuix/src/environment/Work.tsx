@@ -6,6 +6,7 @@ import type { GitStatus, Project, TaskItem, Thread } from '../../../../packages/
 import { useRuntimeTasks } from '../dock/Activity.tsx'
 import { openLinkedItem } from '../dock/LinkedItems.tsx'
 import { chooseTab, setDock } from '../dock/store.ts'
+import { glyph } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -27,6 +28,7 @@ import { clockDuration, Label, useTheme } from '../ui.tsx'
 import { column, row } from '../usage/controls.tsx'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
 interface Step { text: string; status: string; duration?: number; onClick?: () => void }
@@ -261,7 +263,7 @@ export function LinkedDetails(props: Props & { showEmpty: boolean; git: GitStatu
       <div style={{ ...column, flexGrow: 1, flexBasis: 0 }}>
         {add}
       </div>
-      {!!urls.length && <Tip label="Refresh linked items"><IconButton label="Refresh linked items" size="sm" testId="environment-links-refresh" icon={N.refresh} onClick={() => { setLatest(undefined); setRevision(n => n + 1) }} /></Tip>}
+      {!!urls.length && <Tip label="Refresh linked items"><IconButton label="Refresh linked items" size="sm" testId="environment-links-refresh" icon={A.refreshLinkedItems} onClick={() => { setLatest(undefined); setRevision(n => n + 1) }} /></Tip>}
     </div>}
     {(all ? urls : urls.slice(0, 1)).map(url => {
       const link = parseLink(url)
@@ -326,8 +328,8 @@ function LinkedRow({ thread, machineId, project, link, initial, unlink }: Props 
   }
   return <div style={{ ...row, gap: 0 }}>
     <div style={{ ...column, flexGrow: 1, flexBasis: 0 }}>
-      <DetailRow icon={pull ? N.pullRequest : N.info} label={title} detail={meta} tooltip={`${title} · ${meta}`} onClick={open} testId={`environment-linked-${link.kind}-${link.number}`} />
+      <DetailRow icon={pull ? N.pullRequest : glyph('target-01')} label={title} detail={meta} tooltip={`${title} · ${meta}`} onClick={open} testId={`environment-linked-${link.kind}-${link.number}`} />
     </div>
-    <Tip label={`Unlink ${name}`}><IconButton size="sm" icon={N.x} label={`Unlink ${name}`} testId={`environment-unlink-${link.kind}-${link.number}`} onClick={unlink} /></Tip>
+    <Tip label={`Unlink ${name}`}><IconButton size="sm" icon={A.unlinkRepository} label={`Unlink ${name}`} testId={`environment-unlink-${link.kind}-${link.number}`} onClick={unlink} /></Tip>
   </div>
 }

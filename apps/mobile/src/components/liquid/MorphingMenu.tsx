@@ -8,7 +8,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -30,6 +29,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { EdgeFadeScroll } from "../../ui/EdgeFadeScroll";
 import { Icon } from "../../ui/primitives";
 import type { IconName } from "../../ui/icons";
 import { useTheme } from "../../ui/theme";
@@ -411,6 +411,15 @@ export function MorphingMenu({
     opacity: reduced ? 1 : interpolate(size.get(), [0.05, 0.35], [0, 1], "clamp"),
   }));
   const scrimStyle = useAnimatedStyle(() => ({ opacity: dim.get() }));
+  // The menu material fill. The capped scroller below dissolves into this
+  // exact fill, translucent over the iOS blur and opaque when the material
+  // is solid (Reduce Transparency, Increase Contrast) or on Android.
+  const menuFill =
+    Platform.OS === "ios" && !material.solid
+      ? dark
+        ? "#202020B8"
+        : "#FFFFFFB8"
+      : colors.surface;
   const dotStyle = useAnimatedStyle(() => ({
     opacity: reduced
       ? 0
@@ -443,12 +452,7 @@ export function MorphingMenu({
               // without a sampled backdrop lets transcript text bleed through.
               // Reduce Transparency or Increase Contrast makes the iOS menu
               // opaque too, so its text never sits over moving transcript.
-              backgroundColor:
-                Platform.OS === "ios" && !material.solid
-                  ? dark
-                    ? "#202020B8"
-                    : "#FFFFFFB8"
-                  : colors.surface,
+              backgroundColor: menuFill,
             },
           ]}
         />
@@ -502,15 +506,16 @@ export function MorphingMenu({
           contentStyle,
         ]}
       >
-        <ScrollView
+        <EdgeFadeScroll
+          fadeColor={menuFill}
           keyboardShouldPersistTaps="handled"
           bounces={false}
-          style={{ maxHeight }}
+          style={{ maxHeight, borderRadius: MENU_RADIUS }}
           onContentSizeChange={(_, h) => setContentHeight(h)}
           contentContainerStyle={{ padding: 6 }}
         >
           {children}
-        </ScrollView>
+        </EdgeFadeScroll>
       </Animated.View>
     </>
   );

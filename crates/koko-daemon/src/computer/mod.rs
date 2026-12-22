@@ -50,6 +50,9 @@ pub(crate) const TOOL_PREFIX: &str = "koko_computer_";
 pub(crate) const CONTENT_KEY: &str = "_koko_content";
 /// Consent is requested through a normal approval card with this tool name.
 pub(crate) const APPROVAL_TOOL: &str = "koko_computer_use";
+/// How long a consent card ignores answers after it appears (#219), so a click meant for something else, landing
+/// as the card shows up, can't hand over the cursor. Answers inside it are refused, not queued.
+pub(crate) const ANSWER_FLOOR: Duration = Duration::from_millis(750);
 /// Longest a tool call waits for the user before telling the agent to retry.
 pub(crate) const CONSENT_WAIT: Duration = Duration::from_secs(50);
 /// Upper bound for one tool call, below every harness timeout Koko controls.

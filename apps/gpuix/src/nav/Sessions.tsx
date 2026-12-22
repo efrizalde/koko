@@ -22,6 +22,7 @@ import { SearchField } from '../kit/SearchField.tsx'
 import { LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionRow } from './sessionPickerModel.ts'
 import { sessionProjectId, useSessionSource } from './sessionSource.ts'
 import { getNav, setNav, useNav, type NavState } from './store.ts'
+import { A } from '../motion/actionGlyphs.ts'
 
 type Scope = NonNullable<NavState['sessions']>
 type Filters = { projectId: string | null; provider: ProviderKind | 'all'; q: string }
@@ -249,7 +250,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
           testId="sessions-agent"
           rootStyle={{ flexGrow: 0 }}
           trigger={(open) => (
-            <PickerChip open={open} icon={provider === 'all' ? 'clock' : undefined} mark={provider === 'all' ? undefined : provider}>
+            <PickerChip open={open} motion="filter" icon={provider === 'all' ? 'robot-01' : undefined} mark={provider === 'all' ? undefined : provider}>
               {provider === 'all' ? 'All agents' : providerDisplayName(provider)}
             </PickerChip>
           )}
@@ -282,7 +283,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
             testId="sessions-project"
             rootStyle={{ flexGrow: 0, minWidth: 0 }}
             trigger={(open) => (
-              <PickerChip open={open} icon="folder" truncate>
+              <PickerChip open={open} motion="folderPicker" icon={A.folderPicker} truncate>
                 {projectId === null ? 'All projects' : projectName}
               </PickerChip>
             )}
@@ -294,7 +295,8 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         <div style={{ flexGrow: 1 }} />
         <IconButton
           testId="sessions-refresh"
-          icon={N.refresh}
+          icon={A.refreshSessions}
+          motion="refreshSessions"
           label="Refresh sessions"
           disabled={source.loading || !!opening}
           onClick={() => {

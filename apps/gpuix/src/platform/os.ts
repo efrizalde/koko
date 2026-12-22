@@ -11,7 +11,7 @@ import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_proces
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { readText as readWinClipboard, windowsClipboard, writeText as writeWinClipboard, type WinClipboardCalls } from './winClipboard.ts'
+import { readHtml as readWinClipboardHtml, readText as readWinClipboard, windowsClipboard, writeText as writeWinClipboard, type WinClipboardCalls } from './winClipboard.ts'
 
 export type OsName = 'macos' | 'windows' | 'linux'
 export interface OsContext {
@@ -353,6 +353,40 @@ export async function writeClipboardHtml(html: string, text: string, ctx: OsCont
   await runFirst(clipboardHtmlCommands(ctx), { input, missing: clipboardMissing('Copying', ctx), timeout: 5000, discardOutput: true })
 }
 
+/**
+ * Read the clipboard's HTML flavor, for a paste that restores links
+ * (`composer/pasteRich.ts`). Windows reads CF_HTML in process first
+ * (`winClipboard.ts`); these commands are the fallback there and the route
+ * on macOS and Linux. No HTML flavor is an empty result, not an error.
+ */
+export function clipboardHtmlReadCommands(ctx: OsContext = osContext()): Cmd[] {
+  switch (osName(ctx.platform)) {
+    case 'macos': return [{ command: 'osascript', args: ['-l', 'JavaScript', '-e', MAC_HTML_READ] }]
+    case 'windows': return [powershell(`${UTF8_IO}Add-Type -AssemblyName System.Windows.Forms;$d=[System.Windows.Forms.Clipboard]::GetDataObject();if($null -ne $d -and $d.GetDataPresent([System.Windows.Forms.DataFormats]::Html)){[Console]::Out.Write([string]$d.GetData([System.Windows.Forms.DataFormats]::Html))}`, { sta: true })]
+    case 'linux': {
+      const wl = { command: 'wl-paste', args: ['--no-newline', '--type', 'text/html'] }
+      const xclip = { command: 'xclip', args: ['-selection', 'clipboard', '-t', 'text/html', '-out'] }
+      return isWayland(ctx) ? [wl, xclip] : [xclip, wl]
+    }
+  }
+}
+const MAC_HTML_READ = `ObjC.import('AppKit');var html=$.NSPasteboard.generalPasteboard.stringForType($.NSPasteboardTypeHTML);html?ObjC.unwrap(html):''`
+
+/** The fragment inside a CF_HTML payload (byte offsets, or the fragment markers), or the payload itself when it is bare HTML. */
+export function cfHtmlFragment(payload: string): string | null {
+  const field = (name: string) => {
+    const match = new RegExp(`${name}:(\\d+)`).exec(payload.slice(0, 512))
+    return match ? Number(match[1]) : null
+  }
+  const start = field('StartFragment'), end = field('EndFragment')
+  if (start !== null && end !== null && end > start) {
+    return Buffer.from(payload, 'utf8').subarray(start, end).toString('utf8') || null
+  }
+  const marked = /<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/.exec(payload)
+  if (marked) return marked[1] || null
+  return payload.includes('<') ? payload : null
+}
+
 /** The folder picker, when the addon's `promptForPaths` is absent. macOS keeps its osascript dialog. */
 export function folderPickerCommands(ctx: OsContext = osContext()): Cmd[] {
   switch (osName(ctx.platform)) {
@@ -636,6 +670,32 @@ export async function readClipboardText(ctx: OsContext = osContext()): Promise<s
   return (await runFirst(clipboardReadCommands(ctx), { missing: clipboardMissing('Pasting', ctx), timeout: 5000 })).stdout
 }
 
+/** The clipboard's HTML flavor for a paste, or null when it holds none or cannot be read. Never rejects. */
+export async function readClipboardHtml(ctx: OsContext = osContext()): Promise<string | null> {
+  if (osName(ctx.platform) === 'windows') {
+    const calls = winClipboard(ctx.platform)
+    if (calls) {
+      try { const html = readWinClipboardHtml(calls); return html ? cfHtmlFragment(html) : null } catch { return null }
+    }
+  }
+  try {
+    const { stdout } = await runFirst(clipboardHtmlReadCommands(ctx), { missing: clipboardMissing('Pasting', ctx), timeout: 5000 })
+    if (!stdout.trim()) return null
+    return osName(ctx.platform) === 'windows' ? cfHtmlFragment(stdout) : stdout
+  } catch { return null }
+}
+
+/**
+ * A paste's two flavors: the plain text, and the HTML beside it when the
+ * copying app wrote one. The HTML only ever restores links the plain text
+ * already shows (`composer/pasteRich.ts`); the text read rejects as
+ * `readClipboardText` does.
+ */
+export async function readClipboardPaste(ctx: OsContext = osContext()): Promise<{ text: string; html: string | null }> {
+  const [text, html] = await Promise.all([readClipboardText(ctx), readClipboardHtml(ctx)])
+  return { text, html }
+}
+
 /** Linux dialogs need a desktop session; without one `zenity` exits 1 like a cancel, so say so up front. */
 function requireDisplay(ctx: OsContext, what: string) {
   if (osName(ctx.platform) === 'linux' && !hasDisplay(ctx)) throw new MissingToolError(`${what} needs a desktop session, and this one has no display. Start Koko from your desktop, or set DISPLAY or WAYLAND_DISPLAY, then try again.`)
@@ -653,6 +713,52 @@ export async function pickFolderDialog(ctx: OsContext = osContext()): Promise<st
     // A canceled dialog exits non-zero; only a missing tool is worth telling the user about.
     if (error instanceof MissingToolError) throw error
     return null
+  }
+}
+/**
+ * The outcome of a multi-folder pick (#997). `unsupported` means this machine has no picker that returns several folders at
+ * once (kdialog, the Windows fallback): the caller opens the in-app checkbox browser instead, and never keeps only the first.
+ */
+export type FolderPick = { kind: 'picked'; paths: string[] } | { kind: 'cancelled' } | { kind: 'unsupported' }
+/** Unit Separator: never in a path a dialog returns, so spaces, commas and newlines in folder names survive the split. */
+const PICK_SEPARATOR = '\u001f'
+/** Multi-folder pickers when the addon's `promptForPaths` is absent; empty when this platform has none (see `FolderPick`). */
+export function foldersPickerCommands(ctx: OsContext = osContext()): Cmd[] {
+  switch (osName(ctx.platform)) {
+    case 'macos': return [{ command: 'osascript', args: [
+      '-e', 'set picked to choose folder with prompt "Choose folders" with multiple selections allowed',
+      '-e', 'set out to ""',
+      '-e', `repeat with f in picked`,
+      '-e', `set out to out & (POSIX path of f) & (ASCII character 31)`,
+      '-e', 'end repeat',
+      '-e', 'return out',
+    ] }]
+    case 'linux': return [{ command: 'zenity', args: ['--file-selection', '--directory', '--multiple', `--separator=${PICK_SEPARATOR}`, '--title=Choose folders'] }]
+    case 'windows': return []
+  }
+}
+/** Split a multi-folder dialog's output; drops empty parts and a trailing slash (macOS), keeps every other character. */
+export function parsePickedFolders(out: string, ctx: OsContext = osContext()): string[] {
+  const macos = osName(ctx.platform) === 'macos'
+  return out.replace(/\r?\n$/, '').split(PICK_SEPARATOR).filter((part) => part.length > 0).map((part) => (macos && part.length > 1 ? part.replace(/\/$/, '') : part))
+}
+/** Ask for several existing folders at once with the system picker. Several folders from one Open, structured, never joined. */
+export async function pickFoldersDialog(ctx: OsContext = osContext()): Promise<FolderPick> {
+  const h = native(ctx)
+  if (h?.promptForPaths) {
+    const paths = await h.promptForPaths({ directories: true, files: false, multiple: true, prompt: 'Open' })
+    return paths?.length ? { kind: 'picked', paths } : { kind: 'cancelled' }
+  }
+  const commands = foldersPickerCommands(ctx)
+  if (!commands.length) return { kind: 'unsupported' }
+  requireDisplay(ctx, 'Choosing folders')
+  try {
+    const paths = parsePickedFolders((await runFirst(commands, { missing: 'no-multi-picker', stopOnExit: [1] })).stdout, ctx)
+    return paths.length ? { kind: 'picked', paths } : { kind: 'cancelled' }
+  } catch (error) {
+    // No zenity: kdialog has no multi-folder mode, so the in-app browser takes over rather than keeping one folder.
+    if (error instanceof MissingToolError) return { kind: 'unsupported' }
+    return { kind: 'cancelled' }
   }
 }
 /** Ask where to save; null when dismissed. Prefers the addon's panel, which every platform has in the patched build. */

@@ -149,18 +149,23 @@ test("an earlier separate message stays muted work; the final message is the ans
   )
 })
 
-test("a Claude continuation after a provisional result stays in the parent turn and becomes its answer", () => {
+
+test("a late subagent report opens its own response segment after the settled turn", () => {
   const finalText = "Both subagents are back — this is the final answer."
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-background-continuation.json", import.meta.url), "utf8"))
   let state = emptyThreadState()
   for (const event of events) state = applyEvent(state, event)
   const groups = groupTurns(state.blocks)
 
-  assert.equal(groups.length, 1)
-  assert.equal(groups[0]?.answer?.text, finalText)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].answer?.text, "Holding for the last agent.")
+  assert.equal(groups[0].end.durationMs, 85000)
+  assert.equal(groups[1].continuation, true)
+  assert.equal(groups[1].running, true)
+  assert.equal(groups[1].startedAt, "2026-09-04T16:18:18Z", "elapsed counts from the report, not the prompt")
   assert.deepEqual(
-    groups[0]?.work.filter((block) => block.kind === "assistant").map((block) => block.text),
-    ["Holding for the last agent."],
+    groups[1].work.filter((block) => block.kind === "assistant").map((block) => block.text),
+    [finalText],
   )
 })
 
@@ -329,6 +334,12 @@ test("a tiny partial token keeps the live thinking state instead of flashing a s
   assert.equal(shouldRevealLiveText("I", false), false)
   assert.equal(shouldRevealLiveText("The sub", false), true)
   assert.equal(shouldRevealLiveText("Done.", true), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("🌿".repeat(11) + "a", false), true)
+  assert.equal(shouldRevealLiveText("🌿".repeat(10) + "ab", false), true)
+  assert.equal(shouldRevealLiveText("a".repeat(11), false), false)
+  assert.equal(shouldRevealLiveText("a".repeat(12), false), true)
+  assert.equal(shouldRevealLiveText(" ".repeat(100), false), false)
 })
 
 test("subagent tools stay beneath the delegated task that ran them", () => {
@@ -414,6 +425,20 @@ test("sparse quota updates retain a known window and reset time", () => {
   assert.deepEqual(state.providerUsage.limits, [{ name: "Primary", used_percent: 30, window_minutes: 300, resets_at: 1900000000 }])
 })
 
+test("reset wording the daemon could not read fills in only where no reset time is ahead", () => {
+  const usage = (seq, resets_at, resets_text) => ({ seq, thread_id: "thread", at: AT, kind: "provider_usage_updated", usage: { limits: [{ name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at, ...(resets_text ? { resets_text } : {}) }] } })
+  const ahead = Math.floor(Date.now() / 1000) + 3600
+  let state = applyEvent(emptyThreadState(), usage(1, ahead))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a time still ahead beats text")
+  state = applyEvent(emptyThreadState(), usage(1, 1000))
+  state = applyEvent(state, usage(2, null, "Dec 25, 4pm"))
+  state = applyEvent(state, usage(3, null))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: null, resets_text: "Dec 25, 4pm" }, "text replaces a passed time and survives silence")
+  state = applyEvent(state, usage(4, ahead))
+  assert.deepEqual(state.providerUsage.limits[0], { name: "Weekly", used_percent: 4, window_minutes: 10080, resets_at: ahead }, "a reported time clears the text")
+})
+
 
 test("native command catalogs survive unrelated events and reload", () => {
   const thread = { id: "thread-1", last_seq: 0 }
@@ -434,9 +459,9 @@ test("async questions stay answerable through completion and reload without bloc
   assert.deepEqual(loaded.pendingQuestions, [request])
   const answered = applyEvent(state, { seq: 5, turn_id: T, at: AT, kind: "async_questions_answered", request_id: request.id, answers: ["Keep current", "Use scratch data"], message_id: "answer", message: { parts: [{ type: "text", text: "Keep current. Use scratch data." }] } })
   assert.deepEqual(answered.pendingQuestions, [])
-  const [group] = groupTurns(answered.blocks)
-  assert.equal(group.user.id, "u1", "an answer must not replace the original prompt")
-  assert.equal(group.work.filter(block => block.kind === "user").length, 1)
+  const groups = groupTurns(answered.blocks)
+  assert.equal(groups[0].user.id, "u1", "an answer must not replace the original prompt")
+  assert.equal(groups[1].user.id, "answer", "the answer opens the segment it resumes")
 })
 
 test("an idle async answer has one user bubble when its turn and receipt arrive", () => {
@@ -513,6 +538,52 @@ test("incremental grouping falls back exactly across settlement, edits, and rewi
   assert.deepEqual(group([]), [])
 })
 
+test("incremental appends regroup only their own turn and keep settled turns stable", () => {
+  const group = createTurnGrouper()
+  const older = { kind: "user", id: "old-user", turnId: "old", at: AT, seq: 1, message: { parts: [{ type: "text", text: "Earlier" }] } }
+  const olderEnd = { kind: "turn_end", id: "end:old", turnId: "old", at: AT, seq: 2, stopReason: "completed", usage: USAGE, costUsd: null, durationMs: 5, terminalMessageId: null, error: null }
+  const prompt = { kind: "user", id: "current-user", turnId: "current", at: AT, seq: 3, message: { parts: [{ type: "text", text: "Current" }] } }
+  const tail = { kind: "assistant", id: "current#0", messageId: "current", turnId: "current", at: AT, seq: 4, origin: ROOT, segment: 0, text: "Hi", thinking: "", complete: false }
+  let blocks = [older, olderEnd, prompt, tail]
+  const first = group(blocks)
+
+  const tool = { kind: "tool", id: "tool:current", turnId: "current", at: AT, seq: 5, origin: ROOT, call: readTool("current"), stream: "", output: null, isError: false, complete: false }
+  blocks = [...blocks, tool]
+  let actual = group(blocks)
+  assert.equal(actual[0], first[0], "the settled turn stays referentially stable")
+  assert.deepEqual(actual, groupTurns(blocks), "appending to the live turn matches a full regroup")
+
+  const changed = { ...tail, text: "Replacement" }
+  const combined = [older, olderEnd, prompt, changed, tool, { ...tool, id: "more", call: readTool("more") }]
+  assert.deepEqual(group(combined), groupTurns(combined), "prefix edits and an append in the same update")
+  group(blocks)
+
+  const late = { kind: "notice", id: "late", turnId: "old", at: AT, seq: 6, level: "info", text: "Late" }
+  blocks = [...blocks, late]
+  actual = group(blocks)
+  assert.equal(actual[0].turnId, "old")
+  assert.deepEqual(actual, groupTurns(blocks), "a late event for an earlier turn keeps its position")
+
+  const blank = { kind: "assistant", id: "blank#0", messageId: "blank", turnId: "blank", at: AT, seq: 7, origin: ROOT, segment: 0, text: "", thinking: "", complete: true }
+  blocks = [...blocks, blank]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "a turn with no visible group matches a full regroup")
+  blocks = [...blocks, { kind: "notice", id: "blank-note", turnId: "blank", at: AT, seq: 8, level: "info", text: "Note" }]
+  assert.deepEqual(group(blocks), groupTurns(blocks), "appending after an empty turn still regroups exactly")
+
+  const reverted = { kind: "reverted", id: "revert:old", turnId: "old", at: AT, seq: 9, commit: "c", filesRestored: true, conversation: "forked" }
+  blocks = [...blocks, reverted]
+  actual = group(blocks)
+  assert.deepEqual(actual, groupTurns(blocks), "appended rewinds still flip cross-turn flags")
+  const whileRewound = [...blocks, { ...late, id: "rewound-note", turnId: "current", seq: 10 }]
+  assert.deepEqual(group(whileRewound), groupTurns(whileRewound), "appends preserve existing rewind flags")
+  blocks = blocks.slice(0, -1)
+  assert.deepEqual(group(blocks), groupTurns(blocks), "removing a rewind clears the cached flags")
+  blocks = [...blocks, { kind: "notice", id: "after-clear", turnId: "current", at: AT, seq: 10, level: "info", text: "After" }]
+  actual = group(blocks)
+  assert.equal(actual[1].discarded, false, "the append fast path stays disabled until a full regroup clears stale flags")
+  assert.deepEqual(actual, groupTurns(blocks))
+})
+
 test("turn grouping updates late events, follows ordering, and drops rewound turns", () => {
   const group = createTurnGrouper()
   const a = { kind: "notice", id: "a", turnId: "a", at: AT, seq: 1, level: "info", text: "First" }
@@ -529,7 +600,8 @@ test("turn grouping updates late events, follows ordering, and drops rewound tur
 })
 
 // Regression probe: daemon has already settled a background-process turn.
-test("background process follow-up tools and final answer stay with the parent turn", () => {
+
+test("background follow-up tools and final answer open their own segment", () => {
   const state = fold([
     start,
     { kind: "assistant_message_completed", message_id: "waiting", text: "Waiting for the task.", thinking: null, origin: ROOT },
@@ -539,18 +611,23 @@ test("background process follow-up tools and final answer stay with the parent t
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up-answer", text: "Final result.", thinking: null, origin: ROOT },
   ])
   const groups = groupTurns(state.blocks)
-  assert.equal(groups.length, 1, "continuation must not create an anonymous Worked group")
-  assert.equal(groups[0].answer?.text, "Final result.")
+  assert.equal(groups.length, 2, "the late report is its own response, not folded into the settled one")
+  assert.equal(groups[0].answer?.text, "Waiting for the task.")
+  assert.equal(groups[1].continuation, true)
+  assert.deepEqual(groups[1].work.map((block) => block.kind), ["tool", "assistant"])
 })
 
-test("background process final answer replaces the provisional waiting answer", () => {
+
+test("a report during a working turn stays inside that turn", () => {
   const state = fold([
     start,
     { kind: "assistant_message_completed", message_id: "waiting", text: "Waiting for the task.", thinking: null, origin: ROOT },
-    { ...done, terminal_message_id: "waiting" },
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up-answer", text: "Final result.", thinking: null, origin: ROOT },
+    { ...done, terminal_message_id: "follow-up-answer" },
   ])
-  assert.equal(groupTurns(state.blocks)[0].answer?.text, "Final result.")
+  const groups = groupTurns(state.blocks)
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].answer?.text, "Final result.")
 })
 
 test("a runtime task start explicitly reactivates a reusable completed agent", () => {
@@ -572,51 +649,55 @@ test("a runtime task start explicitly reactivates a reusable completed agent", (
 })
 
 
-test("native resumption removes the provisional answer until the scoped continuation settles", () => {
+
+test("native resumption keeps the settled segment and opens its own", () => {
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-process-resumed.json", import.meta.url), "utf8"))
   let state = emptyThreadState()
   for (const event of events) {
     state = applyEvent(state, event)
     if (event.kind === "turn_resumed") {
-      const [group] = groupTurns(state.blocks)
-      assert.equal(group.running, true)
-      assert.equal(group.answer, null)
-      assert.equal(group.end, null)
+      const groups = groupTurns(state.blocks)
+      assert.equal(groups.length, 2, "the report opens its segment at once")
+      assert.equal(groups[0].running, false)
+      assert.equal(groups[0].end.durationMs, 1000, "the settled fold keeps its own elapsed time")
+      assert.equal(groups[1].running, true)
+      assert.equal(groups[1].startedAt, event.at, "the new segment counts from the report")
+      assert.equal(groups[1].answer, null)
+      assert.equal(groups[1].end, null)
     }
   }
-  const [group, ...extra] = groupTurns(state.blocks)
-  assert.equal(extra.length, 0)
-  assert.equal(group.running, false)
-  assert.equal(group.answer.text, "All four replay arms completed. **The results are ready.**")
-  assert.equal(group.end.usage.input_tokens, 3)
-  assert.equal(state.blocks.filter((block) => block.kind === "turn_end").length, 1)
-  assert.equal(group.work.filter((block) => block.kind === "tool").length, 1)
+  const groups = groupTurns(state.blocks)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[1].running, false)
+  assert.equal(groups[1].answer.text, "All four replay arms completed. **The results are ready.**")
+  assert.equal(groups[1].end.usage.input_tokens, 3)
+  assert.equal(groups[1].end.durationMs, 25000, "the late segment's fold excludes the idle wait")
+  assert.equal(state.blocks.filter((block) => block.kind === "turn_end").length, 2)
+  assert.equal(groups[1].work.filter((block) => block.kind === "tool").length, 1)
   assert.equal(state.blocks.filter((block) => block.kind === "user").length, 1)
   const resumed = applyEvent(state, { ...events[5], seq: 13 })
   const failed = applyEvent(resumed, { ...events[5], seq: 14, kind: "turn_failed", error: "Provider disconnected" })
-  assert.equal(groupTurns(failed.blocks)[0].end.error, "Provider disconnected")
-  assert.equal(failed.blocks.filter((block) => block.kind === "turn_end").length, 1)
+  const failedGroups = groupTurns(failed.blocks)
+  assert.equal(failedGroups.at(-1).end.error, "Provider disconnected")
+  assert.equal(failed.blocks.filter((block) => block.kind === "turn_end").length, 3)
 })
 
 
-test("mobile live projection removes a provisional summary when Claude resumes", async () => {
+test("mobile live projection keeps each segment summary when Claude resumes", async () => {
   const mobile = await import("../../../apps/mobile/src/state/transcript.ts")
   const events = JSON.parse(readFileSync(new URL("../../../fixtures/transcript/claude-process-resumed.json", import.meta.url), "utf8"))
   let state = mobile.emptyThreadState()
   for (const event of events) {
     state = mobile.applyEvent(state, event)
-    if (event.kind === "turn_resumed") assert.equal(state.blocks.some((entry) => entry.kind === "turn_end"), false)
+    if (event.kind === "turn_resumed") assert.equal(state.blocks.filter((entry) => entry.kind === "turn_end").length, 1)
   }
   const summaries = state.blocks.filter((entry) => entry.kind === "turn_end")
-  assert.equal(summaries.length, 1)
-  assert.equal(summaries[0].terminalMessageId, events.at(-1).terminal_message_id)
+  assert.equal(summaries.length, 2)
+  assert.equal(summaries.at(-1).terminalMessageId, events.at(-1).terminal_message_id)
   assert.equal(state.blocks.filter((entry) => entry.kind === "user").length, 1)
   assert.equal(state.blocks.filter((entry) => entry.kind === "tool").length, 1)
 })
 
-
-// The same captures and row signatures as `rotation_fixtures_project_to_the_shared_signatures`
-// in crates/koko-store/src/projection.rs.
 test("rotation fixtures fold to the signatures the reload projector produces", async () => {
   const fixture = (name) => JSON.parse(readFileSync(new URL(`../../../fixtures/transcript/${name}.json`, import.meta.url), "utf8"))
   const expected = fixture("coordinator-rotation.expected")
@@ -920,7 +1001,7 @@ test("a turn without visuals has no visual position", () => {
 })
 
 
-test("omp /handoff keeps its compaction notices without an empty assistant reply", () => {
+test("omp /handoff keeps its compaction, as one row, without an empty assistant reply", () => {
   const events = [
     { ...start, message: { parts: [{ type: "text", text: "/handoff" }] } },
     { kind: "provider_notice", level: "info", text: "compacting context" },
@@ -931,7 +1012,8 @@ test("omp /handoff keeps its compaction notices without an empty assistant reply
   const state = fold(events);
   for (const group of [groupTurns(state.blocks)[0], createTurnGrouper()(state.blocks)[0]]) {
     assert.equal(group.answer, null);
-    assert.deepEqual(group.work.map(block => block.text), ["compacting context", "Context compacted"]);
+    // The start and the finish are one row that settled in place.
+    assert.deepEqual(group.work.map(block => block.text), ["Context compacted"]);
   }
   const reloaded = seedFromGet({ thread: { last_seq: 5 }, notes: [], pending_approvals: [], transcript: [
     { role: "user", id: "u1", turn_id: T, at: AT, seq: 1, message: events[0].message },
@@ -1149,15 +1231,60 @@ test("the cached grouper flips a later turn to discarded when the revert lands",
   assert.notEqual(second[1], first[1])
 })
 
-test("a send's agent-update wait is never a transcript row, even replayed from history", () => {
+test("a send's agent-update wait is never a transcript row; a finished update is a line after the turn it followed", () => {
+  const events = [
+    { turn_id: "turn-1", ...start },
+    { turn_id: "turn-1", ...done },
+    { turn_id: null, kind: "send_waiting_for_agent_update", message_id: "u2", provider: "codex", text: "Codex is updating." },
+    { turn_id: null, kind: "send_agent_update_wait_ended", message_id: "u2", provider: "codex", outcome: "succeeded", text: "done" },
+    { turn_id: "turn-2", ...start, message_id: "u2" },
+    { turn_id: "turn-2", ...done },
+  ];
+  let state = emptyThreadState();
+  events.forEach((event, i) => { state = applyEvent(state, { seq: i + 1, at: AT, ...event }); });
+  assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end", "agent_updated", "user", "turn_end"]);
+  assert.equal(state.lastSeq, 6);
+  const groups = groupTurns(state.blocks);
+  assert.deepEqual(groups[0].markers?.map((block) => [block.kind, block.provider]), [["agent_updated", "codex"]]);
+  assert.equal(groups[1].work.some((block) => block.kind === "agent_updated"), false);
+});
+
+test("a permission or branch change is a line after the turn it followed, live and replayed", async () => {
+  const { permissionChangeText, branchChangeText } = await import("../src/transcript.ts");
+  const change = { permission_mode: "full-access", previous_permission_mode: "supervised", branch: "feat/login", previous_branch: "main" };
+  let live = emptyThreadState();
+  [{ turn_id: "turn-1", ...start }, { turn_id: "turn-1", ...done }, { turn_id: null, kind: "turn_context_changed", ...change }]
+    .forEach((event, i) => { live = applyEvent(live, { seq: i + 1, at: AT, ...event }); });
+  const replayed = seedFromGet({
+    thread: { id: "t", last_seq: 3 },
+    transcript: [
+      { role: "user", id: "u1", turn_id: "turn-1", seq: 1, message: start.message, at: AT },
+      { role: "turn_summary", turn_id: "turn-1", seq: 2, stop_reason: "completed", usage: USAGE, cost_usd: null, duration_ms: 5, terminal_message_id: null, at: AT, error: null },
+      { role: "context_changed", turn_id: "turn-1", seq: 3, ...change, at: AT },
+    ],
+    pending_approvals: [],
+  });
+  for (const state of [live, replayed]) {
+    const groups = groupTurns(state.blocks);
+    for (const group of groups) {
+      const marker = group.markers?.find((block) => block.kind === "context_changed");
+      if (!marker) continue;
+      assert.equal(permissionChangeText(marker), "Ask before acting → Full access");
+      assert.equal(branchChangeText(marker), "Now on feat/login");
+    }
+  }
+  assert.ok(live.blocks.some((block) => block.kind === "context_changed"));
+  assert.ok(replayed.blocks.some((block) => block.kind === "context_changed"));
+});
+
+test("an agent update that did not finish leaves no line", () => {
   const state = fold([
-    { kind: "send_waiting_for_agent_update", message_id: "u1", provider: "codex", text: "Codex is updating." },
-    { kind: "send_agent_update_wait_ended", message_id: "u1", provider: "codex", outcome: "succeeded", text: "done" },
     start,
     done,
+    { kind: "send_waiting_for_agent_update", message_id: "u2", provider: "codex", text: "Codex is updating." },
+    { kind: "send_agent_update_wait_ended", message_id: "u2", provider: "codex", outcome: "failed", text: "failed" },
   ]);
   assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end"]);
-  assert.equal(state.lastSeq, 4);
 });
 
 test("unmarked consecutive tail assistant messages merge into one delivered answer", async () => {
@@ -1255,18 +1382,20 @@ test("tail merge guards keep root tools, explicit terminal ids, and post-turn co
     ["Interim note."],
   );
 
-  // 3. An unscoped post-turn continuation (seq > end.seq) replaces the pre-turn provisional answer.
+  // 3. An unscoped post-turn continuation (seq > end.seq) is its own segment;
+  // the settled segment keeps its provisional answer.
   const postTurn = fold([
     start,
     { kind: "assistant_text_delta", message_id: "waiting", delta: "Waiting for task.", origin: ROOT },
     { ...done, terminal_message_id: null },
     { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up", text: "Final result.", thinking: null, origin: ROOT },
   ]);
-  const [postGroup] = groupTurns(postTurn.blocks);
-  assert.equal(postGroup.answer?.text, "Final result.");
+  const postGroups = groupTurns(postTurn.blocks);
+  assert.equal(postGroups.length, 2);
+  assert.equal(postGroups[0].answer?.text, "Waiting for task.");
   assert.deepEqual(
-    postGroup.work.filter((b) => b.kind === "assistant").map((b) => b.text),
-    ["Waiting for task."],
+    postGroups[1].work.filter((b) => b.kind === "assistant").map((b) => b.text),
+    ["Final result."],
   );
 });
 
@@ -1276,6 +1405,17 @@ test("a plan-approved mode change leaves Plan only from a Plan composer", () => 
   assert.equal(fold([thread("plan"), flip]).thread.interaction_mode, "default")
   assert.equal(fold([thread("debug"), flip]).thread.interaction_mode, "debug", "a non-Plan selection is untouched")
   assert.equal(fold([thread("plan")]).thread.interaction_mode, "plan", "no flip without the daemon's reason")
+})
+
+test("a thread goal folds into state, never a transcript row, and clears", () => {
+  const goal = { text: "Ship it", revision: 1, updated_at: "2026-12-17T00:00:00Z" }
+  const set = fold([{ kind: "thread_goal_updated", goal }])
+  assert.deepEqual(set.goal, goal)
+  assert.deepEqual(set.blocks, [], "no row for the goal")
+  const paused = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated", goal: { ...goal, paused: true, revision: 2 } }])
+  assert.equal(paused.goal.paused, true)
+  const cleared = fold([{ kind: "thread_goal_updated", goal }, { kind: "thread_goal_updated" }])
+  assert.equal(cleared.goal, null)
 })
 
 test("a retried message supersedes its old copy and intervening errors", () => {

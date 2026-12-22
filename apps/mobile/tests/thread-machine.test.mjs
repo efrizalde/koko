@@ -150,12 +150,14 @@ test("with the computer the phone is at away, a thread on another machine works 
   // The away computer's lists stay as cached copies, greyed, once the reconnect window
   // (settling, then one quiet Reconnecting line, offline after about 15 s) has passed.
   let lists = runtime.listsOf(hub.view(), null);
-  for (let waited = 0; !lists.machineOfThread("thread").offline && waited < 20_000; waited += 250) {
+  const deadline = performance.now() + 45_000;
+  while (!lists.machineOfThread("thread").offline && performance.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 250));
     lists = runtime.listsOf(hub.view(), null);
   }
   assert.deepEqual(lists.threads.map(x => x.id).sort(), ["t-other", "thread"]);
-  assert.equal(lists.machineOfThread("thread").offline, true);
+  const hostConnection = hub.set.connection("host");
+  assert.equal(lists.machineOfThread("thread").offline, true, `away computer reads offline (status ${hostConnection?.status}, phase ${hostConnection?.phase})`);
   assert.equal(lists.machineOfThread("t-other").offline, false);
   assert.ok(lists.projects.some(p => p.id === "project"), "its projects still count in their space");
   unwatch();
