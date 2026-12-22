@@ -1,3 +1,4 @@
+import { Working } from "../src/ui/Working";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, TextInput, View, useWindowDimensions } from "react-native";
@@ -157,16 +158,14 @@ export default function SendTask() {
     return (
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ ...page, paddingTop: space.xl }}
       >
-        <T tone="secondary">
-          {!loaded
-            ? "Loading…"
-            : batch
+        {!loaded ? <Working label="Loading…" /> : <T tone="secondary">
+          {batch
               ? "These tasks are no longer here."
               : "This task is no longer here."}
-        </T>
+        </T>}
       </ScrollView>
     );
 
@@ -296,7 +295,7 @@ export default function SendTask() {
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="interactive"
       contentInsetAdjustmentBehavior="automatic"
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{ ...page, paddingTop: space.xs, paddingBottom: insets.bottom + space.xl }}
     >
       <Stack.Screen

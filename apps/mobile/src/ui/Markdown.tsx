@@ -1,3 +1,4 @@
+import { Working } from "./Working";
 import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
@@ -167,7 +168,7 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                       setDraft({ provider: target.provider as ProviderKind, ...(target.model ? { model: target.model } : {}) });
                     seedComposerText("new", target.pullRequest ? `${target.text}\n\nPull request: ${target.pullRequest}` : target.text);
                     if (target.removedInvisible) showToast(`Removed ${target.removedInvisible} invisible character${target.removedInvisible === 1 ? "" : "s"} from the shared prompt.`);
-                    router.push("/");
+                    router.push("/new-thread");
                   }
                   else if (target.kind === "thread") {
                     // Seed before navigating, so the thread opens with the prompt already in its draft.
@@ -716,7 +717,7 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
         />
         {loading && waited >= SLOW_LOAD_SECONDS && (
           <View pointerEvents="none" style={{ position: "absolute", left: 12, bottom: 10 }}>
-            <T variant="footnote" tone="secondary">{`Loading… ${waited}s`}</T>
+            <Working label={`Loading… ${waited}s`} />
           </View>
         )}
       </Tap>

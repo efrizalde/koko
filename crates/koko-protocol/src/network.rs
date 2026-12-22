@@ -104,6 +104,7 @@ pub mod features {
     /// `threads.aside` (`/btw`): a side question answered from the thread's transcript by a helper
     /// model while the agent keeps working. A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_ASIDE_V1: &str = "thread.aside.v1";
+    pub const THREAD_SUGGEST_REPLIES_V1: &str = "thread.suggest_replies.v1";
     /// `threads.goal.*` and the `thread_goal_updated` event (#114): a
     /// persistent per-thread goal the daemon supplies on every turn.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

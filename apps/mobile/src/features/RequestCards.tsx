@@ -1,3 +1,4 @@
+import { Working } from "../ui/Working";
 // The daemon's summoned request cards on the phone: sign-in (`koko_request_login`), a command's
 // password prompt (`koko_askpass`), a macOS permission (`koko_request_permission`) and "point
 // for me" (`koko_request_pick`), plus the one quiet line a settled card leaves behind. Copy,
@@ -738,9 +739,9 @@ function PickBrowser({ approval, folder }: { approval: ApprovalRequest; folder: 
         )}
       </View>
       {entries === null && !error ? (
-        <T variant="footnote" tone="muted" style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
-          Loading…
-        </T>
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
+          <Working label="Loading…" />
+        </View>
       ) : (
         shown.map((entry) => (
           <Tap
