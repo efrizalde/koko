@@ -51,8 +51,9 @@ try {
     await app.screenshot({ path: path.join(out, `${tab}-${mode}.png`) })
   }
   await app.getByTestId('settings-tab-agents').click()
-  await wait(300)
-  await app.call('scrollTo', { elementId: (await app.getByTestId('settings-content').element()).id, x: 0, y: 500 })
+  await app.getByTestId('agent-page-behavior').waitFor()
+  await app.getByTestId('agent-page-behavior').click()
+  await app.getByTestId('settings-max-agents').waitFor()
   await app.getByTestId('settings-max-agents').fill('0')
   await app.getByTestId('settings-max-agents').press('enter')
   await wait(300)

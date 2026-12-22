@@ -33,6 +33,7 @@ mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
 mod base_branch;
+pub(crate) mod branch_switch;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -94,6 +95,7 @@ mod rewind_guard;
 mod root_worktrees;
 mod rotation;
 mod schedules;
+mod suggested_replies;
 pub(crate) mod thread_roots;
 mod usage_pooled;
 pub use schedules::ScheduleError;
@@ -465,6 +467,7 @@ impl Orchestrator {
                 }
                 let event = crate::visuals::publish(
                     &self.inner.store,
+                    &self.inner.events,
                     &self.inner.paths,
                     thread_id,
                     turn_id,
@@ -476,7 +479,6 @@ impl Orchestrator {
                 .await?;
                 let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
                 let visual = visual.clone();
-                let _ = self.inner.events.send(event);
                 if visual.ask.is_some() {
                     let wait = crate::visuals::answer_wait(params.timeout_seconds);
                     return self.execute_visual_answer(thread_id, turn_id, &live, visual, wait).await;
@@ -2553,7 +2555,10 @@ impl Orchestrator {
         // For a task run's thread the task lock spans the append and the task update,
         // so its events reach the task in the order they were stored.
         let task_order = self.task_event_guard(thread_id, &payload);
-        let ev = self.inner.store.event_append(thread_id, turn_id, payload)?;
+        let events = self.inner.events.clone();
+        let ev = self.inner.store.event_append_publishing(thread_id, turn_id, payload, |event| {
+            let _ = events.send(event.clone());
+        })?;
         if matches!(
             ev.payload,
             EventPayload::MessageQueued { .. }
@@ -2564,7 +2569,6 @@ impl Orchestrator {
         ) {
             self.inner.queue_wakeup.notify_one();
         }
-        let _ = self.inner.events.send(ev.clone());
         // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
         if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -3024,7 +3028,20 @@ impl Orchestrator {
             forked_from: None,
         };
         let store = self.inner.store.clone();
-        let (thread, events) = tokio::task::spawn_blocking(move || store.thread_import(thread, history.events)).await??;
+        let sender = self.inner.events.clone();
+        let (thread, events) = tokio::task::spawn_blocking(move || {
+            store.thread_import_publishing(thread, history.events, |events| {
+                // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
+                // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
+                let last = events.len().saturating_sub(1);
+                for (index, event) in events.iter().enumerate() {
+                    if announce_history || index == 0 || index == last {
+                        let _ = sender.send(event.clone());
+                    }
+                }
+            })
+        })
+        .await??;
         if events.is_empty() {
             // Another import adopted this session first.
             return Ok((thread, false));
@@ -3035,14 +3052,6 @@ impl Orchestrator {
         self.save_account_binding(&thread)?;
         if let Some(profile) = imported_profile {
             self.inner.store.meta_set(&format!("omp_profile:{}", thread.id), &profile)?;
-        }
-        // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
-        // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
-        let last = events.len().saturating_sub(1);
-        for (index, event) in events.into_iter().enumerate() {
-            if announce_history || index == 0 || index == last {
-                let _ = self.inner.events.send(event);
-            }
         }
         Ok((thread, true))
     }
@@ -3271,10 +3280,11 @@ impl Orchestrator {
             }
             if let Some(branch) = base_branch.as_deref() {
                 let repo = Repo::new(&project.path);
-                if repo.current_branch().await.as_deref() != Some(branch) {
-                    repo.switch(branch)
-                        .await
-                        .map_err(|e| anyhow!("could not switch {} to {branch}: {e}. Commit or stash your changes first", project.name))?;
+                if repo.current_branch().await.as_deref() != Some(branch)
+                    && let Err(error) = repo.switch(branch).await
+                {
+                    tracing::warn!(project = %project.name, %branch, error = %format!("{error:#}"), "could not switch the checkout for a new chat");
+                    return Err(branch_switch::BranchSwitchFailed::new(&project.name, branch, error).into());
                 }
             }
             None
@@ -5331,7 +5341,11 @@ impl Orchestrator {
                 }
                 // The whole chain: "start claude: program not found", not just the outermost context.
                 let (text, problem) = (crate::problem::detail(&error), crate::problem::turn_problem(thread.provider.kind, &error));
-                self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
+                self.emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None },
+                )?;
                 let thread_id = thread.id;
                 let mut failed = thread;
                 // Cancelled while starting: the cancellation stands.
@@ -5663,7 +5677,7 @@ impl Orchestrator {
             if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
                 self.retire_catalog_broken(thread.id, &live).await;
             }
-            self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
+            self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None })?;
             let thread_id = thread.id;
             let mut t = thread;
             t.status = ThreadStatus::Failed;
@@ -8801,7 +8815,7 @@ impl Orchestrator {
             } else if sigterm_exit {
                 self.interrupt_exited_turn(thread_id, &live, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
-                self.fail_exited_turn(thread_id, &live, turn.id, exit_error.as_deref()).await;
+                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref()).await;
             }
         } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down && !sigterm_exit) {
             // No turn was waiting, but the next one would resume the same missing conversation.
@@ -8943,7 +8957,14 @@ impl Orchestrator {
     }
 
     /// The provider exited in the middle of a user's turn.
-    async fn fail_exited_turn(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId, cause: Option<&str>) {
+    async fn fail_exited_turn(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn_id: TurnId,
+        carried: Option<PendingTurnCompletion>,
+        cause: Option<&str>,
+    ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
         let text = match cause {
             Some(cause) => format!("provider exited before finishing the turn: {cause}"),
@@ -8955,7 +8976,10 @@ impl Orchestrator {
         // exit names itself at the start of its exit text, and that is
         // what gives SIGKILL its low-memory guidance (#1083).
         let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
-        let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem });
+        // Figures an earlier attempt of this turn reported settle here,
+        // on the row and on the failure alike.
+        let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
+        let _ = self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage, cost_usd });
         if let Ok(Some(mut t)) = self.inner.store.thread_get(thread_id) {
             t.status = ThreadStatus::Failed;
             let _ = self.update_thread(t);
@@ -9937,15 +9961,15 @@ impl Orchestrator {
                 }
                 self.spawn_pull_links(&t, turn_id);
                 if self.shutting_down() {
-                    self.record_failed_accounting(thread_id, turn_id, carried, accounting);
+                    let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                     tracing::info!(%thread_id, %error, "the daemon is stopping; the turn ends as interrupted");
                     self.emit(
                         thread_id,
                         Some(turn_id),
                         EventPayload::TurnCompleted {
                             stop_reason: StopReason::Interrupted,
-                            usage: Usage::default(),
-                            cost_usd: None,
+                            usage: usage.unwrap_or_default(),
+                            cost_usd,
                             duration_ms: 0,
                             terminal_message_id: None,
                             quiet: false,
@@ -9984,12 +10008,12 @@ impl Orchestrator {
                 } else {
                     problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
                 };
-                self.record_failed_accounting(thread_id, turn_id, carried, accounting);
+                let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
                 if let Some(trip) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
                     self.compaction_breaker_tripped(thread_id, Some(turn_id), trip, false)?;
                 }
-                self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
+                self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Failed;
@@ -11357,7 +11381,16 @@ mod tests {
         fixture.store.thread_upsert(&thread).unwrap();
         fixture
             .orchestrator
-            .emit(thread.id, None, EventPayload::TurnFailed { error: "original old model cursor-grok-4.5-high".into(), problem: None })
+            .emit(
+                thread.id,
+                None,
+                EventPayload::TurnFailed {
+                    error: "original old model cursor-grok-4.5-high".into(),
+                    problem: None,
+                    usage: None,
+                    cost_usd: None,
+                },
+            )
             .unwrap();
         let before = fixture.store.events_for_thread(thread.id).unwrap();
         // No discovery or mutation if this daemon has no cached catalog.
@@ -16859,7 +16892,7 @@ mod tests {
             .unwrap();
         let events = fixture.store.events_for_thread(thread.id).unwrap();
         let failed = events.iter().find_map(|event| match &event.payload {
-            EventPayload::TurnFailed { error, problem } => Some((error.clone(), problem.clone())),
+            EventPayload::TurnFailed { error, problem, .. } => Some((error.clone(), problem.clone())),
             _ => None,
         });
         let (error, problem) = failed.expect("the turn failed");

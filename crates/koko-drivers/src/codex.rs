@@ -304,7 +304,7 @@ fn remember_refused_key(bin: &std::path::Path, version: Option<&str>, key: &str)
 /// modification time and length) for ten minutes, like the Claude driver's
 /// version cache: an in-place upgrade changes the identity and re-probes.
 async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
-    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, Option<String>)>;
+    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, String)>;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let metadata = std::fs::metadata(bin).ok();
@@ -317,11 +317,20 @@ async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
             })
             .map(|(_, _, _, version)| version.clone())
     }) {
-        return version;
+        return Some(version);
     }
     let version = version_of(bin, &["--version"]).await;
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), version.clone()));
+        // A failed probe is not cached, so fixing the launcher is picked
+        // up on the next ask instead of after the TTL.
+        match &version {
+            Some(found) => {
+                cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), found.clone()));
+            }
+            None => {
+                cache.remove(bin);
+            }
+        }
     }
     version
 }
@@ -343,6 +352,7 @@ fn refused_config_key(stderr: &str) -> Option<&'static str> {
 /// full effort inherited from the user's config).
 fn one_shot_args(
     last_message: &std::path::Path,
+    model: Option<&str>,
     mcp_servers: &[String],
     effort: Option<&str>,
     refused: &std::collections::HashSet<String>,
@@ -368,6 +378,9 @@ fn one_shot_args(
     }
     args.extend(["exec", "--ephemeral", "-s", "read-only", "--skip-git-repo-check", "--output-last-message"].map(Into::into));
     args.push(last_message.into());
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.into()]);
+    }
     args.push("-".into());
     args
 }
@@ -841,6 +854,17 @@ impl AgentDriver for CodexDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::Codex, binary)?;
         let dir = tempfile_dir()?;
         let last = dir.join("last.txt");
@@ -850,7 +874,7 @@ impl AgentDriver for CodexDriver {
         let mut effort = Some("low");
         let result = loop {
             let mut command = crate::binary::command(&bin).no_window();
-            command.current_dir(cwd).args(one_shot_args(&last, &mcp_servers, effort, &refused));
+            command.current_dir(cwd).args(one_shot_args(&last, requested, &mcp_servers, effort, &refused));
             koko_protocol::process::apply_spawn_env(&mut command, env);
             let out = tokio::time::timeout(
                 std::time::Duration::from_secs(90),
@@ -3160,25 +3184,29 @@ impl AgentSession for Handle {
             return Ok(());
         }
         if matches!(command, "/goal" | "/rename") {
-            if arguments.is_empty() {
-                return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
-            }
-            let (method, params) = if command == "/goal" {
-                ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+            // Whole word only: "edition" and "editing" still set a goal.
+            let text = if command == "/goal" && arguments.split_whitespace().next() == Some("edit") {
+                let response = s.call("thread/goal/get", json!({"threadId":thread_id})).await?;
+                match response.pointer("/goal/objective").and_then(Value::as_str) {
+                    Some(objective) => format!("Current goal: {objective}"),
+                    None => "No goal is set for this thread.".into(),
+                }
             } else {
-                ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                if arguments.is_empty() {
+                    return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
+                }
+                let (method, params) = if command == "/goal" {
+                    ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+                } else {
+                    ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                };
+                s.call(method, params).await?;
+                if command == "/rename" {
+                    s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
+                }
+                if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") }
             };
-            s.call(method, params).await?;
-            if command == "/rename" {
-                s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
-            }
-            s.emit(DriverEvent::MessageCompleted {
-                message_id: message_id.into(),
-                origin: EventOrigin::Root,
-                text: if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") },
-                thinking: None,
-            })
-            .await;
+            s.emit(DriverEvent::MessageCompleted { message_id: message_id.into(), origin: EventOrigin::Root, text, thinking: None }).await;
             s.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
@@ -4218,6 +4246,55 @@ wait
     }
 
     #[tokio::test]
+    async fn goal_edit_shows_current_goal_without_setting_it() {
+        for (text, method, expected, response, message) in [
+            (
+                "/goal edit tighten the scope",
+                "thread/goal/get",
+                json!({"threadId":"test"}),
+                json!({"goal":{"objective":"Ship it"}}),
+                "Current goal: Ship it",
+            ),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":{"objective":"Ship it"}}), "Current goal: Ship it"),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":null}), "No goal is set for this thread."),
+            (
+                "/goal edition of the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"edition of the plan"}),
+                json!({}),
+                "Goal set: edition of the plan",
+            ),
+            (
+                "/goal editing the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"editing the plan"}),
+                json!({}),
+                "Goal set: editing the plan",
+            ),
+        ] {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, mut rx) = mpsc::channel(8);
+            let session = test_session(child.clone(), events, Some("test"), None);
+            let handle = Handle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+            let sending = tokio::spawn(async move {
+                let result = handle.send_message("input", &UserMessage::text(text)).await;
+                (handle, result)
+            });
+            let request =
+                tokio::time::timeout(Duration::from_secs(2), async { child.lines.lock().await.recv().await.unwrap() }).await.unwrap();
+            assert_eq!(request["method"], method, "{text}");
+            assert_eq!(request["params"], expected, "{text}");
+            session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap().send(Ok(response)).unwrap();
+            let (handle, result) = sending.await.unwrap();
+            result.unwrap();
+            assert!(child.lines.lock().await.try_recv().is_err(), "{text} sent a second request");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::MessageCompleted { text, .. }) if text == message), "{text}");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { .. })), "{text}");
+            handle.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn manual_compaction_uses_native_rpc_and_waits_for_turn_completion() {
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
         let (events, mut rx) = mpsc::channel(8);
@@ -5009,6 +5086,28 @@ printf 'Recovered title\n' > "$last"
         for key in ["features.goals", "features.view_image", "features.default_mode_request_user_input"] {
             assert_eq!(super::refused_config_key(&format!("unknown key {key}")), Some(key));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho 'codex-cli 0.154.0'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        assert_eq!(super::one_shot_cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            super::one_shot_cli_version(&binary).await.as_deref(),
+            Some("codex-cli 0.154.0"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
     }
 
     /// Refused-key memory is keyed by CLI version (#297): an upgrade is

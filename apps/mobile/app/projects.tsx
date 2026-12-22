@@ -1,3 +1,4 @@
+import { useDockInset } from "../src/ui/useDockInset";
 import { router } from "expo-router";
 import { useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
@@ -19,6 +20,7 @@ import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
 // Projects of the active space, in the reader's order. Tap for the project
 // page; touch and hold to reorder, move to another space, rename or remove.
 export default function Projects() {
+  const dockInset = useDockInset();
   const app = useApp();
   const list = useListState();
   const spaces = useSpaces();
@@ -45,9 +47,9 @@ export default function Projects() {
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.background }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={{ paddingBottom: space["2xl"], maxWidth: CONTENT_MAX_WIDTH, width: "100%", alignSelf: "center", flexGrow: 1 }}
+      contentContainerStyle={{ paddingBottom: dockInset || space["2xl"], maxWidth: CONTENT_MAX_WIDTH, width: "100%", alignSelf: "center", flexGrow: 1 }}
     >
       <HeaderActions
         buttons={[{ icon: "folder.badge.plus", label: "Add project", disabled: app.status !== "open", onPress: () => router.push("/add-project") }]}

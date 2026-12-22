@@ -23,6 +23,7 @@ import { undoToast } from './undo.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { openThread } from './history.ts'
 import { sessionClient, sessionProjectId } from './sessionSource.ts'
+import { migrationSeed } from './migrate.ts'
 
 function rpc(owner: { thread?: ThreadId; project?: string }) {
   const client = owner.project ? projectClient(owner.project) : threadClient(owner.thread)
@@ -295,11 +296,8 @@ export async function wakeThread(thread: Thread) {
   )
 }
 
-/** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
-export async function handOff(threadId: ThreadId, provider: ProviderInstance, model?: string): Promise<ThreadId> {
-  const client = rpc({ thread: threadId })
-  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
-  if (!thread) throw new Error('Thread not found')
+/** The conversation so far as plain text (user and assistant turns, tool calls in one line), to seed a new thread. */
+async function transcriptText(client: KokoClient, threadId: ThreadId): Promise<string> {
   const open = getState().selectedId === threadId && getState().open.loaded ? getState().open : null
   const t = open ?? seedFromGet(await client.call('threads.get', { thread_id: threadId, include_tool_output: false }))
   const lines: string[] = []
@@ -326,13 +324,22 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
       lines.push(`Tool ${b.call.name}: ${detail}`)
     }
   }
+  return lines.join('\n\n')
+}
+
+/** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
+export async function handOff(threadId: ThreadId, provider: ProviderInstance, model?: string): Promise<ThreadId> {
+  const client = rpc({ thread: threadId })
+  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
+  if (!thread) throw new Error('Thread not found')
+  const transcript = await transcriptText(client, threadId)
   const seed = [
     'You are taking over a coding session that another agent started in this repository. Continue from where it left off.',
     'Do not redo completed work. Read the transcript, then ask what to do next if the last request is already done.',
     '',
     'Transcript so far:',
     '',
-    lines.join('\n\n'),
+    transcript,
   ].join('\n')
   const created = await client.call('threads.create', {
     project_id: thread.project_id,
@@ -345,6 +352,39 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
   set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
   setNav({ page: 'home' })
   void selectThread(created.id)
+  return created.id
+}
+
+/**
+ * "Migrate to project…": continue a thread started in the wrong project in the right one. A new thread on the same
+ * agent, model and permission mode starts in `projectId`, seeded with the conversation so far and told the folder
+ * changed; with `archive`, the original is archived (the toast's Undo brings it back). Both live on the same machine.
+ */
+export async function migrateThread(threadId: ThreadId, projectId: string, opts: { archive: boolean }): Promise<ThreadId> {
+  const client = rpc({ thread: threadId })
+  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
+  if (!thread) throw new Error('Thread not found')
+  if (thread.project_id === projectId) throw new Error('The thread is already in that project')
+  const target = getState().projects.find((p) => p.id === projectId)
+  if (!target) throw new Error('Project not found')
+  const source = getState().projects.find((p) => p.id === thread.project_id)
+  const seed = migrationSeed({ name: source && !isFreeChatProject(source.id) ? source.name : null, path: thread.cwd }, target, await transcriptText(client, threadId))
+  const created = await client.call('threads.create', {
+    project_id: target.id,
+    provider: thread.provider,
+    permission_mode: thread.permission_mode,
+    ...(thread.model ? { model: thread.model } : {}),
+    ...(thread.effort ? { effort: thread.effort } : {}),
+    ...(thread.title ? { title: thread.title } : {}),
+    message: { parts: [{ type: 'text', text: seed }] },
+  })
+  set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
+  setNav({ page: 'home' })
+  void selectThread(created.id)
+  if (opts.archive) {
+    // The new thread already runs: a refused archive leaves the original listed and says so.
+    await archiveThread(threadId).catch((e) => toastProblem(e, { action: 'archive the original thread', projectId: thread.project_id }))
+  }
   return created.id
 }
 

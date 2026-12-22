@@ -135,7 +135,7 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
   return <div testId="visual-answer-bar" role="group" aria-label={answerTitle(ask.kind, ask.agent)} tabIndex={0}
     onKeyDown={e => { if (e.key === 'enter' && ready) ask.submit() }}
     style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: live ? 16 : 10, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 8, borderRadius: 12,
-      backgroundColor: g.on ? 'rgba(51, 134, 214, 0.13)' : c.acc(light ? 0.055 : 0.09),
+      backgroundColor: g.on && light ? 'rgba(51, 134, 214, 0.13)' : c.acc(g.on ? 0.13 : light ? 0.055 : 0.09),
       boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: c.acc(light ? 0.18 : 0.24), inset: true },
       focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 2 } }}>
     <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 7, flexShrink: 0, backgroundColor: c.acc(light ? 0.12 : 0.2) }}>

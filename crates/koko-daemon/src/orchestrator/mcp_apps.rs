@@ -49,11 +49,11 @@ impl Orchestrator {
                     return;
                 }
             };
-            match this.inner.store.mcp_app_attach(thread_id, &tool_call_id, &app, &html) {
-                Ok(event) => {
-                    let _ = this.inner.events.send(event);
-                }
-                Err(error) => tracing::warn!(%thread_id, %error, "could not keep an MCP app snapshot"),
+            let events = this.inner.events.clone();
+            if let Err(error) = this.inner.store.mcp_app_attach_publishing(thread_id, &tool_call_id, &app, &html, |event| {
+                let _ = events.send(event.clone());
+            }) {
+                tracing::warn!(%thread_id, %error, "could not keep an MCP app snapshot");
             }
         });
     }

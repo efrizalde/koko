@@ -1,3 +1,4 @@
+import { starPath, useLoadingMotion } from "./MagicLoading";
 // The small marks Tasks is drawn with, matching the desktop: Linear-style status
 // glyphs (the only place status color lives), priority bars and project dots.
 import { memo, useEffect } from "react";
@@ -6,7 +7,6 @@ import Animated, {
   cancelAnimation,
   Easing,
   useAnimatedProps,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withTiming,
@@ -44,21 +44,24 @@ export function taskColors(dark: boolean) {
 const RUNNING_PIE = "M7 7V3.6A3.4 3.4 0 0 1 7 10.4Z";
 const REVIEW_PIE = "M7 7V3.6A3.4 3.4 0 1 1 3.6 7Z";
 
-/** A running pie that breathes slowly while on screen; still when motion is reduced. */
-function BreathingPie({ color }: { color: string }) {
-  const reduced = useReducedMotion();
+/** A running star that breathes slowly while on screen; still when motion is reduced. */
+function BreathingStar({ color }: { color: string }) {
+  const moving = useLoadingMotion();
   const opacity = useSharedValue(1);
   useEffect(() => {
-    if (reduced) return;
+    if (!moving) {
+      opacity.set(1);
+      return;
+    }
     opacity.value = withRepeat(
       withTiming(0.45, { duration: 1100, easing: Easing.inOut(Easing.sin) }),
       -1,
       true,
     );
     return () => cancelAnimation(opacity);
-  }, [reduced, opacity]);
+  }, [moving, opacity]);
   const props = useAnimatedProps(() => ({ fillOpacity: opacity.value }));
-  return <AnimatedPath d={RUNNING_PIE} fill={color} animatedProps={props} />;
+  return <AnimatedPath d={starPath} transform="translate(3 3) scale(0.667)" fill={color} animatedProps={props} />;
 }
 
 const PHASE_SHAPE: Record<StatusPhase, TaskStatus | "failed"> = {
@@ -118,7 +121,7 @@ export const StatusGlyph = memo(function StatusGlyph({
         <>
           {ring(mono ?? c.run)}
           {animated && !mono ? (
-            <BreathingPie color={c.run} />
+            <BreathingStar color={c.run} />
           ) : (
             <Path d={RUNNING_PIE} fill={mono ?? c.run} />
           )}

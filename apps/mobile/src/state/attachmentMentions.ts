@@ -11,7 +11,7 @@ import {
   structuredTokens,
   type AttachmentReference,
 } from "../../../../packages/koko-client/src/composerTokens.ts";
-import { fileExtension, uploadMediaType } from "../../../../packages/koko-client/src/mediaTypes.ts";
+import { fileExtension, isGenericMediaType, uploadMediaType } from "../../../../packages/koko-client/src/mediaTypes.ts";
 import type { ContentPart } from "./protocol";
 
 export type AttachmentPart = Extract<ContentPart, { type: "attachment" }>;
@@ -54,12 +54,16 @@ const IMAGE_MEDIA_TYPES: Record<string, string> = {
 };
 
 /**
- * The media type a label is derived from. A picker may report nothing (or
- * `application/octet-stream` for a `.jfif`), so an unambiguous image name
- * decides, as it does for the upload itself.
+ * The media type a label is derived from. A picker may report nothing, or a
+ * generic binary type for an image, so an unambiguous image name decides
+ * then, as it does for the upload itself. A specific reported type wins.
  */
 export function attachmentMediaType(name: string, mediaType?: string | null): string {
-  return IMAGE_MEDIA_TYPES[fileExtension(name)] ?? uploadMediaType(name, mediaType);
+  if (isGenericMediaType(mediaType)) {
+    const image = IMAGE_MEDIA_TYPES[fileExtension(name)];
+    if (image) return image;
+  }
+  return uploadMediaType(name, mediaType);
 }
 
 /** The next free label for a new draft attachment, avoiding every label in `taken`. */
