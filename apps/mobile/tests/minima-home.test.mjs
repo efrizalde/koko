@@ -26,6 +26,9 @@ test("Minima enters the guarded free-chat composer and respects the current spac
 test("Minima puts the welcome screen above the shared activity cards", () => {
   const home = source("app/index.tsx");
   assert.match(home, /ListHeaderComponent=\{minima \? \([\s\S]*?<MinimaHome[\s\S]*?<FeedCard/);
+  assert.match(home, /snapToOffsets=\{minima \? \[0, landing\] : undefined\}/);
+  assert.match(home, /snapToEnd=\{!minima\}/);
+  assert.match(home, /decelerationRate="normal"/);
   assert.match(home, /onShowThreads=\{.*offset: landing/);
   assert.match(home, /function selectFilter[\s\S]*?reset\(landing\)/);
   assert.doesNotMatch(source("src/features/MinimaHome.tsx"), /<(ListRow|FlatList)\b/);

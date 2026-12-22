@@ -81,7 +81,7 @@ const FeedCard = memo(function FeedCard(props: Omit<ActivityCardProps, "suggesti
 // Keyboard and dock changes should update only the floating controls.
 function FeedComposer({ empty }: { empty: boolean }) {
   const { regular } = useLayout();
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const insets = useSafeAreaInsets();
   const typing = useKeyboardState((state) => state.isVisible && state.height > 0);
   const collapsed = useActivityDockCollapsed();
@@ -114,6 +114,8 @@ function FeedComposer({ empty }: { empty: boolean }) {
             }}
             style={{
               minHeight: COMPOSER_HEIGHT,
+              // Keep scrolling card text from bleeding through the prompt.
+              backgroundColor: dark ? "#192129DB" : "#F9FAFCE0",
               paddingHorizontal: 16,
               flexDirection: "row",
               gap: 10,
@@ -419,6 +421,8 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
               <PullRefresh offset={scroll.offset} enabled={answering} refreshing={refreshing}
                 onRefresh={() => void load(true)} label="Refreshing threads" top={minima ? 16 : 58}>
                 <FlatList
+                  snapToOffsets={minima ? [0, landing] : undefined}
+                  snapToEnd={!minima}
                   decelerationRate="normal"
                   ListHeaderComponent={minima ? (
                     <MinimaHome
