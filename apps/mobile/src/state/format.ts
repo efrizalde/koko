@@ -38,7 +38,7 @@ export function formatUsd(value: number | null | undefined): string | null {
  * device's convention); `duration` the time worked.
  */
 export function turnFooterText(
-  turn: { at: string; stopReason: string; durationMs: number | null | undefined; costUsd: number | null | undefined },
+  turn: { at: string; stopReason: string; durationMs: number | null | undefined; costUsd: number | null | undefined; partial?: boolean },
   clock: (date: Date) => string,
   duration: (ms: number) => string,
 ): string {
@@ -52,7 +52,9 @@ export function turnFooterText(
           ? "Failed"
           : "Turn limit reached";
   const worked = turn.durationMs != null && Number.isFinite(turn.durationMs) && turn.durationMs > 0 ? duration(turn.durationMs) : null;
-  return [ending, Number.isNaN(at.getTime()) ? null : clock(at), worked, formatUsd(turn.costUsd)].filter(Boolean).join(" · ");
+  // A failed attempt's figures may be incomplete; say so beside them.
+  const partial = turn.partial && formatUsd(turn.costUsd) ? "partial" : null;
+  return [ending, Number.isNaN(at.getTime()) ? null : clock(at), worked, formatUsd(turn.costUsd), partial].filter(Boolean).join(" · ");
 }
 
 /** "Ann", "Ann and Bo", "Ann, Bo and Cy", "Ann, Bo and 2 others": distinct names, in order. */

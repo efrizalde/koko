@@ -6,7 +6,7 @@ import { saveStatusText } from "../state/notesModel";
 import type { useNoteSession } from "../state/useNoteSession";
 import { Markdown } from "../ui/Markdown";
 import { Button, ErrorBanner, T } from "../ui/primitives";
-import { radius, space, useType, useTheme } from "../ui/theme";
+import { inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { attempt } from "./noteActions";
 
 type Session = ReturnType<typeof useNoteSession>;
@@ -187,7 +187,7 @@ export function NoteView({
                 accessibilityLabel="Title"
                 placeholder="Untitled"
                 placeholderTextColor={colors.muted}
-                selectionColor={colors.accent}
+                {...inputSelection(colors)}
                 value={s.title}
                 editable={editable}
                 onChangeText={s.session.setTitle.bind(s.session)}
@@ -205,7 +205,7 @@ export function NoteView({
             accessibilityLabel="Note text, Markdown"
             placeholder={placeholder ?? "Write something. Use - [ ] for a checklist."}
             placeholderTextColor={colors.muted}
-            selectionColor={colors.accent}
+            {...inputSelection(colors)}
             multiline
             autoFocus={autoFocusBody}
             textAlignVertical="top"

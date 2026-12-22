@@ -1,3 +1,4 @@
+import { MagicProgress } from "../../ui/MagicLoading";
 import { UpdateDot } from "../../ui/UpdateDot";
 import { useUpdateRun } from "../../machines/updateRun";
 import { isUpdating, updateRunSummary } from "../../../../../packages/koko-client/src/updateRun";
@@ -300,7 +301,7 @@ export function MachinesSettings() {
             <ListRow title={row.name} subtitle={row.phase === "failed" ? `Failed: ${row.text}` : row.text} subtitleLines={3}
               leading={row.phase === "updated" ? <Icon name="checkmark.circle.fill" size={18} /> : <UpdateDot busy={isUpdating(row)} failed={row.phase === "failed"} />}
               trailing={<View style={{ alignItems: "flex-end", gap: space.xs }}><T variant="footnote" tone="muted">{isUpdating(row) && row.targetVersion ? `${row.currentVersion} → ${row.targetVersion}` : row.currentVersion}</T>{row.phase === "failed" && canAdminMachine(machine.machine_id) ? <Button size="small" role="plain" onPress={() => run(() => retryMachineUpdate(machine))}>Retry</Button> : null}</View>} />
-            {row.phase === "downloading" && row.progress !== undefined ? <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: row.progress }} style={{ marginHorizontal: space.lg, marginBottom: space.sm, height: 3, backgroundColor: colors.line }}><View style={{ height: 3, width: `${row.progress}%`, backgroundColor: colors.accent }} /></View> : null}
+            {row.phase === "downloading" && row.progress !== undefined ? <View style={{ marginHorizontal: space.lg }}><MagicProgress fraction={row.progress / 100} /></View> : null}
           </View>;
         })}
       </Section> : null}

@@ -40,10 +40,10 @@ colors:
   dark:
     primary: "#D8F795"
     on-primary: "#141414"
-    accent: "#3386D6"
-    accent-mobile: "#339CFF"
-    accent-ink: "#8CC1F4"
-    accent-soft: "#203247"
+    accent: "#D8F795"
+    accent-mobile: "#D8F795"
+    accent-ink: "#D8F795"
+    accent-soft: "#363F27"
     brand-accent: "#D8F795"
     background: "#151515"
     grouped: "#111111"
@@ -339,20 +339,21 @@ Assistant prose is full-width text, not chat bubbles, on both platforms.
 
 ## Colors
 
-Two accent roles exist and must not be confused:
+The two accent roles share Koko lime in dark mode and differ in light mode.
 
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
   fill on mobile (`prominent`). It is Koko's identity colour.
-- **Interaction accent** (`accent`): blue `#3386D6` dark / `#0169CC`
-  light. It drives interactive state in the desktop control system
-  (primary tint, selection, focus ring, switch, slider) and links /
-  selection on mobile (`#339CFF` dark / `#0969DA` light; mobile values
-  are recorded in the token table under the same role).
+- **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
+  mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
+  and mobile blue `#0969DA`. Use these for primary tints, selection,
+  focus rings, switches, sliders and mobile links. Use dark marks on
+  solid lime and white marks on solid blue. Charts, code, status
+  indicators and user-selected colors keep their own palettes.
 
 **The Tinted State Rule.** On desktop, primary and selected states are
-translucent tints of the interaction accent (24% fill dark, 11% light,
+translucent tints of the interaction accent (16% fill dark, 11% light,
 with accent-ink labels), never solid slabs, so state reads identically
 over opaque and glass surfaces. Mobile is the deliberate exception: the
 one commit button per screen is a solid `primary` fill (carbon in light,
@@ -679,7 +680,7 @@ for narrow diagrams and updates its transform once per gesture frame.
 Full screen is opaque
 and keeps its own zoom, so closing it returns to the tab view
 unchanged. Decision
-nodes read apart from steps by the interaction accent's soft tint and
+nodes read apart from steps by a soft blue tint and
 edge as well as their diamond shape, in both themes; branch labels sit
 on a canvas-coloured halo plate off their line; database nodes are
 cards the same height as step nodes.
@@ -996,6 +997,15 @@ highlight, frost classes, readability floors), not a blur filter.
   both), and a deleted file offers no save there. A refused save
   and an external change for the same file are one notice naming
   the file, never two stacked.
+- **Task strip.** While a turn runs, the agent's own checklist sits
+  directly above the composer, in the request stack's surface under the
+  activity tray: one 36px line with a progress ring, the step in hand
+  and a done count. It opens on request to every step (task status
+  glyphs, finished steps dimmed, long steps wrapped, seven and a half
+  rows before it scrolls, the current step kept in view). It shows only
+  a plan of two or more steps that this turn has touched, gives way to
+  a waiting request, and leaves with the turn; the thread details'
+  Tasks section keeps the plan.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
@@ -1193,11 +1203,8 @@ pull request.
 
 Proposed improvements (evidence-based):
 
-1. **Name the two accents in code.** The brand accent (lime/olive) and
-   the interaction accent (blue) both drive focus-adjacent surfaces on
-   desktop, so focus rings appear in two hues depending on component
-   family. Documenting both roles (done above) is the minimum;
-   unifying focus colour is a design decision for the owner.
+1. **Keep the two light-mode accents distinct in code.** Desktop chrome
+   uses olive and controls use blue. Both use lime in dark mode.
 2. **Adopt the token scales that already exist.** Desktop spacing and
    radius scales are defined but lightly used (hundreds of literal
    radii, including fractional ported values). A migration to the
@@ -1232,7 +1239,6 @@ Open questions (need an owner decision, not a guess):
   default in GPUIX; UI zoom is the only working size control.
 - Mobile bundles Geist fonts but renders the system font. Adopt Geist
   for brand consistency, or remove the bundled files?
-- Should the two accent roles unify, and if so, which one wins?
 - Is one shared DESIGN.md (this file) the right shape as the apps
   grow, or should per-platform documents split out later?
 

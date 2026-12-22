@@ -1,3 +1,4 @@
+import { allowDestination, allowEntry } from "../ui/ConnectionGate";
 import { attentionItems } from "../../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../../packages/koko-client/src/threadTags";
 import { BlurView } from "expo-blur";
@@ -38,7 +39,7 @@ import type { MenuItem } from "../ui/menuModel";
 import { Empty, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
 import { SpaceTile } from "../ui/SpaceTile";
-import { maxScale, radius, space, useTheme, useType } from "../ui/theme";
+import { inputSelection, maxScale, radius, space, useTheme, useType } from "../ui/theme";
 import { useMachineMenuItems } from "./MachineFilter";
 import { useSpaceMenuItems } from "./Spaces";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "./ThreadRows";
@@ -81,7 +82,7 @@ const ROW_INSET = space.sm;
 function SidebarMaterial() {
   const { colors, dark } = useTheme();
   const material = useMaterial();
-  if (Platform.OS === "ios" && !material.solid)
+  if (Platform.OS === "ios" && material.blur)
     return <BlurView tint="systemChromeMaterial" intensity={100} style={StyleSheet.absoluteFill} />;
   return (
     <>
@@ -143,7 +144,7 @@ function SidebarSearch({ value, onChangeText }: { value: string; onChangeText: (
         onChangeText={onChangeText}
         placeholder="Search threads"
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
@@ -282,7 +283,7 @@ export function Sidebar() {
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
   const taskActivity = activitySummary(useTasks().tasks);
-  const { colors } = useTheme();
+  const { colors, homeStyle } = useTheme();
   const { toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
   const controls = useWindowControlsInset();
@@ -296,12 +297,14 @@ export function Sidebar() {
   // New Thread starts in the current scope (desktop Option A): the viewed thread's
   // project first; a free-chat thread falls through to Home's Space default.
   const newThread = useCallback(() => {
+    if (!allowEntry("new-thread")) return;
     const viewed = pathname.startsWith("/thread/") && activeId
       ? lists.threads.find((t) => t.id === activeId) ?? Object.values(list.children).find((t) => t.id === activeId)
       : undefined;
     if (viewed && !isFreeChatProject(viewed.project_id)) setDraft({ projectId: viewed.project_id });
-    router.navigate("/");
-  }, [pathname, activeId, lists.threads, list.children]);
+    if (homeStyle === "minima") router.navigate("/new-thread");
+    else router.navigate("/");
+  }, [homeStyle, pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf }),
@@ -380,8 +383,8 @@ export function Sidebar() {
     ...(attention.length
       ? [{ title: "Mark all as read", icon: "envelope.open" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
-    { title: "Schedules", icon: "calendar", onPress: () => router.navigate("/schedules") },
-    { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => router.navigate("/sessions") },
+    { title: "Schedules", icon: "calendar", onPress: () => { if (allowDestination("/schedules")) router.navigate("/schedules"); } },
+    { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => { if (allowDestination("/sessions")) router.navigate("/sessions"); } },
   ];
 
   // Settings is not a place in the list: it sits in the sidebar's footer, below the threads.
@@ -434,7 +437,7 @@ export function Sidebar() {
                 icon={item.icon}
                 meta={item.meta}
                 selected={pathname === item.path}
-                onPress={() => router.navigate(item.path as never)}
+                onPress={() => { if (allowDestination(item.path)) router.navigate(item.path as never); }}
               />
             ))}
           </View>

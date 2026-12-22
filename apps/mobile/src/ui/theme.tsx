@@ -1,3 +1,4 @@
+import { KOKO_COLORS } from "../../../../packages/koko-client/src/brand";
 import * as SecureStore from "expo-secure-store";
 import {
   createContext,
@@ -36,29 +37,31 @@ import { loadInstalledIndex, loadInstalledPack } from "./iconPackStore";
 // behind `surface` groups, `raised` a control fill (fields, chips, pressed rows).
 // `card` lifts a block off `background` where `surface` would not show.
 const light = {
-  background: "#F1F0EA",
-  grouped: "#F2F2F7",
+  page: "transparent",
+  panel: "#FFFFFF",
+  background: "#F9FAFC",
+  grouped: "#F9FAFC",
   surface: "#FFFFFF",
-  card: "#F4F4F5",
-  raised: "#F2F2F2",
-  ink: "#151515",
-  secondary: "#666666",
-  muted: "#777777",
-  line: "#E5E5E5",
+  card: "#FFFFFF",
+  raised: "#ECF0F5",
+  ink: "#121D28",
+  secondary: "#526476",
+  muted: "#617486",
+  line: "#DDE4EA",
   inverse: "#FFFFFF",
-  accent: "#0969DA",
-  accentSoft: "#EAF3FF",
+  accent: "#075EC6",
+  accentSoft: "#E0EEFF",
   /** The one commit button per screen. Never pure white in dark mode. */
-  prominent: "#151515",
+  prominent: "#125ED1",
   onProminent: "#FFFFFF",
   /** Text on an `accent` fill (count badges). */
   onAccent: "#FFFFFF",
-  positive: "#008A38",
-  negative: "#BA2623",
-  negativeSoft: "#FCEBEA",
-  warning: "#856014",
-  warningSoft: "#FAF2DF",
-  code: "#F5F5F5",
+  positive: "#007459",
+  negative: "#B52B48",
+  negativeSoft: "#FDE5E9",
+  warning: "#925304",
+  warningSoft: "#FFEBCF",
+  code: "#ECF0F5",
   /** Dialog backdrop. Sheets use `scrim` (32 % light, 48 % dark), menus `scrimLight` (20 % / 36 %). */
   backdrop: "#00000066",
   scrim: "#00000052",
@@ -67,38 +70,57 @@ const light = {
   chrome: "#FFFFFFB8",
 };
 const dark: typeof light = {
-  background: "#151515",
-  grouped: "#111111",
-  surface: "#202020",
-  card: "#232325",
-  raised: "#2B2B2B",
-  ink: "#F1F0EA",
-  secondary: "#B3B3B3",
-  muted: "#999999",
-  line: "#333333",
-  inverse: "#181818",
-  accent: "#339CFF",
-  accentSoft: "#203247",
-  prominent: "#D8F795",
-  onProminent: "#141414",
-  onAccent: "#FFFFFF",
-  positive: "#40C977",
-  negative: "#FA423E",
-  negativeSoft: "#3A2222",
-  warning: "#DFBD7C",
-  warningSoft: "#383024",
-  code: "#222222",
-  backdrop: "#00000088",
-  // Black over a near-black page needs about twice the light theme's alpha to
-  // read as dimmed at all (a 20 % menu scrim was invisible on Android dark).
-  scrim: "#0000007A",
-  scrimLight: "#0000005C",
-  chrome: "#181818B8",
+  page: "transparent",
+  panel: "#192129",
+  background: "#101419",
+  grouped: "#101419",
+  surface: "#192129",
+  card: "#192129",
+  raised: "#202B36",
+  ink: "#F4F7FA",
+  secondary: "#B0BECB",
+  muted: "#93A6B8",
+  line: "#2A3541",
+  inverse: "#101419",
+  accent: KOKO_COLORS.lime,
+  accentSoft: "#363F27",
+  prominent: KOKO_COLORS.lime,
+  onProminent: KOKO_COLORS.carbon,
+  onAccent: KOKO_COLORS.carbon,
+  positive: "#62E3B4",
+  negative: "#FF90A2",
+  negativeSoft: "#472334",
+  warning: "#FFC16F",
+  warningSoft: "#482F15",
+  code: "#202B36",
+  backdrop: "#03091366",
+  scrim: "#03091352",
+  scrimLight: "#03091329",
+  chrome: "#192129B8",
 };
 export type Colors = typeof light;
 export type ColorToken = keyof Colors;
+
+// Android paints the selection color directly behind the text. Keep the
+// caret and handles solid while letting light text show through the lime.
+export function inputSelection(colors: Colors) {
+  if (Platform.OS === "android" && colors === dark) {
+    return {
+      selectionColor: `${colors.accent}40`,
+      cursorColor: colors.accent,
+      selectionHandleColor: colors.accent,
+    };
+  }
+  return { selectionColor: colors.accent };
+}
+
 export type Appearance = "system" | "light" | "dark";
+export type HomeStyle = "full" | "minima";
+const HOME_KEY = "koko.home.style";
+
 const ThemeContext = createContext({
+  homeStyle: "full" as HomeStyle,
+  setHomeStyle: (_: HomeStyle) => {},
   colors: light,
   dark: false,
   appearance: "system" as Appearance,
@@ -106,6 +128,19 @@ const ThemeContext = createContext({
 });
 export function ThemeProvider({ children }: PropsWithChildren) {
   const system = useColorScheme();
+  const [choice, choose] = useState<HomeStyle>();
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    void SecureStore.getItemAsync(HOME_KEY).then((saved) => {
+      // A selection made while storage was loading takes precedence.
+      choose((current) => current ?? (saved === "minima" ? "minima" : "full"));
+    }).catch(() => {});
+  }, []);
+  const setHomeStyle = (value: HomeStyle) => {
+    choose(value);
+    if (Platform.OS !== "web")
+      void SecureStore.setItemAsync(HOME_KEY, value).catch(() => {});
+  };
   const [appearance, updateAppearance] = useState<Appearance>("system");
   useEffect(() => {
     if (Platform.OS !== "web")
@@ -137,6 +172,8 @@ export function ThemeProvider({ children }: PropsWithChildren) {
         dark: isDark,
         appearance,
         setAppearance,
+        homeStyle: choice ?? "full",
+        setHomeStyle,
       }}
     >
       <TextScaleProvider>

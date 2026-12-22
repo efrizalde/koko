@@ -56,7 +56,8 @@ export function Segmented<V extends string>({
         flexDirection: "row",
         padding: 2,
         borderRadius: radius.full,
-        backgroundColor: colors.raised,
+        backgroundColor: dark ? "#ABCFFF19" : "#4778B019",
+        borderWidth: 1, borderColor: dark ? "#C7EBFF36" : "#FFFFFFBD",
       }}
     >
       <Animated.View
@@ -68,7 +69,8 @@ export function Segmented<V extends string>({
             left: 0,
             height,
             borderRadius: radius.full,
-            backgroundColor: dark ? colors.line : colors.surface,
+            backgroundColor: dark ? "#B4DEFF33" : "#FFFFFFBD",
+            borderWidth: 1, borderColor: dark ? "#D5F2FF77" : "#FFFFFF",
             boxShadow: dark ? undefined : "0 1px 3px #0000001A",
           },
           thumb,

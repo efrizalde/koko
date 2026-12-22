@@ -81,7 +81,7 @@ export default function ForkMachine() {
   };
   const action = move ? FORK_COPY.moveAction : FORK_COPY.forkAction;
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: move ? FORK_COPY.moveTitle : FORK_COPY.forkTitle, headerStyle: { backgroundColor: colors.grouped } }} />
       {Platform.OS === "ios" && <HeaderActions buttons={[{ title: action, prominent: true, disabled: !ready, onPress: () => void send() }]} />}
       <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>

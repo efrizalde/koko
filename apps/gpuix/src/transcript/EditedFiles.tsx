@@ -13,7 +13,7 @@ import { staleDiffComments } from '../dock/diffCommentQueue.ts'
 import { BinaryDiff } from '../dock/BinaryDiff.tsx'
 import { diffRangeFor } from '../dock/binaryDiffInfo.ts'
 import { UnifiedDiff } from '../dock/UnifiedDiff.tsx'
-import { Icon } from '../icons.tsx'
+import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -29,8 +29,8 @@ import { osLabels } from '../platform/os.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { plural } from '../shared/lib/format.ts'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { useApp } from '../state.ts'
-import { openTab } from '../tabs/open.ts'
+import { useApp, usePaneAccess } from '../state.ts'
+import { openTab, openTabFromPane } from '../tabs/open.ts'
 import { MONO_ADVANCE, over, type Theme } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useMessageColumnWidth } from './columnWidth.ts'
@@ -51,6 +51,7 @@ const INLINE_DIFF_BOUNDED_HEIGHT = 360
 const INSTANT_COLLAPSE_THRESHOLD = 12
 const SCROLL_COOLDOWN_MS = 120
 const HOVER_REVEAL_DELAY_MS = 40
+const OPEN_TAB = glyph('square-arrow-expand-01')
 
 // ---- scroll-gated single-row hover controller ----
 
@@ -269,13 +270,15 @@ const RowActionButton = memo(function RowActionButton({
 })
 
 /** Defer mounting `<Menu>` (and its tree/keyboard hooks) until the trigger is activated. */
-const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath }: { threadId: ThreadId; filePath: string }) {
+const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath, deleted }: { threadId: ThreadId; filePath: string; deleted: boolean }) {
+  const pane = usePaneAccess()
   const [menuOpen, setMenuOpen] = useState(false)
   useTranscriptRowLease(menuOpen)
   const trigger = useCallback(() => <RowActionButton testId={menuOpen ? undefined : `edited-actions-${filePath}`} icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => setMenuOpen(true)} />, [menuOpen, filePath])
   if (!menuOpen) return trigger()
   return (
     <Menu open onOpenChange={setMenuOpen} testId={`edited-actions-${filePath}`} align="end" trigger={() => <RowActionButton icon={N.ellipsis} motion="fileActions" label="File actions" onClick={() => {}} />}>
+      <MenuItem id="open-tab" testId={`edited-open-tab-${filePath}`} label="Open in new tab" icon={OPEN_TAB} motion="openTab" disabled={deleted} onSelect={() => openTabFromPane(pane.id, { kind: 'file', path: filePath, root: 'thread' })} />
       <MenuItem id="review" testId={`edited-review-${filePath}`} label="Open diff in tab" icon={T.panelRight} motion="openChangesTab" onSelect={() => openTab(threadId, { kind: 'diff', path: filePath })} />
       <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
       <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
@@ -665,7 +668,7 @@ export const EditedFileRow = memo(function EditedFileRow({
         {!discarded && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
             <RowActionButton label="Open" icon={A.openFileExternal} motion="openFileExternal" onClick={openFile} />
-            <FileActionsMenu threadId={threadId} filePath={file.path} />
+            <FileActionsMenu threadId={threadId} filePath={file.path} deleted={file.status === 'deleted'} />
           </div>
         )}
       </div>

@@ -110,6 +110,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_SUGGEST_REPLIES_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
@@ -931,6 +932,11 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadSuggestReplies::NAME => {
+            let p: ThreadSuggestRepliesParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.suggest_replies(state, p).await.map_err(internal)?)
         }
         ThreadAside::NAME => {
             let p: ThreadAsideParams = parse(params)?;
@@ -2378,12 +2384,12 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     "Only an agent's koko_html_publish can wait for an answer. Publish without await_answer.",
                 ));
             }
-            let event = crate::visuals::publish(&state.store, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
-                .await
-                .map_err(bad)?;
+            let event =
+                crate::visuals::publish(&state.store, &state.events, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
+                    .await
+                    .map_err(bad)?;
             let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
             let result = HtmlPublishResult { visual: visual.clone() };
-            let _ = state.events.send(event);
             ok(result)
         }
         HtmlPreview::NAME => {

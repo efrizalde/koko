@@ -8,12 +8,14 @@
 // full-screen viewer; past MAX_DOCS the least recently used warm or retained one goes first, so a live figure is
 // never starved by a retained one, and only then is a live one retired: its owner first turns it back into a picture
 // (`retire`), then it is destroyed.
+import { readFile, unlink } from 'node:fs/promises'
 import { visualHeight, visualLink, visualThemeFragment, type VisualTheme } from '../../../../packages/koko-client/src/visuals.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { threadClient } from '../state.ts'
 import { launchBrowser, launchPage } from '../preview/browser.ts'
 import { webHost, type WebEvent } from '../native/webview.ts'
 import { VISUAL_NO_WEB_VIEW } from './visualFallback.ts'
+import { imageCachePath } from './imageFiles.ts'
 
 export const MAX_DOCS = 5
 /** Inline figures live at once: the ones with the most of themselves on screen. */
@@ -44,6 +46,10 @@ export type DocMessage =
 /** What a document shows: an agent's visual, or the MCP App a tool call opened. */
 export type DocSource = { kind: 'visual'; visualId: string } | { kind: 'mcp'; toolCallId: string; allow: string }
 
+/** The page as it last looked, for the figure to show while the chat scrolls and while the page is off screen. `look` is
+ * the width, theme and answer it was drawn with. */
+export type DocFrame = { path: string; height: number; look: string; hash: number | bigint }
+
 interface Doc {
   id: string
   threadId: string
@@ -66,6 +72,9 @@ interface Doc {
   onGone?: () => void
   listeners: Set<(message: DocMessage) => void>
   theme: VisualTheme
+  /** Goes with the document: a new one starts from the beginning again. */
+  frame?: DocFrame
+  capturing?: { look: string; done: Promise<boolean> }
 }
 
 const docs = new Map<string, Doc>()
@@ -144,6 +153,7 @@ function destroy(doc: Doc, notify = true) {
   doc.onGone = undefined
   docs.delete(doc.id)
   webHost.destroy(doc.id)
+  if (doc.frame) discard(doc.frame.path)
   doc.closePage?.()
   let client: ReturnType<typeof threadClient> = null
   try { client = threadClient(doc.threadId) } catch { /* that machine is offline: its ticket expires on its own */ }
@@ -263,6 +273,38 @@ export function freezeDoc(id: string, path: string): number {
   const token = ++tokens
   webHost.snapshot(id, path, token)
   return token
+}
+
+/** How long a capture may take before the scroll goes on without it. */
+const CAPTURE_MS = 1500
+let frames = 0
+/** The image may still be on screen or decoding: delete the file once nothing asks for it. */
+const discard = (path: string) => { setTimeout(() => void unlink(path).catch(() => {}), 10_000).unref?.() }
+export const docFrame = (id: string): DocFrame | null => docs.get(id)?.frame ?? null
+/** Keep the page as it looks now as the document's frame. An unchanged page keeps its file, so it is not decoded again. */
+export function captureFrame(id: string, look: string, height: number): Promise<boolean> {
+  const doc = docs.get(id)
+  if (!doc?.ready) return Promise.resolve(false)
+  if (doc.capturing?.look === look) return doc.capturing.done
+  const file = imageCachePath(`visual-scroll-${process.pid}-${++frames}.png`)
+  const done = new Promise<string | null>(resolve => {
+    const finish = (path: string | null) => { clearTimeout(timer); doc.listeners.delete(listen); resolve(path) }
+    const listen = (message: DocMessage) => { if (message.kind === 'snapshot' && message.token === token) finish(message.path) }
+    const timer = setTimeout(() => finish(null), CAPTURE_MS)
+    doc.listeners.add(listen)
+    const token = freezeDoc(id, file)
+  }).then(async path => {
+    const hash = path ? Bun.hash(await readFile(path)) : null
+    if (!path || hash === null || docs.get(id) !== doc) { discard(file); return false }
+    const old = doc.frame
+    if (old && old.hash === hash && old.look === look && old.height === height) { discard(path); return true }
+    doc.frame = { path, height, look, hash }
+    if (old) discard(old.path)
+    changed()
+    return true
+  }).catch(() => false).finally(() => { if (doc.capturing?.done === done) doc.capturing = undefined })
+  doc.capturing = { look, done }
+  return done
 }
 
 // ---- Which inline figures are live ----

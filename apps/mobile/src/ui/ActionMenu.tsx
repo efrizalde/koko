@@ -90,15 +90,14 @@ function nativeActions(items: readonly MenuItem[], prefix: string): ReactNode[] 
 /** One row of the themed menu. 48 pt, 20 pt icon, concentric 14 pt highlight. */
 function MenuRow({
   item,
-  leading,
   onSelect,
 }: {
   item: MenuItem;
-  leading: boolean;
   onSelect: (item: MenuItem) => void;
 }) {
   const { colors } = useTheme();
   const tint = item.destructive ? colors.negative : colors.secondary;
+  const choice = item.checked !== undefined && !item.icon && item.leading == null;
   return (
     <Tap
       label={item.title}
@@ -116,11 +115,17 @@ function MenuRow({
         borderRadius: radius.md,
       }}
     >
-      {leading && (
-        <View style={{ width: 20, alignItems: "center" }}>
-          {item.leading ?? (item.icon && <Icon name={item.icon} size={20} color={tint} />)}
-        </View>
-      )}
+      <View style={{ width: 20, alignItems: "center" }}>
+        {item.leading ?? (item.icon ? (
+          <Icon name={item.icon} size={20} color={tint} />
+        ) : choice ? (
+          <Icon
+            name={item.checked ? "checkmark.circle.fill" : "circle"}
+            size={20}
+            color={item.checked ? colors.accent : tint}
+          />
+        ) : null)}
+      </View>
       <View style={{ flex: 1, paddingVertical: space.sm }}>
         <T
           variant="subhead"
@@ -135,7 +140,7 @@ function MenuRow({
           </T>
         ) : null}
       </View>
-      {item.checked ? (
+      {item.checked && !choice ? (
         <Icon name="checkmark" size={17} color={colors.accent} />
       ) : item.children ? (
         <Icon name="chevron.right" size={12} color={colors.muted} />
@@ -170,9 +175,6 @@ export function MenuPanel({
   };
   const level = menuAt(items, path) ?? [...items];
   const sections = menuSections(level);
-  const leading = level.some(
-    (item) => item.icon || item.leading || item.children?.some((child) => child.icon || child.leading),
-  );
   const heading = path.length ? path[path.length - 1] : title;
   return (
     <Animated.View key={path.join("/")} entering={navigated ? FadeIn.duration(DURATION.scrim) : undefined}>
@@ -184,13 +186,15 @@ export function MenuPanel({
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: space.sm,
+            gap: space.md,
             minHeight: 44,
             paddingHorizontal: space.md,
             borderRadius: radius.md,
           }}
         >
-          <Icon name="chevron.left" size={14} color={colors.secondary} />
+          <View style={{ width: 20, alignItems: "center" }}>
+            <Icon name="chevron.left" size={14} color={colors.secondary} />
+          </View>
           <T variant="sectionHeader" tone="secondary" numberOfLines={1}>
             {heading}
           </T>
@@ -223,7 +227,6 @@ export function MenuPanel({
               // Titles can repeat (two computers with one name); the position keeps rows apart.
               key={`${row}:${item.title}`}
               item={item}
-              leading={leading}
               onSelect={(picked) => {
                 if (picked.children) go([...path, picked.title]);
                 else onSelect(picked);
@@ -242,8 +245,6 @@ type SurfaceRequest = {
   origin: MenuOrigin;
   point?: { x: number; y: number };
   sourceIcon?: IconName | null;
-  /** A custom trigger's content, redrawn at the origin while the menu grows out of it. */
-  source?: ReactNode;
   originRadius?: number;
 };
 
@@ -273,7 +274,6 @@ export function useMenuSurface() {
       point={request.point}
       placement="auto"
       sourceIcon={request.sourceIcon ?? null}
-      source={request.source}
       originRadius={request.originRadius}
       dismissLabel="Close menu"
       scrim
@@ -291,8 +291,6 @@ export function useMenuSurface() {
       />
     </MorphingMenu>
   ) : null;
-  // While a menu is up its trigger is drawn by the morph itself: the real one
-  // hides, or the two would show as a doubled shape on the way back.
   return { show, close, element, active: request !== null };
 }
 
@@ -396,8 +394,6 @@ export function MenuButton({
 }) {
   const anchor = useRef<View>(null);
   const menu = useMenuSurface();
-  // The trigger grows into the menu and back, whether it is an icon button or
-  // custom content (a value, a chip).
   const open = () =>
     measureTrigger(anchor.current, (origin) =>
       menu.show({
@@ -405,16 +401,11 @@ export function MenuButton({
         title,
         origin,
         originRadius: children ? triggerRadius : undefined,
-        // The trigger turns into the menu: an icon button's glyph, or a custom
-        // trigger's own content, is redrawn where it sits while the surface grows
-        // out of it and back.
-        sourceIcon: children ? null : icon,
-        source: children,
       }),
     );
   return (
     <>
-      <View ref={anchor} collapsable={false} style={[style, menu.active && { opacity: 0 }]}>
+      <View ref={anchor} collapsable={false} style={style}>
         {children ? (
           <Tap label={label} hint="Opens a menu" onPress={open} disabled={disabled} feedback="highlight" style={{ borderRadius: triggerRadius }}>
             {children}
@@ -447,7 +438,7 @@ function toolbarItems(items: readonly MenuItem[]): ReactNode[] {
           <Stack.Toolbar.Menu
             key={item.title}
             title={item.title}
-            icon={item.icon ? iosIcons[item.icon] : undefined}
+            icon={item.nativeIcon ?? (item.icon ? iosIcons[item.icon] : undefined)}
             disabled={item.disabled}
           >
             {toolbarItems(item.children)}

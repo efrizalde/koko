@@ -44,6 +44,13 @@ describe('page payloads are untrusted data', () => {
 })
 
 describe('the picker script', () => {
+  test.each(['dark', 'light'])('uses the desktop %s appearance for element and region picking', variant => {
+    const { picker, nodes } = runPicker()
+    picker().start('Pick', variant)
+    for (const name of ['ring', 'tag', 'region']) {
+      expect(nodes.map(node => node.className)).toContain(variant === 'dark' ? name + ' dark' : name)
+    }
+  })
   test('is valid JavaScript that returns its readiness', () => {
     expect(() => new Function(`return ${PICKER_SOURCE}`)).not.toThrow()
     expect(PICKER_SOURCE).not.toContain('`')
@@ -137,8 +144,9 @@ function runPicker(elements: any[] = []) {
     removeEventListener: (type: string, listener: (event: any) => void) => listeners.set(type, (listeners.get(type) ?? []).filter(l => l !== listener)),
   })
   const posted: { kind: string; event: string; payload: any }[] = []
+  const nodes: { className: string }[] = []
   const node = (): any => ({ style: {}, className: '', textContent: '', appendChild: () => {}, addEventListener: () => {}, remove: () => {}, attachShadow: () => node() })
-  const document = { ...target(), body: elements[0] ?? null, elementFromPoint: () => elements[0] ?? null, querySelectorAll: (selector: string) => selector === 'body *' ? elements : ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: node, createTextNode: () => ({}) }
+  const document = { ...target(), body: elements[0] ?? null, elementFromPoint: () => elements[0] ?? null, querySelectorAll: (selector: string) => selector === 'body *' ? elements : ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: () => { const el = node(); nodes.push(el); return el }, createTextNode: () => ({}) }
   const window: any = { ...target(), innerHeight: 800, innerWidth: 1000, focus: () => {}, getComputedStyle: () => ({ color: 'rgb(1, 2, 3)', backgroundColor: 'rgb(4, 5, 6)', fontWeight: '600', fontSize: '14px', fontFamily: 'system-ui', padding: '4px 8px', margin: '0px', borderRadius: '6px' }), webkit: { messageHandlers: { kokoFrame: { postMessage: (m: any) => posted.push(m) } } } }
   const location = { href: 'http://localhost:5173/' }
   new Function('window', 'document', 'location', 'requestAnimationFrame', 'CSS', `return ${PICKER_SOURCE}`)(window, document, location, () => {}, undefined)
@@ -146,7 +154,7 @@ function runPicker(elements: any[] = []) {
     const event = { preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, metaKey: false, ...init }
     for (const listener of listeners.get(type) ?? []) listener(event)
   }
-  return { fire, posted, picker: () => window.__kokoPicker }
+  return { fire, posted, nodes, picker: () => window.__kokoPicker }
 }
 
 describe('composer chips', () => {

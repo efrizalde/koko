@@ -57,16 +57,16 @@ export function AcpAgents() {
   const icons = useAcpIcons((list.data?.agents ?? []).map((agent) => agent.agent.registry_id))
   if (!info.data) return null
   if (!supported) {
-    return <Section title="More agents"><Row title="Update Koko on this machine to add more agents" description="It runs an older Koko that can't install or run them." /></Section>
+    return <Section id="acp-agents" title="More agents"><Row title="Update Koko on this machine to add more agents" description="It runs an older Koko that can't install or run them." /></Section>
   }
   const agents = list.data?.agents ?? []
   const changed = () => { list.refresh(); void loadProviders(true) }
   return <>
-    {agents.length > 0 && <Section id="acp-agents" title="More agents">
+    {agents.length > 0 && <Section title="Added agents">
       {disabledProviders && <Row title="Use added agents for new work" description="Applies to all agents in this section on this machine."><Switch aria-label="Use added agents for new work" testId="settings-agent-enabled-acp" checked={!disabledProviders.includes('acp')} onCheckedChange={(checked) => void setProviderEnabled('acp', checked)} /></Row>}
-      {agents.flatMap((agent) => [<AgentRow key={agent.instance} agent={agent} icon={icons[agent.agent.registry_id ?? '']} changed={changed} />])}
+      {agents.map((agent) => <AgentRow key={agent.instance} agent={agent} icon={icons[agent.agent.registry_id ?? '']} changed={changed} />)}
     </Section>}
-    <Registry installed={agents} onInstalled={changed} anchor={agents.length === 0} />
+    <Registry installed={agents} onInstalled={changed} />
   </>
 }
 
@@ -308,7 +308,7 @@ function LocalCommand({ onDone }: { onDone: (added: boolean) => void }) {
 /** Cards per row in the popular agents grid. */
 const GRID_COLUMNS = 3
 
-function Registry({ installed, onInstalled, anchor }: { installed: AcpAgentSummary[]; onInstalled: () => void; anchor: boolean }) {
+function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; onInstalled: () => void }) {
   const t = useTheme()
   const g = useGlass()
   const registry = useResource('acp.registry.list', {})
@@ -336,7 +336,8 @@ function Registry({ installed, onInstalled, anchor }: { installed: AcpAgentSumma
     catch (error) { toastProblem(error, { action: `add ${agent.name}` }) } finally { setBusy(null) }
   }
   const problem = registry.data?.problem
-  const view = problem ? describe({ data: { problem } }, { action: 'load the agents you can add' }) : null
+  const view = problem || registry.error ? describe(registry.error ?? { data: { problem } }, { action: 'load the agents you can add' }) : null
+  const heading = searching ? `Results (${ordered.length})` : registry.data ? `Agents you can add (${ordered.length})` : 'Agents you can add'
   const search = <SearchField testId="acp-registry-search" label="Search agents" placeholder="Search agents" value={query} onChange={setQuery} width={200} />
   const action = (agent: AcpRegistryAgent) => added.has(agent.id)
     ? <Label color={t.textSecondary} size={13}>Added</Label>
@@ -357,9 +358,9 @@ function Registry({ installed, onInstalled, anchor }: { installed: AcpAgentSumma
   </div>
 
   if (!grid || !registry.data || view) {
-    return <Section id={anchor ? 'acp-agents' : undefined} title="Agents you can add" accessory={search}>
+    return <Section id="acp-agents" title={heading} accessory={search}>
       {view && <div key="problem" style={{ padding: 18 }}><ProblemRow tone="warning" title={view.title} body={view.body} detail={view.detail} primary={{ label: 'Try again', onClick: () => registry.refresh() }} testId="acp-registry-problem" /></div>}
-      {!registry.data && <Row key="loading" title="Loading agents…" />}
+      {!registry.data && !view && <Row key="loading" title="Loading agents…" />}
       {registry.data && ordered.length === 0 && <Row key="none" title={searching ? `No agents match “${query.trim()}”` : 'No agents run on this computer yet'} />}
       {shown.map((agent) => <div key={agent.id} testId={`acp-registry-${agent.id}`} style={{ display: 'flex', flexDirection: 'column' }}>
         <Row title={agent.name} lead={<div style={{ display: 'flex', paddingRight: 4 }}><AgentTile name={agent.name} svg={icons[agent.id]} size={36} testId={`acp-registry-logo-${agent.id}`} /></div>} description={<RegistryLines agent={agent} />}>
@@ -377,7 +378,7 @@ function Registry({ installed, onInstalled, anchor }: { installed: AcpAgentSumma
   for (let i = 0; i < shown.length; i += GRID_COLUMNS) rows.push(shown.slice(i, i + GRID_COLUMNS))
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
   return <>
-    <SectionHeading id={anchor ? 'acp-agents' : undefined} title="Agents you can add" accessory={search} />
+    <SectionHeading id="acp-agents" title={heading} accessory={search} />
     {ordered.length === 0 && <PageBlock key="none"><div style={{ ...card, padding: 18, marginBottom: 30 }}><Label color={t.textSecondary} size={14}>No agents run on this computer yet</Label></div></PageBlock>}
     {rows.map((row, r) => <PageBlock key={`row-${r}`}><div style={{ display: 'flex', gap: 10, paddingBottom: 10 }}>
       {row.map((agent) => <div key={agent.id} testId={`acp-registry-${agent.id}`} style={{ ...card, display: 'flex', flexDirection: 'column', gap: 0, flexGrow: 1, flexBasis: 0, minWidth: 0, padding: 13 }}>

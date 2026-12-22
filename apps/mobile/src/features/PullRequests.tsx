@@ -56,12 +56,13 @@ export function prMeta(pr: PullRequest) {
 export function PrRow({ pr, repoName, onPress, separator }: { pr: PullRequest; repoName?: string; onPress: () => void; separator?: boolean }) {
   const kind = resolvePrStateKind(pr);
   const outcome = checksOutcome(pr.checks_summary);
+  const diff = signedDiff(pr);
   return (
     <ListRow
+      compact
       title={pr.title}
       titleLines={2}
-      subtitle={repoName ? `${repoName} · ${prMeta(pr)}` : prMeta(pr)}
-      subtitleLines={1}
+      subtitle={[repoName, prMeta(pr), diff].filter(Boolean).join(" · ")}
       leading={
         <View>
           <PrStateGlyph kind={kind} />
@@ -72,12 +73,12 @@ export function PrRow({ pr, repoName, onPress, separator }: { pr: PullRequest; r
           ) : null}
         </View>
       }
-      meta={signedDiff(pr)}
       label={[
         pr.title,
         repoName ?? "",
         PR_STATE_WORDS[kind],
         prMeta(pr),
+        diff,
         pr.checks_summary?.total ? checksDotLabel(pr.checks_summary) : "",
       ]
         .filter(Boolean)

@@ -12,6 +12,7 @@ Approval, question, password, secret, sign-in, permission, and pick requests sha
 | `Question.tsx` and `Secret.tsx` | Render normalized questions and masked fields. Questions use the first paragraph as their title and bound the remaining Markdown. |
 | `Pick.tsx` and `attach.ts` | Drive element crops, file and folder picks, image uploads, and window capture. Page content remains untrusted data. |
 | `Login.tsx`, `Prompt.tsx`, `Permission.tsx`, `Deadline.tsx` | Host summoned auth and permission flows. Only timed questions show a countdown. |
+| `PlanStrip.tsx` | Show the running turn's checklist above the composer, read by `packages/koko-client/src/plan.ts`. Check it with `bun src/requests/plan.verify.ts`. |
 | `progress.ts` | Restores request progress after connect and clears it on resolution. A terminal progress item can open its tab. |
 
 Digits match visible options and Decline is last. The schedule toolbar keeps Reject on digit 4 at the left and Approve on digit 1 at the right. Its arrow keys follow the visual order. Arrows move focus. Return chooses from the card root, while a field or link keeps its native key action. Escape cancels a turn unless a form or overlay takes precedence. Cmd+E expands clamped content. Input from another thread’s composer does not select a choice.
