@@ -72,7 +72,6 @@ export interface DraftChoices {
   /** `undefined` is the most recently active project; `null` is Free chat. */
   projectId: ProjectId | null | undefined
   worktree: boolean | null
-  baseBranch: string | null
   /** Group projects: the members and per-member branches of the new chat (`groups/tray.ts`), for one project. */
   group?: GroupChoice | null
   /** The project folders the new chat gets (`projectRoots.ts`), for one project; absent is every folder (#997). */
@@ -143,7 +142,7 @@ const initialData: ComposerData = {
   queuedHolds: {},
   queuedEditing: {},
   branches: null,
-  draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
+  draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, group: null },
   favorites: [],
   recents: {},
   remote: {},
@@ -194,12 +193,16 @@ export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partia
  *  draft's own state until it sends. */
 const savedDraft = ({ group: _group, quotedFrom: _quotedFrom, ...draft }: DraftChoices): DraftChoices => draft
 
-export function patchDraft(next: Partial<DraftChoices>, paneId = getFocusedPaneId()) {
+// A branch pick belongs to this pane's draft entry. It must never become a default for another chat.
+export function patchDraft({ baseBranch, ...next }: Partial<DraftChoices> & { baseBranch?: string | null }, paneId = getFocusedPaneId()) {
   const draft = { ...(paneDrafts.get(paneId) ?? data.draft), ...next }
   paneDrafts.set(paneId, draft)
   if ('projectId' in next) {
     const pane = getPane(paneId)
-    if (pane) setPane(paneId, { draft: { ...pane.draft, projectId: next.projectId ?? undefined }, generation: pane.generation + 1 })
+    if (pane) setPane(paneId, { draft: { ...pane.draft, projectId: next.projectId ?? undefined, baseBranch: baseBranch ?? undefined }, generation: pane.generation + 1 })
+  } else if (baseBranch !== undefined) {
+    const pane = getPane(paneId)
+    if (pane && pane.draft.baseBranch !== (baseBranch ?? undefined)) setPane(paneId, { draft: { ...pane.draft, baseBranch: baseBranch ?? undefined } })
   }
   if (paneDrafts.size > 100) paneDrafts.delete(paneDrafts.keys().next().value!)
   // Keep the last choices as the defaults for future panes and legacy callers.
@@ -1209,8 +1212,13 @@ function adoptNewChat(paneId: string, from: ThreadId, to: ThreadId, sendId: stri
   })
 }
 
-/** Lists the branches at once (local, then remote-tracking), then again after fetching every remote. */
-export async function loadBranches(projectId: ProjectId, machineId?: MachineId) {
+/** Only a worktree should inherit the remembered base. Without a pick, checkout must use HEAD at send time. */
+export function draftBranchParams(useWorktree: boolean, baseBranch?: string | null) {
+  return { use_worktree: useWorktree, fresh_base: useWorktree, ...(baseBranch ? { base_branch: baseBranch } : {}) }
+}
+
+/** Read the checkout on focus. Only opening the picker also fetches the remotes. */
+export async function loadBranches(projectId: ProjectId, machineId?: MachineId, fetch = false) {
   const empty = { projectId, machineId, result: { current: null, branches: [] }, failed: true }
   // A project only an offline machine has: the branch chip waits with no branches instead of failing.
   const pick = () => (machineId ? clientFor(machineId) : projectClient(projectId))
@@ -1220,7 +1228,8 @@ export async function loadBranches(projectId: ProjectId, machineId?: MachineId) 
   try {
     const result = await client.call('git.branches', { project_id: projectId, include_remote: true })
     if (pick() !== client) return
-    patch({ branches: { projectId, machineId, result, fetching: true } })
+    patch({ branches: { projectId, machineId, result, fetching: fetch } })
+    if (!fetch) return
   } catch {
     if (pick() !== client) return
     patch({ branches: empty })
