@@ -30,6 +30,10 @@ function windowsHost(): WindowsHostState {
     return ready ? 'ready' : 'runtime'
   } catch { return 'missing' }
 }
+/** The companion moves a page with its element when the renderer paints it (`koko_web_follow`; Windows so far). */
+function exportsFollow() {
+  try { dlopen(libraryPath(), { koko_web_follow: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.void } }).close(); return true } catch { return false }
+}
 /**
  * Decided once: without a host (Linux, Windows without the WebView2 Runtime, or `KOKO_GPUIX_NO_WEBVIEW=1`) no library
  * stays loaded and every `webHost` call is a no-op. Linux: `linuxSandboxProbe` (pages never run unsandboxed).
@@ -218,6 +222,10 @@ export function mcpDocument(url: string, allow = '') {
   </script>`
 }
 
+/** WebView2 captures the next frame a page draws, and one that is standing still draws none: the capture then waits about
+ * 1.5 s. A transparent pixel in the wrapper that changes for a moment brings it to about 50 ms and leaves the image as it is. */
+const DRAW_FRAMES = "(()=>{const e=document.createElement('div');e.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none';document.body.append(e);e.animate([{background:'rgba(0,0,0,.001)'},{background:'rgba(0,0,0,0)'}],{duration:600}).onfinish=()=>e.remove()})()"
+
 export const webHost = {
   /** False where no embedded web view exists: callers check this and draw their fallback instead of catching errors. */
   available: SUPPORT.available,
@@ -225,6 +233,9 @@ export const webHost = {
   unavailableReason: SUPPORT.reason,
   /** Linux: the companion's path, for `<websurface lib>` (the element shares the library bun loaded); null elsewhere. */
   surfaceLibrary: SURFACES ? libraryPath() : null,
+  /** The companion's path where it can move a page by itself (`followElement`), else null: JS then places it on every move.
+   *  The placement log is a log of the JS path, so it turns this off. */
+  followLibrary: SUPPORT.available && process.platform === 'win32' && !process.env.KOKO_WEBVIEW_PLACE_LOG && exportsFollow() ? libraryPath() : null,
   /** The window rect a document was last placed at (Linux menus anchor to it). */
   placement(id: string): LayoutRect | undefined { return placed.get(id) },
   /** A trusted, never-placed document with no child frame (the Mermaid renderer): script runs, the page is not shown. */
@@ -251,8 +262,10 @@ export const webHost = {
    * `slot` names the placeholder showing the document and `slotRect` its box (default `rect`): on Linux the page is
    * painted by that placeholder's `<websurface slot>` at `rect` relative to it, so it follows the placeholder in the
    * same frame while scrolling, under GPUI's own clips and popups.
+   * `follow` is the key of the element whose painted box positions the page (`followElement`): the host then uses `rect`
+   * and `clip` only for the page's size.
    */
-  place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect; panel?: boolean }, visible = true, layer = 0) {
+  place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect; panel?: boolean; follow?: number }, visible = true, layer = 0) {
     placeLog({ op: 'place', id, rect, clip, visible, slot: logical.slot ?? '' })
     // `panel`: laid out in the preview panel, so the page may stay fullscreen (#476). A floating mini, a clipped-out
     // slot and every non-preview document leave it unset, and their pages are put out of fullscreen at once.
@@ -265,7 +278,7 @@ export const webHost = {
     const z = zoomFactor()
     command({ op: 'place', id, x: clip.x * z, y: clip.y * z, width: clip.width * z, height: clip.height * z, offsetX: (rect.x - clip.x) * z, offsetY: (rect.y - clip.y) * z, logicalWidth: rect.width * z, logicalHeight: rect.height * z, visible,
       layer, radius: (logical.radius ?? 0) * z, roundedClips: z === 1 ? logical.roundedClips ?? [] : (logical.roundedClips ?? []).map(shape => shape.map(value => value * z)), layout: `window.kokoLayout?.(${[logical.width, logical.height, logical.scale, logical.left, logical.top].join(',')})`,
-      slot: logical.slot ?? '', frameX: rect.x - slot.x, frameY: rect.y - slot.y })
+      slot: logical.slot ?? '', frameX: rect.x - slot.x, frameY: rect.y - slot.y, ...(logical.follow === undefined ? {} : { follow: logical.follow }) })
   },
   hide(id: string) { placeLog({ op: 'hide', id }); setPanel(id, false); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
   mute(id: string, muted: boolean) { if (bridge) command({ op: 'mute', id, muted }) },
@@ -296,7 +309,10 @@ export const webHost = {
   /** A JSON-RPC message to an MCP App, over the port its document handed the wrapper (`mcpDocument`). */
   sendMcp(id: string, message: unknown) { command({ op: 'post', id, script: `window.kokoMcp?.(${JSON.stringify(message).replaceAll('<', '\\u003c')})` }) },
   /** The document as it looks now, written to `path` as a PNG; answered by a `snapshot` event with the same `token`. */
-  snapshot(id: string, path: string, token: number) { command({ op: 'snapshot', id, path, token }) },
+  snapshot(id: string, path: string, token: number) {
+    if (process.platform === 'win32') command({ op: 'post', id, script: DRAW_FRAMES })
+    command({ op: 'snapshot', id, path, token })
+  },
   theme(id: string, theme: unknown) { command({ op: 'post', id, script: `window.kokoTheme?.(${JSON.stringify(theme)})` }) },
   navigate(id: string, url: string) { command({ op: 'navigate', id, url }) },
   action(id: string, action: 'reload' | 'back' | 'forward' | 'stop') { command({ op: 'action', id, action }) },
