@@ -95,6 +95,7 @@ mod rewind_guard;
 mod root_worktrees;
 mod rotation;
 mod schedules;
+mod suggested_replies;
 pub(crate) mod thread_roots;
 mod usage_pooled;
 pub use schedules::ScheduleError;

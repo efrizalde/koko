@@ -173,6 +173,17 @@ impl AgentDriver for ClaudeDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::ClaudeCode, binary)?;
         let mut command = crate::binary::command(&bin).no_window();
         command
@@ -182,7 +193,7 @@ impl AgentDriver for ClaudeDriver {
                 "--output-format",
                 "text",
                 "--model",
-                "haiku",
+                requested.unwrap_or("haiku"),
                 "--max-turns",
                 "1",
                 "--no-session-persistence",

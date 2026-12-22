@@ -19,7 +19,7 @@ const compiled = ts.transpileModule(source, {
   },
 }).outputText;
 
-function mountMenu(platform, reduced, closingMotion, material = { solid: false, edge: false }) {
+function mountMenu(platform, reduced, closingMotion, material = { solid: false, edge: false, blur: true }) {
   const slots = [], effects = [], animations = [], rn = [];
   let cursor = 0, open = true, launches = 0;
   const slot = (create) => {
@@ -43,7 +43,7 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     return value;
   };
   const modules = {
-    react: {
+    react: { useContext: () => null,
       useState: (initial) => {
         const state = slot(() => ({ value: initial }));
         return [state.value, (value) => { state.value = value; }];
@@ -74,6 +74,7 @@ function mountMenu(platform, reduced, closingMotion, material = { solid: false, 
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 24, bottom: 20 }) },
     "@react-native-masked-view/masked-view": { default: "MaskedView" },
     "expo-blur": { BlurView: "BlurView" },
+    "../../ui/ActivitySurface": { ActivitySurface: "ActivitySurface" },
     "../../ui/primitives": { Icon: "Icon" },
     "../../ui/EdgeFadeScroll": { EdgeFadeScroll: "ScrollView" },
     "../../ui/measure": { useOverlayOffset: () => 0 },
@@ -147,11 +148,19 @@ for (const reduced of [false, true]) {
   });
 }
 
-test("a solid material menu drops the blur so it stays opaque", () => {
+test("menus delegate backdrop sampling to the shared surface and retain solid edges", () => {
   const blurred = mountMenu("ios", false, "spring");
-  assert.ok(blurred.find("BlurView"), "default material keeps the blur");
-  assert.equal(blurred.find("ScrollView").props.fadeColor, "#202020B8", "cut edges dissolve into the translucent menu fill");
+  assert.equal(blurred.find("ActivitySurface").props.variant, "glass");
+  assert.equal(blurred.find("ActivitySurface").props.sampleBackdrop, true);
+  assert.equal(blurred.find("ScrollView").props.fadeColor, "transparent", "cut edges do not paint over the shared glass");
   const solid = mountMenu("ios", false, "spring", { solid: true, edge: true });
   assert.equal(solid.find("BlurView"), undefined);
   assert.equal(solid.find("ScrollView").props.fadeColor, "#202020", "solid material fades into the opaque surface");
+});
+
+test("Frosted menu uses shared glass without a second native blur", () => {
+  const menu = mountMenu("ios", false, "spring", { solid: false, blur: false });
+  assert.equal(menu.find("BlurView"), undefined);
+  assert.equal(menu.find("ActivitySurface").props.variant, "glass");
+  assert.equal(menu.find("ScrollView").props.fadeColor, "transparent");
 });

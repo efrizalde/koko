@@ -1,66 +1,37 @@
-import { useEffect, useState } from "react";
-import { AppState, View } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
-import { T } from "./primitives";
+import { View } from "react-native";
+import Animated from "react-native-reanimated";
 import { useTheme } from "./theme";
-const pulse = {
-  "0%": { opacity: 0.3, transform: [{ scaleY: 0.55 }] },
-  "50%": { opacity: 1, transform: [{ scaleY: 1 }] },
-  "100%": { opacity: 0.3, transform: [{ scaleY: 0.55 }] },
+import { Star, useLoadingMotion } from "./MagicLoading";
+import { T } from "./primitives";
+
+const breathe = {
+  "0%": { opacity: 0.32, transform: [{ scale: 0.68 }] },
+  "42%": { opacity: 1, transform: [{ scale: 1 }] },
+  "84%": { opacity: 0.32, transform: [{ scale: 0.68 }] },
+  "100%": { opacity: 0.32, transform: [{ scale: 0.68 }] },
 };
-export function Working({
-  label = "Working",
-  active = true,
-}: {
-  label?: string;
-  active?: boolean;
-}) {
+
+export function Working({ label = "Working", active = true }: { label?: string; active?: boolean }) {
   const { colors } = useTheme();
-  const reduced = useReducedMotion();
-  const [foreground, setForeground] = useState(
-    AppState.currentState === "active",
-  );
-  useEffect(() => {
-    const sub = AppState.addEventListener("change", (s) =>
-      setForeground(s === "active"),
-    );
-    return () => sub.remove();
-  }, []);
+  const moving = useLoadingMotion(active);
   return (
-    <View
-      accessibilityLabel={label}
-      style={{ flexDirection: "row", alignItems: "center", gap: 10 }}
-    >
-      <View
-        style={{
-          height: 18,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 3,
-        }}
-      >
-        {[0, 1, 2].map((i) => (
-          <Animated.View
-            key={i}
-            style={{
-              width: 3,
-              height: i === 1 ? 15 : 10,
-              borderRadius: 2,
-              backgroundColor: colors.accent,
-              animationName: pulse,
-              animationDuration: 1200,
-              animationDelay: i * 160,
-              animationIterationCount: "infinite",
-              animationTimingFunction: "ease-in-out",
-              animationPlayState:
-                reduced || !foreground || !active ? "paused" : "running",
-            }}
-          />
+    <View accessible accessibilityLabel={label} accessibilityState={{ busy: active }}
+      style={{ flexDirection: "row", alignItems: "center", gap: 9, minHeight: 22 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        {[8, 11, 8].map((size, index) => (
+          <Animated.View key={index} style={moving ? {
+            animationName: breathe,
+            animationDuration: 1650,
+            animationDelay: index * 160,
+            animationFillMode: "backwards",
+            animationTimingFunction: "ease-in-out",
+            animationIterationCount: "infinite",
+          } : undefined}>
+            <Star size={size} color={colors.prominent} />
+          </Animated.View>
         ))}
       </View>
-      <T variant="footnote" tone="accent">
-        {label}
-      </T>
+      <T variant="footnote" tone="secondary" style={{ flexShrink: 1 }}>{label}</T>
     </View>
   );
 }

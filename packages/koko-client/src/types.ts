@@ -7404,6 +7404,7 @@ export interface Methods {
   "threads.goal.clear": [{ thread_id: ThreadId; expected_revision?: number }, Empty];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.suggest_replies": [{ thread_id: ThreadId; provider: ProviderInstance; model: string; excerpt: string; lowercase?: boolean }, string[]];
   "threads.aside": [{ thread_id: ThreadId; question: string }, ThreadAsideAnswer];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];

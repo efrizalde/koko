@@ -637,15 +637,22 @@ export function useThreadValue<T>(
   return snapshot;
 }
 
-const previewInputsCache = new WeakMap<ThreadState, { reply: string | null; prNumbers: readonly number[] }>();
-const noPreviewInputs: { reply: string | null; prNumbers: readonly number[] } = { reply: null, prNumbers: [] };
+type ThreadPreviewInputs = {
+  reply: string | null;
+  prNumbers: readonly number[];
+  pendingQuestions?: ThreadState["pendingQuestions"];
+  recentBlocks?: ThreadState["blocks"];
+  lastSeq?: number;
+};
+const previewInputsCache = new WeakMap<ThreadState, ThreadPreviewInputs>();
+const noPreviewInputs: ThreadPreviewInputs = { reply: null, prNumbers: [] };
 
 /**
  * A list row's reply-preview inputs from the transcript already on the device: the latest agent reply's text and
  * the linked pull-request numbers. Unlike `useThreadValue` this never loads, restores or holds the thread, so a
  * list peeks at opened or prefetched transcripts only and re-renders a row when its thread's snapshot changes.
  */
-export function useThreadPreviewInputs(id: string): { reply: string | null; prNumbers: readonly number[] } {
+export function useThreadPreviewInputs(id: string): ThreadPreviewInputs {
   const subscribe = useCallback(
     (fn: () => void) => {
       const set = previewListeners.get(id) ?? new Set();
@@ -663,7 +670,13 @@ export function useThreadPreviewInputs(id: string): { reply: string | null; prNu
     if (!snapshot) return noPreviewInputs;
     let inputs = previewInputsCache.get(snapshot);
     if (!inputs) {
-      inputs = { reply: latestReplyText(snapshot.blocks), prNumbers: linkedPrNumbers(snapshot.blocks) };
+      inputs = {
+        reply: latestReplyText(snapshot.blocks),
+        prNumbers: linkedPrNumbers(snapshot.blocks),
+        pendingQuestions: snapshot.pendingQuestions,
+        recentBlocks: snapshot.blocks.slice(-32),
+        lastSeq: snapshot.lastSeq,
+      };
       previewInputsCache.set(snapshot, inputs);
     }
     return inputs;
@@ -1133,6 +1146,7 @@ async function openCandidate(endpoint: Endpoint) {
   const candidate = new KokoClient(
     { ...endpoint, url: normalized },
     {
+      commandId: randomUUID,
       createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
     },
   );
@@ -1375,6 +1389,7 @@ export function connect(id: string | null) {
   const thisGeneration = generation;
   let appliedDefaults = false;
   const next = new KokoClient(env, {
+    commandId: randomUUID,
     createSocket: Platform.OS === "web" ? undefined : createNativeSocket,
   });
   client = next;

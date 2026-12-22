@@ -13,7 +13,7 @@ export default function DevSheet() {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{ padding: space.lg, gap: space.sm }}
     >
       <SectionHeader title="Agent" first />

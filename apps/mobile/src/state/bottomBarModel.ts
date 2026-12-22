@@ -29,7 +29,7 @@ export const DEFAULT_BOTTOM_BAR_PREFS: BottomBarPrefs = {
   hidden: [],
 };
 
-/** Customizable slots beside the fixed Home and Threads entries. */
+/** Customizable slots beside the fixed Home and Search entries. */
 export const BOTTOM_BAR_CAPACITY = 2;
 
 /**

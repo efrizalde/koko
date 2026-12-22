@@ -35,13 +35,14 @@ test("mutating classification defaults to exactly-once", () => {
 });
 
 /** A client whose sockets record requests; `answer(socketIndex, message)` decides replies. */
-async function connected(answer) {
+async function connected(answer, commandId) {
   const sent = [];
   const sockets = [];
   const client = track(
     new KokoClient(
       { url: "wss://100.64.0.5:4173/ws", token: "tok" },
       {
+        commandId,
         createSocket: () => {
           const socket = {
             readyState: 1,
@@ -73,6 +74,21 @@ test("a mutating call mints a command id and a read does not", async () => {
   const [create, get] = sent;
   assert.match(create.command_id, /^[0-9a-f-]{36}$/);
   assert.equal(get.command_id, undefined);
+  client.close();
+});
+
+test("native clients can create a Free chat with a platform UUID and no Web Crypto dependency", async () => {
+  let calls = 0;
+  const uuid = "10000000-0000-4000-8000-000000000003";
+  const { client, sent } = await connected(() => ({ result: {} }), () => {
+    calls++;
+    return uuid;
+  });
+  await client.callRaw("threads.create", { message: { text: "Hello" } });
+  await client.callRaw("threads.list", {});
+  assert.equal(calls, 1);
+  assert.equal(sent[0].command_id, uuid);
+  assert.equal(sent[1].command_id, undefined);
   client.close();
 });
 

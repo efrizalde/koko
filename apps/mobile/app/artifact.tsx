@@ -58,7 +58,7 @@ export default function ArtifactPreview() {
     };
   }, [threadId, path, markdown, app.activeId]);
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: title ?? "Artifact" }} />
       <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>

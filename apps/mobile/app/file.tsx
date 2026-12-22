@@ -12,6 +12,8 @@ import type { FilesReadResult } from "../src/state/protocol";
 import { errorText, rawErrorMessage, rpc } from "../src/state/runtime";
 import { addContext, seedComposerText } from "../src/state/draft";
 import { capFileQuoteText, fileQuoteLabel, serializeFileQuote } from "../../../packages/koko-client/src/quoteText";
+import { useLists } from "../src/state/useLists";
+import { useDownload } from "../src/features/Download";
 import { HeaderActions, type HeaderButton } from "../src/ui/ActionMenu";
 import { Alert, confirm } from "../src/ui/Alert";
 import { Markdown } from "../src/ui/Markdown";
@@ -35,6 +37,7 @@ export default function FileScreen() {
     scope?: string;
     line?: string;
   }>();
+  const { busy: downloading, download } = useDownload();
   const [file, setFile] = useState<FilesReadResult>();
   const [raw, setRaw] = useState(!!line);
   const [editing, setEditing] = useState(false);
@@ -151,13 +154,30 @@ export default function FileScreen() {
     showToast(`Quoted ${fileQuoteLabel({ path, startLine: picked.start, endLine: capped.endLine })}${capped.truncated ? " (truncated)" : ""} in the draft`);
     haptics.success();
     if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-    else router.dismissTo("/");
+    else router.dismissTo("/new-thread");
   }
+  // The same relative path in a worktree can contain different bytes. For
+  // project files address the checkout explicitly, through its own thread.
+  const lists = useLists(null);
+  const projectRoot = lists.projects.find(p => p.id === projectId)?.path;
+  const ownerId = thread ? threadId : lists.threads.find(t => t.project_id === projectId && t.id === threadId)?.id
+    ?? lists.threads.find(t => t.project_id === projectId && !t.moved)?.id;
+  const originalPath = thread ? path : projectRoot && projectRoot.replace(/[\\/]+$/, "") + "/" + path;
+  const canSaveText = editable && !file?.encoding;
   const buttons: HeaderButton[] = editing
     ? [
         { title: "Save", prominent: true, disabled: !dirty || saving, onPress: () => void save() },
       ]
     : [
+        {
+          icon: "arrow.down.circle",
+          label: downloading ? "Downloading" : "Download",
+          disabled: downloading || (!(ownerId && originalPath) && !canSaveText),
+          onPress: () => {
+            if (ownerId && originalPath) void download({ name, threadId: ownerId, path: originalPath });
+            else if (file && canSaveText) void download({ name, text: file.content });
+          },
+        },
         {
           title: "Edit",
           disabled: !editable,
@@ -170,7 +190,7 @@ export default function FileScreen() {
       ];
   return (
     <ChatFileContext value={fileContext}>
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.background }}>
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
         <Stack.Screen
           options={{
             title: name,
@@ -333,7 +353,7 @@ export default function FileScreen() {
                   onPress={() => {
                     addContext(threadId ?? "new", { type: "file_mention", path });
                     if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-                    else router.dismissTo("/");
+                    else router.dismissTo("/new-thread");
                   }}
                 >
                   Add to message
