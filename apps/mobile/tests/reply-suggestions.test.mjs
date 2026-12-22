@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -339,4 +340,15 @@ test("local Indonesian choices drop the question frame, completed tests do not a
   const local = reply => replySuggestionsFor({ reply, status: "idle" }, { max: 4 }).map(s => s.text);
   assert.deepEqual(local("Mau Android atau iOS dulu?"), ["Pakai Android", "Pakai iOS", "Dua-duanya oke"]);
   assert.deepEqual(local("All tests passed.").slice(0, 2), ["Show me the diff", "What changed?"]);
+});
+
+test("the separate suggestion picker always opens on providers with Local available offline", () => {
+  const source = file => readFileSync(new URL("../src/features/settings/" + file, import.meta.url), "utf8");
+  const settings = source("ReplySettings.tsx");
+  const sheet = source("ReplyModelSheet.tsx");
+  assert.doesNotMatch(settings + sheet, /ModelPickerSheet|ModelPickerPanel|setDraft/);
+  assert.doesNotMatch(settings.match(/<ListRow title="Model"[\s\S]*?\/>/)[0], /disabled=/);
+  assert.match(sheet, /useState<Source>\(\)/);
+  assert.match(sheet, /title="Local"[\s\S]*?select\("on-device"\)[\s\S]*?machine && rows.length/);
+  assert.match(sheet, /onBack=\{source \? back : onClose\}/);
 });

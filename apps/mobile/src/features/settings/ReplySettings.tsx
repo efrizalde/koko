@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { TextInput, View } from "react-native";
-import { ModelPickerSheet } from "../ModelPickerSheet";
+import { ReplyModelSheet } from "./ReplyModelSheet";
 import { accountLabel } from "../../state/accountLabel";
 import { settingsClient, useSettingsChoice, useSettingsLive } from "../../state/machineChoice";
 import { useSettingsProviders } from "../../state/machineProviders";
@@ -65,30 +65,17 @@ export function ReplySettings() {
         ? "Visible cards send up to 600 characters to OpenRouter and the model provider. Offline or unavailable? Local rules take over."
         : "On device uses local rules and costs 0 tokens. A connected model receives the latest reply preview and may use your plan or credits."}>
         <ToggleRow title="Suggest replies" value={prefs.enabled} onChange={prefs.setEnabled} />
-        <ListRow title="Model" value={name ?? (connected ? "Other computer" : selected?.name ?? "On device")}
+        <ListRow title="Model" value={name ?? (connected ? "Other computer" : selected?.name ?? "Local")}
           subtitle={current ? [providerDisplayName(current.provider), accountLabel(current.instance, true)].join(" / ")
-            : selected ? "OpenRouter" : canPick ? "Choose from connected agents" : hint}
-          disabled={!canPick || !prefs.enabled} onPress={() => setPicker(true)} />
-        {choice !== "on-device" && <ListRow title="Use on-device suggestions" value="0 tokens"
-          onPress={() => prefs.setModel("on-device")} />}
+            : connected ? "Using local replies here" : selected ? "OpenRouter" : "On device, 0 tokens"}
+          chevron onPress={() => setPicker(true)} />
       </Section>
-      {picker && machine && (
-        <ModelPickerSheet key={machine} visible onClose={() => setPicker(false)}
-          replyPicker={{
-            providers,
-            initial: current && active ? { kind: current.provider, instance: current.instance, model: current.id } : undefined,
-            onApply: (provider, instance, id) => prefs.setModel({ provider, instance, id, machine }),
-          }} />
+      {picker && (
+        <ReplyModelSheet key={machine} machine={live ? machine : undefined} providers={providers}
+          choice={choice} savedKey={saved} onSelect={prefs.setModel} onClose={() => setPicker(false)} />
       )}
-      <Section title="Optional" footer={selected && !saved ? "Using local suggestions until you save a key." : undefined}>
-        <ListRow title="OpenRouter" value={selected?.name ?? "Use a separate key"}
-          valueMenu={replyModels.map(m => ({
-            title: m.name, subtitle: "OpenRouter credits", checked: selected?.id === m.id,
-            onPress: () => prefs.setModel({ provider: "openrouter", id: m.id }),
-          }))} />
-      </Section>
       {(selected || saved) && (
-        <Section title="OpenRouter" footer={error || "Key stored on this phone. Price ceiling per million tokens is $0.20 input and $1 output. Each request allows 128 output tokens."}>
+        <Section title="OpenRouter" footer={error || (!saved ? "Using local suggestions until you save a key." : "Key stored on this phone. Price ceiling per million tokens is $0.20 input and $1 output. Each request allows 128 output tokens.")}>
           {saved ? (
             <ListRow title="Remove saved key" disabled={busy} onPress={() => void store("")} />
           ) : (
