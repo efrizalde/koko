@@ -1638,7 +1638,7 @@ pub(crate) fn tool_activity(call: &ToolCall, cwd: &str) -> String {
         "task" | "agent" | "subagent" | "delegate" | "spawnagent" | "sendmessagetoagent" | "followuptask" | "waitagent" | "listagents" => {
             "Working with a subagent".into()
         }
-        "todowrite" | "todo" | "plan" | "updateplan" => "Updating the plan".into(),
+        "todowrite" | "todo" | "plan" | "updateplan" | "taskcreate" | "taskupdate" => "Updating the plan".into(),
         "imageview" | "viewimage" | "imagegeneration" | "generateimage" | "imagegen" => "Working with an image".into(),
         _ => format!("Using {}", shorten(shown, 40, false)),
     }
@@ -2116,6 +2116,7 @@ mod tests {
         assert_eq!(tool_activity(&call("WebSearch", json!({ "query": "x" })), cwd), "Searching the web");
         assert_eq!(tool_activity(&call("Task", json!({ "description": "audit" })), cwd), "Working with a subagent");
         assert_eq!(tool_activity(&call("TodoWrite", json!({})), cwd), "Updating the plan");
+        assert_eq!(tool_activity(&call("TaskUpdate", json!({ "taskId": "1" })), cwd), "Updating the plan");
         assert_eq!(tool_activity(&call("mcp__koko__koko_thread_read", json!({})), cwd), "Using koko_thread_read");
         assert_eq!(
             tool_activity(&call("Bash", json!({ "command": "x".repeat(200) })), cwd).chars().count(),

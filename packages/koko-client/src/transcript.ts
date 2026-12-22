@@ -1234,7 +1234,7 @@ function latestTurnId(blocks: readonly Block[]): TurnId {
   return ""
 }
 
-function latestConversationTurnId(blocks: readonly Block[]): TurnId {
+export function latestConversationTurnId(blocks: readonly Block[]): TurnId {
   // Late background updates and historical corrections keep their old turn.
   // Between-turn notices belong to the last conversation start/settlement.
   for (let index = blocks.length - 1; index >= 0; index--) {
