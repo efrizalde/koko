@@ -11,6 +11,7 @@ import { insertChipIntoComposer, uploadBytes } from '../composer/store.ts'
 import { anchorMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import { toast } from '../shell/toasts.tsx'
 import { PICKER_SOURCE } from './pickerScript.ts'
+import { resolvedAppearance } from '../settings/appearance.ts'
 
 export interface ElementBox { x: number; y: number; width: number; height: number }
 /** The inspector readout: computed style values, each bounded like every other page string. */
@@ -109,8 +110,9 @@ export const installPicker = (hostId: string) => webHost.frame(hostId, PICKER_SO
 
 /** Draw the overlay in the page and hand it the keyboard, so Esc reaches it. */
 export async function startPicking(hostId: string, label: string) {
+  const variant = resolvedAppearance()
   await installPicker(hostId)
-  await webHost.frame(hostId, `window.__kokoPicker.start(${JSON.stringify(label)})`)
+  await webHost.frame(hostId, `window.__kokoPicker.start(${JSON.stringify(label)}, ${JSON.stringify(variant)})`)
   webHost.focus(hostId)
 }
 

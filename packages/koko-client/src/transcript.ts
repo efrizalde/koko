@@ -50,7 +50,7 @@ export type Block =
   | { kind: "visual"; id: string; turnId: TurnId; at: string; seq: number; visual: import("./types.ts").HtmlVisual; answer?: import("./types.ts").VisualAnswerRecord | null }
   | { kind: "browser_open"; id: string; turnId: TurnId; at: string; seq: number; request: import("./types.ts").BrowserOpenRequest; resolution: import("./types.ts").BrowserOpenResolution | null }
   | { kind: "image"; id: string; turnId: TurnId; at: string; seq: number; source: string }
-  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; interactionMode?: import("./types.ts").InteractionMode }
+  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; steered?: boolean; interactionMode?: import("./types.ts").InteractionMode }
   | {
       kind: "assistant"
       id: string
@@ -108,6 +108,8 @@ export type Block =
       error: string | null
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
+      /** The figures are what a failed attempt reported, so they may be incomplete. */
+      partial?: boolean
     }
   | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string; /** False for a conversation-only rewind: files stayed as they were. */ filesRestored: boolean; conversation: RewindConversation; /** Turns this rewind removed, when the daemon recorded them. */ removedTurnIds?: TurnId[] }
   | {
@@ -421,6 +423,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
         terminalMessageId: e.terminal_message_id ?? null,
         error: e.error ?? null,
         ...(e.problem ? { problem: e.problem } : {}),
+        ...(e.partial ? { partial: true } : {}),
       }
     default:
       return null
@@ -476,7 +479,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       goal = ev.goal ?? null
       break
     case "message_steered":
-      if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
+      if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message, steered: true }]
       break
     case "thread_created":
     case "thread_updated":
@@ -749,12 +752,15 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         at,
         seq: ev.seq,
         stopReason: "error",
-        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-        costUsd: null,
+        // What the attempt reported, when it reported any; a failure
+        // with nothing reported (or from an older daemon) stays zero.
+        usage: ev.usage ?? { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+        costUsd: ev.cost_usd ?? null,
         durationMs: failedTurnDuration(blocks, turnId, at),
         terminalMessageId: null,
         error: ev.error,
         ...(ev.problem ? { problem: ev.problem } : {}),
+        ...(ev.usage || ev.cost_usd != null ? { partial: true } : {}),
       })
       blocks = finishIdleCompaction(blocks, turnId, at, true)
       break
@@ -1228,7 +1234,7 @@ function latestTurnId(blocks: readonly Block[]): TurnId {
   return ""
 }
 
-function latestConversationTurnId(blocks: readonly Block[]): TurnId {
+export function latestConversationTurnId(blocks: readonly Block[]): TurnId {
   // Late background updates and historical corrections keep their old turn.
   // Between-turn notices belong to the last conversation start/settlement.
   for (let index = blocks.length - 1; index >= 0; index--) {

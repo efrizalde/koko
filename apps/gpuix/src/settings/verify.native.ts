@@ -76,7 +76,7 @@ try{
  await click('settings-tab-notifications');assert.match(await a.getByTestId('page-settings').textContent(), /OS notifications require the packaged Koko.app/);assert.equal(await a.getByTestId('settings-notification-access').count(),1)
 // Accounts, Computer use, Integrations and the Add account sheet are checked against a real scratch daemon by `verify9a.ts`.
  if(!process.argv.includes('--about-only')) {
- await click('settings-tab-agents');await scroll(5000);await click('cursor-install');assert.equal(cursor.installed,true)
+ await click('settings-tab-agents');await click('cursor-install');assert.equal(cursor.installed,true)
  await click('cursor-sign-in');assert.equal(cursor.signing_in,true);await click('cursor-cancel');assert.equal(cursor.signing_in,false)
  }
  await click('settings-tab-about');await scroll(800);await a.getByTestId('cli-bundled').fill(bundled);await a.getByTestId('cli-target').fill(target);await click('cli-check');await click('cli-install');await a.screenshot({path:`${out}/cli-result-${mode}.png`});for(let i=0;!existsSync(target)&&i<30;i++)await Bun.sleep(100);assert.ok(existsSync(target));await click('cli-install');for(let i=0;existsSync(target)&&i<30;i++)await Bun.sleep(100);assert.ok(!existsSync(target))

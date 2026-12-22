@@ -361,7 +361,7 @@ async fn a_switch_carries_unanswered_attachments_once_and_names_the_missing() {
             interaction_mode: Default::default(),
         },
     );
-    emit(failed, EventPayload::TurnFailed { error: "usage limit".into(), problem: None });
+    emit(failed, EventPayload::TurnFailed { error: "usage limit".into(), problem: None, usage: None, cost_usd: None });
 
     let mut row = fixture.store.thread_get(thread.id).unwrap().unwrap();
     fixture.orchestrator.admit_target(&mut row, switch_target(ProviderKind::Codex)).unwrap();
@@ -419,7 +419,7 @@ async fn a_switch_to_a_text_only_model_refuses_the_carried_image_by_name() {
         .unwrap();
     fixture
         .orchestrator
-        .emit(thread.id, Some(failed), EventPayload::TurnFailed { error: "usage limit".into(), problem: None })
+        .emit(thread.id, Some(failed), EventPayload::TurnFailed { error: "usage limit".into(), problem: None, usage: None, cost_usd: None })
         .unwrap();
     let mut settings = fixture.orchestrator.inner.settings.get();
     settings.providers.entry(ProviderKind::Codex).or_default().model_image_input.insert("texty".into(), false);

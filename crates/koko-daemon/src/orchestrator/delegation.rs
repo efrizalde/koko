@@ -1723,7 +1723,7 @@ impl Orchestrator {
     fn turn_terminal_reason(&self, child: &Thread, turn_id: TurnId) -> Option<DelegationTerminalReason> {
         let events = self.inner.store.events_for_thread_recent(child.id, 600).ok()?;
         let (error, problem) = events.into_iter().rev().find_map(|event| match event.payload {
-            EventPayload::TurnFailed { error, problem } if event.turn_id == Some(turn_id) => Some((error, problem)),
+            EventPayload::TurnFailed { error, problem, .. } if event.turn_id == Some(turn_id) => Some((error, problem)),
             _ => None,
         })?;
         problem

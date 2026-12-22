@@ -60,7 +60,7 @@ export default function PullSendSheet() {
       />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["3xl"] }}
       >
         <T variant="subhead" tone="secondary">

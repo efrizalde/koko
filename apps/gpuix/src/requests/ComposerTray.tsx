@@ -88,7 +88,7 @@ export function trayCounts({ subagents, tasks, helpers, queued, queuedHold }: Om
 
 export const trayVisible = (d: Omit<TrayData, 'threadId'>) => d.subagents.length + d.tasks.length + d.helpers.length + d.queued.length > 0
 
-/** `divided`: a request card follows in the same surface, so the tray ends with a hairline instead of running into the composer. */
+/** `divided`: the plan or a request card follows in the same surface, so whatever the tray shows ends with a hairline. */
 export const ComposerTray = memo(function ComposerTray({ data, divided = false }: { data: TrayData; divided?: boolean }) {
   const t = useTheme()
   const { threadId, subagents, tasks, helpers, queued } = data
@@ -119,7 +119,7 @@ export const ComposerTray = memo(function ComposerTray({ data, divided = false }
     : null
   const body = <TrayBody data={data} open={open} compact={compact} stopAll={stopAll} stopSection={stopSection} />
   return (
-    <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
+    <div testId="composer-tray" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, ...(divided && (open || !compact) ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
       {!compact && <TrayHeader counts={counts} subagents={subagents} tasks={tasks} open={open} onToggle={toggle} onStopAll={stopAll} />}
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>

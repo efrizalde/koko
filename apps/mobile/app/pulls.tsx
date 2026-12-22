@@ -1,8 +1,10 @@
+import { PullRefresh, usePullOffset } from "../src/ui/PullRefresh";
 // Pull requests across the computer's GitHub projects, or one project's (parity P1-2).
 // Native large title and search; a state filter; one section per project.
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { FlatList, RefreshControl, View } from "react-native";
+import { FlatList, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   PR_FILTERS,
   byUpdated,
@@ -19,6 +21,8 @@ import type { ProblemModel } from "../src/state/problems";
 import type { Project, PullRequest } from "../src/state/protocol";
 import { problemFor, rpc, useApp } from "../src/state/runtime";
 import { HeaderActions } from "../src/ui/ActionMenu";
+import { DOCK_CLEARANCE } from "../src/ui/dockLayout";
+import { useLayout } from "../src/state/layout";
 import { SectionHeader } from "../src/ui/List";
 import { ProblemState } from "../src/ui/Problem";
 import { Button, Empty, ErrorBanner, T } from "../src/ui/primitives";
@@ -49,12 +53,15 @@ export default function PullRequestsScreen() {
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
+  const { regular } = useLayout();
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [filter, setFilter] = useState<PrFilter>("open");
   const [projectId, setProjectId] = useState<string | null>(initialProject ?? null);
   const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState<{ scope: string; items: Item[]; errors: ProblemModel[] } | null>(null);
+  const scroll = usePullOffset();
   const [refreshing, setRefreshing] = useState(false);
   const githubProjects = useMemo(() => lists.projects.filter(hasPullRequests), [lists.projects]);
   const targets = useMemo(
@@ -63,7 +70,10 @@ export default function PullRequestsScreen() {
   );
   const scope = `${app.activeId}:${filter}:${targets.map((p) => p.id).join(",")}`;
   useEffect(() => {
-    if (app.status !== "open") return;
+    if (app.status !== "open") {
+      setRefreshing(false);
+      return;
+    }
     let canceled = false;
     void Promise.all(
       targets.map(async (project) => {
@@ -177,8 +187,8 @@ export default function PullRequestsScreen() {
     </View>
   );
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <Stack.Screen options={{ title: project?.name ?? "Pull requests", headerLargeTitleEnabled: true }} />
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
+      <Stack.Screen options={{ title: project ? `Pull requests · ${project.name}` : "Pull requests", headerLargeTitleEnabled: !project }} />
       {githubProjects.length > 1 && (
         <HeaderActions
           menu={{
@@ -195,92 +205,95 @@ export default function PullRequestsScreen() {
           }}
         />
       )}
-      <FlatList
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.background }}
-        contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
-        data={failure || !data ? [] : rows}
-        keyExtractor={(row) => row.key}
-        keyboardDismissMode="on-drag"
-        ListHeaderComponent={header}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              setRevision((n) => n + 1);
-            }}
-            tintColor={colors.secondary}
-          />
-        }
-        ListEmptyComponent={
-          failure ? (
-            <ProblemState problem={failure} onRetry={() => setRevision((n) => n + 1)} />
-          ) : !data ? (
-            app.status === "open" ? <Working label="Loading pull requests" /> : undefined
-          ) : !targets.length ? (
-            <Empty
-              icon="arrow.triangle.pull"
-              title="No GitHub projects"
-              detail="Add a project with a GitHub remote on your computer to review its pull requests here."
-            />
-          ) : link && linkTarget ? undefined : link ? (
-            <Empty
-              icon="arrow.triangle.pull"
-              title="That repository is not here"
-              detail={`${link.slug} is not in the projects on this phone. Add it on your computer, then paste the link again.`}
-              action={
-                <Button role="plain" size="medium" onPress={() => changeQuery("")}>
-                  Clear search
-                </Button>
-              }
-            />
-          ) : query.trim() ? (
-            <Empty
-              icon="magnifyingglass"
-              title={`No pull requests match “${query.trim()}”`}
-              action={
-                <Button role="plain" size="medium" onPress={() => changeQuery("")}>
-                  Clear search
-                </Button>
-              }
-            />
-          ) : (
-            <Empty
-              icon="arrow.triangle.pull"
-              title={emptyPrTitle(filter)}
-              detail={`Pull requests from ${project?.name ?? "your GitHub projects"} appear here.`}
-              action={
-                filter !== "all" ? (
-                  <Button role="plain" size="medium" onPress={() => setFilter("all")}>
-                    Show all pull requests
+      <PullRefresh offset={scroll.offset} refreshing={refreshing} label="Refreshing pull requests" enabled={app.status === "open"}
+        onRefresh={() => {
+          setRefreshing(true);
+          setRevision((n) => n + 1);
+        }}
+      >
+        <FlatList
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={16}
+          contentInsetAdjustmentBehavior="automatic"
+          style={{ flex: 1, backgroundColor: colors.page }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: regular ? space["3xl"] : insets.bottom + DOCK_CLEARANCE }}
+          data={failure || !data ? [] : rows}
+          keyExtractor={(row) => row.key}
+          keyboardDismissMode="on-drag"
+          ListHeaderComponent={header}
+          ListEmptyComponent={
+            failure ? (
+              <ProblemState problem={failure} onRetry={() => setRevision((n) => n + 1)} />
+            ) : !data ? (
+              app.status === "open" ? (
+                <View accessibilityLiveRegion="polite" style={{ alignItems: "center", padding: space.xl }}>
+                  <Working label="Loading pull requests" />
+                </View>
+              ) : undefined
+            ) : !targets.length ? (
+              <Empty
+                icon="arrow.triangle.pull"
+                title="No GitHub projects"
+                detail="Add a project with a GitHub remote on your computer to review its pull requests here."
+              />
+            ) : link && linkTarget ? undefined : link ? (
+              <Empty
+                icon="arrow.triangle.pull"
+                title="That repository is not here"
+                detail={`${link.slug} is not in the projects on this phone. Add it on your computer, then paste the link again.`}
+                action={
+                  <Button role="plain" size="medium" onPress={() => changeQuery("")}>
+                    Clear search
                   </Button>
-                ) : undefined
-              }
-            />
-          )
-        }
-        renderItem={({ item: row }) =>
-          row.kind === "header" ? (
-            <View style={{ paddingHorizontal: space.lg }}>
-              <SectionHeader title={row.title} count={row.count} first={row.first} />
-            </View>
-          ) : (
-            <PrRow
-              pr={row.item.pr}
-              repoName={memberName(row.item.project, row.item.pr.repo)}
-              separator={!row.last}
-              onPress={() =>
-                openPullPage({
-                  projectId: row.item.project.id,
-                  number: row.item.pr.number,
-                  repo: row.item.pr.repo ?? undefined,
-                })
-              }
-            />
-          )
-        }
-      />
+                }
+              />
+            ) : query.trim() ? (
+              <Empty
+                icon="magnifyingglass"
+                title={`No pull requests match “${query.trim()}”`}
+                action={
+                  <Button role="plain" size="medium" onPress={() => changeQuery("")}>
+                    Clear search
+                  </Button>
+                }
+              />
+            ) : (
+              <Empty
+                icon="arrow.triangle.pull"
+                title={emptyPrTitle(filter)}
+                detail={`Pull requests from ${project?.name ?? "your GitHub projects"} appear here.`}
+                action={
+                  filter !== "all" ? (
+                    <Button role="plain" size="medium" onPress={() => setFilter("all")}>
+                      Show all pull requests
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
+          }
+          renderItem={({ item: row }) =>
+            row.kind === "header" ? (
+              <View style={{ paddingHorizontal: space.lg }}>
+                <SectionHeader title={row.title} count={row.count} first={row.first} />
+              </View>
+            ) : (
+              <PrRow
+                pr={row.item.pr}
+                repoName={memberName(row.item.project, row.item.pr.repo)}
+                separator={!row.last}
+                onPress={() =>
+                  openPullPage({
+                    projectId: row.item.project.id,
+                    number: row.item.pr.number,
+                    repo: row.item.pr.repo ?? undefined,
+                  })
+                }
+              />
+            )
+          }
+        />
+      </PullRefresh>
     </View>
   );
 }

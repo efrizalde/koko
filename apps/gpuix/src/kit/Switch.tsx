@@ -1,5 +1,5 @@
 // The desktop's `Switch` (`components/kit/switch.tsx`, Base UI): a 32×20 track with a 1px border and 1px padding,
-// accent when on and ink 20% over the opaque control fill when off, and a white 16px thumb that travels 12px
+// accent when on and ink 20% over the opaque control fill when off, and a 16px thumb that travels 12px
 // (`translate .2s ease-out`). Holding the pointer stretches the thumb 10% toward the track's centre after 100 ms
 // (`scale .1s .1s`). The track colour cross-fades over 200 ms (`transition-[background-color,border-color] duration-200`).
 // Like the desktop, none of this is guarded by Reduce Motion, and keyboard toggles slide the same way.
@@ -110,7 +110,7 @@ export function Switch({ checked: checkedProp, defaultChecked = false, onChecked
   // Disabled: colours flattened onto the page instead of a per-element opacity (see `dim`).
   const page = t.v('--background')
   const d = (color: string, under?: string) => (disabled ? dim(color, page, under, 0.4, t.scope === 'window') : color)
-  const thumb = <div style={{ flexGrow: 1, height: 16, borderRadius: 8, backgroundColor: d('#ffffff'), boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 0.5, color: 'rgba(0, 0, 0, 0.12)' }, { offsetX: 0, offsetY: 1, blurRadius: 1, spreadRadius: 0, color: `rgba(0, 0, 0, ${disabled ? 0.1 : 0.25})` }], pointerEvents: 'none' }} />
+  const thumb = <div style={{ flexGrow: 1, height: 16, borderRadius: 8, backgroundColor: d(checked ? c.switch.onThumb : '#ffffff'), boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 0.5, color: 'rgba(0, 0, 0, 0.12)' }, { offsetX: 0, offsetY: 1, blurRadius: 1, spreadRadius: 0, color: `rgba(0, 0, 0, ${disabled ? 0.1 : 0.25})` }], pointerEvents: 'none' }} />
   const layer: StyleDesc = { position: 'absolute', left: 0, top: 0, width: 32, height: 20, borderRadius: 10, pointerEvents: 'none' }
   return (
     <div

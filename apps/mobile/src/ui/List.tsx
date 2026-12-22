@@ -74,8 +74,10 @@ export function InsetGroup({
     <View
       style={[
         {
-          backgroundColor: colors.surface,
-          borderRadius: radius.md,
+          backgroundColor: colors.panel,
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: radius.lg,
           overflow: "hidden",
         },
         style,
@@ -107,7 +109,7 @@ export function InsetGroupItem({
   return (
     <View
       style={{
-        backgroundColor: colors.surface,
+        backgroundColor: colors.panel,
         overflow: "hidden",
         ...(first ? { borderTopStartRadius: radius.md, borderTopEndRadius: radius.md } : null),
         ...(last ? { borderBottomStartRadius: radius.md, borderBottomEndRadius: radius.md } : null),
@@ -423,6 +425,8 @@ export function Swipeable({
 
 export type ListRowProps = {
   title: string;
+  /** Denser type for summary lists. Keep the 44pt touch target. */
+  compact?: boolean;
   /** Search-match ranges in the title, picked out in the accent ink. */
   titleRanges?: readonly { start: number; end: number }[];
   subtitle?: string;
@@ -472,6 +476,7 @@ export type ListRowProps = {
 export function ListRow(props: ListRowProps) {
   const {
     title,
+    compact = false,
     titleRanges,
     subtitle,
     subtitleLines = 2,
@@ -502,11 +507,12 @@ export function ListRow(props: ListRowProps) {
   const { colors } = useTheme();
   const position = useContext(RowPosition);
   const [surface, lift] = (useContext(RowSurface) ?? "").split("|");
+  // Swipeable mounts its actions behind the row, even when it is closed.
+  // Always give that foreground an opaque fill, including inside glass sheets.
+  const restingFill = position.inGroup ? colors.panel : colors.background;
   const background = selected
     ? colors.accentSoft
-    : position.inGroup
-      ? colors.surface
-      : surface || colors.background;
+    : swipe ? restingFill : surface || colors.page;
   const hasLeading = leading != null && leading !== false;
   const showSeparator = position.inGroup ? !position.last : !!separator;
   const lead = hasLeading ? (
@@ -555,7 +561,7 @@ export function ListRow(props: ListRowProps) {
       <View style={{ flex: 1, gap: 2 }}>
         <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.sm }}>
           <T
-            variant="body"
+            variant={compact ? "callout" : "body"}
             tone={destructive ? "negative" : selected ? "accent" : "ink"}
             numberOfLines={titleLines}
             style={[{ flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
@@ -573,13 +579,13 @@ export function ListRow(props: ListRowProps) {
               : title}
           </T>
           {meta ? (
-            <T variant="subhead" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+            <T variant={compact ? "footnote" : "subhead"} tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
               {meta}
             </T>
           ) : null}
         </View>
         {subtitle ? (
-          <T variant="subhead" tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
+          <T variant={compact ? "footnote" : "subhead"} tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
             {subtitle}
           </T>
         ) : null}
@@ -623,7 +629,7 @@ export function ListRow(props: ListRowProps) {
             label={a11y}
             selected={checked || selected}
             disabled={disabled}
-            feedback="highlight"
+            feedback={compact ? "opacity" : "highlight"}
             onPress={onPress}
             onPressIn={onPressIn}
             onLongPress={onLongPress}
@@ -640,7 +646,7 @@ export function ListRow(props: ListRowProps) {
         label={a11y}
         selected={checked || selected}
         disabled={disabled}
-        feedback="highlight"
+        feedback={compact ? "opacity" : "highlight"}
         onPress={onPress}
         onPressIn={onPressIn}
         style={{ backgroundColor: background }}

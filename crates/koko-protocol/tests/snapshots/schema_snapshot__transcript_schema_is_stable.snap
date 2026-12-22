@@ -413,6 +413,10 @@ expression: schema_for!(TranscriptEntry)
             }
           ]
         },
+        "partial": {
+          "description": "The figures are what a failed attempt reported before it ended,\nso they may be incomplete. Absent on completed turns and on\nsummaries from before failed turns carried usage.",
+          "type": "boolean"
+        },
         "role": {
           "type": "string",
           "const": "turn_summary"

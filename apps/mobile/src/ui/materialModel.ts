@@ -12,7 +12,7 @@ export type MaterialSettings = {
 export type Material = {
   /** Draw an opaque fill: no blur, no translucent tint, no dissolving ramp. */
   solid: boolean;
-  /** Draw a defined edge where the surface meets the content under it. */
+  /** Draw a high-contrast edge where the surface meets the content under it. */
   edge: boolean;
 };
 
@@ -24,4 +24,17 @@ export type Material = {
 export function resolveMaterial(settings: MaterialSettings): Material {
   const solid = settings.reduceTransparency || settings.increaseContrast;
   return { solid, edge: solid };
+}
+
+export const MATERIAL_MODES = ["adaptive", "native", "frosted", "solid"] as const;
+export type MaterialMode = typeof MATERIAL_MODES[number];
+
+export function parseMaterialMode(raw: string | null): MaterialMode {
+  return raw === "native" || raw === "solid" || raw === "frosted" ? raw : "adaptive";
+}
+
+export function surfaceMaterial(settings: MaterialSettings, mode: MaterialMode) {
+  const system = resolveMaterial(settings);
+  const solid = system.solid || mode === "solid";
+  return { solid, edge: system.edge, blur: !solid && (mode === "adaptive" || mode === "native"), mode };
 }

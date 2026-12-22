@@ -19,6 +19,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useTheme } from "../../ui/theme";
+import { ActivitySurface } from "../../ui/ActivitySurface";
 import { DURATION, SHEET, SHEET_OUTLINE } from "./motion";
 
 /** `radius.xl`: sheets and dialogs. */
@@ -80,10 +81,7 @@ export function MorphingSurface({
   offset: externalOffset,
   releaseVelocity,
   touchBias,
-  background,
 }: PropsWithChildren<{
-  /** The page colour inside the sheet, so its header and body are one surface. */
-  background?: string;
   open: boolean;
   onClosed: () => void;
   style?: StyleProp<ViewStyle>;
@@ -94,7 +92,6 @@ export function MorphingSurface({
   releaseVelocity?: SharedValue<number>;
   touchBias?: SharedValue<number>;
 }>) {
-  const { colors } = useTheme();
   const reduced = useReducedMotion();
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const initialized = useRef(false);
@@ -238,15 +235,15 @@ export function MorphingSurface({
                 position: "absolute",
                 left: 0,
                 top: 0,
-                backgroundColor: background ?? colors.surface,
                 borderWidth: 1,
-                borderColor: colors.line,
+                borderColor: "transparent",
                 boxShadow: "0 8px 36px #00000025",
                 overflow: "hidden",
               },
               silhouette,
             ]}
           >
+            <ActivitySurface variant="glass" sampleBackdrop style={[StyleSheet.absoluteFill, { borderRadius: SHEET_RADIUS }]} />
             {/* Only the clipping bounds deform. The page is positioned at its
                 final dimensions, so its opaque background cannot escape the
                 liquid outline and its labels never scale or rewrap. */}
@@ -278,14 +275,14 @@ export function MorphingSurface({
               flexShrink: 1,
               borderRadius: SHEET_RADIUS,
               overflow: "hidden",
-              backgroundColor: colors.surface,
               borderWidth: 1,
-              borderColor: colors.line,
+              borderColor: "transparent",
               boxShadow: "0 8px 36px #00000025",
             },
             rise,
           ]}
         >
+          <ActivitySurface variant="glass" sampleBackdrop style={[StyleSheet.absoluteFill, { borderRadius: SHEET_RADIUS }]} />
           {children}
         </Animated.View>
       )}
