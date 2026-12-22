@@ -38,7 +38,7 @@ import type { MenuItem } from "../ui/menuModel";
 import { Empty, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
 import { SpaceTile } from "../ui/SpaceTile";
-import { maxScale, radius, space, useTheme, useType } from "../ui/theme";
+import { inputSelection, maxScale, radius, space, useTheme, useType } from "../ui/theme";
 import { useMachineMenuItems } from "./MachineFilter";
 import { useSpaceMenuItems } from "./Spaces";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "./ThreadRows";
@@ -143,7 +143,7 @@ function SidebarSearch({ value, onChangeText }: { value: string; onChangeText: (
         onChangeText={onChangeText}
         placeholder="Search threads"
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"

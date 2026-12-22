@@ -19,6 +19,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
   var KEY = '__kokoRecorder';
   if (window[KEY]) return 'ready';
   var epoch = 0, opts = { cursor: true, rings: true, keys: false, mac: true };
+  var appearance = 'light';
   var host = null, root = null, cursorEl = null, chipsEl = null;
   var easeEnd = 0, lastMovePost = 0, lastWheelPost = 0, lastScrollPost = 0, lastMaskedChip = 0;
   var lastPath = '', pathTimer = 0, recording = false;
@@ -81,6 +82,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
     '.cursor.jump{transition:opacity 120ms linear}' +
     '.cursor svg{display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}' +
     '.ring{position:fixed;width:36px;height:36px;margin:-18px 0 0 -18px;border:2px solid #3386d6;border-radius:50%;background:rgba(51,134,214,.12);pointer-events:none}' +
+    '.ring.dark{border-color:#D8F795;background:rgba(216,247,149,.12);box-shadow:0 0 0 1px rgba(21,21,21,.7)}' +
     '.chips{position:fixed;left:14px;bottom:14px;display:flex;gap:6px;pointer-events:none}' +
     '.chip{padding:5px 10px;border-radius:8px;background:rgba(20,20,20,.82);color:#f1f0ea;font:500 13px/1.2 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3)}';
   function buildOverlay() {
@@ -107,6 +109,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
     setTimeout(function () {
       if (!recording || !root) return;
       var el = document.createElement('div'); el.className = 'ring';
+      if (appearance === 'dark') el.classList.add('dark');
       el.style.left = x + 'px'; el.style.top = y + 'px';
       root.appendChild(el);
       var anim = el.animate([{ transform: 'scale(.3)', opacity: .95 }, { transform: 'scale(1.15)', opacity: 0 }], { duration: 450, easing: 'cubic-bezier(.22,1,.36,1)' });
@@ -175,7 +178,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
   var api = {
     start: function (config) {
       epoch = config && config.epoch ? config.epoch : Date.now();
-      if (config) { opts.cursor = config.cursor !== false; opts.rings = config.rings !== false; opts.keys = config.keys === true; opts.mac = config.mac !== false; }
+      if (config) { opts.cursor = config.cursor !== false; opts.rings = config.rings !== false; opts.keys = config.keys === true; opts.mac = config.mac !== false; appearance = config.appearance === 'dark' ? 'dark' : 'light'; }
       if (recording) return 'ready';
       recording = true;
       buildOverlay();
@@ -219,7 +222,7 @@ export const RECORDER_SOURCE = String.raw`(function () {
 })()`
 
 /** Install (or re-install after a navigation) and start the recorder in a document. */
-export function recorderStartScript(config: { epoch: number; cursor: boolean; rings: boolean; keys: boolean; mac: boolean }): string {
+export function recorderStartScript(config: { epoch: number; cursor: boolean; rings: boolean; keys: boolean; mac: boolean; appearance?: 'light' | 'dark' }): string {
   return `${RECORDER_SOURCE};window.__kokoRecorder.start(${JSON.stringify(config)})`
 }
 
