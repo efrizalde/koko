@@ -43,6 +43,6 @@ test("New Thread shares the animated pixel TV with Minima", () => {
   assert.match(screen, /<KokoPal mood="welcome"/);
   assert.doesNotMatch(screen, /<Brand\b/);
   const pal = source("src/ui/KokoPal.tsx");
-  assert.match(pal, /viewBox="0 0 36 30"/);
+  assert.match(pal, /viewBox="0 0 216 180"/);
   assert.match(pal, /transition\(1 - toValue\)/);
 });

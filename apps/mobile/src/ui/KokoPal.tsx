@@ -5,16 +5,19 @@ import Animated, { cancelAnimation, Easing, useAnimatedProps, useDerivedValue, u
 import Svg, { Path } from "react-native-svg";
 import { T } from "./primitives";
 import { useTheme } from "./theme";
-import { inks, lastFrame, pixelFrame, pixelPaths } from "./palPixels";
+import { inks, lastFrame, pixelFrame } from "./palPixels";
 
 type Mood = "welcome" | "pair" | "empty" | "offline";
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
-function PixelLayer({ frames, index, fill }: {
-  frames: string[]; index: SharedValue<number>; fill: string;
+function PixelLayer({ frames, index, fill, detail }: {
+  frames: string[]; index: SharedValue<number>; fill: string; detail: boolean;
 }) {
-  const props = useAnimatedProps(() => ({ d: frames[index.value] ?? frames[0] }));
+  const props = useAnimatedProps(() => ({
+    d: frames[index.value] ?? frames[0],
+    fillOpacity: detail ? Math.max(0, Math.min(1, (index.value / lastFrame - 0.6) * 3)) : 1,
+  }));
   return <AnimatedPath fill={fill} animatedProps={props} />;
 }
 
@@ -32,7 +35,7 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
   const layers = useMemo(() => {
     const seed = Math.floor(Math.random() * 256);
     const frames = Array.from({ length: animate ? lastFrame + 1 : 1 }, (_, i) =>
-      pixelPaths(pixelFrame(animate ? i : lastFrame, offline, seed)));
+      pixelFrame(animate ? i : lastFrame, offline, seed));
     return [...inks].map((_, layer) => frames.map(frame => frame[layer]));
   }, [animate, offline]);
   const palette = [lime, "#17281F", "#BFF570", "#88BD49", "#FFAB94",
@@ -50,7 +53,7 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
     let timer: ReturnType<typeof setTimeout>;
     progress.value = 0;
     function transition(toValue: number) {
-      const duration = 1100;
+      const duration = 1450;
       progress.value = withTiming(toValue * lastFrame, { duration, easing: Easing.linear });
       timer = setTimeout(() => transition(1 - toValue), duration + 8000 + Math.random() * 7000);
     }
@@ -63,9 +66,9 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
   return (
     <View pointerEvents="none" style={{ width: size, height: size * 5 / 6,
       alignItems: "center", justifyContent: "center" }}>
-      <Svg width={36 * cell} height={30 * cell} viewBox="0 0 36 30" accessible={false}>
+      <Svg width={36 * cell} height={30 * cell} viewBox="0 0 216 180" accessible={false}>
         {layers.map((frames, i) => animate
-          ? <PixelLayer key={i} frames={frames} index={index} fill={palette[i]} />
+          ? <PixelLayer detail={"ipas".includes(inks[i])} key={i} frames={frames} index={index} fill={palette[i]} />
           : <Path key={i} d={frames[0]} fill={palette[i]} />)}
       </Svg>
     </View>
