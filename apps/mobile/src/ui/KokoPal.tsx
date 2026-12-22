@@ -2,31 +2,31 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { Animated, AppState, Easing, StyleSheet, View } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
-import Svg, { Path, Rect } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { T } from "./primitives";
 import { useTheme } from "./theme";
 import { brandPath } from "./Brand";
 
 type Mood = "welcome" | "pair" | "empty" | "offline";
 
-function Television({ mood, lime }: { mood: Mood; lime: string }) {
+function Television({ mood }: { mood: Mood }) {
+  const { dark } = useTheme();
+  const ink = "#17281F";
+  const lime = "#BFF570";
   return (
-    <Svg accessible={false} width="100%" height="100%" viewBox="0 0 120 100">
-      <Path fill={lime} d="M57 28V19Q40 19 40 5Q55 3 60 14Q65 6 79 8Q77 21 63 21V28Z" />
-      <Path stroke={lime} strokeWidth={7} strokeLinecap="round" d="M39 81L36 90M81 81L84 90" />
-      <Path fill={lime} d="M60 23C96 23 102 26 102 54S96 85 60 85 18 82 18 54 24 23 60 23Z" />
-      <Path fill="#162820" d="M60 30C91 30 95 32 95 54S91 78 60 78 25 76 25 54 29 30 60 30Z" />
+    <Svg width="100%" height="100%" viewBox="0 0 36 30" accessible={false}>
+      <Path fill={dark ? "#324353" : "#DFE7F0"} d="M5 26h26v1H5z" />
+      <Path fill={ink} d="M9 7h18v1h1v1h1v13h-1v1h-1v1H9v-1H8v-1H7V9h1V8h1zM11 24h4v2h-4zM21 24h4v2h-4z" />
+      <Path fill={lime} d="M10 8h16v1h1v1h1v11h-1v1h-1v1H10v-1H9v-1H8V10h1V9h1zM17 8V4h-3V3h-1V1h3v1h2v2h1V3h3V2h2v3h-6v3z" />
+      <Path fill="#88BD49" d="M10 22h16v1H10zM11 24h3v2h-3zM21 24h3v2h-3zM17 5h1v3h-1z" />
+      <Path fill={ink} d="M11 10h14v1h1v8h-1v1H11v-1h-1v-8h1z" />
       {mood === "offline" ? (
-        <Path d="M38 53q5 5 10 0M72 53q5 5 10 0M57 64h6" stroke={lime} strokeWidth={3} strokeLinecap="round" fill="none" />
+        <Path fill={lime} d="M12 15h4v1h-4zM20 15h4v1h-4zM17 18h2v1h-2z" />
       ) : (
-        <>
-          <Rect x={40} y={44} width={7} height={13} rx={3.5} fill={lime} />
-          <Rect x={73} y={44} width={7} height={13} rx={3.5} fill={lime} />
-          <Path d="M54 59Q60 67 66 59" stroke={lime} strokeWidth={3} strokeLinecap="round" fill="none" />
-        </>
+        <Path fill={lime} d="M13 13h2v3h-2zM21 13h2v3h-2zM16 16h1v1h2v-1h1v1h-1v1h-2v-1h-1z" />
       )}
-      <Path stroke="#FFAF94" strokeWidth={3} strokeLinecap="round" d="M34 60h5M81 60h5" />
-      <Path fill={lime} d="M11 30Q12 36 17 37Q12 38 11 44Q10 38 5 37Q10 36 11 30M104 9Q105 17 112 18Q105 19 104 27Q103 19 96 18Q103 17 104 9" />
+      <Path fill="#FFAB94" d="M11 16h2v1h-2zM23 16h2v1h-2z" />
+      <Path fill={dark ? "#72E3BB" : "#087E61"} d="M2 10h1v1h1v1H3v1H2v-1H1v-1h1zM32 4h1v1h1v1h-1v1h-1V6h-1V5h1z" />
     </Svg>
   );
 }
@@ -151,7 +151,7 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
       )}
       <Animated.View style={{ flex: 1, opacity: animate ? fade([0.58, 0.98], [0, 1]) : 1,
         transform: [{ scale: animate ? fade([0.55, 0.92, 1], [0.89, 1.025, 1]) : 1 }] }}>
-        <Television mood={mood} lime={lime} />
+        <Television mood={mood} />
       </Animated.View>
     </View>
   );

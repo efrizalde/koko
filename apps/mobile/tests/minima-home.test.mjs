@@ -37,3 +37,12 @@ test("Minima and its settings preview use the shared Koko mascot", () => {
   assert.match(minima, /<KokoPal mood=\{!paired \? "welcome" : waiting \? "pair" : "offline"\}/);
   assert.match(source("src/features/settings/HomeStylePicker.tsx"), /<KokoPal mood="welcome"/);
 });
+
+test("New Thread shares the animated pixel TV with Minima", () => {
+  const screen = source("app/new-thread.tsx");
+  assert.match(screen, /<KokoPal mood="welcome"/);
+  assert.doesNotMatch(screen, /<Brand\b/);
+  const pal = source("src/ui/KokoPal.tsx");
+  assert.match(pal, /viewBox="0 0 36 30"/);
+  assert.match(pal, /transition\(1 - toValue\)/);
+});
