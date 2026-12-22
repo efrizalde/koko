@@ -685,14 +685,14 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   }), [rows, threadRunning, turns, freshUntil])
   const pinnedRows = pinnedCandidates.filter(pin => pin.live || pin.until > now).map(pin => pin.index)
   const windowIndices = sparse ? sparseIndices(mountWindow.range.start + 1, mountWindow.range.end + 1, count,
-    [0, count - 1, ...pinnedRows, ...[...nativeWindow.retained, ...mountWindow.selected].flatMap(key => { const index = nativeWindow.indices.get(key); return index === undefined ? [] : [index] })]) : undefined
+    [0, count - 1, ...pinnedRows, ...[...nativeWindow.retained, ...mountWindow.pinned].flatMap(key => { const index = nativeWindow.indices.get(key); return index === undefined ? [] : [index] })]) : undefined
   const cacheSlots = process.env.KOKO_TRANSCRIPT_SLOT_CACHE !== '0'
   const windowed = process.env.KOKO_TRANSCRIPT_WINDOW !== '0'
   useEffect(() => {
     if (!windowIndices) return
     const active = new Set(windowIndices.flatMap(index => logicalKeys[index] ? [logicalKeys[index]!] : []))
     for (const key of slotCache.keys()) if (!active.has(key)) slotCache.delete(key)
-  }, [sparse, mountWindow.range.start, mountWindow.range.end, nativeWindow.retained, rowKeys])
+  }, [sparse, mountWindow.range.start, mountWindow.range.end, mountWindow.pinned, nativeWindow.retained, rowKeys])
   const restored = useRef<string | null>(null)
   const snapshot = useRef({ threadId, rowKeys, atTail, codeState })
   snapshot.current = { threadId, rowKeys, atTail, codeState }
@@ -1021,7 +1021,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
-            const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.selected.has(row.key) || row.turn.running || (threadRunning && row.turn === turns.at(-1)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
+            const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || row.turn.running || (threadRunning && row.turn === turns.at(-1)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
             const node = materializeRowNode(row.node)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
             // Only an unmounted placeholder uses the measured height.

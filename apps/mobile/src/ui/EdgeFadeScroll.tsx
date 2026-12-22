@@ -10,7 +10,7 @@ import { ScrollView, StyleSheet, View, type ScrollViewProps, type ViewStyle } fr
 import { LinearGradient } from "expo-linear-gradient";
 import { useTheme, type ColorToken } from "./theme";
 import { useMaterial } from "./useMaterial";
-import { edgeFadeState, edgeFadeTreatment } from "./edgeFadeModel";
+import { edgeFadeStops, edgeFadeState, edgeFadeTreatment } from "./edgeFadeModel";
 
 const FADE = 24;
 
@@ -39,8 +39,7 @@ export function EdgeFadeScroll({
   const [metrics, setMetrics] = useState({ offsetY: 0, viewport: 0, content: 0 });
   const edges = edgeFadeState(metrics.offsetY, metrics.viewport, metrics.content);
   const fill = fadeColor in colors ? colors[fadeColor as ColorToken] : fadeColor;
-  const base = fill.slice(0, 7);
-  const alpha = fill.length === 9 ? fill.slice(7) : "FF";
+  const stops = edgeFadeStops(fill);
   // The wrapper carries the caller's box (cap, flex, radius); the scroller
   // inside must obey the same height rules or it outgrows the cap the fade
   // is drawn on. The wrapper clips, so the ramp follows the corner radius.
@@ -57,14 +56,10 @@ export function EdgeFadeScroll({
         pointerEvents="none"
         style={[cut(top), { height: 1, backgroundColor: colors.line }]}
       />
-    ) : (
+    ) : !stops ? null : (
       <LinearGradient
         pointerEvents="none"
-        colors={
-          (top
-            ? [`${base}${alpha}`, `${base}00`]
-            : [`${base}00`, `${base}${alpha}`]) as [string, string]
-        }
+        colors={top ? stops : [stops[1], stops[0]]}
         style={[cut(top), { height: FADE }]}
       />
     );

@@ -19,7 +19,7 @@ export default function ProjectSpaceScreen() {
   const { width } = useWindowDimensions();
   const project = lists.projects.find((item) => item.id === projectId);
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen
         options={{
           title: project?.name ?? "Project",

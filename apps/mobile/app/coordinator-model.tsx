@@ -62,7 +62,7 @@ export default function CoordinatorModelScreen() {
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space["3xl"] }}
       >
         <ErrorBanner error={error} />

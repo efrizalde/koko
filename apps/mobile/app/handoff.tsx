@@ -25,7 +25,7 @@ export default function HandoffSheet() {
       <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["3xl"], gap: space.lg }}
       >
         {!rotation ? (

@@ -84,6 +84,43 @@ pub unsafe extern "C" fn koko_web_command(json: *const c_char) {
     let _ = command;
 }
 
+/// The renderer painted the element named `key` (`place`'s `follow`): the page that follows it moves now, in the same
+/// frame. Called on the UI thread by the native addon (`packages/native/src/web_follow.rs` in the gpuix fork). `geometry`
+/// is x, y, width, height of the element, the same of its visible part, and device pixels per unit; null ends it.
+///
+/// # Safety
+/// `geometry` is null or nine doubles; `clips` is `count` shapes of eight floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn koko_web_follow(key: u32, geometry: *const f64, clips: *const f32, count: u32) {
+    let geometry = (!geometry.is_null()).then(|| {
+        let values = unsafe { std::slice::from_raw_parts(geometry, 9) };
+        (std::array::from_fn::<f64, 8, _>(|at| values[at]), values[8])
+    });
+    let clips: Vec<[f32; 8]> = if clips.is_null() || count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(clips.cast::<[f32; 8]>(), count as usize) }.to_vec()
+    };
+    #[cfg(windows)]
+    let _ = std::panic::catch_unwind(|| host::follow(key, geometry, clips));
+    #[cfg(not(windows))]
+    let _ = (key, geometry, clips);
+}
+
+/// The `ContainerVisual` every page of this window hangs from, lent (no reference is added) until this turn of the UI
+/// thread ends; null while the window has had no page. GPUI draws the window under them in the same tree, so a frame and
+/// the pages moved with it are one commit.
+#[unsafe(no_mangle)]
+pub extern "C" fn koko_web_root(hwnd: isize) -> *mut std::ffi::c_void {
+    #[cfg(windows)]
+    return host::root(hwnd);
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        std::ptr::null_mut()
+    }
+}
+
 /// 1 when the Microsoft Edge WebView2 Runtime (or a matching Edge channel) is installed and at least
 /// [`policy::MIN_RUNTIME`], else 0. `webview.ts` reads it once to decide `webHost.available`; without a runtime the WP4
 /// fallbacks stay.

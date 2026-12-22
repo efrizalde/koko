@@ -303,8 +303,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
 
   return (
     <>
-      {/* The thread's one header button sits on its own disc, as before the redesign;
-          the menu grows out of that disc and back, and the real one hides meanwhile. */}
+      {/* Keep the trigger visible while the menu expands so the anchor never flickers. */}
       <View
         ref={anchor}
         collapsable={false}
@@ -312,7 +311,6 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           borderRadius: radius.full,
           backgroundColor: colors.surface,
           boxShadow: "0 3px 14px #00000012",
-          opacity: menu.active ? 0 : 1,
         }}
       >
         <IconButton
@@ -321,7 +319,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           disabled={!thread}
           onPress={() => {
             void reload().catch(() => {});
-            measureTrigger(anchor.current, (origin) => menu.show({ items, origin, sourceIcon: "ellipsis" }));
+            measureTrigger(anchor.current, (origin) => menu.show({ items, origin }));
           }}
         />
       </View>

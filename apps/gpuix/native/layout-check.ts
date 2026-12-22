@@ -9,7 +9,7 @@ for(const mode of ['dark','light']){
   await a.getByTestId('app-ready').waitFor()
   const root=(await a.getByTestId('app-ready').element()).id
   const key=async(key:string)=>{await a.call('keyDown',{elementId:root,key});await Bun.sleep(80)}
-  const inspect=async()=>{await key('i');return JSON.parse(await a.getByTestId('result').textContent()) as {bounds:ElementBoundsEvent[];numeric:ElementBoundsEvent[];row:ElementBoundsEvent[];spring:ElementBoundsEvent[];window:WindowResizeEvent[]}}
+  const inspect=async()=>{await key('i');return JSON.parse(await a.getByTestId('result').textContent()) as {bounds:ElementBoundsEvent[];numeric:ElementBoundsEvent[];row:ElementBoundsEvent[];held:ElementBoundsEvent[];spring:ElementBoundsEvent[];window:WindowResizeEvent[]}}
   await key('s')
   let e=await inspect(); assert.equal(e.bounds.length,1);assert.equal(e.window.length,1);assert.equal(e.bounds[0].rect?.width,180);assert.equal(e.bounds[0].clippedRect?.width,160)
   await key('t');assert.equal((await inspect()).bounds.length,1,'Unchanged cached replay emitted a bounds change')
@@ -20,10 +20,11 @@ for(const mode of ['dark','light']){
   await key('h');e=await inspect();assert.equal(e.bounds.at(-1)?.rect,null)
   await key('v');e=await inspect();assert.ok(e.bounds.at(-1)?.rect)
   await key('l');e=await inspect();assert.equal(e.row.at(-1)?.rect,null,'Virtual unpainted row retained a box')
+  assert.ok(e.held[0]?.rect);assert.equal(e.held.at(-1)?.rect,null,'A row that left a list in a cached island in one frame kept its box')
   await key('q');await key('t')
   await key('d');assert.match(await a.getByTestId('result').textContent(),/uniquely/)
   await key('z');e=await inspect();assert.ok(e.window.length>=2,'Native resize did not notify');await key('z')
-  for(const events of [e.bounds,e.numeric,e.row,e.window])assert.equal(new Set(events.map(e=>e.frame)).size,events.length,'More than one delivery per frame')
+  for(const events of [e.bounds,e.numeric,e.row,e.held,e.window])assert.equal(new Set(events.map(e=>e.frame)).size,events.length,'More than one delivery per frame')
   await key('u');const before=await inspect();await key('m');await key('t');assert.deepEqual(await inspect(),before,'Unsubscribe delivered queued changes')
   const at=await a.clock.pause();const initial=await a.getByTestId('spring').bounds()
   await key('o');await key('f');await a.clock.set(at+100);const positive=await a.getByTestId('spring').bounds();assert.ok(positive.x>initial.x+10);assert.ok(positive.y>initial.y+5);assert.equal((await inspect()).spring.at(-1)?.rect?.x,positive.x,'Observer lost native translation')

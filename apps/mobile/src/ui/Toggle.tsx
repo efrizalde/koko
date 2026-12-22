@@ -12,10 +12,18 @@ import Animated, {
 import { useTheme } from "./theme";
 
 export function Toggle(props: SwitchProps) {
-  const { colors } = useTheme();
+  const { colors, dark } = useTheme();
   const reduced = useReducedMotion();
   const [pressed, setPressed] = useState(false);
-  if (Platform.OS === "ios") return <NativeSwitch {...props} />;
+  if (Platform.OS === "ios") {
+    return (
+      <NativeSwitch
+        thumbColor={dark && props.value ? colors.onAccent : undefined}
+        {...props}
+      />
+    );
+  }
+  const activeTrack = dark ? colors.accent : colors.ink;
   const {
     value = false,
     disabled,
@@ -45,9 +53,9 @@ export function Toggle(props: SwitchProps) {
           width: 52,
           height: 30,
           borderRadius: 15,
-          backgroundColor: value ? colors.ink : colors.raised,
+          backgroundColor: value ? activeTrack : colors.raised,
           borderWidth: 1,
-          borderColor: value ? colors.ink : colors.line,
+          borderColor: value ? activeTrack : colors.line,
           transitionProperty: "backgroundColor",
           transitionDuration: 140,
         }}
