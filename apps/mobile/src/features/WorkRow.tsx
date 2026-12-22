@@ -10,12 +10,14 @@ import { ToolPreview } from "./ToolPreview";
 import { previewText, previewTitle } from "../../../../packages/koko-client/src/toolPreviewDisplay";
 import { router } from "expo-router";
 import { memo, useEffect, useState, type ReactNode } from "react";
-import { Modal, View } from "react-native";
+import { View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
-import { responseImages } from "../../../../packages/koko-client/src/responseImages";
-import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
+import { assetPath, imageSource as readImageKind } from "../../../../packages/koko-client/src/responseImages";
+import { fileBaseName } from "../../../../packages/koko-client/src/mediaTypes";
+import { agentImageSource, agentImageThumbnailSource, type RequestSource } from "../state/machineRequests";
+import { readPreviewModel } from "../state/readPreview";
 import { AuthedImage } from "../ui/AuthedImage";
 import { signInRequestMessage, type LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { toolLine, toolLineCounts, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
@@ -40,6 +42,8 @@ import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
 import { openAgents } from "./AgentsSheet";
 import { CSS_EASE_OUT } from "../components/liquid/motion";
+import { Lightbox } from "./Lightbox";
+import { ReadFiles, threadImagePreviewSource } from "./ReadPreview";
 
 type ToolBlock = Extract<Block, { kind: "tool" }>;
 
@@ -168,7 +172,12 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   const [raw, setRaw] = useState(false);
   const [full, setFull] = useState(false);
   const [page, setPage] = useState(1);
-  const [imageSource, setImageSource] = useState<string | null>(null);
+  const [viewedImage, setViewedImage] = useState<{
+    full: RequestSource | { uri: string };
+    thumb?: RequestSource | { uri: string };
+    label: string;
+  } | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [fetched, setFetched] = useState<{ output: JsonValue; stream: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [asked, setAsked] = useState(false);
@@ -189,16 +198,33 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   }, [expanded, deferred, fetched, threadId, block.call.id]);
   const result = fetched ?? block;
   const ready = expanded && (!deferred || !!fetched);
-  const images = ready ? responseImages(result.output).slice(0, 4) : [];
   const diff = ready && block.complete && !block.isError
     ? toolDiff(activity.kind, block.call.input, result.output)
     : null;
   const preview = ready && !diff ? toolPreview(block.call, result.output, result.stream, block.isError, block.complete) : null;
+  const read = ready
+    ? readPreviewModel({
+        call: block.call,
+        output: result.output,
+        preview,
+        activity: activity.kind,
+        complete: block.complete,
+        isError: block.isError,
+      })
+    : null;
+  const images = read?.images ?? [];
+  const imagePath = read?.imagePath;
+  const shownImages = images.length
+    ? images
+    : imagePath
+      ? [{ source: imagePath, label: fileBaseName(imagePath) }]
+      : [];
   const command = preview?.kind === "command" ? unwrapShellCommand(preview.command) : activity.kind === "command" ? unwrapShellCommand(commandOf(block.call.input)) : "";
-  const output = preview?.kind === "text" ? preview.text : "";
+  const output = preview?.kind === "text" ? (read ? read.text : preview.text) : "";
   const showDiff = !raw && (!!diff || (preview?.kind === "text" && preview.format === "diff"));
   const rawText = ready && raw ? rawToolOutput(result.output, result.stream) : "";
-  const displayed = () => raw ? rawText : diff ?? (preview ? previewText(preview) : output);
+  const displayed = () =>
+    raw ? rawText : diff ?? (preview?.kind === "text" && read ? read.text : preview ? previewText(preview) : output);
   const detail = full ? displayed() : "";
   const pageSize = 12000;
   const status = block.isError ? "failed" : block.complete ? "done" : "running";
@@ -247,21 +273,55 @@ export const ToolWorkRow = memo(function ToolWorkRow({
       )}
       {expanded && (
         <Animated.View entering={FadeIn.duration(160)} style={{ paddingStart: 22, paddingTop: space.xs, paddingBottom: space.sm, gap: space.sm }}>
-          {images.map((image) => (
-            <Tap key={image.source} label={`Expand ${image.label}`} onPress={() => setImageSource(image.source)}><AuthedImage
-              source={image.source.startsWith("data:") ? { uri: image.source } : (agentImageThumbnailSource(threadId, image.source) ?? agentImageSource(threadId, image.source))}
-              fallbackSource={image.source.startsWith("data:") ? undefined : agentImageSource(threadId, image.source)}
-              accessibilityLabel={image.label}
-              style={{ width: "100%", height: 200, borderRadius: radius.md, backgroundColor: colors.card }}
-              resizeMode="contain"
-            /></Tap>
-          ))}
-          <Modal visible={!!imageSource} onRequestClose={() => setImageSource(null)} animationType="fade">
-            <View style={{ flex: 1, backgroundColor: colors.card, padding: space.md }}>
-              <Tap label="Close image" onPress={() => setImageSource(null)}><T tone="accent">Close</T></Tap>
-              {!!imageSource && <AuthedImage source={imageSource.startsWith("data:") ? { uri: imageSource } : agentImageSource(threadId, imageSource)} style={{ flex: 1, width: "100%" }} resizeMode="contain" />}
-            </View>
-          </Modal>
+          {shownImages.map((image, index) => {
+            const kind = readImageKind(image.source)?.kind;
+            if (kind !== "inline" && kind !== "asset" && kind !== "local") {
+              return (
+                <T key={`${image.source}:${index}`} variant="footnote" tone="muted">
+                  {`Image preview unavailable · ${image.label}`}
+                </T>
+              );
+            }
+            const inline = kind === "inline";
+            const full = inline ? { uri: image.source } : agentImageSource(threadId, image.source);
+            const asset = inline ? null : assetPath(image.source);
+            const thumb = inline
+              ? full
+              : asset
+                ? (agentImageThumbnailSource(threadId, image.source) ?? full)
+                : (threadImagePreviewSource(threadId, image.source) ?? full);
+            if (!full || !thumb || failedImages[image.source]) {
+              return (
+                <T key={`${image.source}:${index}`} variant="footnote" tone="muted">
+                  {`Image preview unavailable · ${image.label}`}
+                </T>
+              );
+            }
+            return (
+              <Tap
+                key={`${image.source}:${index}`}
+                label={`Open ${image.label}`}
+                onPress={() => setViewedImage({ full, thumb: inline ? undefined : thumb, label: image.label })}
+              >
+                <AuthedImage
+                  source={thumb}
+                  fallbackSource={full.uri !== thumb.uri ? full : undefined}
+                  accessibilityLabel={image.label}
+                  onError={() => setFailedImages((current) => ({ ...current, [image.source]: true }))}
+                  style={{ width: "100%", height: 200, borderRadius: radius.md, backgroundColor: colors.card }}
+                  resizeMode="contain"
+                />
+              </Tap>
+            );
+          })}
+          {viewedImage && (
+            <Lightbox
+              source={viewedImage.full}
+              thumbnailSource={viewedImage.thumb}
+              label={viewedImage.label}
+              onClose={() => setViewedImage(null)}
+            />
+          )}
           <View style={{ backgroundColor: colors.card, borderRadius: radius.sm, overflow: "hidden", borderWidth: 0.5, borderColor: colors.line }}>
             <View style={{ flexDirection: "row", alignItems: "center", minHeight: 44, paddingStart: space.md, borderBottomWidth: 0.5, borderColor: colors.line }}>
               <T variant="footnote" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, fontWeight: "600" }}>
@@ -279,6 +339,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
             </View>
             <View style={{ paddingVertical: space.md, paddingHorizontal: diff && !raw ? 0 : space.md, gap: space.sm }}>
               {!!command && !raw && !full && command !== target && <CodeBody embedded text={command} />}
+              {!!read?.files.length && <ReadFiles files={read.files} threadId={threadId} />}
               {ready && full ? <>
                 <CodeBody embedded text={detail.slice((page - 1) * pageSize, page * pageSize)} diff={showDiff} />
                 {page > 1 && <Tap label="Previous detail page" onPress={() => setPage(page - 1)}><T tone="accent">Previous</T></Tap>}
@@ -305,7 +366,7 @@ export const ToolWorkRow = memo(function ToolWorkRow({
                     </>
                   );
                 })()
-              ) : (
+              ) : read?.binary ? null : (
                 <T variant="footnote" tone="muted" style={{ paddingVertical: space.xs }}>
                   {loadError || (deferred && !fetched ? "Loading output…" : block.complete ? "No output" : "Waiting for output…")}
                 </T>

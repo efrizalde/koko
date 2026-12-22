@@ -7,6 +7,7 @@ import { getSystemVariant } from '../shell/appearance.ts'
 import { snapshotBeforeThemeChange } from '../motion/themeFade.tsx'
 import { BLUR_MAX, BLUR_MIN, OPACITY_MIN, isSidebarOnly, migrateWindow, normalizeVariantMaterial, type ThemeVariant, type VariantMaterial } from '../platform/translucency.ts'
 import { gpuixConfigDir } from '../platform/os.ts'
+import { LAUNCH_VARIANT } from '../platform/launchVariant.ts'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export interface AppearancePrefs { theme: Appearance; window: Record<ThemeVariant, VariantMaterial> }
@@ -64,7 +65,13 @@ const listeners = new Set<() => void>()
 export const appearance = () => prefs
 /** The variant a preference shows: `system` follows macOS (`shell/appearance.ts`), else the forced launch variant. */
 const forced = process.env.KOKO_APPEARANCE === 'light' || process.env.KOKO_APPEARANCE === 'dark' ? process.env.KOKO_APPEARANCE : null
+
 const resolve = (theme: Appearance) => forced ?? (theme === 'system' ? getSystemVariant() : theme)
+
+/** Desktop appearance in use, using the launch appearance until the live system value exists. */
+export function resolvedAppearance(): 'light' | 'dark' {
+  return resolve(prefs.theme) ?? LAUNCH_VARIANT
+}
 
 function apply(next: AppearancePrefs, persist: boolean) {
   if (persist) {

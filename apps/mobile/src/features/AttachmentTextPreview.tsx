@@ -2,6 +2,9 @@
 // modal, the image viewer's sibling. The fetch is bounded
 // (`fetchAssetTextHead`); a longer file says it shows only the first part.
 // Content renders as inert text, never as HTML, whatever the file holds.
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { ToastHost } from "../ui/Toast";
+import { DownloadButton } from "./Download";
 import { useEffect, useState } from "react";
 import { Modal, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -118,7 +121,7 @@ export function AttachmentTextPreview({
   const [note, setNote] = useState<string | null>(null);
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
-      <View
+      <GestureHandlerRootView
         accessibilityViewIsModal
         style={{
           flex: 1,
@@ -144,6 +147,7 @@ export function AttachmentTextPreview({
               {note ?? formatBytes(size)}
             </T>
           </View>
+          <DownloadButton name={name} assetId={assetId} owner={owner} />
           <IconButton name="xmark" label="Close preview" onPress={onClose} />
         </View>
         <AttachmentTextBody assetId={assetId} owner={owner} onNote={setNote} />
@@ -160,7 +164,8 @@ export function AttachmentTextPreview({
             </Button>
           </View>
         )}
-      </View>
+        <ToastHost />
+      </GestureHandlerRootView>
     </Modal>
   );
 }

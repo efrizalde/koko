@@ -247,6 +247,7 @@ export function UserMessageBubble({
     .filter(
       ({ part }) =>
         part.type === "image" ||
+        (part.type === "media" && part.media.mime.startsWith("image/")) ||
         (part.type === "attachment" && part.media_type.startsWith("image/")),
     );
   const body = block.message.parts
@@ -305,7 +306,7 @@ export function UserMessageBubble({
       <Lightbox
         source={imageSource(part, localUris.current.get(viewing), { threadId })}
         thumbnailSource={thumbnailSource(part, { threadId })}
-        label="Attached image"
+        label={part.type === "attachment" ? part.name : "Attached image"}
         onClose={() => setViewing(null)}
       />
     );

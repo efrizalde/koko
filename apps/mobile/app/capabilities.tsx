@@ -1,3 +1,4 @@
+import { Working } from "../src/ui/Working";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView } from "react-native";
@@ -67,7 +68,7 @@ export default function Capabilities() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       keyboardShouldPersistTaps="handled"
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space["3xl"], gap: space.md }}
     >
       <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
@@ -121,7 +122,7 @@ export default function Capabilities() {
               ))}
         </InsetGroup>
       )}
-      {loading && tab !== "Commands" && <T variant="footnote" tone="secondary">Loading…</T>}
+      {loading && tab !== "Commands" && <Working label="Loading…" />}
       {empty && (
         <Empty
           icon={tab === "Commands" ? "command" : "sparkles"}

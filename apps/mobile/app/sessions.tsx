@@ -1,7 +1,9 @@
+import { LoadingPlaceholder } from "../src/ui/MagicLoading";
+import { useDockInset } from "../src/ui/useDockInset";
 // Resume a session another coding agent saved on the computer.
 import { router, Stack } from "expo-router";
 import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { Section } from "../src/features/settings/common";
 import { type ProviderKind, type SavedSession } from "../src/state/protocol";
 import { homeOf, shortPath } from "../src/state/projectList";
@@ -15,9 +17,9 @@ import { Button, Empty, ErrorBanner, Page } from "../src/ui/primitives";
 import { ProviderMark } from "../src/ui/ProviderMark";
 import { ListSearch } from "../src/ui/Search";
 import { space, useTheme } from "../src/ui/theme";
-import { Working } from "../src/ui/Working";
 
 export default function Sessions() {
+  const dockInset = useDockInset(true);
   const { colors } = useTheme();
   // The machine whose saved sessions are listed: the computer the phone is at, or another live one while it is away.
   const { choice, pick } = useMachineChoice();
@@ -30,11 +32,12 @@ export default function Sessions() {
   const [sessions, setSessions] = useState<SavedSession[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const agent = providers.find((p) => p.kind === provider);
   const unavailable = agent && !agent.available;
   useEffect(() => {
     if (unavailable) {
+      setBusy(false);
       setSessions([]);
       setCursor(null);
       return;
@@ -81,9 +84,15 @@ export default function Sessions() {
       .finally(() => setBusy(false));
   };
   return (
-    <Page grouped>
+    <Page grouped bottomClearance={dockInset}>
       <Stack.Screen options={{ headerStyle: { backgroundColor: colors.grouped } }} />
-      <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+      {Platform.OS === "ios" ? (
+        <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+      ) : (
+        <View style={{ marginBottom: space.md }}>
+          <ListSearch value={query} onChangeText={setQuery} placeholder="Search title or project" />
+        </View>
+      )}
       <Section first footer="Continue work you started in another coding agent.">
         {choice ? (
           <ListRow title="Machine" leading="laptopcomputer" value={choice.name} valueMenu={choiceMenu(choice, pick)} />
@@ -108,9 +117,16 @@ export default function Sessions() {
           detail={agent.unavailable_reason ?? `Install ${agent.display_name} on your computer to resume its sessions.`}
         />
       ) : busy && !sessions.length ? (
-        <View style={{ marginVertical: space.xl }}>
-          <Working label="Loading sessions" />
-        </View>
+        <Section title="Sessions">
+          <LoadingPlaceholder label="Loading sessions">
+            {[0, 1, 2].map((key) => (
+              <View key={key} style={{ paddingHorizontal: space.md, paddingVertical: space.md, gap: 8 }}>
+                <View style={{ width: `${62 - key * 10}%`, height: 16, borderRadius: 8, backgroundColor: colors.raised }} />
+                <View style={{ width: `${42 + key * 8}%`, height: 12, borderRadius: 6, backgroundColor: colors.muted + "55" }} />
+              </View>
+            ))}
+          </LoadingPlaceholder>
+        </Section>
       ) : !sessions.length ? (
         <Empty
           icon="clock"

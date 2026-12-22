@@ -42,6 +42,7 @@ import { Button } from '../kit/Button.tsx'
 import { callThread, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { copyText } from '../transcript/store.ts'
+import { controlsFor } from '../kit/controls.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Rise } from '../motion/kit.tsx'
@@ -740,7 +741,7 @@ const CodeChunk = memo(function CodeChunk({ document, start, end, mark, content,
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   return <div ref={node} testId={`dock-code-chunk-${start}`} onMouseUp={chunkMouseUp(renderer, node, start, end, { content, onSelectLines })} style={{ display: 'flex', height: (end - start) * 20, width: '100%', minWidth: 0, position: 'relative' }}>
-    {mark !== undefined && <div testId="dock-code-line-mark" style={{ position: 'absolute', left: 0, right: 0, top: (mark - 1 - start) * 20, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(51, 134, 214, 0.14)' : 'rgba(1, 105, 204, 0.08)', pointerEvents: 'none' }} />}
+    {mark !== undefined && <div testId="dock-code-line-mark" style={{ position: 'absolute', left: 0, right: 0, top: (mark - 1 - start) * 20, height: 20, backgroundColor: controlsFor(t).acc(t.variant === 'dark' ? 0.14 : 0.08), pointerEvents: 'none' }} />}
     <text style={{ width: 44, flexShrink: 0, paddingRight: 10, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20, color: t.textTertiary, textAlign: 'right', userSelect: 'none' }}>{Array.from({ length: end - start }, (_, i) => String(start + i + 1)).join('\n')}</text>
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
   </div>

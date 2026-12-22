@@ -1,6 +1,7 @@
-import { Stack, usePreventRemove } from "expo-router";
+import { Stack, useCanGoBack, usePreventRemove } from "expo-router";
 import {
   useCallback,
+  useLayoutEffect,
   useEffect,
   useMemo,
   useRef,
@@ -24,10 +25,16 @@ import {
 } from "../components/liquid/MorphingSurface";
 import { IconButton, T } from "./primitives";
 import { useTheme } from "./theme";
+import { BlurTargetView } from "expo-blur";
+import { GlassTarget } from "./ActivitySurface";
+
 import { SHEET } from "../components/liquid/motion";
 import { haptics } from "./haptics";
 import { SheetGrabber } from "./Sheet";
 import { boundRemoval } from "./sheetRemoval";
+
+// Transparent routes sample the last base page, never their own render tree.
+const sheetTarget: { current: View | null } = { current: null };
 
 type ScreenLayoutProps = Parameters<
   NonNullable<ComponentProps<typeof Stack>["screenLayout"]>
@@ -63,7 +70,7 @@ export function AndroidHeader({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const focused = useRouteFocused({ navigation, route });
-  const canGoBack = navigation.canGoBack();
+  const canGoBack = useCanGoBack();
   const title =
     typeof options.headerTitle === "string"
       ? options.headerTitle
@@ -80,7 +87,7 @@ export function AndroidHeader({
     >
       <View
         style={{
-          minHeight: 60,
+          minHeight: 54,
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
@@ -90,8 +97,8 @@ export function AndroidHeader({
           options.headerLeft(itemProps)
         ) : canGoBack && !sheet ? (
           <IconButton
-            name="arrow.left"
-            label="Go back"
+            name="chevron.left"
+            label="Back"
             onPress={() => navigation.goBack()}
           />
         ) : null}
@@ -99,7 +106,7 @@ export function AndroidHeader({
           {typeof options.headerTitle === "function" ? (
             options.headerTitle({ children: title, tintColor: colors.ink })
           ) : (
-            <T variant="title" accessibilityRole="header" numberOfLines={1}>
+            <T variant="headline" style={{ textAlign: route.name === "workspace" ? "center" : "auto" }} accessibilityRole="header" numberOfLines={1}>
               {title}
             </T>
           )}
@@ -125,6 +132,7 @@ export function AndroidHeader({
 }
 
 export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const focused = useRouteFocused(props);
   const [open, setOpen] = useState(true);
@@ -207,13 +215,6 @@ export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
     disablePrevention();
     props.navigation.dispatch(action);
   }, [allowRemove, disablePrevention, props.navigation]);
-  // The sheet takes the page's colour (`headerStyle.backgroundColor`, the same
-  // option a grouped page sets for iOS) so the header is part of one surface
-  // under the sheet's rounded top, never a lighter block above the page.
-  const { colors } = useTheme();
-  const page =
-    (StyleSheet.flatten(props.options.headerStyle) as { backgroundColor?: string } | undefined)
-      ?.backgroundColor ?? colors.surface;
   const detents = props.options.sheetAllowedDetents;
   const compactHeight =
     Array.isArray(detents) && typeof detents[0] === "number" ? detents[0] : 0.9;
@@ -242,31 +243,35 @@ export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
             },
           ]}
         >
-          <MorphingSurface
-            open={open}
-            onClosed={closed}
-            slideFromBottom
-            heightFraction={expanded ? 1 : compactHeight}
-            bottomInset={Math.max(insets.bottom, 12)}
-            offset={drag}
-            touchBias={touchBias}
-            releaseVelocity={releaseVelocity}
-            background={typeof page === "string" ? page : colors.surface}
-            style={{ flex: 1 }}
-          >
-            <GestureDetector gesture={gesture}>
-              <View collapsable={false}>
-                <SheetGrabber />
-                <AndroidHeader
-                  {...props}
-                  sheet
-                  expanded={expanded}
-                  onExpand={() => setExpanded((value) => !value)}
-                />
-              </View>
-            </GestureDetector>
-            {children}
-          </MorphingSurface>
+          <GlassTarget.Provider value={sheetTarget}>
+            <MorphingSurface
+              open={open}
+              onClosed={closed}
+              slideFromBottom
+              heightFraction={expanded ? 1 : compactHeight}
+              bottomInset={Math.max(insets.bottom, 12)}
+              offset={drag}
+              touchBias={touchBias}
+              releaseVelocity={releaseVelocity}
+              style={{ flex: 1 }}
+            >
+              {props.route.name === "connect" && (
+                <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.background + "99" }]} />
+              )}
+              <GestureDetector gesture={gesture}>
+                <View collapsable={false}>
+                  <SheetGrabber />
+                  {props.route.name !== "composer-options" && <AndroidHeader
+                    {...props}
+                    sheet
+                    expanded={expanded}
+                    onExpand={() => setExpanded((value) => !value)}
+                  />}
+                </View>
+              </GestureDetector>
+              {children}
+            </MorphingSurface>
+          </GlassTarget.Provider>
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -275,13 +280,25 @@ export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
 
 function AndroidScene({ children, ...props }: ScreenLayoutProps) {
   const focused = useRouteFocused(props);
+  const base = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (focused) sheetTarget.current = base.current;
+  }, [focused]);
+  useLayoutEffect(() => {
+    const node = base.current;
+    return () => {
+      if (sheetTarget.current === node) sheetTarget.current = null;
+    };
+  }, []);
   return (
-    <View
-      style={{ flex: 1 }}
-      importantForAccessibility={focused ? "auto" : "no-hide-descendants"}
-    >
-      {children}
-    </View>
+    <BlurTargetView ref={base} style={{ flex: 1 }}>
+      <View
+        style={{ flex: 1 }}
+        importantForAccessibility={focused ? "auto" : "no-hide-descendants"}
+      >
+        {children}
+      </View>
+    </BlurTargetView>
   );
 }
 

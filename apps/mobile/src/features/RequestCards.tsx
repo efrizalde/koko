@@ -1,3 +1,4 @@
+import { Working } from "../ui/Working";
 // The daemon's summoned request cards on the phone: sign-in (`koko_request_login`), a command's
 // password prompt (`koko_askpass`), a macOS permission (`koko_request_permission`) and "point
 // for me" (`koko_request_pick`), plus the one quiet line a settled card leaves behind. Copy,
@@ -49,7 +50,7 @@ import { problemLook, type ProblemModel } from "../state/problems";
 import { ProblemRow } from "../ui/Problem";
 import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
-import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
 import { useForegroundNow } from "../ui/useForegroundNow";
 
@@ -526,7 +527,7 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
           onSubmitEditing={send}
           placeholder={copy.placeholder}
           placeholderTextColor={colors.muted}
-          selectionColor={colors.accent}
+          {...inputSelection(colors)}
           underlineColorAndroid="transparent"
           style={[typography.callout, { flex: 1, color: colors.ink, paddingVertical: space.sm, letterSpacing: 0, fontFamily: shown || !input.secret ? MONO : undefined }]}
         />
@@ -738,9 +739,9 @@ function PickBrowser({ approval, folder }: { approval: ApprovalRequest; folder: 
         )}
       </View>
       {entries === null && !error ? (
-        <T variant="footnote" tone="muted" style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
-          Loading…
-        </T>
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.md }}>
+          <Working label="Loading…" />
+        </View>
       ) : (
         shown.map((entry) => (
           <Tap
