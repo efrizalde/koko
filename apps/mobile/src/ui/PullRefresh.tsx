@@ -1,17 +1,72 @@
-import { useMemo, type PropsWithChildren } from "react";
-import { Platform, RefreshControl, View, type RefreshControlProps } from "react-native";
+import { useEffect, useMemo, type PropsWithChildren } from "react";
+import { PixelRatio, Platform, RefreshControl, View, type RefreshControlProps } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedProps,
   useAnimatedStyle,
+  useDerivedValue,
+  withDelay,
+  withRepeat,
+  withTiming,
   useReducedMotion,
   useSharedValue,
   withSpring,
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { LoadingRing } from "./MagicLoading";
-import { Icon } from "./primitives";
+import Svg, { Path } from "react-native-svg";
+import { useLoadingMotion } from "./MagicLoading";
+import { frames, grid, stages, steps, track } from "./refreshPixels";
 import { useTheme } from "./theme";
+
+const PixelPath = Animated.createAnimatedComponent(Path);
+const threshold = 48;
+
+function PixelRefresh({ refreshing, pull }: { refreshing: boolean; pull?: SharedValue<number> }) {
+  const { colors } = useTheme();
+  const moving = useLoadingMotion();
+  const phase = useSharedValue(0);
+  const rotation = useSharedValue(0);
+  const density = PixelRatio.get();
+  const size = grid * Math.max(1, Math.round(22 * density / grid)) / density;
+
+  useEffect(() => {
+    if (!moving || !refreshing) return;
+    const duration = pull ? 170 : 340;
+    if (pull) phase.set(5);
+    phase.set(withTiming(stages, { duration, easing: Easing.linear }));
+    rotation.set(withDelay(duration, withRepeat(
+      withTiming(steps, { duration: 1000, easing: Easing.linear }), -1,
+    )));
+    return () => {
+      cancelAnimation(phase);
+      cancelAnimation(rotation);
+      rotation.set(0);
+      phase.set(0);
+    };
+  }, [moving, refreshing, pull, phase, rotation]);
+
+  // Follow both directions before release. The native control only reports
+  // the release, so it plays the complete transition from frame zero.
+  const frame = useDerivedValue(() => {
+    if (!moving) return refreshing ? stages : 0;
+    if (refreshing) {
+      const stage = Math.max(pull ? 5 : 0, Math.floor(phase.get()));
+      return stage + Math.floor(rotation.get()) % steps;
+    }
+    return Math.round(Math.min(1, Math.max(0, ((pull?.get() ?? 0) - 22) / (threshold - 22))) * 5);
+  });
+  const ink = useAnimatedProps(() => ({ d: frames[frame.get()] }));
+  const base = useAnimatedProps(() => ({ fillOpacity: Math.min(1, frame.get() / 5) * 0.2 }));
+  return (
+    <Svg width={size} height={size} viewBox={`0 0 ${grid} ${grid}`} accessible={false}>
+      <PixelPath d={track} fill={colors.prominent} animatedProps={base} />
+      <PixelPath fill={colors.prominent} animatedProps={ink} />
+    </Svg>
+  );
+}
 
 // Keep native overscroll, insets and refresh callbacks. Once the pull commits,
 // hand the animation to a non-interactive sibling above the scrolling content.
@@ -29,7 +84,7 @@ export function RefreshBadge({ label, top = 12 }: { label: string; top?: number 
     <View accessible accessibilityLabel={label} accessibilityRole="progressbar" pointerEvents="none"
       style={{ position: "absolute", top, alignSelf: "center", zIndex: 5, borderRadius: 22,
         backgroundColor: colors.surface, borderColor: colors.line, borderWidth: 1, padding: 10 }}>
-      <LoadingRing size={22} />
+      <PixelRefresh refreshing />
     </View>
   );
 }
@@ -71,7 +126,7 @@ export function PullRefresh({
           .onEnd((event) => {
             if (
               fromTop.get() &&
-              (pull.get() > 48 || (pull.get() > 24 && event.velocityY > 1200))
+              (pull.get() > threshold || (pull.get() > 24 && event.velocityY > 1200))
             )
               scheduleOnRN(onRefresh);
           })
@@ -84,10 +139,7 @@ export function PullRefresh({
   const indicator = useAnimatedStyle(() => ({
     opacity: refreshing ? 1 : Math.min(1, pull.get() / 32),
     transform: [
-      { translateY: reduced ? 8 : refreshing ? 16 : pull.get() - 28 },
-      {
-        scaleX: reduced || refreshing ? 1 : 1 + Math.min(pull.get(), 64) / 256,
-      },
+      { translateY: reduced ? 8 : refreshing ? 16 : Math.min(16, pull.get() - 28) },
     ],
   }));
   if (Platform.OS !== "android") return (
@@ -119,11 +171,9 @@ export function PullRefresh({
           indicator,
         ]}
       >
-        {refreshing ? (
-          <View accessible accessibilityRole="progressbar" accessibilityLabel={label}><LoadingRing size={22} /></View>
-        ) : (
-          <Icon name="arrow.clockwise" size={19} />
-        )}
+        <View accessible={refreshing} accessibilityRole="progressbar" accessibilityLabel={label}>
+          <PixelRefresh refreshing={refreshing} pull={pull} />
+        </View>
       </Animated.View>
     </View>
   );
