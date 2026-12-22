@@ -1,54 +1,127 @@
-import { View } from "react-native";
+import { useMemo } from "react";
+import { PixelRatio, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { T } from "./primitives";
-import { useTheme } from "./theme";
 
 type Mood = "welcome" | "pair" | "empty" | "offline";
 
-// A 36 × 30 pixel grid, shared by first run, the pairing sheet and Home.
+// Each letter is one pixel. Merge horizontal runs by colour so the native
+// SVG renderer only needs a handful of paths, even for the detailed hair.
+const palette: Record<string, string> = {
+  k: "#18252B", d: "#344452", t: "#597081", w: "#FFFFFF",
+  h: "#EEFFB6", l: "#BEF661", g: "#8BD443", s: "#479650", a: "#245D4D",
+  f: "#FFE7CE", p: "#FFBEA7", b: "#FB8B87", r: "#AA485F",
+};
+
+// Lime bob, crossed clips and an oversized zip-up hoodie.
+const portrait = [
+  "..................kkkk..........",
+  "................kkglllk.........",
+  "...............klgkkkk..........",
+  "..............klgk..............",
+  "..........kkkkkllkkkkk..........",
+  ".......kkklllllhhlllllkkk.......",
+  ".....kkglllhhhhhhhhhllllgkk.....",
+  "....kglllhhhhllllllhhhlllgsk....",
+  "...kglllhhllllllllllllhlllgsk...",
+  "..kglllllllllllllllgllllllggsk..",
+  "..klllgllllglllllllgllllglggsk..",
+  ".kglllglllgllllglllglllllgllgsk.",
+  ".kllhhlllhhlllhglllhhlllhhllgsk.",
+  ".klhhlhlhhlllhhglhlhhhlhlhhggsk.",
+  "kglllllgllllllgglllglllglglggssk",
+  "kgllglgglllllggglllglllgkglggssk",
+  "kgllglgllglggsgglglggllgskgggssk",
+  "kgllggglgggsspsggggpsgllgkgggssk",
+  "kgllgglgssppffpsggspfpsggkgggssk",
+  "kgllgggsffffffffpsfffffpsklggssk",
+  "kglglgsffffffffffffffffffklggssk",
+  "kglglgkffffffffffffffffffklggssk",
+  "kslglgkffffffffffffffffffklggssk",
+  "ksgglgkffffffffffffffffffklggssk",
+  "ksgglgkffffffffffffffffffklggssk",
+  "ksggglkpffffffffffffffffpkgggssk",
+  ".ksgglgkpffffffffffffffpkglggsk.",
+  "kssggglskppffffffffffppksggggssk",
+  "kkssgsgsskkppffffffppkkssgsgsskk",
+  "..kksskkkglkkkkkkkkkklgkkksskk..",
+  "....kk.khlglgkppppkglglhk.kk....",
+  "......khlldglgkkkkglgdllhk......",
+  ".....khlllddglgkkglgddlllhk.....",
+  ".....kglgkdtdggllggdtdkglgk.....",
+  "....klllgkddwddkkddwddkglllk....",
+  "....kgllskddwddttddwddksllgk....",
+  "....ksggskdddddkkdddddksggsk....",
+  ".....kkkkkkkkkkkkkkkkkkkkkk.....",
+];
+
+const openEyes = [
+  "kkkkk", ".kwdk", ".kddk", ".ksgk", ".khlk", "..kk.",
+];
+const closedEyes = ["k...k", ".kkk."];
+const smileEyes = ["..kk.", ".k..k", "k...."];
+const sparkle = ["..g..", "..l..", "glhlg", "..l..", "..g.."];
+
+function portraitPaths(mood: Mood) {
+  const pixels = Array.from({ length: 40 }, () => Array<string>(48).fill("."));
+  function stamp(x: number, y: number, rows: string[], mirror = false) {
+    rows.forEach((row, j) => {
+      [...row].forEach((pixel, i) => {
+        if (pixel !== ".") pixels[y + j][x + (mirror ? row.length - i - 1 : i)] = pixel;
+      });
+    });
+  }
+  stamp(8, 1, portrait);
+  stamp(32, 14, ["k..k", ".kk.", ".kk.", "k..k"]);
+  stamp(33, 18, ["wwww"]);
+  const eyes = mood === "offline" ? closedEyes : mood === "welcome" ? smileEyes : openEyes;
+  const eyeY = mood === "offline" ? 24 : mood === "welcome" ? 23 : 21;
+  stamp(15, eyeY, eyes);
+  stamp(28, eyeY, eyes, true);
+  stamp(15, 26, ["pbbp"]);
+  stamp(29, 26, ["pbbp"]);
+  if (mood === "offline") {
+    stamp(23, 27, ["kk"]);
+    stamp(41, 5, ["tttt", "...t", "..t.", ".t..", "tttt"]);
+    stamp(39, 11, ["ttt", ".t.", "ttt"]);
+  } else {
+    stamp(22, 26, mood === "welcome" ? ["kkkk", "krrk", ".bb."] : ["k..k", ".kk."]);
+    stamp(4, 11, sparkle);
+    stamp(39, 7, sparkle);
+  }
+  if (mood === "welcome") {
+    stamp(3, 23, [
+      "..kk.kk...", ".kfkkpfk..", ".kffpffkk.", "kkffffffk.", "kffffffpk.",
+      "kpffffpk..", ".kppppkk..", "..kkkkdgk.", "...khlldgk", "....kglllk", ".....ksggk", "......kkk.",
+    ]);
+  } else if (mood === "pair") {
+    stamp(32, 25, [
+      ".kkkkkkkkk.", "kdtttttttdk", "kdkkkkkkkdk", "kdklllllkdk", "kdklaaalkdk",
+      "kdklalalkdk", "kdklaaalkdk", "kdklllllkdk", "kdkkkkkkkdk", "kdtdwwdtdkk",
+      "kdddddddkfk", ".kkkkkkkpfk", "..kgllgkkk.", "..kkkkkk...",
+    ]);
+  } else if (mood === "empty") {
+    stamp(40, 22, ["..g..", ".glg.", "..g.."]);
+  }
+  const paths = new Map<string, string>();
+  pixels.forEach((row, y) => {
+    for (let x = 0; x < row.length;) {
+      const key = row[x];
+      const start = x++;
+      while (row[x] === key) x++;
+      if (key !== ".") paths.set(key, (paths.get(key) ?? "") + `M${start} ${y}h${x - start}v1H${start}z`);
+    }
+  });
+  return [...paths];
+}
+
 export function KokoPal({ mood, size = 180 }: { mood: Mood; size?: number }) {
-  const { dark, colors } = useTheme();
-  const lime = "#BFF570";
-  const shade = "#88BD49";
-  const screen = "#17281F";
-  const green = dark ? "#72E3BB" : "#087E61";
+  const paths = useMemo(() => portraitPaths(mood), [mood]);
+  // Keep every pixel boundary aligned to a physical screen pixel.
+  const unit = Math.max(1, Math.round((size * PixelRatio.get()) / 48)) / PixelRatio.get();
   return (
-    <Svg accessible={false} width={size} height={(size * 5) / 6} viewBox="0 0 36 30">
-      <Path fill={dark ? "#263442" : "#DFE7F0"} d="M5 26h26v1H5z" />
-      {mood === "empty" && <Path fill={green} d="M17 8V5h-3V4h-1V2h3v1h1v1h1V3h2V2h3v2h-1v1h-4v3z" />}
-      {mood === "welcome" && (
-        <Path fill={dark ? lime : shade} d="M28 16h3v-1h-1v-5h1v1h2v-1h1v5h-1v2h-1v1h-4zM5 16h2v4H5z" />
-      )}
-      <Path
-        fill={dark ? "#101419" : "#32482C"}
-        d="M7 9h1V8h1V7h18v1h1v1h1v13h-1v1h-1v1h-2v2h-4v-2h-6v2h-4v-2H9v-1H8v-1H7z"
-      />
-      <Path fill={shade} d="M11 23h3v2h-3zM21 23h3v2h-3zM9 20h18v3H9z" />
-      <Path fill={lime} d="M8 10h1V9h1V8h16v1h1v1h1v11h-2v1H10v-1H8z" />
-      <Path fill="#E6FFB9" d="M10 9h8v1h-8z" />
-      <Path fill={screen} d="M10 11h1v-1h14v1h1v8h-1v1H11v-1h-1z" />
-      {mood === "offline" ? (
-        <>
-          <Path fill={lime} d="M12 15h4v1h-4zM20 15h4v1h-4z" />
-          <Path fill={colors.secondary} d="M28 6h3v1h-1v1h1v1h-3V8h1V7h-1zM32 1h3v1h-1v1h1v1h-3V3h1V2h-1z" />
-        </>
-      ) : (
-        <>
-          <Path fill={green} d="M2 10h1v1h1v1H3v1H2v-1H1v-1h1zM32 4h1v1h1v1h-1v1h-1V6h-1V5h1z" />
-          <Path fill={lime} d="M13 13h2v3h-2zM21 13h2v3h-2zM16 16h1v1h-1zM17 17h2v1h-2zM19 16h1v1h-1z" />
-          <Path fill="#FFAB94" d="M11 16h2v1h-2zM23 16h2v1h-2z" />
-        </>
-      )}
-      {mood === "pair" && (
-        <>
-          <Path fill="white" d="M24 15h10v10H24z" />
-          <Path
-            fill={screen}
-            fillRule="evenodd"
-            d="M25 16h3v3h-3zM26 17h1v1h-1zM30 16h3v3h-3zM31 17h1v1h-1zM25 21h3v3h-3zM26 22h1v1h-1zM30 20h1v1h-1zM31 21h2v1h-2zM32 23h1v1h-1zM29 23h1v1h-1z"
-          />
-        </>
-      )}
+    <Svg accessible={false} width={unit * 48} height={unit * 40} viewBox="0 0 48 40">
+      {paths.map(([key, d]) => <Path key={key} fill={palette[key]} d={d} />)}
     </Svg>
   );
 }

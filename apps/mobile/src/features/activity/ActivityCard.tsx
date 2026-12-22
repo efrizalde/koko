@@ -332,7 +332,7 @@ function SuggestionBlock({
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <Icon name="sparkles" size={14} color={dark ? colors.prominent : colors.positive} />
-        <T variant="caption" tone="secondary" style={{ flex: 1 }}>Suggested replies{short.length ? " · Hold to send" : ""}</T>
+        <T variant="caption" tone="secondary" style={{ flex: 1 }}>Suggested replies</T>
         {busy && <Busy size="small" color={colors.secondary} accessibilityLabel="Sending" />}
         {showCustom && !short.length && (
           <MiniIconButton name="pencil" label={customLabel} onPress={onCustom} disabled={disabled || busy} />

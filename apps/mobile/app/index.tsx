@@ -518,7 +518,7 @@ export default function Home() {
   useFocusEffect(useCallback(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       if (router.canGoBack()) return false;
-      confirm({ title: "Exit Koko?", confirm: "Exit", destructive: false, onConfirm: () => BackHandler.exitApp() });
+      confirm({ title: "Exit Koko?", confirm: "Exit", destructive: true, onConfirm: () => BackHandler.exitApp() });
       return true;
     });
     return () => subscription.remove();
