@@ -6,61 +6,61 @@ import { T } from "./primitives";
 type Mood = "welcome" | "pair" | "empty" | "offline";
 
 // Each letter is one pixel. Merge horizontal runs by colour so the native
-// SVG renderer only needs a handful of paths, even for the detailed hair.
+// SVG renderer draws at most three paths per pose.
 const palette: Record<string, string> = {
-  k: "#18252B", d: "#344452", t: "#597081", w: "#FFFFFF",
-  h: "#EEFFB6", l: "#BEF661", g: "#8BD443", s: "#479650", a: "#245D4D",
-  f: "#FFE7CE", p: "#FFBEA7", b: "#FB8B87", r: "#AA485F",
+  k: "#20313A",
+  l: "#B9F562",
+  w: "#FFF9E9",
 };
 
 // Lime bob, crossed clips and an oversized zip-up hoodie.
 const portrait = [
   "..................kkkk..........",
-  "................kkglllk.........",
-  "...............klgkkkk..........",
-  "..............klgk..............",
+  "................kkllllk.........",
+  "...............kllkkkk..........",
+  "..............kllk..............",
   "..........kkkkkllkkkkk..........",
-  ".......kkklllllhhlllllkkk.......",
-  ".....kkglllhhhhhhhhhllllgkk.....",
-  "....kglllhhhhllllllhhhlllgsk....",
-  "...kglllhhllllllllllllhlllgsk...",
-  "..kglllllllllllllllgllllllggsk..",
-  "..klllgllllglllllllgllllglggsk..",
-  ".kglllglllgllllglllglllllgllgsk.",
-  ".kllhhlllhhlllhglllhhlllhhllgsk.",
-  ".klhhlhlhhlllhhglhlhhhlhlhhggsk.",
-  "kglllllgllllllgglllglllglglggssk",
-  "kgllglgglllllggglllglllgkglggssk",
-  "kgllglgllglggsgglglggllgskgggssk",
-  "kgllggglgggsspsggggpsgllgkgggssk",
-  "kgllgglgssppffpsggspfpsggkgggssk",
-  "kgllgggsffffffffpsfffffpsklggssk",
-  "kglglgsffffffffffffffffffklggssk",
-  "kglglgkffffffffffffffffffklggssk",
-  "kslglgkffffffffffffffffffklggssk",
-  "ksgglgkffffffffffffffffffklggssk",
-  "ksgglgkffffffffffffffffffklggssk",
-  "ksggglkpffffffffffffffffpkgggssk",
-  ".ksgglgkpffffffffffffffpkglggsk.",
-  "kssggglskppffffffffffppksggggssk",
-  "kkssgsgsskkppffffffppkkssgsgsskk",
-  "..kksskkkglkkkkkkkkkklgkkksskk..",
-  "....kk.khlglgkppppkglglhk.kk....",
-  "......khlldglgkkkkglgdllhk......",
-  ".....khlllddglgkkglgddlllhk.....",
-  ".....kglgkdtdggllggdtdkglgk.....",
-  "....klllgkddwddkkddwddkglllk....",
-  "....kgllskddwddttddwddksllgk....",
-  "....ksggskdddddkkdddddksggsk....",
+  ".......kkklllllwwlllllkkk.......",
+  ".....kkllllwwwwwwwwwlllllkk.....",
+  "....kllllwwwwllllllwwwllllkk....",
+  "...kllllwwllllllllllllwllllkk...",
+  "..klllllllllllllllllllllllllkk..",
+  "..klllllllllllllllllllllllllkk..",
+  ".klllllllllllllllllllllllllllkk.",
+  ".kllwwlllwwlllwllllwwlllwwlllkk.",
+  ".klwwlwlwwlllwwllwlwwwlwlwwllkk.",
+  "kllllllllllllllllllllllllllllkkk",
+  "klllllllllllllllllllllllkllllkkk",
+  "kllllllllllllkllllllllllkklllkkk",
+  "kllllllllllkkwklllllkllllklllkkk",
+  "klllllllkkkwwwkkllkkwlkklklllkkk",
+  "kllllllkwwwwwwwwkkwwwwwkkklllkkk",
+  "klllllkwwwwwwwwwwwwwwwwwwklllkkk",
+  "klllllkwwwwwwwwwwwwwwwwwwklllkkk",
+  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
+  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
+  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
+  "kkllllklwwwwwwwwwwwwwwwwlklllkkk",
+  ".kkllllklwwwwwwwwwwwwwwlkllllkk.",
+  "kkkllllkkllwwwwwwwwwwllkkllllkkk",
+  "kkkklklkkkkllwwwwwwllkkkklklkkkk",
+  "..kkkkkkkllkkkkkkkkkkllkkkkkkk..",
+  "....kk.kwllllkllllkllllwk.kk....",
+  "......kwllklllkkkklllkllwk......",
+  ".....kwlllkklllkklllkklllwk.....",
+  ".....klllkklkllllllklkklllk.....",
+  "....kllllkkkwkkkkkkwkkkllllk....",
+  "....klllkkkkwkkllkkwkkkklllk....",
+  "....kkllkkkkkkkkkkkkkkkkllkk....",
   ".....kkkkkkkkkkkkkkkkkkkkkk.....",
 ];
 
 const openEyes = [
-  "kkkkk", ".kwdk", ".kddk", ".ksgk", ".khlk", "..kk.",
+  "kkkkk", ".kwkk", ".kkkk", ".kklk", ".kwlk", "..kk.",
 ];
 const closedEyes = ["k...k", ".kkk."];
 const smileEyes = ["..kk.", ".k..k", "k...."];
-const sparkle = ["..g..", "..l..", "glhlg", "..l..", "..g.."];
+const sparkle = ["..l..", "..l..", "llwll", "..l..", "..l.."];
 
 function portraitPaths(mood: Mood) {
   const pixels = Array.from({ length: 40 }, () => Array<string>(48).fill("."));
@@ -78,30 +78,30 @@ function portraitPaths(mood: Mood) {
   const eyeY = mood === "offline" ? 24 : mood === "welcome" ? 23 : 21;
   stamp(15, eyeY, eyes);
   stamp(28, eyeY, eyes, true);
-  stamp(15, 26, ["pbbp"]);
-  stamp(29, 26, ["pbbp"]);
+  stamp(15, 26, ["llll"]);
+  stamp(29, 26, ["llll"]);
   if (mood === "offline") {
     stamp(23, 27, ["kk"]);
-    stamp(41, 5, ["tttt", "...t", "..t.", ".t..", "tttt"]);
-    stamp(39, 11, ["ttt", ".t.", "ttt"]);
+    stamp(41, 5, ["llll", "...l", "..l.", ".l..", "llll"]);
+    stamp(39, 11, ["lll", ".l.", "lll"]);
   } else {
-    stamp(22, 26, mood === "welcome" ? ["kkkk", "krrk", ".bb."] : ["k..k", ".kk."]);
+    stamp(22, 26, mood === "welcome" ? ["kkkk", "kllk", ".kk."] : ["k..k", ".kk."]);
     stamp(4, 11, sparkle);
     stamp(39, 7, sparkle);
   }
   if (mood === "welcome") {
     stamp(3, 23, [
-      "..kk.kk...", ".kfkkpfk..", ".kffpffkk.", "kkffffffk.", "kffffffpk.",
-      "kpffffpk..", ".kppppkk..", "..kkkkdgk.", "...khlldgk", "....kglllk", ".....ksggk", "......kkk.",
+      "..kk.kk...", ".kwkkwwk..", ".kwwkwwkk.", "kkwwwwwwk.", "kwwwwwwlk.",
+      "klwwwwlk..", ".kwwwwkk..", "..kkkkklk.", "...kwllklk", "....kllllk", ".....kkllk", "......kkk.",
     ]);
   } else if (mood === "pair") {
     stamp(32, 25, [
-      ".kkkkkkkkk.", "kdtttttttdk", "kdkkkkkkkdk", "kdklllllkdk", "kdklaaalkdk",
-      "kdklalalkdk", "kdklaaalkdk", "kdklllllkdk", "kdkkkkkkkdk", "kdtdwwdtdkk",
-      "kdddddddkfk", ".kkkkkkkpfk", "..kgllgkkk.", "..kkkkkk...",
+      ".kkkkkkkkk.", "kwwwwwwwwwk", "kwkkkkkkkwk", "kwklllllkwk", "kwklkkklkwk",
+      "kwklklklkwk", "kwklkkklkwk", "kwklllllkwk", "kwkkkkkkkwk", "kwwwkkwwwkk",
+      "kkkkkkkkkwk", ".kkkkkkklwk", "..kllllkkk.", "..kkkkkk...",
     ]);
   } else if (mood === "empty") {
-    stamp(40, 22, ["..g..", ".glg.", "..g.."]);
+    stamp(40, 22, ["..l..", ".lll.", "..l.."]);
   }
   const paths = new Map<string, string>();
   pixels.forEach((row, y) => {
