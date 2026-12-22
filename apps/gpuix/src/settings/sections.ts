@@ -101,7 +101,7 @@ export const SETTINGS_SECTIONS = [
   section('outbox', 'machines', 'Outbox', 'waiting queued messages sync pending'),
   section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),
   // Paired devices
-  section('paired-devices', 'devices', 'Paired devices', 'phone pair qr code ipad iphone android invitation devices'),
+  section('paired-devices', 'devices', 'Pair a device', 'phone pair qr code ipad iphone android invitation devices paired revoke'),
   // Background activity
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage

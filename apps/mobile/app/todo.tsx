@@ -50,6 +50,7 @@ import {
   radius,
   space,
   useType,
+  inputSelection,
   useTheme,
 } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
@@ -117,7 +118,7 @@ function QuickAdd({
         editable={!disabled}
         onChangeText={setText}
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         returnKeyType="done"
         submitBehavior="submit"
         onSubmitEditing={submit}

@@ -182,3 +182,12 @@ test("a named Antigravity sign-in keeps agy's words in the detail and never says
   assert.equal(replaced.title, "Antigravity may have replaced MacBook's own sign-in");
   assert.doesNotMatch(replaced.body, /code/);
 });
+
+test("a refused branch switch keeps the daemon's sentence", () => {
+  const sentence = "toco-app-v2 has uncommitted changes, so Koko couldn't switch it to insurance/TOCOLARK-XXX/egp-harbolnas-1212-ui. Choose New worktree, or commit or stash them first.";
+  const problem = { kind: "conflict", subject: "branch_switch", detail: `${sentence}: git switch failed: error:\n\tlib/app.dart`, retryable: true };
+  const view = describeProblem(Object.assign(new Error(sentence), { data: { problem } }), { action: "send your message" });
+  assert.equal(view.title, "Couldn't send your message");
+  assert.equal(view.body, sentence);
+  assert.match(view.detail, /lib\/app\.dart/);
+});

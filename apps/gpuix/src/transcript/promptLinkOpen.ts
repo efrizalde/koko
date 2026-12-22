@@ -3,7 +3,7 @@
 import type { PromptLink } from '../../../../packages/koko-client/src/promptLinks.ts'
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { patchDraft, seedComposerDraft } from '../composer/store.ts'
-import { newThread } from '../nav/history.ts'
+import { newThread, openThread } from '../nav/history.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getState, selectDraft } from '../state.ts'
 import { setNav } from '../nav/store.ts'
@@ -25,5 +25,14 @@ export function openPromptLink(link: PromptLink) {
   if (provider) patchDraft({ provider: { kind: provider, instance: 'default' }, ...(link.model ? { models: { [provider]: { model: link.model } } } : {}) })
   const text = link.pullRequest ? `${link.text}\n\nPull request: ${link.pullRequest}` : link.text
   seedComposerDraft(`project:${project?.id ?? 'free'}`, { text })
+  if (link.removedInvisible) toast(`Removed ${link.removedInvisible} invisible character${link.removedInvisible === 1 ? '' : 's'} from the shared prompt.`)
+}
+
+/** A thread link that carries a prompt: open the thread, prefill its draft, never send.
+ *  Seeding appends, so words already drafted there stay. */
+export function openThreadPromptLink(link: { threadId: string; machineId?: string; text?: string; removedInvisible?: number }) {
+  openThread(link.threadId, link.machineId)
+  if (!link.text) return
+  seedComposerDraft(`thread:${link.threadId}`, { text: link.text })
   if (link.removedInvisible) toast(`Removed ${link.removedInvisible} invisible character${link.removedInvisible === 1 ? '' : 's'} from the shared prompt.`)
 }
