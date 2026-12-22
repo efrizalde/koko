@@ -14,7 +14,7 @@ import { FONTS } from './platform/fonts.ts'
 
 type Vars = Record<string, string>
 
-function hexToRgb(hex: string): [number, number, number, number] {
+export function hexToRgb(hex: string): [number, number, number, number] {
   const h = hex.replace('#', '')
   const full = h.length <= 4 ? [...h].map((c) => c + c).join('') : h
   const n = (i: number) => parseInt(full.slice(i, i + 2), 16)

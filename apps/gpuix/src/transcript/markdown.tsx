@@ -42,7 +42,7 @@ import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
 import { useTasks, openTask } from '../tasks/store.ts'
-import { goPage, openThread } from '../nav/history.ts'
+import { goPage } from '../nav/history.ts'
 import type { NoteSummary, TaskItem } from '../../../../packages/koko-client/src/types.ts'
 import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
@@ -64,7 +64,7 @@ import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
-import { openPromptLink } from './promptLinkOpen.ts'
+import { openPromptLink, openThreadPromptLink } from './promptLinkOpen.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -779,7 +779,7 @@ export async function openMarkdownHref(
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
     if (link.kind === 'prompt') { openPromptLink(link); return }
-    if (link.kind === 'thread') { openThread(link.threadId, link.machineId); return }
+    if (link.kind === 'thread') { openThreadPromptLink(link); return }
     if (link.kind === 'folder') {
       if (!threadId || !threadFilesAreLocal(threadId)) {
         reportError('Unable to open folder', new Error('This folder is on another computer. Open the chat on that computer.'))

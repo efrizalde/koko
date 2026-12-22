@@ -119,7 +119,7 @@ import {
   type FoldedPaste,
 } from "../state/largePaste";
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
-import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
+import { gutter, inputSelection, radius, useTextScale, useTheme, useType } from "../ui/theme";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { providerDisplayName } from "../state/protocol";
@@ -2680,7 +2680,7 @@ export const Composer = memo(function Composer({
             }}
             multiline
             editable={!departed}
-            selectionColor={colors.accent}
+            {...inputSelection(colors)}
             style={[
               type.body,
               { letterSpacing: 0,

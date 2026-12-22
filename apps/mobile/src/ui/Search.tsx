@@ -4,7 +4,7 @@ import { Stack } from "expo-router";
 import { useRef } from "react";
 import { Platform, TextInput, View } from "react-native";
 import { Icon, Tap } from "./primitives";
-import { maxScale, radius, space, useType, useTheme } from "./theme";
+import { inputSelection, maxScale, radius, space, useType, useTheme } from "./theme";
 import { isRightToLeftText } from "../../../../packages/koko-client/src/textDirection";
 
 /** An in-content search field: magnifier, text, clear button. */
@@ -47,7 +47,7 @@ export function SearchField({
         onSubmitEditing={onSubmit}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         autoFocus={autoFocus}
         autoCapitalize="none"
         autoCorrect={false}

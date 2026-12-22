@@ -1,7 +1,6 @@
 // Shared primitives and the active theme. Sizes mirror the desktop kit: 28px
 // rows and controls with a 10px radius, 14px UI text, SF Pro for UI and
 // JetBrains Mono for code.
-import { spawnSync } from 'node:child_process'
 import './locale.ts'
 import { createContext, useContext, type ReactNode } from 'react'
 import type { StyleDesc } from '@gpuix/react'
@@ -17,7 +16,7 @@ import { resolveScope } from './platform/translucency.ts'
 import { DESKTOP_MATERIAL } from './platform/desktopMaterial.ts'
 import { useWindowMaterial } from './shell/windowMaterial.ts'
 import { REDUCED_MOTION } from './platform/reducedMotion.ts'
-import { readSystemVariant } from './platform/systemPrefs.ts'
+import { LAUNCH_VARIANT } from './platform/launchVariant.ts'
 import { Icon } from './icons.tsx'
 import { reportIconVariant, savedIconSet } from './icons/iconSets.ts'
 import { ensureActivePackLoaded } from './icons/iconPackStore.ts'
@@ -26,16 +25,7 @@ import { EASE } from './motion/tokens.ts'
 import { maskSensitiveText } from './privacy/mask.ts'
 import { useMaskSensitive } from './privacy/setting.ts'
 
-function systemVariant(): 'dark' | 'light' {
-  const forced = process.env.KOKO_APPEARANCE
-  if (forced === 'dark' || forced === 'light') return forced
-  // Windows (`AppsUseLightTheme`) and Linux (GNOME `color-scheme`) at launch; GPUI's appearance follows it live (`shell/windowChrome.ts`).
-  if (process.platform !== 'darwin') return readSystemVariant() ?? 'light'
-  const r = spawnSync('defaults', ['read', '-g', 'AppleInterfaceStyle'], { encoding: 'utf8' })
-  return r.stdout?.trim() === 'Dark' ? 'dark' : 'light'
-}
-
-export const VARIANT = systemVariant()
+export const VARIANT = LAUNCH_VARIANT
 /** Reduce Motion, followed live (`platform/reducedMotion.ts`). */
 export { REDUCED_MOTION }
 /** Strong ease-out for UI entering or moving (Emil Kowalski's `--ease-out`). */

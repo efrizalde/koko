@@ -49,7 +49,7 @@ import { problemLook, type ProblemModel } from "../state/problems";
 import { ProblemRow } from "../ui/Problem";
 import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
-import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { AttentionDot } from "../ui/TaskGlyphs";
 import { useForegroundNow } from "../ui/useForegroundNow";
 
@@ -526,7 +526,7 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
           onSubmitEditing={send}
           placeholder={copy.placeholder}
           placeholderTextColor={colors.muted}
-          selectionColor={colors.accent}
+          {...inputSelection(colors)}
           underlineColorAndroid="transparent"
           style={[typography.callout, { flex: 1, color: colors.ink, paddingVertical: space.sm, letterSpacing: 0, fontFamily: shown || !input.secret ? MONO : undefined }]}
         />
