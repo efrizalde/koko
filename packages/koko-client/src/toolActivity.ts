@@ -1319,48 +1319,146 @@ export function unwrapShellCommand(value: string): string {
   return command
 }
 
+const REDIRECT_OPERATOR = /^\d*(?:>>?|<<?-?|&>>?)$/
+const REDIRECT_ATTACHED = /^\d*(?:>>?|<<?-?|&>>?|>&|<&)/
+
+/**
+ * The offset where the program after a `time`/`nice` prefix starts, or null
+ * to keep today's label. Conservative on purpose: only the option shapes
+ * below are recognized, and anything else (no program, an unknown option, a
+ * missing value, an environment assignment) bails whole, since naming the
+ * wrong program is worse than naming the wrapper.
+ */
+function wrapperProgramOffset(segment: string): number | null {
+  const spans = shellSpans(segment)
+  if (!spans || spans.length === 0) return null
+  let i = 0
+  let sawWrapper = false
+  while (i < spans.length) {
+    const tool = executable(spans[i]!.value)
+    if (tool !== "time" && tool !== "nice") break
+    sawWrapper = true
+    let j = i + 1
+    let optionsEnded = false
+    let program = -1
+    while (j < spans.length) {
+      const span = spans[j]!
+      const raw = segment.slice(span.start, span.end)
+      const value = span.value
+      if (!optionsEnded && REDIRECT_OPERATOR.test(raw)) { j += 2; continue }
+      if (!optionsEnded && REDIRECT_ATTACHED.test(raw) && raw.length > 1) { j += 1; continue }
+      if (optionsEnded) { program = j; break }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(value)) return null
+      const quoted = raw.startsWith("'") || raw.startsWith('"') || raw.startsWith("$'")
+      if (quoted) {
+        if (/^[-+]/.test(value)) return null
+        program = j; break
+      }
+      if (raw === "--") { optionsEnded = true; j += 1; continue }
+      if (tool === "nice" && /^[+-]\d+$/.test(raw)) { j += 1; continue }
+      if (raw.startsWith("--")) {
+        const eq = raw.indexOf("=")
+        const name = eq >= 0 ? raw.slice(2, eq) : raw.slice(2)
+        const attached = eq >= 0 ? raw.slice(eq + 1) : undefined
+        const booleanLongs = tool === "time" ? ["portability", "verbose", "append"] : []
+        const valueLongs = tool === "time" ? ["format", "output"] : ["adjustment"]
+        if (booleanLongs.includes(name) && attached === undefined) { j += 1; continue }
+        if (valueLongs.includes(name)) {
+          const val = attached ?? spans[j + 1]?.value
+          if (val === undefined || val === "") return null
+          if (tool === "nice" && !/^[+-]?\d+$/.test(val)) return null
+          j += attached === undefined ? 2 : 1
+          continue
+        }
+        return null
+      }
+      const cluster = spanCluster(span)
+      if (cluster !== null && cluster !== "") {
+        if (tool === "nice") {
+          if (!cluster.startsWith("n")) return null
+          const attached = attachedAfter(span, 2)
+          const val = attached || spans[j + 1]?.value
+          if (val === undefined || !/^[+-]?\d+$/.test(val)) return null
+          j += attached ? 1 : 2
+          continue
+        }
+        let consumedNext = false
+        let ok = true
+        for (let k = 0; k < cluster.length; k += 1) {
+          const letter = cluster[k]!
+          if ("pval".includes(letter)) continue
+          if (letter === "f" || letter === "o") {
+            const attached = attachedAfter(span, k + 2)
+            const val = attached || spans[j + 1]?.value
+            if (val === undefined || val === "") { ok = false; break }
+            consumedNext = !attached
+            break
+          }
+          ok = false; break
+        }
+        if (!ok) return null
+        j += consumedNext ? 2 : 1
+        continue
+      }
+      if (raw.startsWith("-") || raw.startsWith("+")) return null
+      program = j; break
+    }
+    if (program < 0 || program >= spans.length) return null
+    i = program
+  }
+  return sawWrapper ? spans[i]!.start : null
+}
+
+/** A segment with its `time`/`nice` prefix removed for naming, or the segment itself. */
+function stripWrapper(segment: string): string {
+  const offset = wrapperProgramOffset(segment.trimStart())
+  return offset === null ? segment : segment.trimStart().slice(offset)
+}
+
 function meaningfulCommandTokens(segment: string): string[] {
   // A PowerShell call operator leads the segment (`&"C:\tools\app.exe" run`):
   // the executable is the quoted path, unquoted by PowerShell's own rules.
   const text = segment.trim()
-  let tokens: string[]
   if (text.startsWith("&") && text[1] !== "&") {
     const rest = text.slice(1).trimStart()
     const first = psFirstToken(rest)
-    tokens = first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
-  } else {
-    tokens = shellTokens(segment)
+    return first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
   }
-  while (tokens.length > 0) {
-    const tool = executable(tokens[0]!)
-    if (tool === "rtk" || tool === "sudo") {
-      tokens.shift()
-      continue
+  // Look through wrappers for the program that names the work, interleaving
+  // the timer/priority strip with the older wrappers so either order works.
+  let rest = text
+  for (let pass = 0; pass < 8; pass += 1) {
+    const offset = wrapperProgramOffset(rest)
+    if (offset !== null) { rest = rest.slice(offset); continue }
+    const spans = shellSpans(rest)
+    const tokens = shellTokens(rest)
+    const tool = executable(tokens[0] ?? "")
+    const drop = (count: number) => {
+      if (!spans) return false
+      rest = count >= spans.length ? "" : rest.slice(spans[count]!.start)
+      return true
     }
+    if (tool === "rtk" || tool === "sudo") { if (!drop(1)) break; continue }
     if (tool === "command") {
       // A `-v`/`-V` lookup names itself; only the executing form is a wrapper.
       if (tokens[1] && /^-[pvV]*[vV][pvV]*$/.test(tokens[1])) break
-      tokens.shift()
+      if (!drop(1)) break
       continue
     }
     if (tool === "timeout") {
-      tokens.shift()
-      if (tokens[0] && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift()
+      const count = tokens[1] && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[1]) ? 2 : 1
+      if (!drop(count)) break
       continue
     }
     if (tool === "env") {
-      tokens.shift()
-      while (
-        tokens[0] &&
-        (tokens[0]!.startsWith("-") ||
-          /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]!))
-      )
-        tokens.shift()
+      let count = 1
+      while (tokens[count] && (tokens[count]!.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[count]!))) count += 1
+      if (!drop(count)) break
       continue
     }
     break
   }
-  return tokens
+  return shellTokens(rest)
 }
 
 function positionalArgs(args: readonly string[]): string[] {
@@ -1391,6 +1489,23 @@ function redirectTarget(args: readonly string[]): string | undefined {
   return undefined
 }
 
+/** The first `-g`/`--glob` file pattern in search args, with glob flags removed so their values are not operands. */
+function searchGlob(args: readonly string[]): { glob?: string; rest: string[] } {
+  const rest: string[] = []
+  let glob: string | undefined
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    let value: string | undefined
+    if (arg === "-g" || arg === "--glob") value = args[++i]
+    else if (arg.startsWith("--glob=")) value = arg.slice("--glob=".length)
+    else if (/^-g.+/.test(arg)) value = arg.slice(2)
+    else { rest.push(arg); continue }
+    const clean = value?.replace(/^(['"])(.*)\1$/, "$2")
+    if (glob === undefined && clean && !clean.startsWith("!")) glob = clean
+  }
+  return { glob, rest }
+}
+
 function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const command = unwrapShellCommand(rawCommand)
   const segments = shellSegments(command)
@@ -1411,8 +1526,10 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
     return readLine(compactPath(positional.at(-1)) || "a file", complete, positional.at(-1))
   }
   if (SEARCH_COMMANDS.has(tool)) {
-    const query = positional[0]
-    const path = positional.length > 1 ? compactPath(positional.at(-1)) : ""
+    const { glob, rest } = searchGlob(args)
+    const operands = positionalArgs(rest)
+    const query = operands[0]
+    const path = operands.length > 1 ? compactPath(operands.at(-1)) : glob ?? ""
     return line(
       "search",
       query && path
@@ -1474,7 +1591,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
         break
     }
   }
-  return line("command", compactText(segment || rawCommand), complete)
+  return line("command", compactText(stripWrapper(segment) || rawCommand), complete)
 }
 
 function titleLine(
@@ -1701,7 +1818,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   }
   if (matchesTool(SEARCH_TOOLS, tool, leaf) || /^(?:search|find)/.test(leaf)) {
     const query = inputString(input, ["pattern", "query"])
-    const path = compactPath(inputString(input, ["path", "directory", "cwd"]))
+    const path = compactPath(inputString(input, ["path", "directory", "cwd"])) || inputString(input, ["glob", "include"]) || ""
     const context = name.toLowerCase().includes("github") ? "GitHub" : ""
     return line(
       "search",
@@ -2030,8 +2147,17 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null
     }
-    case "command":
-      return command ? { kind: "command", command: compactText(unwrapShellCommand(command), 200) } : null
+    case "command": {
+      if (!command) return null
+      const unwrapped = unwrapShellCommand(command)
+      let named = stripWrapper(unwrapped)
+      if (named === unwrapped) {
+        const join = firstAndJoin(unwrapped)
+        const headTool = join ? executable(meaningfulCommandTokens(join.head.trim())[0] ?? "") : ""
+        if (join && (headTool === "cd" || headTool === "pushd")) named = `${join.head.trim()} && ${stripWrapper(join.rest.trim())}`
+      }
+      return { kind: "command", command: compactText(named, 200) }
+    }
     case "search": {
       const action = actions.find((candidate) => candidate.query)
       if (action?.query) return { kind: "query", query: action.query, ...(action.path ? { scope: action.path } : {}) }
@@ -2041,12 +2167,18 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
       }
       const query = inputString(input, ["pattern", "query"])
       if (query) {
-        const scope = inputString(input, ["path", "directory", "cwd"])
+        const scope = inputString(input, ["path", "directory", "cwd"]) ?? inputString(input, ["glob", "include"])
         return { kind: "query", query, ...(scope ? { scope } : {}) }
       }
       if (!operands) return null
       const nameAt = operands.args.findIndex((arg) => arg === "-name" || arg === "-iname")
-      const found = SEARCH_COMMANDS.has(operands.tool) ? operands.positional[0] : nameAt >= 0 ? operands.args[nameAt + 1] : operands.tool === "fd" ? operands.positional[0] : undefined
+      if (SEARCH_COMMANDS.has(operands.tool)) {
+        const { glob, rest } = searchGlob(operands.args)
+        const found = positionalArgs(rest)
+        const scope = found.length > 1 ? found.at(-1) : glob
+        return found[0] ? { kind: "query", query: found[0], ...(scope ? { scope } : {}) } : null
+      }
+      const found = nameAt >= 0 ? operands.args[nameAt + 1] : operands.tool === "fd" ? operands.positional[0] : undefined
       return found ? { kind: "query", query: found } : null
     }
     default:
