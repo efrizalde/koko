@@ -3,7 +3,7 @@
     "version": "0.4.0",
     "channel": "Stable",
     "date": "2026-12-22",
-    "summary": "Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 21 updates.",
+    "summary": "Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 22 updates.",
     "links": [
       {
         "label": "Prefill a thread draft from its link",
@@ -88,6 +88,10 @@
       {
         "label": "Show the running turn's checklist above the composer",
         "url": "https://github.com/efrizalde/koko/pull/1590"
+      },
+      {
+        "label": "Draw a page across its whole tab or full screen on Windows",
+        "url": "https://github.com/efrizalde/koko/pull/1592"
       }
     ]
   },

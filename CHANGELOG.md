@@ -2,7 +2,7 @@
 
 ### Stable 0.4.0 · 2026-12-22
 
-Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 21 updates.
+Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 22 updates.
 
 - [[client] feat(prompt-links): prefill a thread draft from its link](https://github.com/efrizalde/koko/pull/1432)
 - [[client] fix(attachments): treat generic-typed images as images](https://github.com/efrizalde/koko/pull/1454)
@@ -25,6 +25,7 @@ Mobile redesign around live activity, inline replies and approvals, plus desktop
 - [[desktop] feat(transcript): open an edited file in a new tab](https://github.com/efrizalde/koko/pull/1588)
 - [[desktop] fix(visuals): keep interactive pages live while the chat scrolls](https://github.com/efrizalde/koko/pull/1589)
 - [[desktop] feat(composer): show the running turn's checklist above the composer](https://github.com/efrizalde/koko/pull/1590)
+- [[desktop] fix(visuals): draw a page across its whole tab or full screen on Windows](https://github.com/efrizalde/koko/pull/1592)
 
 ### Stable 0.3.12 · 2026-12-21
 
