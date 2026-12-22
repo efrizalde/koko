@@ -1,4 +1,5 @@
 import { parseThreadLink } from "./forkMachine.ts";
+import { parseKokoMention } from "./userInput.ts";
 
 /** Chat destinations are resolved on the connected computer, never by the OS URL opener. */
 export type ChatLink =
@@ -8,6 +9,7 @@ export type ChatLink =
   | { kind: "koko"; target: KokoRefTarget; id: string }
   /** `koko://thread/<machine>/<thread>`: a thread, on the machine that holds it (absent: the one the reader is on). */
   | { kind: "thread"; threadId: string; machineId?: string }
+  | { kind: "folder"; path: string }
   | { kind: "unsupported" };
 
 /** What a `koko://<target>/<id>` reference points at: a note or a task of the connected computer. */
@@ -95,6 +97,8 @@ export function chatLink(href: string, basePath?: string): ChatLink {
   if (/^(https?:\/\/|mailto:)/i.test(value)) return { kind: "external", url: value };
   const reference = kokoRef(value);
   if (reference) return { kind: "koko", ...reference };
+  const mention = parseKokoMention(value);
+  if (mention?.kind === "folder") return { kind: "folder", path: mention.path };
   const thread = parseThreadLink(value);
   if (thread) return { kind: "thread", threadId: thread.threadId, ...(thread.machineId ? { machineId: thread.machineId } : {}) };
   if (value.startsWith("#")) {
