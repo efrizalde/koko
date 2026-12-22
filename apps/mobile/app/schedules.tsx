@@ -1,3 +1,4 @@
+import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
 import { useDockInset } from "../src/ui/useDockInset";
 // Schedules: every machine's schedules, grouped by the machine that keeps them, with a project filter. A tap opens the
 // editor (create, edit, approve, move, delete); a row also offers Pause or Resume, Run now and its last run's thread.
@@ -8,7 +9,7 @@ import { useDockInset } from "../src/ui/useDockInset";
 import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { Alert } from "../src/ui/Alert";
-import { FlatList, RefreshControl, View } from "react-native";
+import { FlatList, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
 import { isOutcomeUnknown } from "../src/state/protocol";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
@@ -227,6 +228,7 @@ export default function SchedulesScreen() {
             : undefined
         }
       />
+      {refreshing && <RefreshBadge label="Refreshing schedules" />}
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ flex: 1, backgroundColor: colors.page }}
@@ -243,13 +245,12 @@ export default function SchedulesScreen() {
           ) : null
         }
         refreshControl={
-          <RefreshControl
+          <NativeRefresh
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
               void loadSchedules(scheduleMachines()).finally(() => setRefreshing(false));
             }}
-            tintColor={colors.secondary}
           />
         }
         ListEmptyComponent={

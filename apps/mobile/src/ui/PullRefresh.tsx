@@ -1,5 +1,5 @@
 import { useMemo, type PropsWithChildren } from "react";
-import { Platform, View } from "react-native";
+import { Platform, RefreshControl, View, type RefreshControlProps } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   useAnimatedStyle,
@@ -9,9 +9,31 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
-import { Busy } from "./Busy";
+import { WingHeart } from "./MagicLoading";
 import { Icon } from "./primitives";
 import { useTheme } from "./theme";
+
+// Keep native overscroll, insets and refresh callbacks. Once the pull commits,
+// hand the animation to a non-interactive sibling above the scrolling content.
+export function NativeRefresh(props: RefreshControlProps) {
+  const { dark, colors } = useTheme();
+  const pink = dark ? "#FF9FCC" : "#C33176";
+  return <RefreshControl {...props}
+    colors={props.refreshing ? ["transparent"] : [pink, colors.prominent]}
+    progressBackgroundColor={props.refreshing ? "transparent" : colors.surface}
+    tintColor={props.refreshing ? "transparent" : pink} />;
+}
+
+export function RefreshBadge({ label, top = 12 }: { label: string; top?: number }) {
+  const { colors } = useTheme();
+  return (
+    <View accessible accessibilityLabel={label} accessibilityRole="progressbar" pointerEvents="none"
+      style={{ position: "absolute", top, alignSelf: "center", zIndex: 5, borderRadius: 22,
+        backgroundColor: colors.surface, borderColor: colors.line, borderWidth: 1, padding: 10 }}>
+      <WingHeart />
+    </View>
+  );
+}
 
 export function PullRefresh({
   children,
@@ -69,7 +91,12 @@ export function PullRefresh({
       },
     ],
   }));
-  if (Platform.OS !== "android") return children;
+  if (Platform.OS !== "android") return (
+    <View style={{ flex: 1 }}>
+      {children}
+      {refreshing && <RefreshBadge label={label} />}
+    </View>
+  );
   return (
     <View style={{ flex: 1 }}>
       <GestureDetector gesture={gesture}>{children}</GestureDetector>
@@ -94,7 +121,7 @@ export function PullRefresh({
         ]}
       >
         {refreshing ? (
-          <Busy accessibilityLabel={label} />
+          <View accessible accessibilityRole="progressbar" accessibilityLabel={label}><WingHeart /></View>
         ) : (
           <Icon name="arrow.clockwise" size={19} />
         )}

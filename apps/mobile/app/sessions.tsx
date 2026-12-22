@@ -1,3 +1,4 @@
+import { LoadingPlaceholder } from "../src/ui/MagicLoading";
 import { useDockInset } from "../src/ui/useDockInset";
 // Resume a session another coding agent saved on the computer.
 import { router, Stack } from "expo-router";
@@ -117,12 +118,14 @@ export default function Sessions() {
         />
       ) : busy && !sessions.length ? (
         <Section title="Sessions">
-          {[0, 1, 2].map((key) => (
-            <View key={key} style={{ paddingHorizontal: space.md, paddingVertical: space.md, gap: 8 }}>
-              <View style={{ width: `${62 - key * 10}%`, height: 16, borderRadius: 8, backgroundColor: colors.raised }} />
-              <View style={{ width: `${42 + key * 8}%`, height: 12, borderRadius: 6, backgroundColor: colors.muted + "55" }} />
-            </View>
-          ))}
+          <LoadingPlaceholder label="Loading sessions">
+            {[0, 1, 2].map((key) => (
+              <View key={key} style={{ paddingHorizontal: space.md, paddingVertical: space.md, gap: 8 }}>
+                <View style={{ width: `${62 - key * 10}%`, height: 16, borderRadius: 8, backgroundColor: colors.raised }} />
+                <View style={{ width: `${42 + key * 8}%`, height: 12, borderRadius: 6, backgroundColor: colors.muted + "55" }} />
+              </View>
+            ))}
+          </LoadingPlaceholder>
         </Section>
       ) : !sessions.length ? (
         <Empty

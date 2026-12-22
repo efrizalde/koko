@@ -1,3 +1,4 @@
+import { LoadingPlaceholder } from "../../src/ui/MagicLoading";
 import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
 import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/koko-client/src/steering";
@@ -15,7 +16,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import { AppState, Keyboard, Platform, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeOut, useReducedMotion, useSharedValue } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
 import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
 import { ProjectContextRow } from "../../src/features/ProjectContextRow";
@@ -178,18 +179,15 @@ function JumpToLatest({ bottom, onPress }: { bottom: number; onPress: () => void
 
 function ConversationSkeleton() {
   const { colors } = useTheme();
-  const reduced = useReducedMotion();
   return (
-    <Animated.View accessible accessibilityLabel="Loading conversation" accessibilityState={{ busy: true }}
-      style={[{ gap: 12 }, !reduced && {
-        animationName: { from: { opacity: 0.42 }, to: { opacity: 1 } },
-        animationIterationCount: "infinite", animationDirection: "alternate", animationDuration: 780,
-      }]}>
-      <View style={{ alignSelf: "flex-end", width: "66%", height: 54, borderRadius: 20, backgroundColor: colors.raised }} />
-      {[86, 96, 58, 78, 90, 40].map((width, i) => (
-        <View key={width} style={{ width: `${width}%`, marginTop: i % 3 === 0 ? 18 : 0, height: 13, borderRadius: 7, backgroundColor: colors.raised }} />
-      ))}
-    </Animated.View>
+    <LoadingPlaceholder label="Loading conversation">
+      <View style={{ gap: 12 }}>
+        <View style={{ alignSelf: "flex-end", width: "66%", height: 54, borderRadius: 20, backgroundColor: colors.raised }} />
+        {[86, 96, 58, 78, 90, 40].map((width, i) => (
+          <View key={width} style={{ width: `${width}%`, marginTop: i % 3 === 0 ? 18 : 0, height: 13, borderRadius: 7, backgroundColor: colors.raised }} />
+        ))}
+      </View>
+    </LoadingPlaceholder>
   );
 }
 

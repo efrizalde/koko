@@ -1,10 +1,11 @@
+import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
 // One pull request (parity P1-2): state, branches, checks, description and conversation.
 // Review opens a sheet; Check out and Send to agent pick a worktree conversation in a sheet;
 // comments can be selected and sent to an agent that repairs the branch.
 import * as Clipboard from "expo-clipboard";
 import { router, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Linking, RefreshControl, ScrollView, View } from "react-native";
+import { Linking, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   approveHeader,
@@ -144,6 +145,7 @@ export default function PullRequestScreen() {
         ] : []}
         menu={{ label: "Pull request actions", title: p ? `#${number} ${p.title}` : undefined, items: menu }}
       />
+      {refreshing && pr.loading && <RefreshBadge label="Refreshing pull request" />}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{
@@ -155,13 +157,12 @@ export default function PullRequestScreen() {
           alignSelf: "center",
         }}
         refreshControl={
-          <RefreshControl
+          <NativeRefresh
             refreshing={refreshing && pr.loading}
             onRefresh={() => {
               setRefreshing(true);
               pr.reload();
             }}
-            tintColor={colors.secondary}
           />
         }
       >

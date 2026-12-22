@@ -1,10 +1,11 @@
+import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
 import { allowEntry, useMachineAccess } from "../src/ui/ConnectionGate";
 import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
 import { router, useFocusEffect } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LinearGradient } from "expo-linear-gradient";
-import { FlatList, RefreshControl, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { FlatList, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming, withSpring, useReducedMotion, FadeIn } from "react-native-reanimated";
@@ -378,13 +379,14 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
       ) : empty && !minima ? (
         <View style={{ flex: 1, paddingBottom: insets.bottom + COMPOSER_BOTTOM }}>
           <ScrollView
-            refreshControl={<RefreshControl enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
+            refreshControl={<NativeRefresh enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
             contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 18 }}
           >
             <PalMessage mood={welcome ? "welcome" : live ? "empty" : "offline"} />
             {reconnecting && <T tone="secondary" style={{ textAlign: "center", marginTop: 12 }}>Reconnecting…</T>}
             {!!error && <T tone="negative" style={{ textAlign: "center" }}>{error}</T>}
           </ScrollView>
+          {refreshing && <RefreshBadge label="Refreshing threads" />}
           {live ? <View style={{ height: COMPOSER_HEIGHT }} /> : (
             <View style={{ paddingHorizontal: 18 }}>
               <Button capsule role="prominent" onPress={() => router.navigate(welcome ? "/connect" : "/machines")}>
@@ -408,7 +410,6 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
           )}
           <View style={{ flex: 1 }} onLayout={minima ? e => setHeight(e.nativeEvent.layout.height) : undefined}>
             {(!minima || height > 0) && <FlatList
-              progressViewOffset={50}
               snapToOffsets={minima ? [0, landing] : undefined}
               snapToEnd={!minima}
               decelerationRate={minima ? "fast" : "normal"}
@@ -434,8 +435,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
               keyboardDismissMode="on-drag"
               onScroll={onScroll}
               scrollEventThrottle={32}
-              refreshing={refreshing}
-              onRefresh={() => void load(true)}
+              refreshControl={<NativeRefresh progressViewOffset={50} refreshing={refreshing} onRefresh={() => void load(true)} />}
               onEndReached={() => {
                 if (scrolled.current && !error) void load(false);
               }}
@@ -489,6 +489,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
                 </>
               }
             />}
+            {refreshing && <RefreshBadge label="Refreshing threads" top={58} />}
             {!empty && (!minima || browsing) && <Animated.View entering={minima && !reduced ? FadeIn.duration(120) : undefined} pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0 }}>
               <LinearGradient
                 pointerEvents="none"

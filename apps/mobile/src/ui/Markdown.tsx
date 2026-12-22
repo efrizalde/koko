@@ -1,3 +1,4 @@
+import { Working } from "./Working";
 import { ReplyLinkIcon } from "./ReplyLinkIcon";
 import * as Clipboard from "expo-clipboard";
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from "react";
@@ -706,7 +707,7 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
         />
         {loading && waited >= SLOW_LOAD_SECONDS && (
           <View pointerEvents="none" style={{ position: "absolute", left: 12, bottom: 10 }}>
-            <T variant="footnote" tone="secondary">{`Loading… ${waited}s`}</T>
+            <Working label={`Loading… ${waited}s`} />
           </View>
         )}
       </Tap>

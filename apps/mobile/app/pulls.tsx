@@ -1,8 +1,9 @@
+import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
 // Pull requests across the computer's GitHub projects, or one project's (parity P1-2).
 // Native large title and search; a state filter; one section per project.
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { FlatList, RefreshControl, View } from "react-native";
+import { FlatList, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   PR_FILTERS,
@@ -200,6 +201,7 @@ export default function PullRequestsScreen() {
           }}
         />
       )}
+      {refreshing && <RefreshBadge label="Refreshing pull requests" />}
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ flex: 1, backgroundColor: colors.page }}
@@ -209,13 +211,12 @@ export default function PullRequestsScreen() {
         keyboardDismissMode="on-drag"
         ListHeaderComponent={header}
         refreshControl={
-          <RefreshControl
+          <NativeRefresh
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
               setRevision((n) => n + 1);
             }}
-            tintColor={colors.secondary}
           />
         }
         ListEmptyComponent={

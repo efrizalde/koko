@@ -1,7 +1,7 @@
 import { useDockInset } from "../src/ui/useDockInset";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, View, useWindowDimensions } from "react-native";
+import { Platform, View, useWindowDimensions } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useSharedValue,
@@ -52,7 +52,7 @@ import {
   type SwipeAction,
 } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Icon, T, Tap } from "../src/ui/primitives";
-import { PullRefresh } from "../src/ui/PullRefresh";
+import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { ProjectDot } from "../src/ui/TaskGlyphs";
 import { CONTENT_MAX_WIDTH, radius, space, useTextScale, useTheme } from "../src/ui/theme";
@@ -588,7 +588,7 @@ export default function Notes() {
           }}
           refreshControl={
             Platform.OS === "ios" ? (
-              <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} />
+              <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
             ) : undefined
           }
           // iOS keeps search in the navigation bar, so the bar leads the list.

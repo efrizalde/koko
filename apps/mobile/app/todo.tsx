@@ -3,7 +3,6 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
   Platform,
-  RefreshControl,
   ScrollView,
   TextInput,
   View,
@@ -43,7 +42,7 @@ import {
   IconButton,
   T,
 } from "../src/ui/primitives";
-import { PullRefresh } from "../src/ui/PullRefresh";
+import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
 import { ProjectDot, StatusGlyph } from "../src/ui/TaskGlyphs";
 import {
   CONTENT_MAX_WIDTH,
@@ -462,7 +461,7 @@ export default function Tasks() {
             }}
             refreshControl={
               Platform.OS === "ios" ? (
-                <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} />
+                <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
               ) : undefined
             }
             ListHeaderComponent={header}

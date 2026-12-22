@@ -4,7 +4,7 @@
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
-import Animated from "react-native-reanimated";
+import { MagicProgress } from "../src/ui/MagicLoading";
 import {
   PROVISION_COPY,
   defaultEnvFiles,
@@ -24,7 +24,7 @@ import { InsetGroup, ListRow } from "../src/ui/List";
 import { Busy } from "../src/ui/Busy";
 import { Button, ErrorBanner, Field, T } from "../src/ui/primitives";
 import { showToast } from "../src/ui/Toast";
-import { radius, space, useTheme } from "../src/ui/theme";
+import { space, useTheme } from "../src/ui/theme";
 
 export default function SetupProject() {
   const { source = "", projectId = "", target = "" } = useLocalSearchParams<{ source: string; projectId: string; target: string }>();
@@ -140,17 +140,7 @@ export default function SetupProject() {
         ) : null}
         {status ? (
           <View style={{ gap: space.sm }} accessibilityLiveRegion="polite">
-            <View accessibilityRole="progressbar" style={{ height: 4, borderRadius: radius.full, backgroundColor: colors.line, overflow: "hidden" }}>
-              <Animated.View
-                style={{
-                  height: 4,
-                  width: `${Math.round((fraction ?? (running ? 0.15 : 0)) * 100)}%`,
-                  backgroundColor: failed ? colors.negative : colors.accent,
-                  transitionProperty: "width",
-                  transitionDuration: 300,
-                }}
-              />
-            </View>
+            {fraction != null && <MagicProgress fraction={fraction} failed={failed} />}
             <T variant="footnote" tone={failed ? "negative" : "secondary"}>
               {provisionStatusText(status)}
             </T>

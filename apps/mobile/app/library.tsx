@@ -5,7 +5,7 @@ import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
 import { router, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, useWindowDimensions, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "../src/features/ThreadRows";
 import { SpaceSwitcher, useSpaceMenuItems } from "../src/features/Spaces";
 import { useLayout } from "../src/state/layout";
@@ -37,7 +37,7 @@ import { HeaderActions } from "../src/ui/ActionMenu";
 import { ListRow, ListSeparator, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
 import { Button, Empty, ErrorBanner } from "../src/ui/primitives";
-import { PullRefresh } from "../src/ui/PullRefresh";
+import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { Segmented } from "../src/ui/Segmented";
 import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
@@ -343,7 +343,7 @@ export default function Library() {
           }}
           refreshControl={
             Platform.OS === "ios" ? (
-              <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} tintColor={colors.secondary} />
+              <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
             ) : undefined
           }
           ListHeaderComponent={

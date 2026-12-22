@@ -1,3 +1,4 @@
+import { MagicProgress } from "../ui/MagicLoading";
 import { recordReplyStyleText } from "../state/replySuggestions";
 import {
   buildStructuredTextParts,
@@ -448,9 +449,9 @@ function UploadChip({
           {entry.state === "uploading" && entry.progress !== undefined && (
             <View
               pointerEvents="none"
-              style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: colors.line }}
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0 }}
             >
-              <View style={{ height: 3, width: `${Math.round(entry.progress * 100)}%`, backgroundColor: colors.accent }} />
+              <MagicProgress compact fraction={entry.progress} />
             </View>
           )}
         </Tap>
