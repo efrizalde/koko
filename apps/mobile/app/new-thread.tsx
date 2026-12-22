@@ -25,7 +25,7 @@ import { optimisticThread } from "../../../packages/koko-client/src/newChat";
 import { useLayout } from "../src/state/layout";
 import { ChromeBar, ChromeProvider, useChromeInsets } from "../src/ui/ChromeBar";
 import { DURATION, EASE_OUT } from "../src/components/liquid/motion";
-import { Brand } from "../src/ui/Brand";
+import { KokoPal } from "../src/ui/KokoPal";
 import { Button, Icon, IconButton, T, Tap, type IconName } from "../src/ui/primitives";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
 import { useSendTransition } from "../src/components/liquid/SendTransition";
@@ -312,7 +312,7 @@ function NewThreadScreen() {
             entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
             style={{ alignItems: "center", paddingHorizontal: gutter(width) }}
           >
-            {!regular && <Brand size={48} />}
+            {!regular && <KokoPal mood="welcome" size={80} />}
             <RollingHeading focused={focused} reachable={reachable} />
             {reachable && (
               <ProjectContextRow

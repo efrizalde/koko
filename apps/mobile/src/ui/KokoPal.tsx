@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { Animated, Easing, StyleSheet, View } from "react-native";
+import { Animated, AppState, Easing, StyleSheet, View } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useReducedMotion } from "react-native-reanimated";
 import Svg, { Path, Rect } from "react-native-svg";
@@ -93,18 +93,45 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
   const focused = useIsFocused();
   const reduced = useReducedMotion();
   const lime = dark ? "#BFF570" : "#81C832";
-  const [finished, setFinished] = useState(false);
-  const animate = !finished && focused && !reduced && size >= 80;
+  const [active, setActive] = useState(AppState.currentState === "active");
+  const [pattern, setPattern] = useState(trails);
+  const animate = focused && active && !reduced && size >= 80;
   const progress = useMemo(() => new Animated.Value(0), []);
   useEffect(() => {
+    if (!focused || reduced || size < 80) return;
+    setActive(AppState.currentState === "active");
+    const subscription = AppState.addEventListener("change", state => setActive(state === "active"));
+    return () => subscription.remove();
+  }, [focused, reduced, size]);
+  useEffect(() => {
     if (!animate) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let motion: Animated.CompositeAnimation;
     progress.setValue(0);
-    const intro = Animated.timing(progress, {
-      toValue: 1, delay: 350, duration: 1100, easing: Easing.inOut(Easing.sin),
-      useNativeDriver: true, isInteraction: false,
-    });
-    intro.start(result => { if (result.finished) setFinished(true); });
-    return () => intro.stop();
+    function transition(toValue: number) {
+      // Swap glyphs only at the invisible endpoints. Keep the silhouettes fixed.
+      const alphabet = Object.keys(glyphs);
+      setPattern(trails.map(([x, y, endX, endY, symbols]) => [
+        x, y, endX, endY,
+        [...symbols].map(() => alphabet[Math.floor(Math.random() * alphabet.length)]).join(""),
+      ]));
+      motion = Animated.timing(progress, {
+        toValue, duration: 1100, easing: Easing.inOut(Easing.sin),
+        useNativeDriver: true, isInteraction: false,
+      });
+      motion.start(({ finished }) => {
+        if (finished && !stopped) {
+          timer = setTimeout(() => transition(1 - toValue), 8000 + Math.random() * 7000);
+        }
+      });
+    }
+    timer = setTimeout(() => transition(1), 350);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      motion?.stop();
+    };
   }, [animate, progress]);
   const fade = (inputRange: number[], outputRange: number[]) =>
     progress.interpolate({ inputRange, outputRange, extrapolate: "clamp" });
@@ -117,7 +144,7 @@ export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood;
               <Path d={brandPath} stroke={lime} strokeLinecap="round" strokeLinejoin="round" strokeWidth={9} fill="none" />
             </Svg>
           </Animated.View>
-          {trails.map((trail, i) => (
+          {pattern.map((trail, i) => (
             <GlyphTrail key={i} trail={trail} progress={progress} size={size} color={lime} />
           ))}
         </>
