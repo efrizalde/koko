@@ -18,7 +18,12 @@ test("phone lists clear floating controls and the new-thread viewport ends above
   assert.match(composer, /marginBottom: chrome.bottom \+ Math.max\(0, -height.value - progress.value \* insets.bottom\)/);
   assert.match(composer, /<Animated.ScrollView\s+style=\{\[\{ flex: 1 \}, viewport\]\}/);
   assert.doesNotMatch(composer, /useKeyboardState/);
-  assert.match(composer, /<RollingHeading[^>]*\/>\s*\{reachable && \([\s\S]*?router.push\("\/project-picker"\)[\s\S]*?<\/Animated.ScrollView>/);
+  const welcome = composer.slice(composer.indexOf("<RollingHeading"), composer.indexOf("</Animated.ScrollView>"));
+  assert.match(welcome, /<ProjectContextRow/);
+  assert.match(welcome, /router.push\("\/project-picker"\)/);
+  assert.match(welcome, /router.push\("\/configure"\)/);
+  assert.match(composer, /outgoing && <ProjectContextRow/);
+  assert.match(source("app/thread/[id].tsx"), /thread && threadRunning && \(\s*<ProjectContextRow[\s\S]*?<Composer\s/);
   assert.doesNotMatch(composer, /paddingBottom: chrome.bottom/);
 });
 

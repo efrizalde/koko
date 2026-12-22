@@ -17,6 +17,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useReducedMotion, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
 import { HoistedQuestionsContext, QuestionSheet } from "../../src/features/QuestionSheet";
+import { ProjectContextRow } from "../../src/features/ProjectContextRow";
 import { Composer } from "../../src/features/Composer";
 import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
@@ -1297,6 +1298,13 @@ function ThreadScreenBody() {
                   <View style={{ flex: 1 }} />
                   {queued.length > 0 && <QueuedCapsule threadId={id} count={queued.length} paused={queuedPaused} pausedCount={queued.filter((q) => q.paused).length} />}
                 </View>
+              )}
+              {thread && threadRunning && (
+                <ProjectContextRow
+                  project={lists.projectLabelOf(thread)}
+                  workspace={thread.worktree?.branch || (lists.projectOf(thread)?.is_git ? "This checkout" : undefined)}
+                  onDetails={() => router.push({ pathname: "/workspace", params: { threadId: id, tab: "More" } })}
+                />
               )}
             </View>
             {thread?.status === "archived" && !isChildThread(thread) && !thread.moved ? (

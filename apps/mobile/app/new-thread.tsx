@@ -6,6 +6,7 @@ import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ProjectContextRow } from "../src/features/ProjectContextRow";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
 import { MachineChip } from "../src/features/MachineChip";
@@ -43,52 +44,6 @@ const STARTERS: readonly { icon: IconName; title: string; prompt: string; projec
   },
 ];
 
-/** A quiet chip in the footer: an icon, a value and a chevron. */
-/** A project or setup selector. It shrinks with the row and truncates its value; `iconOnly` keeps just the icon. */
-function FooterChip({
-  icon,
-  label,
-  value,
-  onPress,
-  chevron = true,
-  iconOnly = false,
-}: {
-  icon: IconName;
-  label: string;
-  value: string;
-  onPress: () => void;
-  chevron?: boolean;
-  iconOnly?: boolean;
-}) {
-  const { colors } = useTheme();
-  return (
-    <Tap
-      label={label}
-      feedback="highlight"
-      onPress={onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        minHeight: 44,
-        paddingHorizontal: space.sm,
-        borderRadius: radius.full,
-        flexShrink: iconOnly ? 0 : 1,
-        // An icon-only chip keeps a full touch target; a labelled one may shrink to its icon and an ellipsis.
-        minWidth: iconOnly ? 44 : 0,
-      }}
-    >
-      <Icon name={icon} size={15} color={colors.secondary} />
-      {!iconOnly && (
-        <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-          {value}
-        </T>
-      )}
-      {chevron && !iconOnly && <Icon name="chevron.down" size={9} color={colors.muted} />}
-    </Tap>
-  );
-}
-
 function RollingHeading({ focused, reachable }: { focused: boolean; reachable: boolean }) {
   const [index, setIndex] = useState<number | null>(null);
   const reduced = useReducedMotion();
@@ -118,7 +73,7 @@ function NewThreadScreen() {
   const app = useApp();
   const draft = useDraft();
   const { colors } = useTheme();
-  const { width, fontScale } = useWindowDimensions();
+  const { width } = useWindowDimensions();
   const { regular, sidebarOpen, toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
   const chrome = useChromeInsets();
@@ -172,7 +127,9 @@ function NewThreadScreen() {
   const spaceProjects = useSpaceProjects();
   const project = spaceProjects.find(p => p.id === draft.projectId && !isFreeChatProject(p.id));
   const projectId = project?.id ?? FREE_CHAT_PROJECT_ID;
-  const workspaceLabel = draft.worktree ? "Worktree" : "This checkout";
+  const workspaceLabel = supportsWorktree(project)
+    ? [draft.worktree ? "Worktree" : "This checkout", draft.baseBranch].filter(Boolean).join(" · ")
+    : undefined;
   // Where the thread runs (`state/machineTarget.ts`): the last machine used for the project, else the one the phone is at.
   const target = useMachineTarget(project);
   // Another machine, or the computer the phone is at while it is away: a send there goes through the network (and waits in the outbox when that machine cannot take it now).
@@ -358,17 +315,18 @@ function NewThreadScreen() {
             {!regular && <Brand size={48} />}
             <RollingHeading focused={focused} reachable={reachable} />
             {reachable && (
-              <View style={{ flexDirection: "row", maxWidth: "100%", marginTop: space.xs, borderRadius: radius.full, backgroundColor: colors.raised }}>
-                <FooterChip
-                  icon="folder"
-                  label={project ? "Change project, " + project.name : "Free chat, choose a project"}
-                  value={project?.name ?? "Free chat"}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    router.push("/project-picker");
-                  }}
-                />
-              </View>
+              <ProjectContextRow
+                project={project?.name ?? "Free chat"}
+                workspace={workspaceLabel}
+                onProject={() => {
+                  Keyboard.dismiss();
+                  router.push("/project-picker");
+                }}
+                onWorkspace={() => {
+                  Keyboard.dismiss();
+                  router.push("/configure");
+                }}
+              />
             )}
             {!reachable && (
               <T variant="subhead" tone="secondary" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
@@ -435,18 +393,10 @@ function NewThreadScreen() {
                 ))}
               </ScrollView>
             )}
-            {reachable && (target.show || supportsWorktree(project)) && (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
+            {reachable && (target.show || outgoing) && (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: gutter(width) }}>
                 <MachineChip target={target} />
-                {supportsWorktree(project) && (
-                  <FooterChip
-                    icon="arrow.triangle.branch"
-                    label={`Thread setup, ${workspaceLabel}`}
-                    value={workspaceLabel}
-                    iconOnly={target.show && width / fontScale < 430}
-                    onPress={() => router.push("/configure")}
-                  />
-                )}
+                {outgoing && <ProjectContextRow project={project?.name ?? "Free chat"} workspace={workspaceLabel} />}
               </View>
             )}
             <Composer
