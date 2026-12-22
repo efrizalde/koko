@@ -1261,7 +1261,7 @@ function ThreadScreenBody() {
           </View>
         )}
         {away && <JumpToLatest bottom={chrome.bottom} onPress={jump} />}
-        <ChromeBar edge="bottom">
+        <ChromeBar edge="bottom" style={threadRunning ? { backgroundColor: colors.background } : undefined}>
           <View
             style={{
               width: "100%",
