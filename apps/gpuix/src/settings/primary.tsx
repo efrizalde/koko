@@ -156,6 +156,7 @@ export function Agents({ page }: { page: AgentPage }) {
   const { settings: s, saving } = useSettings()
   if (!s) return null
   if (page === 'agents') return <ProviderList />
+  if (page === 'browse') return <AcpAgents browse />
   if (page === 'models') return <>
     <OmpProfiles />
     <ImageSupportSection />
@@ -182,8 +183,8 @@ export function Agents({ page }: { page: AgentPage }) {
       <Row title={ROTATION_COPY.settingTitle} description={ROTATION_COPY.settingDetail} shared="orchestration"><Select label={ROTATION_COPY.settingTitle} testId="settings-rotation-budget" compact value={String(effective.rotation_budget_tokens)} options={rotationBudgetChoices(effective.rotation_budget_tokens)} onChange={(v) => change({ rotation_budget_tokens: Number(v) })} /></Row>
       <Row title="Delegation depth" description="At level 1, only the main thread can delegate. Each extra level lets its agents delegate again."><NumberField label="Delegation depth" unit="levels" min={1} max={4} value={current.max_depth} onCommit={(max_depth) => change({ max_depth })} /></Row>
     </Section>
-    <AskDeadlineSection />
     <CompactionSection />
+    <AskDeadlineSection />
   </>
   return <>
     <Section id="coordinator-defaults" title={COPY.defaultsSection}>
@@ -204,9 +205,9 @@ function ProviderList() {
   if (!s) return null
   return <>
     <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
+    <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />
-    <AcpAgents />
   </>
 }
 

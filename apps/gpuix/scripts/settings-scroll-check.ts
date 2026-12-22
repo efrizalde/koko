@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { KokoClient } from '../../../packages/koko-client/src/client.ts'
-import { PROTOCOL_VERSION } from '../../../packages/koko-client/src/types.ts'
+import { ACP_AGENTS_FEATURE, PROTOCOL_VERSION } from '../../../packages/koko-client/src/types.ts'
 import { rotationBudgetChoices } from '../../../packages/koko-client/src/rotation.ts'
 import { capture, launch, near, outputDir, pngPixels, sample, scratchDataDir, settled, step, type Fixture } from '../native/check-harness.ts'
 
@@ -60,13 +60,16 @@ function mockDaemon(initial: Record<string, any>): Mock {
         let result: any = {}
         let error = ''
         switch (method) {
-          case 'daemon.info': result = { protocol_version: PROTOCOL_VERSION, environment_id: 'settings-scroll', version: '1.0.0', hostname: 'Fixture', os: 'linux', arch: 'x86_64', data_dir: '/fixture' }; break
+          case 'daemon.info': result = { features: [ACP_AGENTS_FEATURE], protocol_version: PROTOCOL_VERSION, environment_id: 'settings-scroll', version: '1.0.0', hostname: 'Fixture', os: 'linux', arch: 'x86_64', data_dir: '/fixture' }; break
           case 'projects.list': result = { projects: [{ id: 'fixture', name: 'Fixture', path: '/fixture', is_git: true, created_at: now, updated_at: now }] }; break
           case 'threads.list': result = { threads: [], activity: [] }; break
           case 'providers.list': result = {
             providers: [provider('claude-code', 'Claude Code', '2.1.300'), provider('codex', 'Codex', '0.80.0'), provider('opencode', 'OpenCode', '1.2.0'), ...(optional ? [provider('omp', 'Oh My Pi', '13.0.0')] : [])],
             ...(optional ? { coordinator_mcp_servers: { 'claude-code': ['github', 'linear'] } } : {}),
           }; break
+          case 'acp.agents.list': result = { agents: [] }; break
+          case 'acp.registry.list': result = { agents: Array.from({ length: 8 }, (_, i) => ({ id: `sample-${i}`, name: `Sample ${i}` })) }; break
+          case 'acp.registry.icons': result = { icons: {} }; break
           case 'settings.get': result = settings; break
           case 'settings.update':
             writes++
@@ -138,15 +141,24 @@ async function clicks(settings: Record<string, any>, theme: string) {
     for (let i = 0; i < 20 && !(await a.getByTestId('agent-page-behavior').count()); i++) { await a.getByTestId('settings-tab-agents').click(); await Bun.sleep(250) }
     await a.getByTestId('agent-row-codex').waitFor({ timeoutMs: 10_000 })
     assert.equal(await a.getByTestId('settings-max-agents').count(), 0)
+    await a.getByTestId('agent-page-browse').click()
+    // The catalog opens on all agents, including those outside the six popular picks.
+    await a.getByTestId('acp-registry-sample-7').waitFor({ timeoutMs: 10_000 })
+    await a.getByTestId('acp-registry-popular').click()
+    await a.getByTestId('acp-registry-all').waitFor({ timeoutMs: 3000 })
+    assert.equal(await a.getByTestId('acp-registry-sample-7').count(), 0)
+    await a.getByTestId('acp-registry-all').click()
+    await a.getByTestId('acp-registry-sample-7').waitFor({ timeoutMs: 3000 })
     await a.getByTestId('agent-page-behavior').click()
     await a.getByTestId('settings-max-agents').waitFor({ timeoutMs: 10_000 })
     await Bun.sleep(600)
 
     await step(`${theme}: a switch mid-page keeps the scroll position`, async () => {
-      await wheelTo('settings-ask-deadlines', 420)
+      await wheelTo('settings-background-compaction-codex', 420)
       const writes = mock.writes()
-      await still('switch', 'settings-ask-deadlines', () => a.getByTestId('settings-ask-deadlines').click())
+      await still('switch', 'settings-background-compaction-codex', () => a.getByTestId('settings-background-compaction-codex').click())
       assert.equal(mock.writes(), writes + 1, 'the switch saved')
+      await a.getByTestId('settings-background-compaction-start').waitFor({ timeoutMs: 3000 })
     })
     await step(`${theme}: a select mid-page keeps the scroll position`, async () => {
       await wheelTo('settings-rotation-budget', 380)
@@ -159,11 +171,11 @@ async function clicks(settings: Record<string, any>, theme: string) {
       await capture(f, path.join(out, `select-${theme}.png`))
     })
     await step(`${theme}: two quick switches both save, and the page stays put`, async () => {
-      await wheelTo('settings-ask-deadlines', 420)
+      await wheelTo('settings-background-compaction-codex', 420)
       const writes = mock.writes()
-      await still('two switches', 'settings-ask-deadlines', async () => {
-        await a.getByTestId('settings-ask-deadlines').click()
-        await a.getByTestId('settings-ask-deadlines').click()
+      await still('two switches', 'settings-background-compaction-codex', async () => {
+        await a.getByTestId('settings-background-compaction-codex').click()
+        await a.getByTestId('settings-background-compaction-codex').click()
       })
       assert.equal(mock.writes(), writes + 2, 'the second click was not dropped while the first saved')
     })

@@ -190,7 +190,7 @@ export function SettingsScreen() {
       {tab === 'agents' && <div testId="agent-page-header" style={{ display: 'flex', justifyContent: 'center', flexShrink: 0, paddingLeft: 40, paddingRight: 40, paddingTop: 26, paddingBottom: 20 }}>
         <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 16 }}>
           <Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>
-          <Segmented fill testId="agent-page" aria-label="Agent provider settings" options={AGENT_PAGES} value={agentPage}
+          <Segmented fill segmentPadX={4} testId="agent-page" aria-label="Agent provider settings" options={AGENT_PAGES} value={agentPage}
             onChange={(value) => { aimAt(null); setAgentPage(value as AgentPage) }} />
         </div>
       </div>}
