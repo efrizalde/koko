@@ -1,8 +1,8 @@
 // Settings › Tools (#202): the MCP gateway (#201). A switch for the gateway, then the servers set up on this
-// machine, the ones that need the person first, each with its state, its one fix and an enable switch. A row's
-// Edit opens its sheet: the form, who may use it, its recent calls and Remove. Last, the servers the agents' own
-// settings name, each with Add, which opens the same sheet prefilled and switched off. The wording and checks are
-// in `toolsModel.ts`.
+// machine, the ones that need the person first, each with its state, its one fix and an enable switch. Pressing a
+// row opens its sheet: the form, who may use it, its recent calls and Remove. Last, the servers the agents' own
+// settings name; pressing one opens the same sheet prefilled and switched off. The switch and the fix stay outside
+// the press area. The wording and checks are in `toolsModel.ts`.
 import { useState, type ReactNode } from 'react'
 import type { McpGatewayFoundServer, McpGatewayServerView, McpGatewayView, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
@@ -66,10 +66,9 @@ export function Tools() {
       {servers.map((entry) => {
         const status = serverStatus(entry, on)
         const name = entry.server.name
-        return <Row key={name} testId={`tools-server-${name}`} title={name} lead={<ServerTile />} description={<StatusLine line={status.line} tone={status.tone} />} status={[transportSummary(entry.server), processSummary(entry), scopeSummary(entry.server, projectName)].filter(Boolean).join(' · ')}>
+        return <Row key={name} testId={`tools-server-${name}`} pressTestId={`tools-open-${name}`} pressLabel={`Edit ${name}`} pressDisabled={!!busy} onPress={() => setEditing(entry)} title={name} lead={<ServerTile />} description={<StatusLine line={status.line} tone={status.tone} dimmed={!!busy} />} status={[transportSummary(entry.server), processSummary(entry), scopeSummary(entry.server, projectName)].filter(Boolean).join(' · ')}>
           {status.fix === 'add_token' && <Button testId={`tools-fix-${name}`} size="sm" variant="secondary" disabled={!!busy} onClick={() => setEditing(entry)}>Add token</Button>}
           {status.fix === 'check' && on && entry.server.enabled !== false && <Button testId={`tools-check-${name}`} size="sm" variant="ghost" busy={busy === name} disabled={!!busy} onClick={() => check(entry)}>{entry.status.state === 'failed' ? 'Try again' : 'Start now'}</Button>}
-          <Button testId={`tools-edit-${name}`} size="sm" variant="ghost" disabled={!!busy} onClick={() => setEditing(entry)}>Edit</Button>
           <Switch testId={`tools-enabled-${name}`} aria-label={`Use ${name}`} checked={entry.server.enabled !== false} disabled={!!busy} onCheckedChange={(enabled) => toggleServer(entry, enabled)} />
         </Row>
       })}
@@ -79,9 +78,7 @@ export function Tools() {
       {found.error && !found.data && <div key="found-problem" style={{ padding: 16 }}><ProblemLine error={found.error} action="read your agents’ MCP settings" retry={found.refresh} testId="tools-found-problem" /></div>}
       {!found.data && !found.error && <Row key="found-loading" title="" description="Reading your agents’ settings…" />}
       {found.data && !newlyFound.length && <Row key="found-empty" title="Nothing new" description="Servers named in Claude Code, Codex, OpenCode, Omp or Pi settings show up here. Koko reads those files and changes nothing in them." />}
-      {newlyFound.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`}>
-        <Button testId={`tools-found-add-${entry.harness}-${entry.name}`} size="sm" variant="secondary" disabled={!view || full || !!busy} onClick={() => setAdding(entry)}>Add</Button>
-      </Row>)}
+      {newlyFound.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>
     {editing && <ServerSheet key={editing === 'new' ? 'new' : editing.server.name} entry={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
     {adding && <ServerSheet key={`found:${adding.harness}:${adding.name}`} entry={null} found={adding} onClose={() => setAdding(null)} onSaved={saved} />}
@@ -93,9 +90,9 @@ function ServerTile() {
   return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, backgroundColor: t.buttonSecondary }}><Icon source={S.mcp} size={16} color={t.textSecondary} /></div>
 }
 
-function StatusLine({ line, tone }: { line: string; tone: Tone }) {
+function StatusLine({ line, tone, dimmed }: { line: string; tone: Tone; dimmed?: boolean }) {
   const t = useTheme()
-  return <Label color={tone === 'danger' ? t.red : tone === 'warning' ? t.warning : t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>{line}</Label>
+  return <Label color={dimmed ? t.textTertiary : tone === 'danger' ? t.red : tone === 'warning' ? t.warning : t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>{line}</Label>
 }
 
 /** Add or edit one server. Saving replaces the server; a secret left empty keeps the value already saved, or, for a

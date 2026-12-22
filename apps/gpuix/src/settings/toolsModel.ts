@@ -20,7 +20,7 @@ export function serverStatus(view: McpGatewayServerView, gatewayOn: boolean): { 
   const missing = status.missing_secrets ?? []
   const variables = status.missing_variables ?? []
   // A missing secret and a missing environment variable are different fixes, so the line
-  // names each kind. Edit is already on the row; no second button for the variable case.
+  // names each kind. The row itself opens the sheet; no second button for the variable case.
   if (missing.length && variables.length) return { line: `Needs secret ${missing.join(', ')} and environment variable ${variables.join(', ')}. Edit it to enter the secret, and set the variable for Koko or add a default.`, tone: 'warning', fix: 'add_token' }
   if (missing.length) return { line: `Needs ${missing.join(', ')}. Edit it to enter the value.`, tone: 'warning', fix: 'add_token' }
   if (variables.length) return { line: `Needs environment variable${variables.length > 1 ? 's' : ''} ${variables.join(', ')}. Set ${variables.length > 1 ? 'them' : 'it'} for Koko, or edit the server to add a default.`, tone: 'warning', fix: null }
