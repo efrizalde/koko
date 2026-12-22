@@ -2,6 +2,19 @@
 use crate::*;
 impl Store {
     pub fn visual_publish(&self, thread_id: ThreadId, turn_id: TurnId, visual: &HtmlVisual, html: &str) -> Result<ThreadEvent> {
+        self.visual_publish_publishing(thread_id, turn_id, visual, html, |_| {})
+    }
+
+    /// Publish the receipt before releasing the connection that numbered it.
+    /// The callback must stay cheap and must not read this store back.
+    pub fn visual_publish_publishing(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        visual: &HtmlVisual,
+        html: &str,
+        publish: impl FnOnce(&ThreadEvent),
+    ) -> Result<ThreadEvent> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute(
@@ -10,12 +23,26 @@ impl Store {
             )?;
             let event = append_event_in_transaction(&tx, thread_id, Some(turn_id), EventPayload::HtmlPublished { visual: visual.clone() })?;
             tx.commit()?;
+            publish(&event);
             Ok(event)
         })
     }
     /// An MCP App's snapshot and its receipt commit together; the snapshot cascades with the thread like a visual's.
     /// The receipt joins the turn of the tool call that opened the app.
     pub fn mcp_app_attach(&self, thread_id: ThreadId, tool_call_id: &str, app: &McpApp, html: &str) -> Result<ThreadEvent> {
+        self.mcp_app_attach_publishing(thread_id, tool_call_id, app, html, |_| {})
+    }
+
+    /// Publish the receipt before releasing the connection that numbered it.
+    /// The callback must stay cheap and must not read this store back.
+    pub fn mcp_app_attach_publishing(
+        &self,
+        thread_id: ThreadId,
+        tool_call_id: &str,
+        app: &McpApp,
+        html: &str,
+        publish: impl FnOnce(&ThreadEvent),
+    ) -> Result<ThreadEvent> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             let turn_id: Option<String> = tx
@@ -38,6 +65,7 @@ impl Store {
                 EventPayload::McpAppAttached { tool_call_id: tool_call_id.to_owned(), app: app.clone() },
             )?;
             tx.commit()?;
+            publish(&event);
             Ok(event)
         })
     }

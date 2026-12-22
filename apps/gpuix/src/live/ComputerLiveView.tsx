@@ -9,6 +9,7 @@ import { useDock } from '../dock/store.ts'
 import { glyph } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { N } from '../nav/glyphs.ts'
+import { controlsFor } from '../kit/controls.ts'
 import { EASE_OUT, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -96,7 +97,7 @@ function Live({ threadId, machineId, running, insetBottom }: { threadId: string;
   const width = Math.max(208, Math.min(expanded ? 520 : 320, (expanded ? 480 : 360) * aspect))
   return <Floating insetBottom={insetBottom} storageKey="koko.computerLiveView.corner" testId="computer-live" width={width} height={width / aspect} overlayDrag leaving={!!closing} onLeft={left} cardStyle={LIVE_CARD} insetEnd={dock.open ? Math.min(dock.width, 538) : 0}>
     <div onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ position: 'relative', flexGrow: 1, minHeight: 0 }}>{previous && <motion.div key={imageRevision - 1} initial={false} animate={{ opacity: 1 }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}><FrameImage frame={previous} /></motion.div>}
-      {frame && <motion.div key={imageRevision} initial={previous && !REDUCED_MOTION ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: 0.18, ease: EASE_OUT }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}><FrameImage frame={frame} current /></motion.div>}{frame?.point && !paused && <div style={{ position: 'absolute', left: Math.max(0, Math.min(1, frame.point[0])) * width - 7, top: Math.max(0, Math.min(1, frame.point[1])) * width / aspect - 7, width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: '#ffffff', backgroundColor: 'rgba(40,110,245,0.6)', pointerEvents: 'none' }} />}
+      {frame && <motion.div key={imageRevision} initial={previous && !REDUCED_MOTION ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: 0.18, ease: EASE_OUT }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}><FrameImage frame={frame} current /></motion.div>}{frame?.point && !paused && <div style={{ position: 'absolute', left: Math.max(0, Math.min(1, frame.point[0])) * width - 7, top: Math.max(0, Math.min(1, frame.point[1])) * width / aspect - 7, width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: t.variant === 'dark' ? '#151515' : '#ffffff', backgroundColor: t.variant === 'dark' ? controlsFor(t).acc(0.6) : 'rgba(40,110,245,0.6)', pointerEvents: 'none' }} />}
       <Scrim height={width >= 260 ? 76 : 56} />
       <div style={{ position: 'absolute', left: 12, right: 12, bottom: 10, display: 'flex', flexDirection: 'column', gap: 1, pointerEvents: 'none' }}>{frame && width >= 260 && <Label color="rgba(255,255,255,0.72)" size={11} lineHeight={14} weight={500} truncate>{frame.app}</Label>}{frame && <Caption action={frame.action ?? (running ? 'Working' : 'Done')} live={running} />}</div>
       {veilSeen && <PausedVeil shown={!!paused} reason={paused ?? lastReason.current} dimmed={!!frame} />}

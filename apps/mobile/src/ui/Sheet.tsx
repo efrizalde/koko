@@ -1,7 +1,7 @@
 // Sheets are routes. Declare a screen with `sheetOptions()` and it presents as:
 //   iOS      a native formSheet: detents, grabber, Liquid Glass at a partial
 //            detent, system drag and dismissal.
-//   Android  AndroidSheet (ui/AndroidNavigation.tsx): an opaque `surface` sheet,
+//   Android  AndroidSheet (ui/AndroidNavigation.tsx): a blurred sheet,
 //            top radius 28, 32 % scrim, a grabber, drag to dismiss carrying the
 //            release velocity, and the liquid-gooey outline on entry and drag.
 // The sheet's own header (title + close on Android, "Cancel" on iOS) comes
@@ -36,6 +36,7 @@ export function sheetOptions({
     : {
         ...(title != null ? { title } : null),
         presentation: "formSheet" as const,
+        contentStyle: { backgroundColor: "transparent" },
         sheetAllowedDetents: detents,
         sheetGrabberVisible: true,
       };

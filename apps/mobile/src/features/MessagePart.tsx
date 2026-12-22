@@ -1,3 +1,4 @@
+import { DownloadButton } from "./Download";
 import { useState } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
@@ -116,7 +117,16 @@ export function MessagePart({
         <FindText text={part.text} />
       </T>
     );
-  if (part.type === "image" || part.type === "media") return null;
+  if (part.type === "image") return null;
+  if (part.type === "media") {
+    const name = part.media.mime === "application/pdf" ? "Document.pdf" : "File";
+    return (
+      <View style={styles.line}>
+        <T variant="footnote" style={{ flex: 1 }}>{part.media.mime}</T>
+        <DownloadButton name={name} assetId={part.media.hash} owner={owner} />
+      </View>
+    );
+  }
   if (part.type === "attachment" && isTextAttachment(part.name, part.media_type))
     return <TextAttachmentLine part={part} owner={owner} onOpenAttachment={onOpenAttachment} />;
   if (part.type === "thread_message") return <ThreadMessageCard part={part} />;
@@ -166,7 +176,7 @@ export function MessagePart({
         }
         size={15}
       />
-      <T variant="footnote">
+      <T variant="footnote" style={{ flexShrink: 1 }}>
         {part.type === "attachment"
           ? part.name +
             (isAudioAttachment(part.name, part.media_type) && part.duration_ms != null
@@ -180,6 +190,7 @@ export function MessagePart({
               ? (part.display_name ?? part.name)
               : part.name}
       </T>
+      {part.type === "attachment" && <DownloadButton name={part.name} assetId={part.asset_id} owner={owner} />}
     </View>
   );
 }

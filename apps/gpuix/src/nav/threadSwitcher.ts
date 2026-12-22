@@ -169,7 +169,7 @@ export function isSwitcherChord(event: EventPayload): boolean {
 
 function begin(chord: Chord): boolean {
   const nav = getNav()
-  if (nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || kitOverlayOpen()) return false
+  if (nav.settingsOpen || nav.paletteOpen || nav.sessions || nav.archived || nav.handoff || nav.migrate || kitOverlayOpen()) return false
   const { entries, hasCurrent } = switcherList()
   const index = initialHighlight(entries, hasCurrent)
   if (index < 0) return true // Nowhere to go: the chord is still the switcher's, not the terminal's.

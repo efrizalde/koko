@@ -1,3 +1,4 @@
+import { Working } from "../ui/Working";
 // Find in thread: one search entry in the thread header opens this panel
 // over the transcript, so the reading place underneath never moves. Typing
 // searches the full stored history on the thread's own machine through
@@ -260,13 +261,11 @@ export function FindInThread({
               }}
               style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm }}
             >
-              <T variant="label" tone="accent">
-                {paging
-                  ? "Loading…"
-                  : total == null
+              {paging ? <Working label="Loading…" /> : <T variant="label" tone="accent">
+                {total == null
                     ? "Show more results"
                     : `Show more (${total - shown.length} more)`}
-              </T>
+              </T>}
             </Tap>
           )}
         </ScrollView>

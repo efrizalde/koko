@@ -25,6 +25,7 @@ const user32 = dlopen('user32.dll', {
   GetWindowRect: { args: [FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   ShowWindow: { args: [FFIType.u64, FFIType.i32], returns: FFIType.i32 },
   IsWindow: { args: [FFIType.u64], returns: FFIType.i32 },
+  PostMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i32 },
   SendMessageW: { args: [FFIType.u64, FFIType.u32, FFIType.u64, FFIType.i64], returns: FFIType.i64 },
   SetForegroundWindow: { args: [FFIType.u64], returns: FFIType.i32 },
   BringWindowToTop: { args: [FFIType.u64], returns: FFIType.i32 },
@@ -178,6 +179,11 @@ export async function move(window: ReturnType<typeof windowOf>, x: number, y: nu
 export async function wheel(window: ReturnType<typeof windowOf>, x: number, y: number, delta: number) {
   await move(window, x, y); user32.mouse_event(WHEEL, 0, 0, delta, 0n); await Bun.sleep(120)
 }
+/** A wheel turn posted to the window itself: the same message a mouse sends, without moving the desktop's cursor or taking the foreground. */
+export function postWheel(window: ReturnType<typeof windowOf>, x: number, y: number, delta: number) {
+  const [sx, sy] = window.screen(x, y)
+  user32.PostMessageW(BigInt(window.hwnd), 0x020A, BigInt((delta & 0xffff) << 16 >>> 0), (BigInt(sy & 0xffff) << 16n) | BigInt(sx & 0xffff))
+}
 /** Virtual keys: VK_ESCAPE 0x1b, VK_CONTROL 0x11, '0'–'9' 0x30–0x39, 'A'–'Z' 0x41–0x5a. */
 export async function key(vk: number, modifiers: number[] = []) {
   if (current) await ensureFront(current)
@@ -218,6 +224,32 @@ export function capture(window: ReturnType<typeof windowOf>, file: string, how: 
     return [bgra[i + 2]!, bgra[i + 1]!, bgra[i]!]
   }
   return { width, height, at, file }
+}
+
+/**
+ * One frame's pixel column at `x`, and for each row whether the strip `captionX`…`captionX + width` has any ink on it (a
+ * pixel unlike the strip's own left edge), both in window points and without writing a file: for checks that sample a
+ * moving window many times a second.
+ */
+export function captureColumn(window: ReturnType<typeof windowOf>, x: number, captionX: number, width: number) {
+  const c = window.client(), screenDc = user32.GetDC(0n), memory = gdi32.CreateCompatibleDC(screenDc), bitmap = gdi32.CreateCompatibleBitmap(screenDc, c.width, c.height)
+  const old = gdi32.SelectObject(memory, bitmap), ok = user32.PrintWindow(BigInt(window.hwnd), memory, 1 | 2)
+  gdi32.SelectObject(memory, old)
+  const info = new Int32Array(10)
+  info[0] = 40; info[1] = c.width; info[2] = -c.height; new Int16Array(info.buffer, 12, 2).set([1, 32])
+  const bgra = new Uint8Array(c.width * c.height * 4)
+  gdi32.GetDIBits(memory, bitmap, 0, c.height, ptr(bgra), ptr(info), 0)
+  gdi32.DeleteObject(bitmap); gdi32.DeleteDC(memory); user32.ReleaseDC(0n, screenDc)
+  if (!ok) throw new Error('print capture failed')
+  const s = window.scale, rows = Math.floor(c.height / s)
+  const at = (px: number, py: number) => { const i = (Math.min(c.height - 1, Math.round(py * s)) * c.width + Math.min(c.width - 1, Math.round(px * s))) * 4; return [bgra[i + 2]!, bgra[i + 1]!, bgra[i]!] as const }
+  const column = Array.from({ length: rows }, (_, y) => at(x, y))
+  const ink = Array.from({ length: rows }, (_, y) => {
+    const edge = at(captionX - 6, y)
+    for (let dx = 0; dx < width; dx++) if (at(captionX + dx, y).some((v, i) => Math.abs(v - edge[i]!) > 40)) return true
+    return false
+  })
+  return { column, ink }
 }
 
 const CRC = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })

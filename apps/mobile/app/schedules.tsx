@@ -1,3 +1,5 @@
+import { PullRefresh, usePullOffset } from "../src/ui/PullRefresh";
+import { useDockInset } from "../src/ui/useDockInset";
 // Schedules: every machine's schedules, grouped by the machine that keeps them, with a project filter. A tap opens the
 // editor (create, edit, approve, move, delete); a row also offers Pause or Resume, Run now and its last run's thread.
 // Each action goes to the machine that keeps the schedule, which checks the phone's access as it does the desktop's. A
@@ -6,7 +8,8 @@
 // header + stays the one blank start, so no second New button repeats it.
 import { router, Stack, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Alert, FlatList, RefreshControl, View } from "react-native";
+import { Alert } from "../src/ui/Alert";
+import { FlatList, View } from "react-native";
 import { problemFor, useMachineView } from "../src/state/runtime";
 import { isOutcomeUnknown } from "../src/state/protocol";
 import { loadSchedules, runScheduleNow, scheduleMachines, setScheduleEnabled, useScheduleList, watchSchedules } from "../src/state/schedules";
@@ -135,9 +138,11 @@ function ScheduleRow({ schedule, keeper, project, last }: { schedule: ListedSche
 }
 
 export default function SchedulesScreen() {
+  const dockInset = useDockInset();
   const { colors } = useTheme();
   const view = useMachineView();
   const list = useScheduleList();
+  const scroll = usePullOffset();
   const [refreshing, setRefreshing] = useState(false);
   const [projectKey, setProjectKey] = useState<string | null>(null);
   const machines = useMemo(() => scheduleMachines(), [view]);
@@ -197,7 +202,7 @@ export default function SchedulesScreen() {
   const errors = Object.values(list.errors);
   const chosen = filterChoices.find((p) => p.key === projectKey);
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: chosen?.name ?? "Schedules", headerLargeTitleEnabled: true }} />
       <HeaderActions
         buttons={[
@@ -224,74 +229,73 @@ export default function SchedulesScreen() {
             : undefined
         }
       />
-      <FlatList
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ flex: 1, backgroundColor: colors.background }}
-        contentContainerStyle={{ flexGrow: 1, paddingBottom: space["3xl"] }}
-        data={rows}
-        keyExtractor={(row) => row.key}
-        ListHeaderComponent={
-          errors.length ? (
-            <View style={{ gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm }}>
-              {errors.slice(0, 3).map((problem, index) => (
-                <ErrorBanner key={index} error={problem} onRetry={() => void loadSchedules(machines)} />
-              ))}
-            </View>
-          ) : null
-        }
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              void loadSchedules(scheduleMachines()).finally(() => setRefreshing(false));
-            }}
-            tintColor={colors.secondary}
-          />
-        }
-        ListEmptyComponent={
-          !list.loaded ? (
-            <Working label="Loading schedules" />
-          ) : list.schedules.length === 0 ? (
-            <View style={{ paddingHorizontal: space.lg }}>
-              <SectionHeader title="Start from an example" first />
-              <InsetGroup>
-                {SCHEDULE_TEMPLATES.map((template) => (
-                  <ListRow
-                    key={template.id}
-                    title={template.name}
-                    subtitle={`${template.blurb} · ${timingShort(template.timing)}`}
-                    subtitleLines={2}
-                    leading={<Icon name={TEMPLATE_ICONS[template.id] ?? "calendar"} size={20} color={colors.secondary} />}
-                    chevron
-                    label={`${template.name}, ${template.blurb}, ${timingShort(template.timing)}`}
-                    onPress={() => router.push({ pathname: "/schedule-edit", params: { template: template.id } })}
-                  />
+      <PullRefresh offset={scroll.offset} refreshing={refreshing} label="Refreshing schedules"
+        onRefresh={() => {
+          setRefreshing(true);
+          void loadSchedules(scheduleMachines()).finally(() => setRefreshing(false));
+        }}
+      >
+        <FlatList
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={16}
+          contentInsetAdjustmentBehavior="automatic"
+          style={{ flex: 1, backgroundColor: colors.page }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: dockInset || space["3xl"] }}
+          data={rows}
+          keyExtractor={(row) => row.key}
+          ListHeaderComponent={
+            errors.length ? (
+              <View style={{ gap: space.md, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm }}>
+                {errors.slice(0, 3).map((problem, index) => (
+                  <ErrorBanner key={index} error={problem} onRetry={() => void loadSchedules(machines)} />
                 ))}
-              </InsetGroup>
-              <SectionFooter inset>
-                {"An example opens filled in but unsaved; nothing is created until you save it. Tap + for a blank schedule."}
-              </SectionFooter>
-            </View>
-          ) : (
-            <Empty
-              icon="calendar"
-              title="No schedules"
-              detail="No schedule in this project yet."
-              action={<Button onPress={() => router.push("/schedule-edit")}>New schedule</Button>}
-            />
-          )
-        }
-        renderItem={({ item: row }) =>
-          row.kind === "header" ? (
-            <View style={{ paddingHorizontal: space.lg }}>
-              <SectionHeader title={row.offline ? `${row.title} · Offline` : row.title} count={row.count} first={row.first} />
-            </View>
-          ) : (
-            <ScheduleRow schedule={row.schedule} keeper={row.keeper} project={row.project} last={row.last} />
-          )
-        }
-      />
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            !list.loaded ? (
+              <Working label="Loading schedules" />
+            ) : list.schedules.length === 0 ? (
+              <View style={{ paddingHorizontal: space.lg }}>
+                <SectionHeader title="Start from an example" first />
+                <InsetGroup>
+                  {SCHEDULE_TEMPLATES.map((template) => (
+                    <ListRow
+                      key={template.id}
+                      title={template.name}
+                      subtitle={`${template.blurb} · ${timingShort(template.timing)}`}
+                      subtitleLines={2}
+                      leading={<Icon name={TEMPLATE_ICONS[template.id] ?? "calendar"} size={20} color={colors.secondary} />}
+                      chevron
+                      label={`${template.name}, ${template.blurb}, ${timingShort(template.timing)}`}
+                      onPress={() => router.push({ pathname: "/schedule-edit", params: { template: template.id } })}
+                    />
+                  ))}
+                </InsetGroup>
+                <SectionFooter inset>
+                  {"An example opens filled in but unsaved; nothing is created until you save it. Tap + for a blank schedule."}
+                </SectionFooter>
+              </View>
+            ) : (
+              <Empty
+                icon="calendar"
+                title="No schedules"
+                detail="No schedule in this project yet."
+                action={<Button onPress={() => router.push("/schedule-edit")}>New schedule</Button>}
+              />
+            )
+          }
+          renderItem={({ item: row }) =>
+            row.kind === "header" ? (
+              <View style={{ paddingHorizontal: space.lg }}>
+                <SectionHeader title={row.offline ? `${row.title} · Offline` : row.title} count={row.count} first={row.first} />
+              </View>
+            ) : (
+              <ScheduleRow schedule={row.schedule} keeper={row.keeper} project={row.project} last={row.last} />
+            )
+          }
+        />
+      </PullRefresh>
     </View>
   );
 }

@@ -1,9 +1,14 @@
-import { Stack } from "expo-router";
+import { ConnectedEntry, connectionRouter, useMachineAccess } from "../src/ui/ConnectionGate";
+import { requiresConnection } from "../src/state/connectionGate";
+import { Stack, usePathname } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
 import { Platform, useWindowDimensions, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, type ReactNode } from "react";
+import { BlurTargetView } from "expo-blur";
+import { MaterialProvider } from "../src/ui/useMaterial";
+import { GlassTarget } from "../src/ui/ActivitySurface";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
   Gesture,
   GestureDetector,
@@ -27,7 +32,7 @@ import {
 } from "../src/state/layout";
 import { PANE } from "../src/components/liquid/motion";
 import { Sidebar } from "../src/features/Sidebar";
-import { BottomBar } from "../src/features/BottomBar";
+import { BAR_PATHS, BottomBar } from "../src/features/BottomBar";
 import { ThemeProvider, useTheme } from "../src/ui/theme";
 
 import {
@@ -55,7 +60,7 @@ export const unstable_settings = { anchor: "index" };
 function Shell({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const {
-    regular,
+    regular: splitLayout,
     sidebarOpen,
     sidebarWidth,
     setSidebarWidth,
@@ -63,6 +68,8 @@ function Shell({ children }: { children: ReactNode }) {
     resizeMaxWidth,
     resizeAdjustable,
   } = useLayout();
+  const live = useMachineAccess();
+  const regular = splitLayout && live;
   const { width: screenWidth } = useWindowDimensions();
   // In the phone stack the detail fills the screen; in the split it leaves room
   // for the rail. Either way the detail keeps the same tree slot, so the native
@@ -216,7 +223,21 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
+function screenLayout(props: Parameters<typeof androidScreenLayout>[0]) {
+  const content = Platform.OS === "android" ? androidScreenLayout(props) : props.children;
+  return requiresConnection(props.route.name, props.route.params)
+    ? <ConnectedEntry>{content}</ConnectedEntry>
+    : <>{content}</>;
+}
+
+function AppToasts() {
+  const path = usePathname();
+  const { regular } = useLayout();
+  return <ToastHost aboveDock={!regular && BAR_PATHS.has(path)} />;
+}
+
 function Navigation() {
+  const backdrop = useRef<View>(null);
   const { colors, dark } = useTheme();
   const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
@@ -237,13 +258,14 @@ function Navigation() {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <NavigationBar style={dark ? "light" : "dark"} />
-      <View style={{ flex: 1 }}>
+      <GlassTarget.Provider value={backdrop}>
+      <BlurTargetView ref={backdrop} style={{ flex: 1 }}>
       <Shell>
       <Stack
-        screenLayout={
-          Platform.OS === "android" ? androidScreenLayout : undefined
-        }
+        UNSTABLE_router={connectionRouter}
+        screenLayout={screenLayout}
         screenOptions={{
+          freezeOnBlur: true,
           headerShadowVisible: false,
           header:
             Platform.OS === "android"
@@ -261,28 +283,30 @@ function Navigation() {
             : {}),
         }}
       >
+        <Stack.Screen name="menu" options={{ title: "Menu", animation: "fade" }} />
         <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="new-thread" options={({ route }) => ({
+          headerShown: false,
+          ...(route.params && "fromFeed" in route.params ? { animation: "none" as const } : {}),
+        })} />
         <Stack.Screen
           name="library"
-          options={{ title: "Threads", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Threads", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen
           name="thread/[id]"
-          options={({ route }) => ({
-            title: "",
-            headerShown: false,
-            // The composer-to-message flight already supplies this transition.
-            ...((route.params as { created?: string } | undefined)?.created ===
-            "1"
-              ? { animation: "none" as const }
-              : {}),
-          })}
+          options={({ route }) => {
+            const params = route.params as { created?: string; fromFeed?: string } | undefined;
+            // The send flight and the Android feed arrival already animate their content.
+            const instant = params?.created === "1" || (Platform.OS === "android" && params?.fromFeed === "1");
+            return { title: "", headerShown: false, ...(instant ? { animation: "none" as const } : {}) };
+          }}
         />
         <Stack.Screen
           name="connect"
           options={{
             title: "Connect a computer",
-            ...(Platform.OS === "android" ? sheet : { presentation: "modal" as const }),
+            ...sheet,
           }}
         />
         <Stack.Screen
@@ -305,8 +329,8 @@ function Navigation() {
         />
         <Stack.Screen name="file" options={{ title: "File" }} />
         <Stack.Screen name="workspace" options={{ title: "Workspace" }} />
-        <Stack.Screen name="pulls" options={{ title: "Pull requests", headerLargeTitleEnabled: true }} />
-        <Stack.Screen name="schedules" options={{ title: "Schedules", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="pulls" options={{ animation: "fade", title: "Pull requests", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="schedules" options={{ animation: "fade", title: "Schedules", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="schedule-edit" options={{ title: "Schedule" }} />
         <Stack.Screen name="pull" options={{ title: "" }} />
         <Stack.Screen name="pull-review" options={{ title: "Review", ...sheet }} />
@@ -340,8 +364,8 @@ function Navigation() {
             ...sheet,
           }}
         />
-        <Stack.Screen name="settings-detail" options={{ title: "Settings" }} />
-        <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="settings-detail" options={{ animation: "fade", title: "Settings" }} />
+        <Stack.Screen name="settings" options={{ animation: "fade", title: "Settings" }} />
         <Stack.Screen name="machines" options={{ title: "Machines" }} />
         <Stack.Screen name="machine/[id]" options={{ title: "Machine" }} />
         <Stack.Screen name="machine-rename" options={{ title: "Rename machine", ...sheet }} />
@@ -354,18 +378,18 @@ function Navigation() {
         <Stack.Screen name="computer-note" options={{ title: "App note" }} />
         <Stack.Screen name="computer-live" options={{ title: "Live view" }} />
         <Stack.Screen name="app-updates" options={{ title: "App updates" }} />
-        <Stack.Screen name="projects" options={{ title: "Projects", headerLargeTitleEnabled: true }} />
+        <Stack.Screen name="projects" options={{ animation: "fade", title: "Projects", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="project" options={{ title: "Project" }} />
         <Stack.Screen name="spaces" options={{ title: "Spaces" }} />
         <Stack.Screen name="space-edit" options={{ title: "New space", ...sheet }} />
         <Stack.Screen
           name="notes"
-          options={{ title: "Notes", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Notes", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen name="note" options={{ title: "" }} />
         <Stack.Screen
           name="todo"
-          options={{ title: "Tasks", headerLargeTitleEnabled: true }}
+          options={{ animation: "fade", title: "Tasks", headerLargeTitleEnabled: true }}
         />
         <Stack.Screen name="todo-item" options={{ title: "" }} />
         <Stack.Screen
@@ -396,19 +420,21 @@ function Navigation() {
             ...sheet,
           }}
         />
-        <Stack.Screen name="activity" options={{ title: "Activity" }} />
-        <Stack.Screen name="sessions" options={{ title: "Resume a session" }} />
+        <Stack.Screen name="activity" options={{ animation: "fade", title: "Activity" }} />
+        <Stack.Screen name="sessions" options={{ animation: "fade", title: "Resume a session" }} />
         <Stack.Screen name="pair" options={{ headerShown: false }} />
         <Stack.Screen name="dev-kit" options={{ title: "Design kit" }} />
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
       </Stack>
       </Shell>
-      </View>
+      </BlurTargetView>
       <BottomBar />
+      <DialogHost />
+      </GlassTarget.Provider>
       <PreviewRequests />
       <ShareImageHost />
-      <ToastHost />
-      <DialogHost />
+      <AppToasts />
+
     </View>
   );
 }
@@ -417,9 +443,11 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <ThemeProvider>
-          <SendTransitionProvider>
-            <Navigation />
-          </SendTransitionProvider>
+          <MaterialProvider>
+            <SendTransitionProvider>
+              <Navigation />
+            </SendTransitionProvider>
+          </MaterialProvider>
         </ThemeProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>

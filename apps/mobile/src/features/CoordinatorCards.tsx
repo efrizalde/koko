@@ -27,7 +27,7 @@ import { settingValueLabel } from "../../../../packages/koko-client/src/coordina
 import type { ApprovalDecision, ApprovalRequest, BriefProposalInput, LeadGitCardInput, SettingsProposalInput } from "../state/protocol";
 import { errorText, respondApproval, useApp } from "../state/runtime";
 import { Button, ErrorBanner, Icon, T, Tap, styles, type IconName } from "../ui/primitives";
-import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 import { waveColor, WavyRule, type WaveTone } from "../ui/WavyRule";
 
 /** Text with branch names set as code. */
@@ -114,7 +114,7 @@ export function BriefProposalCard({ approval, input }: { approval: ApprovalReque
         editable={!busy}
         scrollEnabled
         textAlignVertical="top"
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         style={[typography.callout, { color: colors.ink, backgroundColor: colors.raised, borderRadius: radius.md, padding: 12, minHeight: 120, maxHeight: 260, letterSpacing: 0 }]}
       />
       {empty && <T variant="footnote" tone="secondary">{COORDINATOR_CARD_COPY.briefEmpty}</T>}

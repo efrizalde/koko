@@ -3,32 +3,46 @@
 // resolve. The daemon does the work (`threads.fork_note`, `threads.fork_to_machine`); the target gets a new
 // thread whose `origin.kind` is `fork`, and the source gets a notice when the fork arrives, waits or fails.
 import { sameGroupRepos } from "./machineMerge.ts";
+import { cleanLinkPrompt } from "./promptLinks.ts";
 import type { JsonValue, MachineId, Origin, PermissionMode, Project, ProviderKind, ThreadId, ThreadsForkToMachineParams } from "./types.ts";
 
 // ---- links ----
 
 const MACHINE = "[A-Za-z0-9][A-Za-z0-9_.-]*";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const THREAD_HREF = new RegExp(`^(?:koko|koko)://thread/(?:(${MACHINE})/)?(${UUID})/?$`, "i");
+// An optional query may carry a prompt (`?text=...`, #45). A fragment never
+// injects parameters: it is matched only to be left out of the query.
+const THREAD_HREF = new RegExp(`^(?:koko|koko)://thread/(?:(${MACHINE})/)?(${UUID})/?(?:\\?([^#]*))?(?:#[\\s\\S]*)?$`, "i");
 
 export interface ThreadLink {
   /** The machine that holds the thread; absent in a link written without one (the machine the reader is on). */
   machineId?: MachineId;
   threadId: ThreadId;
+  /** A prompt the link carries: it prefills that thread's draft, it never sends. */
+  text?: string;
+  /** Invisible characters removed from the carried prompt. */
+  removedInvisible?: number;
 }
 
-/** `koko://thread/<machine>/<thread>`: the link the new thread keeps back to its source. */
-export function threadLinkHref(machineId: MachineId, threadId: ThreadId): string {
-  return `koko://thread/${machineId}/${threadId}`;
+/** `koko://thread/<machine>/<thread>`: the link the new thread keeps back to its source. With `text`, it also carries a draft prompt. */
+export function threadLinkHref(machineId: MachineId, threadId: ThreadId, text?: string): string {
+  const base = `koko://thread/${machineId}/${threadId}`;
+  const prompt = text ? cleanLinkPrompt(text).text : "";
+  return prompt.trim() ? `${base}?${new URLSearchParams({ text: prompt })}` : base;
 }
 
-/** The thread a `koko://thread/…` href names, with or without its machine, or null. Ids are UUIDs; nothing else passes. */
+/** The thread a `koko://thread/…` href names, with or without its machine, or null. Ids are UUIDs; nothing else passes. Only `text` is read from the query, so a link cannot carry a send, permission, branch, or worktree change. */
 export function parseThreadLink(href: string): ThreadLink | null {
   let value = href.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
   const match = THREAD_HREF.exec(value);
   if (!match) return null;
-  return { ...(match[1] ? { machineId: match[1] } : {}), threadId: match[2]!.toLowerCase() };
+  const prompt = cleanLinkPrompt(new URLSearchParams(match[3] ?? "").get("text") ?? "");
+  return {
+    ...(match[1] ? { machineId: match[1] } : {}),
+    threadId: match[2]!.toLowerCase(),
+    ...(prompt.text.trim() ? { text: prompt.text, removedInvisible: prompt.removedInvisible } : {}),
+  };
 }
 
 // ---- notices ----
