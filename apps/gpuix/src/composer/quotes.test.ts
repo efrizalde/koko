@@ -137,3 +137,21 @@ test('a blank terminal selection makes no quote; unknown exit stays out', () => 
   const quote = makeTerminalQuote('q1', 'thread-1' as never, { intent: 'explain', cwd: '/w', exitCode: null }, 'hi')!
   expect(serializeQuote(quote)).not.toContain('Exit code')
 })
+
+test('the cap never cuts a character in half', () => {
+  const straddle = capQuoteText('x'.repeat(MAX_QUOTE_CHARS - 1) + '\u{1F600}tail')
+  expect(straddle.truncated).toBe(true)
+  expect(straddle.text.length).toBe(MAX_QUOTE_CHARS - 1)
+  expect(straddle.text.endsWith('x')).toBe(true)
+  const exact = capQuoteText('x'.repeat(MAX_QUOTE_CHARS - 2) + '\u{1F600}tail')
+  expect(exact.truncated).toBe(true)
+  expect(exact.text.length).toBe(MAX_QUOTE_CHARS)
+  expect(exact.text.endsWith('\u{1F600}')).toBe(true)
+})
+
+test('a terminal quote counts the whole left out character as omitted', () => {
+  const quote = makeTerminalQuote('q1', 'thread-1' as never, { intent: 'fix', cwd: '/w' }, 'x'.repeat(MAX_QUOTE_CHARS - 1) + '\u{1F600}tail')!
+  expect(quote.truncated).toBe(true)
+  expect(quote.text.length).toBe(MAX_QUOTE_CHARS - 1)
+  expect(quote.terminal!.omittedChars).toBe(6)
+})

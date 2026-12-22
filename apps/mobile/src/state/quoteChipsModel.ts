@@ -9,7 +9,7 @@
 // navigating away and back, like the rest of the draft. The store also
 // carries the versioned on-device format (`quoteChips.ts` owns the file),
 // so unsent chips and their comments survive the app restarting too.
-import { MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
+import { capQuoteChars, MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
 
 export type { QuoteRole };
 
@@ -54,7 +54,7 @@ export function makeQuoteChip(selected: string, source: QuoteSource): QuoteChip 
   const truncated = trimmed.length > MAX_QUOTE_CHARS;
   return {
     id: `${source.threadId}:${source.messageId}`,
-    text: truncated ? trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd() : trimmed,
+    text: capQuoteChars(trimmed),
     role: source.role,
     truncated,
     sourceThreadId: source.threadId,
@@ -167,11 +167,15 @@ export function readQuoteChip(value: unknown): QuoteChip | null {
   const text = value.text.trim();
   if (!text) return null;
   const overCap = text.length > MAX_QUOTE_CHARS;
+  // A chip stored by the old cap can sit exactly at the cap ending in half
+  // a character; that half cannot stand alone, so restore drops it.
+  const last = text.charCodeAt(text.length - 1);
+  const legacyHalf = text.length === MAX_QUOTE_CHARS && last >= 0xd800 && last <= 0xdbff;
   return {
     id: value.id,
-    text: overCap ? text.slice(0, MAX_QUOTE_CHARS).trimEnd() : text,
+    text: overCap ? capQuoteChars(text) : legacyHalf ? text.slice(0, -1).trimEnd() : text,
     role: value.role,
-    truncated: value.truncated === true || overCap,
+    truncated: value.truncated === true || overCap || legacyHalf,
     sourceThreadId: value.sourceThreadId,
     sourceSeq: Math.trunc(value.sourceSeq),
     sourceMessageId: value.sourceMessageId,
