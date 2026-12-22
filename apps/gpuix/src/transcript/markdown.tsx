@@ -2,7 +2,7 @@ import { InlineDiffHeader } from './InlineDiff.tsx'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
-import { actOnThreadFile } from './threadFiles.ts'
+import { absoluteThreadFile, actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { osLabels } from '../platform/os.ts'
 import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
@@ -780,6 +780,16 @@ export async function openMarkdownHref(
     const paneId = opts?.paneId ?? getFocusedPaneId()
     if (link.kind === 'prompt') { openPromptLink(link); return }
     if (link.kind === 'thread') { openThreadPromptLink(link); return }
+    if (link.kind === 'folder') {
+      if (!threadId || !threadFilesAreLocal(threadId)) {
+        reportError('Unable to open folder', new Error('This folder is on another computer. Open the chat on that computer.'))
+        return
+      }
+      const target = absoluteThreadFile(threadId, link.path)
+      if (!target) throw Error('Open the conversation again, then retry.')
+      await openTarget(target)
+      return
+    }
     if (link.kind === 'koko') {
       if (link.target === 'note') { if (!paneId || !openTabFromPane(paneId, { kind: 'note', id: link.id })) openNote(link.id) }
       else if (!paneId || !openTabFromPane(paneId, { kind: 'task', id: link.id })) { goPage('tasks'); openTask(link.id) }

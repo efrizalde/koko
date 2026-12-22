@@ -1,8 +1,9 @@
 import { isThreadCached, prefetchThreads, threadHasActivity, warmPressedThread } from "../src/state/runtime";
 import { markThreadTap } from "../src/state/devTiming";
-import { router, useFocusEffect } from "expo-router";
+import { MinimaHome } from "../src/features/MinimaHome";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ScrollView, View, useWindowDimensions } from "react-native";
+import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -123,6 +124,10 @@ function FooterChip({
 
 function HomeScreen() {
   const app = useApp();
+  const { homeStyle } = useTheme();
+  const { compose } = useLocalSearchParams<{ compose?: string }>();
+  const [composing, setComposing] = useState(false);
+  const reveal = useCallback(() => setComposing(true), []);
   const lists = useLists();
   // Live progress ordering (#658, #745): re-sort when a run anchors or clears.
   const progressVersion = useLiveProgressVersion();
@@ -205,7 +210,7 @@ function HomeScreen() {
     const inSpace = new Set(spaceThreads.map((t) => t.id));
     for (const child of Object.values(listState.children))
       if (child.parent_thread_id && inSpace.has(child.parent_thread_id)) inSpace.add(child.id);
-    return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
+    return { ...shelves, spaceThreads, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
     // `signals` is rebuilt each render from listState; its fields are the deps that matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking, progressVersion]);
@@ -356,6 +361,16 @@ function HomeScreen() {
     resetDraftChoices();
     return { threadId, messageId };
   }
+  const minima = homeStyle === "minima" && reachable && !outgoing;
+  useEffect(() => {
+    if (focused && compose === "1") {
+      setComposing(true);
+      router.setParams({ compose: undefined });
+    }
+  }, [focused, compose]);
+  useEffect(() => {
+    if (outgoing?.receipt || homeStyle === "full") setComposing(false);
+  }, [outgoing?.receipt, homeStyle]);
   const pickup = reachable && !outgoing && recent.length > 0;
   const showOverview = reachable && !outgoing && overviewParts.length > 0;
   const open = (thread: Thread) => {
@@ -399,8 +414,28 @@ function HomeScreen() {
           }}
         >
           <MachineTitle />
+          {minima && (
+            <View style={{ position: "absolute", end: space.sm, bottom: 0 }}>
+              <IconButton name="gearshape" label="Settings" onPress={() => router.push("/settings")} />
+            </View>
+          )}
         </View>
       )}
+      {minima ? (
+        <MinimaHome
+          threads={overview.spaceThreads}
+          renderThread={(thread) => (
+            <ListRow
+              title={thread.title || "Untitled thread"}
+              subtitle={lists.projectLabelOf(thread)}
+              meta={bucketWord(threadBucket(thread, signals, isWorking)) ?? relativeTime(restoredSortTime(thread))}
+              dimmed={lists.machineOfThread(thread.id)?.offline}
+              onPress={() => open(thread)}
+              onPressIn={() => warmPressedThread(thread.id)}
+            />
+          )}
+        />
+      ) : (
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
@@ -540,9 +575,17 @@ function HomeScreen() {
           </View>
         )}
       </ScrollView>
+      )}
+      {minima && !composing && (
+        <View style={{ paddingHorizontal: gutter(width), paddingVertical: space.sm, maxWidth: CONTENT_MAX_WIDTH, width: "100%", alignSelf: "center" }}>
+          <Button role="prominent" icon="square.and.pencil" onPress={reveal}>New thread</Button>
+        </View>
+      )}
       <KeyboardStickyView
         offset={{ closed: 0, opened: insets.bottom }}
-        style={{ position: "absolute", start: 0, end: 0, bottom: 0 }}
+        style={minima
+          ? { position: "absolute", start: 0, end: 0, bottom: 0, display: composing ? "flex" : "none" }
+          : { position: "absolute", start: 0, end: 0, bottom: 0 }}
       >
         <ChromeBar edge="bottom" style={{ position: "relative" }}>
           <View
@@ -585,6 +628,12 @@ function HomeScreen() {
                   />
                 )}
               </View>
+              {minima && (
+                <IconButton name="chevron.down" label="Collapse composer" onPress={() => {
+                  Keyboard.dismiss();
+                  setComposing(false);
+                }} />
+              )}
               {(active > 0 || app.approvals.length > 0) && (
                 <Tap
                   label="View agent activity"
@@ -601,6 +650,8 @@ function HomeScreen() {
               )}
             </View>
             <Composer
+              focusOnOpen={minima && composing}
+              onReveal={minima ? reveal : undefined}
               onSend={send}
               disabled={!answering || !project}
               prompt={prompt}
