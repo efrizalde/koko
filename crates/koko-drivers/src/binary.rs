@@ -241,7 +241,9 @@ fn quoted_segments(line: &str) -> Vec<(usize, &str)> {
     segments
 }
 
-/// Run `<bin> --version` and return the first line, trimmed.
+/// Run `<bin> --version` and return the first line, trimmed. Only a
+/// successful exit counts: a wrapper or launcher that prints a version and
+/// then fails is not a working install, so its output is not trusted.
 pub async fn version_of(bin: &Path, args: &[&str]) -> Option<String> {
     // A version check must not start Grok Build's or agy's updater; other harnesses ignore the variables.
     let probe = || {
@@ -265,6 +267,9 @@ pub async fn version_of(bin: &Path, args: &[&str]) -> Option<String> {
         crate::process_tree::output(&mut probe()).await
     };
     let out = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     let line = text.lines().next()?.trim();
     if line.is_empty() { None } else { Some(line.to_string()) }
@@ -366,6 +371,37 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(version.as_deref(), Some("agy 1.5.27 updater=true"));
+    }
+
+    #[tokio::test]
+    async fn a_version_from_a_failed_launcher_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let (healthy, failing) = {
+            let healthy = dir.path().join("healthy");
+            koko_protocol::process::write_executable(&healthy, "#!/bin/sh\necho 'tool 1.2.3'\n").unwrap();
+            let failing = dir.path().join("failing");
+            koko_protocol::process::write_executable(&failing, "#!/bin/sh\necho 'tool 1.2.3'\nexit 1\n").unwrap();
+            (healthy, failing)
+        };
+        #[cfg(windows)]
+        let (healthy, failing) = {
+            let healthy = dir.path().join("healthy.cmd");
+            std::fs::write(&healthy, "@echo off\r\necho tool 1.2.3\r\n").unwrap();
+            let failing = dir.path().join("failing.cmd");
+            std::fs::write(&failing, "@echo off\r\necho tool 1.2.3\r\nexit /b 1\r\n").unwrap();
+            (healthy, failing)
+        };
+        let mut version = None;
+        for _ in 0..50 {
+            version = version_of(&healthy, &["--version"]).await;
+            if version.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(version.as_deref(), Some("tool 1.2.3"), "a healthy command is detected as before");
+        assert_eq!(version_of(&failing, &["--version"]).await, None, "a nonzero exit is not discovered");
     }
 
     #[test]

@@ -76,7 +76,7 @@ struct KnownVersion {
     modified: Option<std::time::SystemTime>,
     len: u64,
     checked: std::time::Instant,
-    version: Option<String>,
+    version: String,
 }
 
 impl ClaudeDriver {
@@ -122,12 +122,23 @@ impl ClaudeDriver {
                 .filter(|k| k.modified == modified && k.len == len && k.checked.elapsed() < VERSION_TTL)
                 .map(|k| k.version.clone())
         }) {
-            return known;
+            return Some(known);
         }
         let version = version_of(bin, &["--version"]).await;
         if let Ok(mut versions) = self.versions.lock() {
-            versions
-                .insert(bin.to_path_buf(), KnownVersion { modified, len, checked: std::time::Instant::now(), version: version.clone() });
+            // A failed probe is not cached, so fixing the launcher is picked
+            // up on the next ask instead of after the TTL.
+            match &version {
+                Some(found) => {
+                    versions.insert(
+                        bin.to_path_buf(),
+                        KnownVersion { modified, len, checked: std::time::Instant::now(), version: found.clone() },
+                    );
+                }
+                None => {
+                    versions.remove(bin);
+                }
+            }
         }
         version
     }
@@ -3491,6 +3502,29 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("claude");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho '2.1.300 (Claude Code)'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        let driver = super::ClaudeDriver::default();
+        assert_eq!(driver.cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            driver.cli_version(&binary).await.as_deref(),
+            Some("2.1.300 (Claude Code)"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
+    }
 
     #[test]
     fn result_usage_counts_subagents_apart_from_the_main_loop() {
