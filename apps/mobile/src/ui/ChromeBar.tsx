@@ -100,6 +100,7 @@ export function ChromeBar({
   edge,
   scrollY,
   tone = "background",
+  floatingControls = false,
   avoidWindowControls = true,
   safeArea = true,
   style,
@@ -110,6 +111,8 @@ export function ChromeBar({
   scrollY?: SharedValue<number>;
   /** The page colour the material dissolves into (`grouped` on settings-style pages). */
   tone?: "background" | "grouped";
+  /** Floating controls supply their own solid plates. Keep the gaps open for the transcript. */
+  floatingControls?: boolean;
   /** Top bars on iPad keep clear of the window controls. */
   avoidWindowControls?: boolean;
   /** Pad the screen's safe area (off for bars inside a smaller frame). */
@@ -168,7 +171,9 @@ export function ChromeBar({
   // A solid fill stops at the bar's own boundary: the ramp region reaches
   // TOP_FADE past a top bar only so the material can dissolve there, and an
   // opaque strip would cover content the list insets do not account for.
-  const material = materialPref.solid ? (
+  const material = floatingControls && !top && materialPref.solid && !materialPref.edge ? (
+    <View style={{ ...region, top: undefined, height: edgeInset, backgroundColor: colors[tone] }} />
+  ) : materialPref.solid ? (
     <View pointerEvents="none" style={{ ...region, bottom: 0 }}>
       <View style={[StyleSheet.absoluteFill, { backgroundColor: colors[tone] }]} />
       {materialPref.edge && (

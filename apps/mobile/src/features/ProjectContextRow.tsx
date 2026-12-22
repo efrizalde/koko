@@ -1,4 +1,4 @@
-import { View, useWindowDimensions } from "react-native";
+import { StyleSheet, View, useWindowDimensions } from "react-native";
 import { Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 
@@ -26,14 +26,20 @@ export function ProjectContextRow(props: Props) {
 
   if (!editing) {
     const content = (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.md, minWidth: 0, minHeight: 36 }}>
+      <View style={{
+        flexDirection: "row", alignItems: "center", gap: space.md, minWidth: 0, minHeight: 36,
+        ...(props.onDetails && {
+          paddingHorizontal: space.md, borderRadius: radius.full, backgroundColor: colors.surface,
+          borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line,
+        }),
+      }}>
         {label(props.project, false)}
         {props.workspace && label(props.workspace, true)}
       </View>
     );
     return props.onDetails ? (
       <Tap label={[props.project, props.workspace, "Thread details"].filter(Boolean).join(", ")}
-        onPress={props.onDetails} feedback="opacity" style={{ alignSelf: "flex-start", flexShrink: 1, minHeight: 44 }}>
+        onPress={props.onDetails} feedback="opacity" style={{ alignSelf: "flex-start", maxWidth: "100%", justifyContent: "center", minHeight: 44 }}>
         {content}
       </Tap>
     ) : <View style={{ flexShrink: 1 }}>{content}</View>;

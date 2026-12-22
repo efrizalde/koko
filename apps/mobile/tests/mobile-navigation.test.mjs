@@ -146,3 +146,11 @@ test("short Home suggestions only send on hold and reset on cancel or thread cha
   assert.match(chip, /onTouchCancel=\{cancel\}\s+onTouchEnd=\{cancel\}\s+onPressOut=\{cancel\}/);
   assert.equal(card.match(/<SuggestionBlock\s+key=\{viewKey \+ ":" \+ thread.last_seq\}/g)?.length, 2);
 });
+
+test("running chat scrolls behind floating controls with space for the final message", () => {
+  const screen = source("app/thread/[id].tsx");
+  assert.match(screen, /<ChromeBar edge="bottom" floatingControls>/);
+  assert.match(screen, /paddingBottom: chrome.bottom \+ space.lg/);
+  assert.doesNotMatch(screen, /<ChromeBar edge="bottom"[^>]*backgroundColor/);
+  assert.match(source("src/features/ProjectContextRow.tsx"), /props.onDetails && \{[^}]*backgroundColor: colors.surface/);
+});

@@ -129,6 +129,7 @@ import {
   useTheme,
   useType,
 } from "../ui/theme";
+import { useMaterial } from "../ui/useMaterial";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { providerDisplayName } from "../state/protocol";
@@ -665,6 +666,7 @@ export const Composer = memo(function Composer({
     state.isVisible ? state.height : 0,
   );
   const caps = composerHeightCaps(windowHeight, keyboardHeight);
+  const { solid } = useMaterial();
   const reduced = useReducedMotion();
   const sendTransition = useSendTransition();
   const inputBounds = useRef<View>(null);
@@ -2248,7 +2250,7 @@ export const Composer = memo(function Composer({
             borderRadius: COMPOSER_PLATE_RADIUS,
             borderCurve: "continuous",
             overflow: "hidden",
-            backgroundColor: dark ? "#202B36ED" : "#FFFFFFEA",
+            backgroundColor: solid ? colors.raised : dark ? "#202B36ED" : "#FFFFFFEA",
             borderWidth: 1,
             borderColor: dark ? "#A1D8FF59" : colors.line,
             padding: space.xs,
