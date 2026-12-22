@@ -997,6 +997,15 @@ highlight, frost classes, readability floors), not a blur filter.
   both), and a deleted file offers no save there. A refused save
   and an external change for the same file are one notice naming
   the file, never two stacked.
+- **Task strip.** While a turn runs, the agent's own checklist sits
+  directly above the composer, in the request stack's surface under the
+  activity tray: one 36px line with a progress ring, the step in hand
+  and a done count. It opens on request to every step (task status
+  glyphs, finished steps dimmed, long steps wrapped, seven and a half
+  rows before it scrolls, the current step kept in view). It shows only
+  a plan of two or more steps that this turn has touched, gives way to
+  a waiting request, and leaves with the turn; the thread details'
+  Tasks section keeps the plan.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin

@@ -47,6 +47,7 @@ const HOOK_EVENTS_MIN_VERSION: (u64, u64, u64) = (2, 1, 286);
 /// honestly which client started them. The label is identification only: Koko never sets another
 /// client's label, and it is not meant to change how Anthropic meters or limits usage.
 pub(crate) const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+const TODO_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// Claude Code's auto-compact window (100k..=1M tokens), ahead of its `autoCompactWindow` setting.
 pub(crate) const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 pub(crate) const KOKO_ENTRYPOINT: &str = "koko";
@@ -364,6 +365,9 @@ impl AgentDriver for ClaudeDriver {
         // still turn them off.
         cmd.env("CLAUDE_CODE_ARTIFACT", "1");
         cmd.env("CLAUDE_CODE_ARTIFACT_AUTO_OPEN", "0");
+        // Its to-do tools (`TaskCreate`, `TaskUpdate`) are off in an `sdk-cli`
+        // session too; the checklist above the composer is read from them.
+        cmd.env(TODO_TOOLS_ENV, "1");
         // Koko's auto-compact threshold. Claude reads it before its own
         // `autoCompactWindow` setting; a value in the account's env still wins.
         if let Some(tokens) = config.compaction.auto_compact_tokens {
@@ -4644,7 +4648,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_enable_artifacts_unless_the_session_env_disables_them() {
+    async fn sessions_enable_artifacts_and_todos_unless_the_session_env_disables_them() {
         use crate::{AgentDriver, SessionConfig};
         for (env, expected) in [(None, "1"), (Some("0"), "0")] {
             let root = tempfile::tempdir().unwrap();
@@ -4661,7 +4665,10 @@ mod tests {
                     fork: false,
                     rewind: None,
                     binary: Some(binary),
-                    env: env.map(|value| ("CLAUDE_CODE_ARTIFACT".to_string(), value.to_string())).into_iter().collect(),
+                    env: env
+                        .into_iter()
+                        .flat_map(|value| ["CLAUDE_CODE_ARTIFACT", super::TODO_TOOLS_ENV].map(|key| (key.to_string(), value.to_string())))
+                        .collect(),
                     compaction: Default::default(),
                     additional_dirs: Vec::new(),
                 })
@@ -4678,6 +4685,7 @@ mod tests {
             let seen: serde_json::Value = serde_json::from_slice(&std::fs::read(env_path).unwrap()).unwrap();
             spawned.session.close().await.unwrap();
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT"], expected);
+            assert_eq!(seen[super::TODO_TOOLS_ENV], expected);
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }

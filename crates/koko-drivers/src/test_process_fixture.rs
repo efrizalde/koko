@@ -89,6 +89,7 @@ fn main() {
         let env = [
             "CLAUDE_CODE_ARTIFACT",
             "CLAUDE_CODE_ARTIFACT_AUTO_OPEN",
+            "CLAUDE_CODE_ENABLE_TODO_TOOLS",
             "CLAUDE_CODE_ENTRYPOINT",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
             "MCP_CONNECTION_NONBLOCKING",
