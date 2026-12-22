@@ -206,7 +206,7 @@ function FeedArrival({ id }: { id: string }) {
     });
     return () => cancelAnimationFrame(frame);
   }, [id]);
-  if (ready) return <ThreadScreenBody />;
+  if (ready) return <ThreadScreenBody instantFeed={Platform.OS === "android"} />;
   return (
     <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: colors.background }}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.sm, paddingVertical: 6 }}>
@@ -232,13 +232,13 @@ export default function ThreadScreen() {
   );
 }
 
-function ThreadScreenBody() {
+function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   const { id, created } = useLocalSearchParams<{ id: string; created?: string }>();
   // Android push: the first frame draws chrome plus the first screenful
   // from the phone's copies. Rows past that and older transcript pages
   // wait until the slide lands. A just-created thread arrives instantly
   // (the send flight is its transition), so it starts settled.
-  const pageSettled = usePageSettled(created === "1" ? "instant" : "push");
+  const pageSettled = usePageSettled(instantFeed || created === "1" ? "instant" : "push");
   const app = useApp();
   const snapshot = useThread(id);
   // Pending questions hoist into one sheet above the composer (#599); other

@@ -32,6 +32,7 @@ import { useFeedReplySuggestions, useReplySuggestionSettings } from "../src/stat
 import {
   errorText,
   loadMoreThreads,
+  prefetchThreads,
   refreshAll,
   useApp,
   useMachineView,
@@ -183,6 +184,12 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   const onVisible = useCallback(({ viewableItems }: { viewableItems: ViewToken<ActivityEntry>[] }) => {
     setVisible(new Set(viewableItems.map(token => token.item.thread.id)));
   }, []);
+  // Reuse the bounded list queue. A fast fling should not fetch every card it crosses.
+  useEffect(() => {
+    if (!foreground || !answering || !visible.size) return;
+    const timer = setTimeout(() => prefetchThreads(Array.from(visible, id => ({ id }))), 180);
+    return () => clearTimeout(timer);
+  }, [foreground, answering, visible]);
   const feed = useRef<FlatList<ActivityEntry>>(null);
   const anchor = useRef(0);
   const loading = useRef(false);

@@ -159,6 +159,8 @@ test("Home opens the lightweight thread screen before warming the conversation",
   const home = source("app/index.tsx");
   assert.match(home, /pathname: "\/thread\/\[id\]", params: \{ id: thread.id, fromFeed: "1"/);
   assert.doesNotMatch(home, /warmPressedThread/);
+  assert.match(home, /prefetchThreads\(Array.from\(visible/);
+  assert.match(source("app/_layout.tsx"), /Platform.OS === "android" && params\?\.fromFeed === "1"/);
   const screen = source("app/thread/[id].tsx");
   const arrival = screen.slice(screen.indexOf("function FeedArrival"), screen.indexOf("function ThreadScreenBody"));
   assert.match(arrival, /requestAnimationFrame[\s\S]*warmPressedThread\(id\)[\s\S]*startTransition/);

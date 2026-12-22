@@ -295,15 +295,12 @@ function Navigation() {
         />
         <Stack.Screen
           name="thread/[id]"
-          options={({ route }) => ({
-            title: "",
-            headerShown: false,
-            // The composer-to-message flight already supplies this transition.
-            ...((route.params as { created?: string } | undefined)?.created ===
-            "1"
-              ? { animation: "none" as const }
-              : {}),
-          })}
+          options={({ route }) => {
+            const params = route.params as { created?: string; fromFeed?: string } | undefined;
+            // The send flight and the Android feed arrival already animate their content.
+            const instant = params?.created === "1" || (Platform.OS === "android" && params?.fromFeed === "1");
+            return { title: "", headerShown: false, ...(instant ? { animation: "none" as const } : {}) };
+          }}
         />
         <Stack.Screen
           name="connect"
