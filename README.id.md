@@ -1,17 +1,35 @@
-# Koko untuk kerja sehari-hari
+<h1><img src="assets/readme/banner.webp" alt="Koko: mulai tugas lain selagi agent bekerja. Workbench lokal untuk coding agent."></h1>
 
-<picture>
-  <source srcset="assets/koko/lockup-bone.svg" media="(prefers-color-scheme: dark)">
-  <img src="assets/koko/lockup-carbon.svg" alt="Logo Koko" width="210">
-</picture>
+**Agent masih jalan? Mulai tugas berikutnya.** Koko menjalankan coding agent yang sudah kamu pakai, berdampingan, dalam satu jendela native. Beri agent kedua checkout sendiri, lalu baca perubahannya saat kamu sempat.
 
-**Agent masih jalan? Mulai tugas berikutnya.** Dengan Koko, kamu bisa membuka beberapa percakapan coding sekaligus, melihat apa yang dikerjakan tiap agent, lalu memeriksa perubahannya sebelum digabung.
+[Pilih paket](#pasang-di-perangkatmu) · [Coba percakapan pertama](#mulai-dari-satu-project) · [Panduan](GUIDE.md) · [Yang baru](CHANGELOG.md) · [English](README.md)
 
-[Baca versi Inggris](README.md) · [Pilih paket](#pasang-di-perangkatmu) · [Coba percakapan pertama](#mulai-dari-satu-project)
+![Giliran agent yang sudah selesai di project demo Paper Plane, dengan dua agent lain masih bekerja di sidebar](assets/readme/desktop-thread.webp)
 
-![Koko Desktop di Windows dengan kolom pesan project demo Paper Plane](assets/readme/desktop-composer.png)
+## Baca perubahannya sebelum disimpan
 
-Sebelum kirim pesan di Paper Plane, pilih checkout dan branch lewat kontrol di atas kolom pesan.
+Setiap thread punya diff sendiri. Stage satu file atau satu hunk, beri komentar pada baris lalu kirim ke agent, atau buang yang tidak kamu perlukan.
+
+![Panel Changes di samping percakapan, menampilkan diff dengan tombol stage dan discard](assets/readme/desktop-changes.webp)
+
+- **Kerja paralel.** Beri thread git worktree sendiri supaya dua agent tidak mengubah checkout yang sama.
+- **Bandingkan jawaban.** Kirim satu prompt ke beberapa model sekaligus, lalu pilih hasil terbaik.
+- **Tanya di samping.** `/btw` mengajukan pertanyaan selagi giliran utama tetap jalan.
+- **Pasang tujuan.** Thread mengingat tujuannya dari giliran ke giliran.
+- **Jadwalkan rutinitas.** Jalankan prompt sesuai jadwal. Jadwal usulan agent baru jalan setelah kamu setujui.
+- **Ikuti sampai merge.** Review pull request, merge request, dan pengecekannya di jendela yang sama.
+
+## Pakai agent yang sudah kamu punya
+
+![Pemilih model Koko dengan delapan agent dan daftar model Claude Code](assets/readme/agents.webp)
+
+Cara Koko terhubung ke tiap agent ada di [tabel harness](#di-mana-agent-berjalan).
+
+## Jawab dari ponsel
+
+Setujui perintah, balas pertanyaan, atau hentikan giliran dari sofa. Ponsel terhubung ke daemon yang sama, jadi agent dan checkout tetap di komputermu.
+
+![Koko di ponsel: layar utama dengan persetujuan dan balasan langsung, serta percakapan yang terbuka](assets/readme/mobile.webp)
 
 ## Pasang di perangkatmu
 
@@ -70,6 +88,8 @@ Daemon menjalankan agent dan menyimpan riwayat sesi. Ponsel, terminal, dan deskt
 | Cursor | [SDK lokal](GUIDE.md#cursor-sdk) |
 | Pi dan Oh My Pi | [RPC lewat standard I/O](GUIDE.md#pi-and-oh-my-pi) |
 | Antigravity | [CLI agy](GUIDE.md#antigravity), dengan ACP pada versi yang mendukung |
+| Grok Build | ACP lewat standard I/O |
+| Agent ACP lain | Agent Client Protocol, lewat **More agents** di Settings |
 
 Model, metode login, dan pilihan persetujuan mengikuti harness yang terpasang.
 
