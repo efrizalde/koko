@@ -622,7 +622,7 @@ function EditorForm({
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : undefined}
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
     >
       <Stack.Screen
         options={{

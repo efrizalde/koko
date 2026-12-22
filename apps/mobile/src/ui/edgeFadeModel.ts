@@ -24,3 +24,10 @@ export function edgeFadeState(offsetY: number, viewportHeight: number, contentHe
     bottom: offsetY + viewportHeight < contentHeight - EPSILON,
   };
 }
+
+// Transparent menus already have their own backdrop. Never compose invalid
+// hex stops from named colors, which Android can render as black bands.
+export function edgeFadeStops(fill: string): [string, string] | null {
+  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(fill)) return null;
+  return [fill, fill.slice(0, 7) + "00"];
+}

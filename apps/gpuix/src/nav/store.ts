@@ -89,6 +89,8 @@ export interface NavState {
   sidebarExpanded: Record<string, boolean>
   /** The Hand off dialog for a thread, with the agent picked in the menu. */
   handoff: { threadId: ThreadId; target: ProviderKind | null } | null
+  /** "Migrate to project…": the thread whose conversation moves to another project's folder. */
+  migrate: { threadId: ThreadId } | null
   /** Provider subagent and delegated child threads, which `threads.list` leaves out. */
   children: Record<ThreadId, Thread>
   activity: Record<ThreadId, ThreadActivityState>
@@ -157,6 +159,7 @@ const initialNav: NavState = {
   sidebarShowAll: {},
   sidebarExpanded: {},
   handoff: null,
+  migrate: null,
   children: {},
   activity: {},
   pending: {},

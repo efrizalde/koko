@@ -11,7 +11,7 @@ export default function PreviewScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.background, paddingBottom: insets.bottom }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page, paddingBottom: insets.bottom }}>
       <Stack.Screen options={{ title: "Preview" }} />
       <PreviewPane threadId={threadId} initialTarget={target} />
     </KeyboardAvoidingView>

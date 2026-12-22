@@ -1,7 +1,7 @@
-// Settings → Agent providers → Compaction (issue #295): "Compact idle threads" with a count of the accounts that
-// choose for themselves (their detail pane in Settings › Accounts, `AccountIdleCompactionSelect`), and "Auto-compact at", one compact select per agent
-// that has its own limit, like "Default models". Labs: "Compact in the background" (issue #386), one switch per agent that can
-// prepare a compacted copy safely, and when it starts. Words are shared (`packages/koko-client/src/compaction.ts`).
+// Settings → Agent providers → Behavior. Each available agent gets one row for its supported compaction controls.
+import { useState } from 'react'
+import { Button } from '../kit/Button.tsx'
+import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import {
   AUTO_COMPACT_CHOICES,
   BACKGROUND_COMPACTION_COPY,
@@ -50,7 +50,12 @@ export function setAccountIdleCompaction(kind: ProviderKind, instance: string, m
   void updateSettings({ providers: { ...settings.providers, [kind]: { ...provider, idle_compaction } } })
 }
 
+const limitColumn = { display: 'flex', justifyContent: 'center', width: 140, flexShrink: 0 } as const
+const backgroundColumn = { ...limitColumn, width: 116 }
+
 export function CompactionSection() {
+  const t = useTheme()
+  const [details, setDetails] = useState(false)
   const { settings: s } = useSettings()
   const providers = useNav((state) => state.providers)
   if (!s) return null
@@ -67,8 +72,7 @@ export function CompactionSection() {
     const others = (compaction(latestSettings()).background ?? []).filter((item) => item !== kind)
     change({ background: on ? [...others, kind] : others })
   }
-  const agents = providers.filter((provider) => provider.available && AUTO_COMPACT_HARNESSES.includes(provider.kind))
-  const backgroundAgents = providers.filter((provider) => provider.available && BACKGROUND_COMPACTION_HARNESSES.includes(provider.kind))
+  const agents = providers.filter(({ available, kind }) => available && (AUTO_COMPACT_HARNESSES.includes(kind) || BACKGROUND_COMPACTION_HARNESSES.includes(kind)))
   const backgroundOn = (current.background ?? []).length > 0
   const startPercent = current.background_start_percent ?? DEFAULT_BACKGROUND_START_PERCENT
   return (
@@ -76,46 +80,62 @@ export function CompactionSection() {
       <Row title="Compact idle threads" description={option.description} status={overridesStatus(accountOverrides(s))} shared="compaction">
         <Select label="Compact idle threads" testId="settings-idle-compaction" value={current.idle} options={IDLE_COMPACTION_OPTIONS.map(({ value, label }) => ({ value, label }))} onChange={(value) => change({ idle: value as IdleCompaction })} />
       </Row>
-      {agents.length > 0 && <Row title="Auto-compact at" description="Agents summarize a thread when its context passes this size. Default keeps each agent’s own limit." />}
-      {agents.map((provider) => {
-        const tokens = current.auto_compact_tokens?.[provider.kind] ?? null
-        return (
-          <Row key={provider.kind} title={provider.display_name} mark={provider.kind}>
-            <Select
-              label={`${provider.display_name} auto-compact threshold`}
-              testId={`settings-auto-compact-${provider.kind}`}
+      {agents.length > 0 && <div style={{ display: 'flex', alignItems: 'center', paddingLeft: 18, paddingRight: 18, paddingTop: 10, paddingBottom: 10 }}>
+        <Label color={t.textSecondary} size={12} weight={500} style={{ flexGrow: 1 }}>Agent</Label>
+        <div style={limitColumn}><Label color={t.textSecondary} size={12} weight={500}>Auto-compact at</Label></div>
+        <div style={backgroundColumn}><Label color={t.textSecondary} size={12} weight={500}>Background (Labs)</Label></div>
+      </div>}
+      {agents.map(({ kind, display_name }) => {
+        const tokens = current.auto_compact_tokens?.[kind]
+        return <div key={kind} style={{ display: 'flex', alignItems: 'center', paddingLeft: 18, paddingRight: 18, height: 46 }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexGrow: 1, minWidth: 0, gap: 8 }}>
+            <ProviderMark kind={kind} size={16} />
+            <Label color={t.text} size={14} weight={500} truncate>{display_name}</Label>
+          </div>
+          <div style={limitColumn}>
+            {AUTO_COMPACT_HARNESSES.includes(kind) ? <Select
+              label={`${display_name} auto-compact threshold`}
+              testId={`settings-auto-compact-${kind}`}
               compact
               value={tokens ? String(tokens) : ''}
-             
               options={AUTO_COMPACT_CHOICES.map((choice) => ({ value: choice ? String(choice) : '', label: autoCompactLabel(choice) }))}
-              onChange={(value) => setThreshold(provider.kind, value ? Number(value) : null)}
+              onChange={(value) => setThreshold(kind, value ? Number(value) : null)}
+            /> : <Label color={t.textTertiary} size={13}>Agent default</Label>}
+          </div>
+          <div style={backgroundColumn}>
+            {BACKGROUND_COMPACTION_HARNESSES.includes(kind) && <Switch
+              aria-label={`${BACKGROUND_COMPACTION_COPY.label} for ${display_name}`}
+              testId={`settings-background-compaction-${kind}`}
+              checked={(current.background ?? []).includes(kind)}
+              onCheckedChange={(on) => setBackground(kind, on)}
+            />}
+          </div>
+        </div>
+      })}
+      {/* Keep the footer in one list item so toggling the last agent doesn't change the scroll anchor. */}
+      {agents.length > 0 && <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ flexGrow: 1, flexBasis: 0, minWidth: 0 }}>
+              <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Background compaction uses extra tokens to summarize while you work. Changes apply when the agent next starts.</Label>
+            </div>
+            <Button testId="settings-compaction-details" size="sm" variant="ghost" onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'How it works'}</Button>
+          </div>
+          {details && <Label color={t.textSecondary} size={13} lineHeight={19} style={{ width: '100%' }}>Default uses the agent’s own token limit. Koko discards a prepared copy if the thread changes. Codex and OpenCode 2.3.1 or later write their own summaries. Custom Codex providers and proxies need remote compaction v2.</Label>}
+        </div>
+        {backgroundOn && (
+          <Row title="Start preparing at" description="Start the background summary at this percentage of the auto-compact limit.">
+            <Select
+              label="Start background compaction at"
+              testId="settings-background-compaction-start"
+              compact
+              value={String(startPercent)}
+              options={BACKGROUND_START_CHOICES.map((percent) => ({ value: String(percent), label: `${percent}%` }))}
+              onChange={(value) => change({ background_start_percent: Number(value) })}
             />
           </Row>
-        )
-      })}
-      {backgroundAgents.length > 0 && <Row title={`${BACKGROUND_COMPACTION_COPY.label} (Labs)`} description={BACKGROUND_COMPACTION_COPY.description} />}
-      {backgroundAgents.map((provider) => (
-        <Row key={`background-${provider.kind}`} title={provider.display_name} mark={provider.kind}>
-          <Switch
-            aria-label={`${BACKGROUND_COMPACTION_COPY.label} for ${provider.display_name}`}
-            testId={`settings-background-compaction-${provider.kind}`}
-            checked={(current.background ?? []).includes(provider.kind)}
-            onCheckedChange={(on) => setBackground(provider.kind, on)}
-          />
-        </Row>
-      ))}
-      {backgroundAgents.length > 0 && backgroundOn && (
-        <Row title="Start preparing at" description="How full the context is, against the auto-compact limit, when Koko starts the copy.">
-          <Select
-            label="Start background compaction at"
-            testId="settings-background-compaction-start"
-            compact
-            value={String(startPercent)}
-            options={BACKGROUND_START_CHOICES.map((percent) => ({ value: String(percent), label: `${percent}%` }))}
-            onChange={(value) => change({ background_start_percent: Number(value) })}
-          />
-        </Row>
-      )}
+        )}
+      </div>}
     </Section>
   )
 }

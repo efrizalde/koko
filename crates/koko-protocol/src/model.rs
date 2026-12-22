@@ -2037,6 +2037,11 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Nothing reported in any count.
+    pub fn is_zero(&self) -> bool {
+        *self == Usage::default()
+    }
+
     pub fn add(&mut self, other: &Usage) {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
@@ -3989,6 +3994,11 @@ pub enum TranscriptEntry {
         /// The classified cause of `error`, when Koko could tell (from `TurnFailed::problem`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<crate::rpc::Problem>,
+        /// The figures are what a failed attempt reported before it ended,
+        /// so they may be incomplete. Absent on completed turns and on
+        /// summaries from before failed turns carried usage.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
     },
     /// Stable launch row for a provider-owned task. Later snapshots update the
     /// task in place; `seq` remains the first event that made it visible.

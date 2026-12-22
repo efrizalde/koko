@@ -1,3 +1,4 @@
+import type { AgentPage } from './agentPages.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { AntigravitySetup } from './Antigravity.tsx'
@@ -151,16 +152,16 @@ function PreviewFolders() {
 /** The desktop truncates the start of a path (`dir="rtl"`), so the folder's own name stays visible. */
 const startTruncate = (path: string, max = 34) => path.length > max ? `…${path.slice(path.length - max + 1)}` : path
 
-export function Agents() {
-  const t = useTheme()
+export function Agents({ page }: { page: AgentPage }) {
   const { settings: s, saving } = useSettings()
-  const providers = useNav((s) => s.providers)
-  const cursor = useCursorSetup()
   if (!s) return null
-  const current = s.orchestration
-  const effective = effectiveCoordinatorSettings(current, null)
-  const change = (patch: Partial<OrchestrationSettings>) => void updateSettings({ orchestration: { ...latestSettings()!.orchestration, ...patch } })
-  return <>
+  if (page === 'agents') return <ProviderList />
+  if (page === 'models') return <>
+    <OmpProfiles />
+    <ImageSupportSection />
+    <AudioSupportSection />
+  </>
+  if (page === 'updates') return <>
     <Section id="agent-updates" title="Updates">
       <Row searchId="harness-updates" title="Update harnesses automatically" customized={customizedProp(s.auto_update_harnesses, false, (auto_update_harnesses) => void updateSettings({ auto_update_harnesses }), saving)} description="Check daily on this machine. Install when the agent's turns and background work are finished." shared="auto_update_harnesses"><Switch aria-label="Update harnesses automatically" testId="settings-harness-updates" checked={s.auto_update_harnesses} onCheckedChange={(auto_update_harnesses) => void updateSettings({ auto_update_harnesses })} /></Row>
       <Row searchId="harness-version-notice" title="Show when a harness has a new version" customized={customizedProp(s.check_harness_versions ?? true, true, (check_harness_versions) => void updateSettings({ check_harness_versions }), saving)} description="Ask each harness's release feed once a day. Nothing about you is sent." shared="check_harness_versions"><Switch aria-label="Show when a harness has a new version" testId="settings-harness-versions" checked={s.check_harness_versions ?? true} onCheckedChange={(check_harness_versions) => void updateSettings({ check_harness_versions })} /></Row>
@@ -168,15 +169,23 @@ export function Agents() {
       {!activeEnvironment().local && <Row title="Update the daemon automatically" customized={customizedProp(s.auto_update_daemon, false, (auto_update_daemon) => void updateSettings({ auto_update_daemon }), saving)} description="Check the release feed daily on this machine. Install and restart when nothing is running." shared="auto_update_daemon"><Switch aria-label="Update the daemon automatically" checked={s.auto_update_daemon} onCheckedChange={(auto_update_daemon) => void updateSettings({ auto_update_daemon })} /></Row>}
       <DaemonUpdateRow />
     </Section>
-    <OmpProfiles />
+    <DiagnosticsSection />
+  </>
+
+  const current = s.orchestration
+  const effective = effectiveCoordinatorSettings(current, null)
+  const change = (patch: Partial<OrchestrationSettings>) => void updateSettings({ orchestration: { ...latestSettings()!.orchestration, ...patch } })
+  if (page === 'behavior') return <>
     <Section id="delegation" title="Delegation">
-      <Row title="Active agents per thread" description="How many delegated agents one thread can have working at once. At the limit, the thread waits for one to finish before delegating again." shared="orchestration"><NumberField label="Active agents per thread" testId="settings-max-agents" unit="agents" min={1} max={16} value={current.max_active_children} onCommit={(max_active_children) => change({ max_active_children })} /></Row>
-      <Row title="Active agents per Coordinator" description="The same limit for a project's Coordinator, which usually runs more agents at once than an ordinary thread."><NumberField label="Active agents per Coordinator" unit="agents" min={1} max={16} value={current.lead_max_children} onCommit={(lead_max_children) => change({ lead_max_children })} /></Row>
+      <Row title="Active agents per thread" description="At this limit, the thread waits for an agent to finish before delegating again." shared="orchestration"><NumberField label="Active agents per thread" testId="settings-max-agents" unit="agents" min={1} max={16} value={current.max_active_children} onCommit={(max_active_children) => change({ max_active_children })} /></Row>
+      <Row title="Active agents per Coordinator" description="Maximum number of agents a project’s Coordinator can run at once."><NumberField label="Active agents per Coordinator" unit="agents" min={1} max={16} value={current.lead_max_children} onCommit={(lead_max_children) => change({ lead_max_children })} /></Row>
       <Row title={ROTATION_COPY.settingTitle} description={ROTATION_COPY.settingDetail} shared="orchestration"><Select label={ROTATION_COPY.settingTitle} testId="settings-rotation-budget" compact value={String(effective.rotation_budget_tokens)} options={rotationBudgetChoices(effective.rotation_budget_tokens)} onChange={(v) => change({ rotation_budget_tokens: Number(v) })} /></Row>
-      <Row title="Delegation depth" description="1 lets only top-level threads delegate. 2 also lets their agents delegate again."><NumberField label="Delegation depth" unit="levels" min={1} max={4} value={current.max_depth} onCommit={(max_depth) => change({ max_depth })} /></Row>
+      <Row title="Delegation depth" description="At level 1, only the main thread can delegate. Each extra level lets its agents delegate again."><NumberField label="Delegation depth" unit="levels" min={1} max={4} value={current.max_depth} onCommit={(max_depth) => change({ max_depth })} /></Row>
     </Section>
     <CompactionSection />
     <AskDeadlineSection />
+  </>
+  return <>
     <Section id="coordinator-defaults" title={COPY.defaultsSection}>
       <Row title={COPY.autonomy} description={autonomyHint(effective.lead_autonomy)}><Select label={COPY.autonomy} value={effective.lead_autonomy} options={AUTONOMY_OPTIONS} onChange={(v) => change({ lead_autonomy: v as OrchestrationSettings['lead_autonomy'] })} /></Row>
       <Row title={COPY.workspace} description="Where the Coordinator's agents edit when it doesn't choose. An own worktree keeps parallel work apart."><Select label={COPY.workspace} value={effective.lead_workspace} options={WORKSPACE_OPTIONS} onChange={(v) => change({ lead_workspace: v as OrchestrationSettings['lead_workspace'] })} /></Row>
@@ -185,10 +194,16 @@ export function Agents() {
       {COORDINATOR_ROLES.map(({ role, label }) => <RoleRow key={role} label={label} value={current.role_defaults?.[role]} onChange={(value) => void updateSettings({ orchestration: withGlobalRoleDefault(latestSettings()!.orchestration, role, value) })} />)}
     </Section>
     <CoordinatorMcpTools />
+  </>
+}
+
+function ProviderList() {
+  const { settings: s } = useSettings()
+  const providers = useNav((s) => s.providers)
+  const cursor = useCursorSetup()
+  if (!s) return null
+  return <>
     <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
-    <DiagnosticsSection />
-    <ImageSupportSection />
-    <AudioSupportSection />
     <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />
@@ -247,7 +262,7 @@ function OmpProfiles() {
     else { if (value) next.env.OMP_PROFILE = value; else delete next.env.OMP_PROFILE }
     void updateSettings({ providers: { ...settings.providers, omp: next } })
   }
-  return <Section id="omp-profiles" title="OMP profiles"><Row title="Default profile" description="For new chats."><ProfileField key={`default:${omp.env.OMP_PROFILE}`} value={omp.env.OMP_PROFILE} inherit="Use environment" onSave={(value) => save(value)} /></Row>{projects.length > 0 && <><div testId="omp-project-overrides" tabIndex={0} onClick={()=>setExpanded(!expanded)} onKeyDown={e=>{if(e.key==='enter'||e.key==='space')setExpanded(!expanded)}} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:18}}><Label color={t.text} size={14}>Project overrides</Label><Chevron open={expanded} source={N.chevronDown} turn={180} duration={0.25} size={14} color={t.textSecondary} /></div>{expanded&&<Row title="Project" description="Also applies to this project’s worktrees."><div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}><Select label="Choose project" value={project} onChange={setProject} options={projects.map((p) => ({ value: p.path, label: p.name }))} /><ProfileField key={`${project}:${omp.project_profiles?.[project]}`} value={omp.project_profiles?.[project]} inherit="Use default above" onSave={(value) => save(value, project)} /></div></Row>}</>}<Row title="" description="Existing chats keep their profile."/></Section>
+  return <Section id="omp-profiles" title="OMP profiles"><Row title="Default profile" description="New chats use this profile. Existing chats keep theirs."><ProfileField key={`default:${omp.env.OMP_PROFILE}`} value={omp.env.OMP_PROFILE} inherit="Use environment" onSave={(value) => save(value)} /></Row>{projects.length > 0 && <><div testId="omp-project-overrides" tabIndex={0} onClick={()=>setExpanded(!expanded)} onKeyDown={e=>{if(e.key==='enter'||e.key==='space')setExpanded(!expanded)}} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:18}}><Label color={t.text} size={14}>Project overrides</Label><Chevron open={expanded} source={N.chevronDown} turn={180} duration={0.25} size={14} color={t.textSecondary} /></div>{expanded&&<Row title="Project" description="Also applies to this project’s worktrees."><div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}><Select label="Choose project" value={project} onChange={setProject} options={projects.map((p) => ({ value: p.path, label: p.name }))} /><ProfileField key={`${project}:${omp.project_profiles?.[project]}`} value={omp.project_profiles?.[project]} inherit="Use default above" onSave={(value) => save(value, project)} /></div></Row>}</>}</Section>
 }
 
 export { About } from './About.tsx'
