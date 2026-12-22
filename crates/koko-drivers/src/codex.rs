@@ -304,7 +304,7 @@ fn remember_refused_key(bin: &std::path::Path, version: Option<&str>, key: &str)
 /// modification time and length) for ten minutes, like the Claude driver's
 /// version cache: an in-place upgrade changes the identity and re-probes.
 async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
-    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, Option<String>)>;
+    type Cache = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, std::time::Instant, String)>;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let metadata = std::fs::metadata(bin).ok();
@@ -317,11 +317,20 @@ async fn one_shot_cli_version(bin: &std::path::Path) -> Option<String> {
             })
             .map(|(_, _, _, version)| version.clone())
     }) {
-        return version;
+        return Some(version);
     }
     let version = version_of(bin, &["--version"]).await;
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), version.clone()));
+        // A failed probe is not cached, so fixing the launcher is picked
+        // up on the next ask instead of after the TTL.
+        match &version {
+            Some(found) => {
+                cache.insert(bin.to_path_buf(), (modified, len, std::time::Instant::now(), found.clone()));
+            }
+            None => {
+                cache.remove(bin);
+            }
+        }
     }
     version
 }
@@ -5009,6 +5018,28 @@ printf 'Recovered title\n' > "$last"
         for key in ["features.goals", "features.view_image", "features.default_mode_request_user_input"] {
             assert_eq!(super::refused_config_key(&format!("unknown key {key}")), Some(key));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho 'codex-cli 0.154.0'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        assert_eq!(super::one_shot_cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            super::one_shot_cli_version(&binary).await.as_deref(),
+            Some("codex-cli 0.154.0"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
     }
 
     /// Refused-key memory is keyed by CLI version (#297): an upgrade is
