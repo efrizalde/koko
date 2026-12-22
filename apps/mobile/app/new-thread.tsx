@@ -3,8 +3,8 @@ import { newThreadHeadings } from "../src/state/newThreadHeadings";
 import { router, useFocusEffect, useLocalSearchParams, usePathname } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Keyboard, ScrollView, View, useWindowDimensions } from "react-native";
-import { KeyboardStickyView, useKeyboardState } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useReducedMotion } from "react-native-reanimated";
+import { KeyboardStickyView, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { FadeIn, FadeInUp, FadeOutDown, ReduceMotion, useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Composer } from "../src/features/Composer";
 import { MachineTitle } from "../src/features/MachineFilter";
@@ -44,7 +44,7 @@ const STARTERS: readonly { icon: IconName; title: string; prompt: string; projec
 ];
 
 /** A quiet chip in the footer: an icon, a value and a chevron. */
-/** A chip of the row above the composer. It shrinks with the row and truncates its value; `iconOnly` keeps just the icon. */
+/** A project or setup selector. It shrinks with the row and truncates its value; `iconOnly` keeps just the icon. */
 function FooterChip({
   icon,
   label,
@@ -70,7 +70,7 @@ function FooterChip({
         flexDirection: "row",
         alignItems: "center",
         gap: 6,
-        minHeight: 36,
+        minHeight: 44,
         paddingHorizontal: space.sm,
         borderRadius: radius.full,
         flexShrink: iconOnly ? 0 : 1,
@@ -122,7 +122,11 @@ function NewThreadScreen() {
   const { regular, sidebarOpen, toggleSidebar } = useLayout();
   const insets = useSafeAreaInsets();
   const chrome = useChromeInsets();
-  const keyboard = useKeyboardState(state => state.height);
+  const { height, progress } = useReanimatedKeyboardAnimation();
+  // Mirror StickyView's displacement on the UI thread, including interactive dismissal.
+  const viewport = useAnimatedStyle(() => ({
+    marginBottom: chrome.bottom + Math.max(0, -height.value - progress.value * insets.bottom),
+  }));
   const sendMotion = useSendTransition();
   const [focused, setFocused] = useState(true);
   useFocusEffect(
@@ -326,17 +330,14 @@ function NewThreadScreen() {
           <MachineTitle />
         </View>
       )}
-      <ScrollView
-        // Limit the viewport itself. Padding alone lets long titles scroll
-        // behind the starters and project selector on short screens.
-        style={{ flex: 1, marginBottom: chrome.bottom + Math.max(0, keyboard - insets.bottom) }}
+      <Animated.ScrollView
+        style={[{ flex: 1 }, viewport]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
         contentContainerStyle={{
           flexGrow: 1,
           justifyContent: outgoing ? "flex-start" : "center",
-          paddingTop: keyboard > 0 ? space.xs : space.xl,
-          paddingBottom: space.lg,
+          paddingVertical: space.sm,
           width: "100%",
           maxWidth: CONTENT_MAX_WIDTH,
           alignSelf: "center",
@@ -352,10 +353,23 @@ function NewThreadScreen() {
         ) : (
           <Animated.View
             entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
-            style={{ alignItems: "center", paddingHorizontal: gutter(width), paddingBottom: space.xl }}
+            style={{ alignItems: "center", paddingHorizontal: gutter(width) }}
           >
             {!regular && <Brand size={48} />}
             <RollingHeading focused={focused} reachable={reachable} />
+            {reachable && (
+              <View style={{ flexDirection: "row", maxWidth: "100%", marginTop: space.xs, borderRadius: radius.full, backgroundColor: colors.raised }}>
+                <FooterChip
+                  icon="folder"
+                  label={project ? "Change project, " + project.name : "Free chat, choose a project"}
+                  value={project?.name ?? "Free chat"}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    router.push("/project-picker");
+                  }}
+                />
+              </View>
+            )}
             {!reachable && (
               <T variant="subhead" tone="secondary" style={{ marginTop: space.sm, maxWidth: 320, alignSelf: "center", textAlign: "center" }}>
                 Work with your coding agents from anywhere.
@@ -384,7 +398,7 @@ function NewThreadScreen() {
             )}
           </Animated.View>
         )}
-      </ScrollView>
+      </Animated.ScrollView>
       {/* StickyView interpolates the safe area itself. Changing its endpoint on keyboard events causes a jump. */}
       <KeyboardStickyView
         offset={{ closed: 0, opened: insets.bottom }}
@@ -421,40 +435,20 @@ function NewThreadScreen() {
                 ))}
               </ScrollView>
             )}
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: space.sm,
-                paddingHorizontal: space.sm,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, flexShrink: 1, minWidth: 0 }}>
-                <FooterChip
-                  icon="folder"
-                  label={project ? "Change project, " + project.name : "Free chat, choose a project"}
-                  value={project?.name ?? (reachable ? "Free chat" : "No computer connected")}
-                  chevron={reachable}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    router.push(reachable ? "/project-picker" : app.activeId ? "/machines" : "/connect");
-                  }}
-                />
-                {reachable ? <MachineChip target={target} /> : null}
-                {reachable && supportsWorktree(project) && (
+            {reachable && (target.show || supportsWorktree(project)) && (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
+                <MachineChip target={target} />
+                {supportsWorktree(project) && (
                   <FooterChip
                     icon="arrow.triangle.branch"
                     label={`Thread setup, ${workspaceLabel}`}
                     value={workspaceLabel}
-                    // Beside the machine chip on a phone (or with large text) the row has no room for three labels:
-                    // the setup chip keeps its icon, and the project and machine names truncate.
                     iconOnly={target.show && width / fontScale < 430}
                     onPress={() => router.push("/configure")}
                   />
                 )}
               </View>
-            </View>
+            )}
             <Composer
               autoFocus={hero}
               onSend={send}
