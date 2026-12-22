@@ -25,6 +25,16 @@ fn main() {
         }
         return;
     }
+    if let Ok(model) = std::env::var("FIXTURE_REPLY_MODEL") {
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        assert!(args.windows(2).any(|pair| pair == ["--model", model.as_str()]));
+        for flag in ["--print", "--no-session", "--no-tools", "--no-extensions", "--no-context-files"] {
+            assert!(args.iter().any(|arg| arg == flag));
+        }
+        assert_eq!(std::io::read_to_string(std::io::stdin()).unwrap(), "Example preview");
+        println!(r#"["Show changes","Run tests"]"#);
+        return;
+    }
     if std::env::var_os("FIXTURE_OMP").is_some() {
         omp();
         return;
@@ -79,6 +89,7 @@ fn main() {
         let env = [
             "CLAUDE_CODE_ARTIFACT",
             "CLAUDE_CODE_ARTIFACT_AUTO_OPEN",
+            "CLAUDE_CODE_ENABLE_TODO_TOOLS",
             "CLAUDE_CODE_ENTRYPOINT",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
             "MCP_CONNECTION_NONBLOCKING",

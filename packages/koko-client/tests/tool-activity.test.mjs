@@ -595,6 +595,8 @@ test("an approval headline asks the question, by kind and file count", () => {
   assert.equal(approvalHeadline(call("WebFetch", { url: "https://example.com" })), "Open a web page?")
   assert.equal(approvalHeadline(call("Task", { description: "look", prompt: "look" })), "Start another agent?")
   assert.equal(approvalHeadline(call("TodoWrite", { todos: [] })), "Update the plan?")
+  assert.equal(approvalHeadline(call("TaskCreate", { subject: "Read the code" })), "Update the plan?")
+  assert.notEqual(approvalHeadline(call("mcp__koko__koko_task_create", { title: "Read the code" })), "Update the plan?", "a board task is not the agent's plan")
   assert.equal(approvalHeadline(call("ExitPlanMode", { plan: "do it" })), "Start implementing this plan?")
   assert.equal(approvalHeadline(call("image_generation", { prompt: "a cat" })), "Create an image?")
 })

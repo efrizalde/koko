@@ -75,7 +75,10 @@ export async function uploadEditorImages(home: ImageHome, paths: string[]): Prom
   for (const path of paths) {
     const file = Bun.file(path)
     const name = path.split('/').pop() ?? 'Image'
-    const type = uploadMediaType(name, file.type.startsWith('image/') ? file.type : 'image/png')
+    // A generic reported type lets a known image name decide; a pasted
+    // temporary file whose name says nothing keeps the PNG fallback.
+    const reported = uploadMediaType(name, file.type.startsWith('image/') ? file.type : '')
+    const type = reported === 'application/octet-stream' ? 'image/png' : reported
     if (file.size > MAX_BYTES) throw Error('Choose an image smaller than 12 MB.')
     const response = await client.fetch('/assets', { method: 'POST', headers: { 'content-type': type, 'x-koko-filename': encodeURIComponent(name) }, body: await file.arrayBuffer() })
     if (!response.ok) throw Error(`Upload failed (${response.status})`)

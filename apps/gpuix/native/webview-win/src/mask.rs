@@ -40,6 +40,12 @@ impl RoundedRect {
         })
     }
 
+    /// Both are convex: `other`'s corners inside means all of it is.
+    fn surrounds(&self, other: &RoundedRect) -> bool {
+        let (right, bottom) = (other.x + other.width, other.y + other.height);
+        [(other.x, other.y), (right, other.y), (right, bottom), (other.x, bottom)].iter().all(|&(x, y)| self.contains(x, y))
+    }
+
     fn intersects(&self, other: &RoundedRect) -> bool {
         self.x < other.x + other.width && other.x < self.x + self.width && self.y < other.y + other.height && other.y < self.y + self.height
     }
@@ -108,18 +114,22 @@ impl Mask {
         let intersect = rounded_clips
             .iter()
             .map(|s| local(RoundedRect { x: s[0], y: s[1], width: s[2], height: s[3], radii: [s[4], s[5], s[6], s[7]] }))
+            // A shape around the whole box, or a hole beside it (below), changes nothing: leaving it out keeps the mask
+            // equal, and the clip as it is, while the page scrolls.
+            .filter(|shape| !shape.surrounds(&base))
             .collect();
         let mut mask = Mask { base: Some(base), intersect, ..Mask::default() };
         for occlusion in occlusions.iter().filter(|o| o.order > layer) {
             let hole = local(occlusion.rect);
+            if !base.intersects(&hole) {
+                continue;
+            }
             mask.blocked.push(hole);
             if occlusion.input_only {
                 continue;
             }
             if occlusion.dim > 0.0 {
-                if base.intersects(&hole) {
-                    mask.dim = mask.dim.max(occlusion.dim);
-                }
+                mask.dim = mask.dim.max(occlusion.dim);
                 continue;
             }
             mask.subtract.push(hole);
@@ -192,5 +202,18 @@ mod tests {
         let chained = Mask::build(clip, 0.0, &[[100.0, 100.0, 400.0, 300.0, 0.0, 0.0, 24.0, 24.0]], &[], 1);
         assert!(!chained.hit(399.0, 299.0), "an ancestor's rounded bottom corner clips the document");
         assert!(chained.hit(399.0, 1.0));
+    }
+
+    #[test]
+    fn a_scrolled_page_keeps_its_mask_until_something_cuts_it() {
+        let at = |y: f64| {
+            let panel = [0.0, 0.0, 800.0, 900.0, 12.0, 12.0, 12.0, 12.0];
+            let composer = Occlusion { rect: RoundedRect::uniform(50.0, 700.0, 700.0, 150.0, 16.0), order: 3, dim: 0.0, input_only: false };
+            Mask::build(RoundedRect::uniform(100.0, y, 600.0, 200.0, 0.0), 0.0, &[panel], &[composer], 1)
+        };
+        assert_eq!(at(100.0), at(340.5));
+        assert!(at(100.0).intersect.is_empty() && at(100.0).subtract.is_empty());
+        assert_eq!(at(600.0).subtract.len(), 1);
+        assert_eq!(at(-50.0).intersect.len(), 1);
     }
 }

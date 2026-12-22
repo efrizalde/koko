@@ -68,6 +68,29 @@ test("uploads of text-like names carry a text type; jfif and others are unchange
   assert.equal(uploadMediaType("mystery.bin", null), "application/octet-stream");
 });
 
+test("a known image name reported with a generic type uploads as that image type", () => {
+  for (const generic of ["binary/octet-stream", "application/octet-stream", "application/unknown", "", null, undefined]) {
+    assert.equal(uploadMediaType("shot.png", generic), "image/png", String(generic));
+    assert.equal(uploadMediaType("photo.jpg", generic), "image/jpeg", String(generic));
+    assert.equal(uploadMediaType("photo.jpeg", generic), "image/jpeg", String(generic));
+    assert.equal(uploadMediaType("anim.gif", generic), "image/gif", String(generic));
+    assert.equal(uploadMediaType("pic.webp", generic), "image/webp", String(generic));
+  }
+  assert.equal(uploadMediaType("SHOT.PNG", "Binary/Octet-Stream; charset=binary"), "image/png");
+  assert.equal(uploadMediaType("dir/shot.png", "application/unknown"), "image/png");
+});
+
+test("a specific reported type wins over the name; a generic type on an unknown name stays a plain file", () => {
+  assert.equal(uploadMediaType("shot.png", "image/jpeg"), "image/jpeg");
+  assert.equal(uploadMediaType("photo.jpg", "image/png"), "image/png");
+  assert.equal(uploadMediaType("shot.png", "text/plain"), "text/plain");
+  assert.equal(uploadMediaType("photo.jfif", "image/png"), "image/png");
+  assert.equal(uploadMediaType("mystery.bin", "binary/octet-stream"), "binary/octet-stream");
+  assert.equal(uploadMediaType("mystery.xyz", "application/unknown"), "application/unknown");
+  assert.equal(uploadMediaType("shot.png.bak", "application/octet-stream"), "application/octet-stream");
+  assert.equal(uploadMediaType("archive", "binary/octet-stream"), "binary/octet-stream");
+});
+
 test("extension and media type helpers read names plainly", () => {
   assert.equal(fileExtension("a/b/c.SRT"), "srt");
   assert.equal(fileExtension("a.b/c"), "", "a dot in a directory is not an extension");

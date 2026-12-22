@@ -16,6 +16,7 @@ import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE, PATCHED_NATIVE } from '../native/local-build.ts'
+import { controlsFor } from './controls.ts'
 import { EASE } from '../motion/tokens.ts'
 import { pressTransform } from '../motion/press.ts'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
@@ -111,7 +112,7 @@ export interface TabsProps {
 export function tabTokens(t: Theme) {
   const dark = t.variant === 'dark'
   return {
-    accent: dark ? 'rgba(51, 134, 214, 1)' : 'rgba(1, 105, 204, 1)',
+    accent: controlsFor(t).acc(1),
     hover: ink(t, 0.05),
     dimLine: ink(t, dark ? 0.26 : 0.22),
     closeHover: ink(t, 0.1),

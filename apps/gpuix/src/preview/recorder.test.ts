@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { WebEvent } from '../native/webview.ts'
 import { onComposerAttachFile } from '../composer/store.ts'
-import { dismissRecording, recordState, setRecorderHost, startRecording, stopRecording, type RecorderHost } from './recorder.ts'
+import { resolvedAppearance } from '../settings/appearance.ts'
+import { dismissRecording, recordState, setRecorderHost, startRecording, stopRecording, subscribeRecordings, type RecorderHost } from './recorder.ts'
 
 // A 1x1 PNG the fake page "renders"; the counter byte makes frames differ.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
@@ -65,7 +66,8 @@ describe('recorder lifecycle', () => {
   test('records frames and input, exports a clip, attaches it', async () => {
     expect(startRecording(THREAD)).toBe(true)
     expect(recordState(THREAD).phase).toBe('recording')
-    expect(host.scripts.some(script => script.includes('__kokoRecorder.start'))).toBe(true)
+    const start = host.scripts.find(script => script.includes('__kokoRecorder.start'))
+    expect(start).toContain(`"appearance":${JSON.stringify(resolvedAppearance())}`)
     await sleep(160)
     host.input(`preview:${THREAD}`, { t: 100, kind: 'click', x: 10, y: 12, button: 0 })
     host.input(`preview:${THREAD}`, { t: 120, kind: 'key', label: 'Enter', masked: false })
@@ -103,7 +105,15 @@ describe('recorder lifecycle', () => {
     expect(startRecording(THREAD)).toBe(true)
     await sleep(160)
     host.docs.delete(`preview:${THREAD}`)
-    await sleep(600)
+    await new Promise<void>(resolve => {
+      const unsubscribe = subscribeRecordings(() => {
+        const { phase } = recordState(THREAD)
+        if (phase === 'ready' || phase === 'failed') {
+          unsubscribe()
+          resolve()
+        }
+      })
+    })
     const done = recordState(THREAD)
     if (!canExport) {
       // The capture is kept for export even when the encoder is missing.

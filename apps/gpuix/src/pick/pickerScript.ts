@@ -100,6 +100,8 @@ export const PICKER_SOURCE = String.raw`(function () {
     '.dim.on{opacity:1}' +
     '.ring{position:fixed;display:none;box-sizing:border-box;border:2px solid #3386d6;border-radius:6px;background:rgba(51,134,214,.10);box-shadow:0 0 0 5px rgba(51,134,214,.22)}' +
     '.tag{position:fixed;display:none;box-sizing:border-box;height:22px;padding:0 8px;border-radius:6px;background:#1f5f9e;color:#fff;font:600 11.5px/22px -apple-system,system-ui,sans-serif;white-space:nowrap;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis}' +
+    '.ring.dark,.region.dark{border-color:#D8F795;background:rgba(216,247,149,.10);box-shadow:0 0 0 1px rgba(21,21,21,.7),0 0 0 5px rgba(216,247,149,.22)}' +
+    '.tag.dark{background:#D8F795;color:#151515}' +
     '.tag code{font:500 10.5px/22px Menlo,ui-monospace,monospace;opacity:.85;margin-left:6px}' +
     '.region{position:fixed;display:none;box-sizing:border-box;border:2px dashed #3386d6;border-radius:6px;background:rgba(51,134,214,.12)}' +
     '.bar{position:fixed;top:14px;left:50%;transform:translate(-50%,-4px);display:flex;align-items:center;gap:10px;height:34px;padding:0 6px 0 14px;border-radius:999px;background:rgba(28,28,28,.82);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);color:#fff;font:500 12.5px/1 -apple-system,system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.28);pointer-events:auto;opacity:0;transition:opacity 150ms cubic-bezier(.23,1,.32,1),transform 150ms cubic-bezier(.23,1,.32,1);white-space:nowrap}' +
@@ -109,7 +111,7 @@ export const PICKER_SOURCE = String.raw`(function () {
     '.stop kbd{font:600 10.5px/16px -apple-system,system-ui,sans-serif;padding:0 5px;border-radius:5px;background:rgba(255,255,255,.14)}' +
     '@media (prefers-reduced-motion: reduce){.dim,.bar{transition:opacity 150ms linear}.bar{transform:translate(-50%,0)}}';
 
-  function build(text) {
+  function build(text, variant) {
     var host = document.createElement('div');
     host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
     var root = host.attachShadow({ mode: 'closed' });
@@ -118,6 +120,7 @@ export const PICKER_SOURCE = String.raw`(function () {
     var ring = document.createElement('div'); ring.className = 'ring'; root.appendChild(ring);
     var tag = document.createElement('div'); tag.className = 'tag'; root.appendChild(tag);
     var region = document.createElement('div'); region.className = 'region'; root.appendChild(region);
+    if (variant === 'dark') { ring.className = 'ring dark'; tag.className = 'tag dark'; region.className = 'region dark'; }
     var bar = document.createElement('div'); bar.className = 'bar';
     var label = document.createElement('span'); label.textContent = text || 'Click the element you mean'; bar.appendChild(label);
     var stop = document.createElement('button'); stop.className = 'stop'; stop.type = 'button';
@@ -260,9 +263,9 @@ export const PICKER_SOURCE = String.raw`(function () {
   function finish(event, payload) { teardown(); post(event, payload); }
 
   window[KEY] = {
-    start: function (text) {
+    start: function (text, variant) {
       if (picking) return 'picking';
-      picking = true; depth = 0; lastTarget = null; overlay = build(typeof text === 'string' ? text : ''); listen(true);
+      picking = true; depth = 0; lastTarget = null; overlay = build(typeof text === 'string' ? text : '', variant); listen(true);
       try { window.focus(); } catch (error) {}
       return 'picking';
     },

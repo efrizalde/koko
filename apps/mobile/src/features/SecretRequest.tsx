@@ -17,7 +17,7 @@ import {
 import type { ApprovalDecision, ApprovalRequest, SecretRequestInput } from "../state/protocol";
 import { errorText, respondApproval } from "../state/runtime";
 import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
-import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { MONO, inputSelection, radius, space, useType, useTheme } from "../ui/theme";
 
 /** Text with the file and key set as code. */
 function SecretText({ parts, tone = "secondary" }: { parts: readonly SecretTextPart[]; tone?: "secondary" | "ink" }) {
@@ -106,7 +106,7 @@ export function SecretRequestCard({ approval, input }: { approval: ApprovalReque
           onSubmitEditing={save}
           placeholder={input.placeholder ?? undefined}
           placeholderTextColor={colors.muted}
-          selectionColor={colors.accent}
+          {...inputSelection(colors)}
           style={[typography.callout, { flex: 1, color: colors.ink, paddingVertical: 10, fontFamily: shown ? MONO : undefined, letterSpacing: 0 }]}
         />
         <Tap label={shown ? "Hide the value" : "Show the value"} selected={shown} onPress={() => setShown(!shown)} style={{ paddingHorizontal: 14, alignItems: "center" }}>

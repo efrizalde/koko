@@ -4,11 +4,12 @@ import { router } from "expo-router";
 import type { ToolPreview as Preview } from "../../../../packages/koko-client/src/toolPreviewTypes";
 import { failureParts, fileTree, numberedSource, type FileNode } from "../../../../packages/koko-client/src/toolPreviewDisplay";
 import { SourceCode } from "../ui/SourceCode";
-import { getState, rpc } from "../state/runtime";
+import { isRasterImagePath } from "../state/readPreview";
 import { showToast } from "../ui/Toast";
 import { CodeBody } from "../ui/Markdown";
-import { T, Tap } from "../ui/primitives";
+import { Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { openThreadFile } from "./ReadPreview";
 
 const clip = (s: string, max = 500) => (s.length > max ? s.slice(0, max) + "…" : s);
 function Disclosure({ title, children, initial = false }: { title: string; children: React.ReactNode; initial?: boolean }) {
@@ -63,23 +64,7 @@ function JsonNode({ name, value, depth = 0 }: { name: string; value: unknown; de
   );
 }
 export function ToolPreview({ preview, threadId }: { preview: Preview; threadId: string }) {
-  const openFile = async (path: string, line?: number) => {
-    try {
-      const result = await rpc("threads.files.resolve", { thread_id: threadId, paths: [path] });
-      const resolved = result.paths[0];
-      if (!resolved) {
-        showToast("File not found");
-        return;
-      }
-      const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id;
-      router.push({
-        pathname: "/file",
-        params: { threadId, projectId, path: resolved, scope: "thread", ...(line ? { line: String(line) } : {}) },
-      });
-    } catch {
-      showToast("Could not open file");
-    }
-  };
+  const { colors } = useTheme();
   switch (preview.kind) {
     case "records": {
       const open = (id: string) => {
@@ -100,16 +85,38 @@ export function ToolPreview({ preview, threadId }: { preview: Preview; threadId:
         </View>
       );
     }
-    case "read":
+    case "read": {
+      const image = isRasterImagePath(preview.path);
       return (
         <View style={{ gap: space.sm, minWidth: 0 }}>
-          <SourceCode
-            padding={0}
-            language={preview.path.split(".").pop()?.toLowerCase() ?? ""}
-            text={numberedSource(clip(preview.text, 8192).split("\n").slice(0, 50).join("\n"), preview.startLine)}
-          />
+          {!image && (
+            <Tap
+              label={`Open ${preview.path} in file viewer`}
+              onPress={() => void openThreadFile(threadId, preview.path, preview.startLine)}
+              feedback="highlight"
+              style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, borderRadius: radius.sm }}
+            >
+              <Icon name="doc" size={15} color={colors.muted} />
+              <T variant="footnote" tone="accent" numberOfLines={1} style={{ flex: 1 }}>
+                Open file
+              </T>
+              <Icon name="chevron.right" size={12} color={colors.muted} />
+            </Tap>
+          )}
+          {preview.text.trim() ? (
+            <SourceCode
+              padding={0}
+              language={preview.path.split(".").pop()?.toLowerCase() ?? ""}
+              text={numberedSource(clip(preview.text, 8192).split("\n").slice(0, 50).join("\n"), preview.startLine)}
+            />
+          ) : (
+            <T variant="footnote" tone="muted">
+              {image ? "No text content. Tap the image to view it." : "No text preview. Open the file to view it."}
+            </T>
+          )}
         </View>
       );
+    }
     case "search":
       return (
         <View style={{ gap: space.sm, minWidth: 0 }}>
@@ -120,7 +127,7 @@ export function ToolPreview({ preview, threadId }: { preview: Preview; threadId:
                 <Tap
                   key={j}
                   label={`Open ${group.path} line ${m.line ?? ""}`}
-                  onPress={() => void openFile(group.path, m.line)}
+                  onPress={() => void openThreadFile(threadId, group.path, m.line)}
                   feedback="highlight"
                   style={{ paddingHorizontal: space.sm, paddingVertical: space.xs, borderRadius: radius.sm }}
                 >
