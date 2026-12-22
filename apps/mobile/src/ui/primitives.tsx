@@ -24,6 +24,7 @@ import {
   CONTENT_MAX_WIDTH,
   MONO,
   gutter,
+  inputSelection,
   maxScale,
   radius,
   space,
@@ -505,7 +506,7 @@ export function Field({
         {...props}
         accessibilityLabel={label}
         placeholderTextColor={colors.muted}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         style={[
           typography.body,
           code &&
