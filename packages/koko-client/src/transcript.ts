@@ -108,6 +108,8 @@ export type Block =
       error: string | null
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
+      /** The figures are what a failed attempt reported, so they may be incomplete. */
+      partial?: boolean
     }
   | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string; /** False for a conversation-only rewind: files stayed as they were. */ filesRestored: boolean; conversation: RewindConversation; /** Turns this rewind removed, when the daemon recorded them. */ removedTurnIds?: TurnId[] }
   | {
@@ -421,6 +423,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
         terminalMessageId: e.terminal_message_id ?? null,
         error: e.error ?? null,
         ...(e.problem ? { problem: e.problem } : {}),
+        ...(e.partial ? { partial: true } : {}),
       }
     default:
       return null
@@ -749,12 +752,15 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         at,
         seq: ev.seq,
         stopReason: "error",
-        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-        costUsd: null,
+        // What the attempt reported, when it reported any; a failure
+        // with nothing reported (or from an older daemon) stays zero.
+        usage: ev.usage ?? { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+        costUsd: ev.cost_usd ?? null,
         durationMs: failedTurnDuration(blocks, turnId, at),
         terminalMessageId: null,
         error: ev.error,
         ...(ev.problem ? { problem: ev.problem } : {}),
+        ...(ev.usage || ev.cost_usd != null ? { partial: true } : {}),
       })
       blocks = finishIdleCompaction(blocks, turnId, at, true)
       break

@@ -1595,6 +1595,8 @@ export type TranscriptEntry =
       error?: string | null;
       /** What `error` means, when Koko could tell. */
       problem?: Problem | null;
+      /** The figures are what a failed attempt reported, so they may be incomplete. */
+      partial?: boolean;
     }
   | {
       role: "runtime_task";
@@ -2012,8 +2014,8 @@ export type EventPayload =
     }
   /** Labs: a copy compacted in the background was thrown away; the thread kept its own session. */
   | { kind: "background_compaction_discarded"; reason: BackgroundCompactionDiscard; context_tokens_before: number; cost_usd?: number | null }
-  /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. */
-  | { kind: "turn_failed"; error: string; problem?: Problem | null }
+  /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. `usage`/`cost_usd` are what the failed attempt reported spending, absent when it reported nothing; the figures are partial. */
+  | { kind: "turn_failed"; error: string; problem?: Problem | null; usage?: Usage | null; cost_usd?: number | null }
   | {
       kind: "provider_notice";
       level: NoticeLevel;
