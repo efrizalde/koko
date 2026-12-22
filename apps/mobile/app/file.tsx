@@ -22,7 +22,7 @@ import { Segmented } from "../src/ui/Segmented";
 import { showToast } from "../src/ui/Toast";
 import { haptics } from "../src/ui/haptics";
 import { Button, Empty, ErrorBanner, T } from "../src/ui/primitives";
-import { MONO, gutter, space, useTextScale, useTheme, useType } from "../src/ui/theme";
+import { MONO, gutter, inputSelection, space, useTextScale, useTheme, useType } from "../src/ui/theme";
 import { Working } from "../src/ui/Working";
 
 /** Largest file the phone reads, and so the largest it can edit whole. */
@@ -269,7 +269,7 @@ export default function FileScreen() {
             smartInsertDelete={false}
             textAlignVertical="top"
             accessibilityLabel={`Edit ${name}`}
-            selectionColor={colors.accent}
+            {...inputSelection(colors)}
             underlineColorAndroid="transparent"
             style={[
               typography.mono,

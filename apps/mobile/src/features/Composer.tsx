@@ -124,6 +124,7 @@ import {
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
 import {
   gutter,
+  inputSelection,
   maxScale,
   radius,
   space,
@@ -636,6 +637,8 @@ export const Composer = memo(function Composer({
   onRestoreConsumed,
   onTextChange,
   onTyped,
+  focusOnOpen,
+  onReveal,
   placeholder: placeholderOverride,
 }: {
   thread?: Thread | null;
@@ -659,6 +662,8 @@ export const Composer = memo(function Composer({
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
+  focusOnOpen?: boolean;
+  onReveal?: () => void;
 }) {
   const { colors, dark } = useTheme();
   const type = useType();
@@ -1032,11 +1037,15 @@ export const Composer = memo(function Composer({
   const [busy, setBusy] = useState(false);
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
   const input = useRef<TextInput>(null);
+  useEffect(() => {
+    if (focusOnOpen && !disabled) input.current?.focus();
+  }, [focusOnOpen, disabled]);
   // Text seeded from outside the composer (a file quote) lands above
   // whatever is drafted, unsent, and takes the keyboard.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
+    onReveal?.();
     clearComposerSeed(thread?.id ?? "new");
     // The seed lands above the draft, so folded pastes shift down with it.
     setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
@@ -1069,7 +1078,10 @@ export const Composer = memo(function Composer({
   );
   const heldQuotes = useRef(quoteChips.length);
   useEffect(() => {
-    if (quoteChips.length > heldQuotes.current) input.current?.focus();
+    if (quoteChips.length > heldQuotes.current) {
+      onReveal?.();
+      input.current?.focus();
+    }
     heldQuotes.current = quoteChips.length;
   }, [quoteChips.length]);
   // A thread that finished moving to another machine continues under a new
@@ -2768,7 +2780,7 @@ export const Composer = memo(function Composer({
             }}
             multiline
             editable={!departed}
-            selectionColor={colors.accent}
+            {...inputSelection(colors)}
             style={[
               type.body,
               { letterSpacing: 0,

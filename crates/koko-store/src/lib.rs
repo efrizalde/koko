@@ -1038,7 +1038,19 @@ impl Store {
 
     /// Adopt a native conversation and its history in one transaction. Concurrent
     /// imports return the existing thread, including archived threads.
-    pub fn thread_import(&self, mut thread: Thread, mut history: Vec<ThreadEvent>) -> Result<(Thread, Vec<ThreadEvent>)> {
+    pub fn thread_import(&self, thread: Thread, history: Vec<ThreadEvent>) -> Result<(Thread, Vec<ThreadEvent>)> {
+        self.thread_import_publishing(thread, history, |_| {})
+    }
+
+    /// Import, then publish the stored batch before releasing the connection
+    /// that numbered it, so no later event can reach clients first. The
+    /// callback must stay cheap and must not read this store back.
+    pub fn thread_import_publishing(
+        &self,
+        mut thread: Thread,
+        mut history: Vec<ThreadEvent>,
+        publish: impl FnOnce(&[ThreadEvent]),
+    ) -> Result<(Thread, Vec<ThreadEvent>)> {
         for event in &mut history {
             self.externalize(&mut event.payload)?;
         }
@@ -1094,6 +1106,7 @@ impl Store {
             thread.last_seq = events.last().map_or(0, |event| event.seq);
             write_thread(&tx, &thread)?;
             tx.commit()?;
+            publish(&events);
             Ok((thread, events))
         })
     }
@@ -1798,16 +1811,33 @@ impl Store {
     /// payload (#149). Each attempt is its own transaction, so a failed
     /// attempt wrote nothing and a retry can neither duplicate nor
     /// mutate the event. Permanent failures return at once.
-    pub fn event_append(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
+    pub fn event_append(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: EventPayload) -> Result<ThreadEvent> {
+        self.event_append_publishing(thread_id, turn_id, payload, |_| {})
+    }
+
+    /// Append, then publish before releasing the connection that numbered
+    /// the event, so the next event cannot be numbered and sent first.
+    /// The callback must stay cheap and must not read this store back.
+    pub fn event_append_publishing(
+        &self,
+        thread_id: ThreadId,
+        turn_id: Option<TurnId>,
+        mut payload: EventPayload,
+        publish: impl FnOnce(&ThreadEvent),
+    ) -> Result<ThreadEvent> {
         // Large media goes to `assets/` before the connection is taken: hashing
         // and flushing a 14 MB PDF must not hold up every other read and write.
         self.externalize(&mut payload)?;
+        let mut publish = Some(publish);
         retry_transient_write(&EVENT_APPEND_BACKOFF, is_transient_write_error, || {
             let payload = payload.clone();
             self.with(|c| {
                 let tx = c.unchecked_transaction()?;
                 let event = append_event_in_transaction(&tx, thread_id, turn_id, payload)?;
                 tx.commit()?;
+                if let Some(publish) = publish.take() {
+                    publish(&event);
+                }
                 Ok(event)
             })
         })
@@ -3823,6 +3853,20 @@ mod tests {
             .collect();
         assert_eq!(texts, ["before", "middle", "after"]);
         assert!(appended.seq > 0);
+    }
+
+    #[test]
+    fn publishing_happens_while_the_numbering_connection_is_held() {
+        let (store, thread) = thread_fixture();
+        let notice = EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "ordered".into(), data: None, problem: None };
+        let mut held = false;
+        let event = store
+            .event_append_publishing(thread.id, None, notice, |_| {
+                held = store.conn.try_lock().is_err();
+            })
+            .unwrap();
+        assert!(held, "the next event could be numbered before this one was published");
+        assert!(event.seq > 0);
     }
 
     #[test]

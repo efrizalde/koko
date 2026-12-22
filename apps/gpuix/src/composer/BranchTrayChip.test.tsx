@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { harness } from '../dialogs/gpuixHarness.tsx'
 import { ThemeProvider } from '../ui.tsx'
+import { getState, selectDraft, set } from '../state.ts'
+import { draftBranchParams, patchDraft } from './store.ts'
 import { BranchTrayChip } from './Tray.tsx'
 
 test('the new-chat picker pages a large branch list and searches beyond the visible page', () => {
@@ -40,5 +42,65 @@ test('an empty branch list offers refresh, a failed query offers retry, neither 
     } finally {
       h.close()
     }
+  }
+})
+
+const checkout = {
+  current: 'insurance/feature',
+  remembered: 'main',
+  branches: [
+    { name: 'insurance/feature', committed_at: 1, is_current: true },
+    { name: 'main', committed_at: 0, is_current: false },
+  ],
+}
+
+test('checkout follows HEAD, worktrees remember their base, and an explicit pick wins', () => {
+  const h = harness()
+  const render = (useWorktree: boolean, baseBranch: string | null) => {
+    h.render(<ThemeProvider><BranchTrayChip branches={checkout} baseBranch={baseBranch} useWorktree={useWorktree}
+      onOpen={() => {}} onBranch={() => {}} onWorktree={() => {}} /></ThemeProvider>)
+    return h.textOf(h.find('tray-branch')!)
+  }
+  try {
+    expect(render(false, null)).toContain('insurance/feature')
+    expect(render(true, null)).toContain('main')
+    expect(render(false, 'main')).toContain('main')
+    expect(render(true, 'insurance/feature')).toContain('insurance/feature')
+  } finally {
+    h.close()
+  }
+})
+
+test('submitting branch search selects the result and closes the picker', () => {
+  const h = harness()
+  const selected: (string | null)[] = []
+  try {
+    h.render(<ThemeProvider><BranchTrayChip branches={checkout} baseBranch={null} useWorktree={false}
+      onOpen={() => {}} onBranch={name => selected.push(name)} onWorktree={() => {}} /></ThemeProvider>)
+    h.fire(h.find('tray-branch')!, { eventType: 'click' })
+    h.fire(h.find('tray-branch-search')!, { eventType: 'change', value: 'main' })
+    h.fire(h.find('tray-branch-search')!, { eventType: 'submit', value: 'main' })
+    expect(selected).toEqual(['main'])
+    expect(h.props(h.find('tray-branch')!)['aria-expanded']).toBe(false)
+  } finally {
+    h.close()
+  }
+})
+
+test('checkout sends only a draft pick and a new draft cannot inherit the switch', () => {
+  const previous = getState()
+  try {
+    selectDraft('project-a')
+    patchDraft({ baseBranch: 'insurance/feature' })
+    expect(draftBranchParams(false, getState().draft.baseBranch)).toEqual({
+      use_worktree: false, fresh_base: false, base_branch: 'insurance/feature',
+    })
+    selectDraft('project-a')
+    expect(draftBranchParams(false, getState().draft.baseBranch)).toEqual({ use_worktree: false, fresh_base: false })
+    patchDraft({ baseBranch: 'main' })
+    selectDraft('project-b')
+    expect(draftBranchParams(true, getState().draft.baseBranch)).toEqual({ use_worktree: true, fresh_base: true })
+  } finally {
+    set({ draft: previous.draft, selectedId: previous.selectedId, open: previous.open })
   }
 })

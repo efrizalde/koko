@@ -38,6 +38,7 @@ import {
   radius,
   space,
   useType,
+  inputSelection,
   useTheme,
 } from "../src/ui/theme";
 import { findModel } from "../../../packages/koko-client/src/models";
@@ -440,7 +441,7 @@ export default function SendTask() {
         multiline
         textAlignVertical="top"
         scrollEnabled={false}
-        selectionColor={colors.accent}
+        {...inputSelection(colors)}
         maxFontSizeMultiplier={maxScale("body")}
         style={[
           type.body,

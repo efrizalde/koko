@@ -720,6 +720,36 @@ async fn an_unresolvable_base_branch_fails_plainly_and_creates_nothing() {
 }
 
 #[tokio::test]
+async fn a_local_chat_that_cannot_switch_says_why_and_leaves_the_checkout_alone() {
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let main = run_git(&fixture.root, &["branch", "--show-current"]);
+    run_git(&fixture.root, &["checkout", "-q", "-b", "dev"]);
+    std::fs::write(fixture.root.join("tracked.txt"), "committed on dev\n").unwrap();
+    run_git(&fixture.root, &["commit", "-qam", "dev work"]);
+    std::fs::write(fixture.root.join("tracked.txt"), "not committed\n").unwrap();
+    let thread_id = Uuid::now_v7();
+    let mut params = worktree_create_params(&fixture, thread_id);
+    params.use_worktree = Some(false);
+    params.base_branch = Some(main.clone());
+
+    let error = fixture.orchestrator.create_thread(params).await.unwrap_err();
+
+    let rpc = crate::problem::rpc_error(koko_protocol::rpc::codes::CONFLICT, &error);
+    let project = &fixture.project.name;
+    assert_eq!(
+        rpc.message,
+        format!("{project} has uncommitted changes, so Koko couldn't switch it to {main}. Choose New worktree, or commit or stash them first.")
+    );
+    assert!(rpc.problem().unwrap().detail.unwrap().contains("tracked.txt"), "git names the files");
+    assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no thread on the wrong branch");
+    assert_eq!(run_git(&fixture.root, &["branch", "--show-current"]), "dev");
+    assert_eq!(std::fs::read_to_string(fixture.root.join("tracked.txt")).unwrap(), "not committed\n");
+}
+
+#[tokio::test]
 async fn a_retry_reclaims_the_worktree_an_uncommitted_attempt_left_behind() {
     let mut fixture = Fixture::new();
     init_project_repo(&fixture.root);

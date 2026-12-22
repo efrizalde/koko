@@ -22,7 +22,7 @@ import { homeOf, shortPath } from "../src/state/projectList";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Field, Icon, Page, T, Tap, styles } from "../src/ui/primitives";
 import { Segmented } from "../src/ui/Segmented";
-import { MONO, radius, space, useTheme, useType } from "../src/ui/theme";
+import { MONO, inputSelection, radius, space, useTheme, useType } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
 
 type Kind = "single" | "group";
@@ -351,7 +351,7 @@ function GroupForm({
                   spellCheck={false}
                   placeholder="~/work/acme"
                   placeholderTextColor={colors.muted}
-                  selectionColor={colors.accent}
+                  {...inputSelection(colors)}
                   // No body line height: iOS drops a single-line input's baseline under it and clips descenders.
                   style={{
                     flex: 1,

@@ -1,3 +1,4 @@
+import { KOKO_COLORS } from "../../../../packages/koko-client/src/brand";
 import * as SecureStore from "expo-secure-store";
 import {
   createContext,
@@ -81,11 +82,11 @@ const dark: typeof light = {
   muted: "#93A6B8",
   line: "#2A3541",
   inverse: "#101419",
-  accent: "#84C1FF",
-  accentSoft: "#193553",
-  prominent: "#B9F66C",
-  onProminent: "#10200A",
-  onAccent: "#101419",
+  accent: KOKO_COLORS.lime,
+  accentSoft: "#363F27",
+  prominent: KOKO_COLORS.lime,
+  onProminent: KOKO_COLORS.carbon,
+  onAccent: KOKO_COLORS.carbon,
   positive: "#62E3B4",
   negative: "#FF90A2",
   negativeSoft: "#472334",
@@ -99,6 +100,20 @@ const dark: typeof light = {
 };
 export type Colors = typeof light;
 export type ColorToken = keyof Colors;
+
+// Android paints the selection color directly behind the text. Keep the
+// caret and handles solid while letting light text show through the lime.
+export function inputSelection(colors: Colors) {
+  if (Platform.OS === "android" && colors === dark) {
+    return {
+      selectionColor: `${colors.accent}40`,
+      cursorColor: colors.accent,
+      selectionHandleColor: colors.accent,
+    };
+  }
+  return { selectionColor: colors.accent };
+}
+
 export type Appearance = "system" | "light" | "dark";
 export type HomeStyle = "full" | "minima";
 const HOME_KEY = "koko.home.style";

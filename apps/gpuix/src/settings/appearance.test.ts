@@ -13,8 +13,9 @@ delete process.env.KOKO_WINDOW_OPACITY
 delete process.env.KOKO_WINDOW_CONTENT_OPACITY
 delete process.env.KOKO_WINDOW_SURFACE_OPACITY
 delete process.env.KOKO_WINDOW_BLUR
-const { appearance, migrate, previewWindowMaterial, setAppearance, setWindowMaterial, resolveMaterialPatch } = await import('./appearance.ts')
+const { appearance, migrate, previewWindowMaterial, resolvedAppearance, setAppearance, setWindowMaterial, resolveMaterialPatch } = await import('./appearance.ts')
 const { DEFAULT_VARIANT_MATERIAL } = await import('../platform/translucency.ts')
+const { LAUNCH_VARIANT } = await import('../platform/launchVariant.ts')
 
 const files = () => readdirSync(dir).filter((f) => f.startsWith('appearance-'))
 const saved = () => JSON.parse(readFileSync(path.join(dir, files()[0]!), 'utf8'))
@@ -112,6 +113,11 @@ describe('writing', () => {
     setAppearance({ theme: 'light' })
     expect(saved()).toMatchObject({ version: 3, theme: 'light' })
     expect(appearance().theme).toBe('light')
+    expect(resolvedAppearance()).toBe('light')
+    setAppearance({ theme: 'dark' })
+    expect(resolvedAppearance()).toBe('dark')
+    setAppearance({ theme: 'system' })
+    expect(resolvedAppearance()).toBe(LAUNCH_VARIANT)
   })
 })
 
