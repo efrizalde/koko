@@ -19,7 +19,7 @@ export function terminalCommand(event: Pick<EventPayload, 'key' | 'modifiers'>):
   if (key === 'h' && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return 'history'
   // Explain / fix the selection (#104) take Shift on macOS too, like history.
   if ((key === 'i' || key === 'x') && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return key === 'i' ? 'explain' : 'fix'
-  if (!(isMacKeys() ? m?.cmd : isPrimaryChord(m, { shift: true }))) return null
+  if (!(isMacKeys() ? m?.cmd && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return null
   return key === 'c' ? 'copy' : key === 'v' ? 'paste' : key === 'f' ? 'find' : key === 'end' ? 'latest' : null
 }
 /**
