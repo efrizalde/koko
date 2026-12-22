@@ -11,8 +11,9 @@ import {
   type LegendListRef,
 } from "@legendapp/list/react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Keyboard, Platform, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useReducedMotion, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions, isQuestionApproval } from "../../src/features/Approvals";
@@ -49,6 +50,8 @@ import {
   useNewChat,
   useThread,
   useThreadConnection,
+  listedThread,
+  warmPressedThread,
 } from "../../src/state/runtime";
 import type { ProblemModel } from "../../src/state/problems";
 import { ProblemState } from "../../src/ui/Problem";
@@ -79,6 +82,7 @@ import {
   Empty,
   ErrorBanner,
   Icon,
+  IconButton,
   T,
   Tap,
 } from "../../src/ui/primitives";
@@ -189,10 +193,41 @@ function ConversationSkeleton() {
   );
 }
 
+// Give the native stack a small first commit before mounting the transcript,
+// composer, inspector and their subscriptions. No network or transition-end gate.
+function FeedArrival({ id }: { id: string }) {
+  const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      warmPressedThread(id);
+      startTransition(() => setReady(true));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [id]);
+  if (ready) return <ThreadScreenBody />;
+  return (
+    <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: colors.background }}>
+      <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.sm, paddingVertical: 6 }}>
+        <IconButton name="chevron.left" label="Back"
+          onPress={() => router.canGoBack() ? router.back() : router.replace("/")} />
+        <T variant="headline" numberOfLines={1} style={{ flex: 1, marginHorizontal: space.sm }}>
+          {listedThread(id)?.title || "Thread"}
+        </T>
+      </View>
+      <View style={{ paddingTop: 50, paddingHorizontal: gutter(width) }}>
+        <ConversationSkeleton />
+      </View>
+    </SafeAreaView>
+  );
+}
+
 export default function ThreadScreen() {
+  const { id, fromFeed, created } = useLocalSearchParams<{ id: string; fromFeed?: string; created?: string }>();
   return (
     <ChromeProvider>
-      <ThreadScreenBody />
+      {fromFeed === "1" && created !== "1" ? <FeedArrival key={id} id={id} /> : <ThreadScreenBody />}
     </ChromeProvider>
   );
 }

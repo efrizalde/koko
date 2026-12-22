@@ -35,7 +35,6 @@ import {
   refreshAll,
   useApp,
   useMachineView,
-  warmPressedThread,
 } from "../src/state/runtime";
 import { currentSpaceId, loadSpacesThroughNetwork, useSpaces } from "../src/state/spaces";
 import { useLists } from "../src/state/useLists";
@@ -170,8 +169,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
     if (openingThread.current) return;
     if (!allowEntry("thread/[id]")) return;
     openingThread.current = true;
-    router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
-    requestAnimationFrame(() => warmPressedThread(thread.id));
+    router.push({ pathname: "/thread/[id]", params: { id: thread.id, fromFeed: "1" } });
   }, []);
   const cloud = prefs.enabled && prefs.model !== "on-device";
   const [visible, setVisible] = useState<Set<string>>(new Set());

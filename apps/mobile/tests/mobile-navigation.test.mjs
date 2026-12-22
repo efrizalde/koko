@@ -154,3 +154,15 @@ test("running chat scrolls behind floating controls with space for the final mes
   assert.doesNotMatch(screen, /<ChromeBar edge="bottom"[^>]*backgroundColor/);
   assert.match(source("src/features/ProjectContextRow.tsx"), /props.onDetails && \{[^}]*backgroundColor: colors.surface/);
 });
+
+test("Home opens the lightweight thread screen before warming the conversation", () => {
+  const home = source("app/index.tsx");
+  assert.match(home, /pathname: "\/thread\/\[id\]", params: \{ id: thread.id, fromFeed: "1"/);
+  assert.doesNotMatch(home, /warmPressedThread/);
+  const screen = source("app/thread/[id].tsx");
+  const arrival = screen.slice(screen.indexOf("function FeedArrival"), screen.indexOf("function ThreadScreenBody"));
+  assert.match(arrival, /requestAnimationFrame[\s\S]*warmPressedThread\(id\)[\s\S]*startTransition/);
+  assert.match(arrival, /cancelAnimationFrame\(frame\)/);
+  assert.match(arrival, /<ConversationSkeleton/);
+  assert.match(arrival, /fromFeed === "1" && created !== "1"/);
+});
