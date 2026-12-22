@@ -37,7 +37,7 @@ import { HeaderActions } from "../src/ui/ActionMenu";
 import { ListRow, ListSeparator, SectionHeader } from "../src/ui/List";
 import type { MenuItem } from "../src/ui/menuModel";
 import { Button, Empty, ErrorBanner } from "../src/ui/primitives";
-import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
+import { PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { Segmented } from "../src/ui/Segmented";
 import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
@@ -231,7 +231,7 @@ export default function Library() {
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
-      offset.set(event.contentOffset.y);
+      offset.set(event.contentOffset.y + (event.contentInset?.top ?? 0));
     },
   });
   const refreshingRef = useRef(false);
@@ -341,11 +341,6 @@ export default function Library() {
             alignSelf: "center",
             flexGrow: 1,
           }}
-          refreshControl={
-            Platform.OS === "ios" ? (
-              <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
-            ) : undefined
-          }
           ListHeaderComponent={
             <View style={{ paddingHorizontal: space.lg, gap: space.md, paddingTop: space.sm }}>
               {Platform.OS !== "ios" && (

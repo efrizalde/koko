@@ -1,4 +1,4 @@
-import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
+import { PullRefresh, usePullOffset } from "../src/ui/PullRefresh";
 // One pull request (parity P1-2): state, branches, checks, description and conversation.
 // Review opens a sheet; Check out and Send to agent pick a worktree conversation in a sheet;
 // comments can be selected and sent to an agent that repairs the branch.
@@ -67,7 +67,9 @@ export default function PullRequestScreen() {
   const inline = usePrPage(pr.target, number, "review_comments", pr.attempt, head);
   const [allChecks, setAllChecks] = useState(false);
   const [approveArmed, setApproveArmed] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const scroll = usePullOffset();
+  const [refreshAttempt, setRefreshAttempt] = useState<number | null>(null);
+  const refreshing = refreshAttempt === pr.attempt;
 
   const entries = useMemo(() => {
     const tagged = [
@@ -145,188 +147,187 @@ export default function PullRequestScreen() {
         ] : []}
         menu={{ label: "Pull request actions", title: p ? `#${number} ${p.title}` : undefined, items: menu }}
       />
-      {refreshing && pr.loading && <RefreshBadge label="Refreshing pull request" />}
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{
-          paddingHorizontal: gutter(width),
-          paddingTop: space.sm,
-          paddingBottom: insets.bottom + (selected ? 96 : space["3xl"]),
-          width: "100%",
-          maxWidth: CONTENT_MAX_WIDTH,
-          alignSelf: "center",
+      <PullRefresh offset={scroll.offset} refreshing={refreshing} label="Refreshing pull request" enabled={!!projectId && !!number}
+        onRefresh={() => {
+          setRefreshAttempt(pr.attempt);
+          pr.reload();
         }}
-        refreshControl={
-          <NativeRefresh
-            refreshing={refreshing && pr.loading}
-            onRefresh={() => {
-              setRefreshing(true);
-              pr.reload();
-            }}
-          />
-        }
       >
-        {!detail ? (
-          <InsetGroup>
-            <PrHeaderRow repository={prRepositoryLabel(project, repo)} number={number} loaded={false} />
-            <ListSeparator />
-            {pr.error ? (
-              <View style={{ paddingHorizontal: space.lg }}>
-                <ProblemRow problem={pr.error} onRetry={pr.reload} retryLabel="Check again" />
-              </View>
-            ) : (
-              <View style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
-                <Working label="Loading pull request" />
-              </View>
-            )}
-          </InsetGroup>
-        ) : (
-          <>
-            <ErrorBanner error={pr.error} onRetry={pr.reload} />
-            <View style={{ gap: space.sm, paddingBottom: space.sm }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-                <PrStateGlyph kind={kind} size={17} />
-                <T variant="subhead" style={{ color: prStateColor(kind, colors), fontWeight: "600" }}>
-                  {PR_STATE_WORDS[kind]}
-                </T>
-                {!!reviewDecisionWord(p!.review_decision) && open && (
-                  <T variant="subhead" tone="secondary">
-                    {`· ${reviewDecisionWord(p!.review_decision)}`}
-                  </T>
-                )}
-                {approve.kind === "approved" && (
-                  <T variant="subhead" style={{ color: colors.positive, fontWeight: "600" }}>· Approved</T>
-                )}
-                {approve.kind === "you-approved" && (
-                  <T variant="subhead" tone="secondary">· You approved</T>
-                )}
-              </View>
-              {approve.kind === "you-approved" && (
-                <T variant="footnote" tone="secondary">{approve.note}</T>
-              )}
-              {approve.kind === "approve" && approve.note && (
-                <T variant="footnote" tone="secondary">{approve.note}</T>
-              )}
-              <T variant="title" selectable>
-                {p!.title}
-              </T>
-              <T variant="footnote" tone="secondary">
-                {`${p!.author} wants to merge `}
-                <T variant="code" tone="ink">
-                  {p!.head}
-                </T>
-                {" into "}
-                <T variant="code" tone="ink">
-                  {p!.base}
-                </T>
-              </T>
-              <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
-                {[
-                  project?.name,
-                  `Updated ${relativeTime(p!.updated_at) === "Now" ? "just now" : `${relativeTime(p!.updated_at)} ago`}`,
-                  count(detail.changed_files, "file"),
-                  p!.additions != null ? `+${p!.additions} −${p!.deletions ?? 0}` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </T>
-            </View>
-
-            {(queue || detail.merge_queue_required) && (
-              <>
-                <SectionHeader title="Queue" />
-                <InsetGroup>
-                  <ListRow
-                    title={queue ? `In queue · #${queue.position}` : "Merge queue"}
-                    subtitle={
-                      queue
-                        ? `Position ${queue.position} for ${p!.base}${summary.pending ? ` · ${summary.pending} ${summary.pending === 1 ? "check" : "checks"} running` : ""}`
-                        : `${p!.base} merges through a queue`
-                    }
-                    subtitleLines={1}
-                    leading="list.bullet"
-                  />
-                </InsetGroup>
-              </>
-            )}
-
-            <SectionHeader title="Checks" count={checks.length || undefined} />
+        <ScrollView
+          onScroll={scroll.onScroll}
+          scrollEventThrottle={16}
+          contentInsetAdjustmentBehavior="automatic"
+          contentContainerStyle={{
+            paddingHorizontal: gutter(width),
+            paddingTop: space.sm,
+            paddingBottom: insets.bottom + (selected ? 96 : space["3xl"]),
+            width: "100%",
+            maxWidth: CONTENT_MAX_WIDTH,
+            alignSelf: "center",
+          }}
+        >
+          {!detail ? (
             <InsetGroup>
-              <ListRow
-                title={checksPhrase(summary)}
-                leading={outcome ? <StatusGlyph phase={CHECK_PHASE[outcome]} size={18} animated={outcome === "pending"} /> : "checkmark.seal"}
-              />
-              {(allChecks ? checks : checks.slice(0, CHECKS_SHOWN)).map((check, i) => {
-                const bucket = checkBucket(check);
-                return (
-                  <ListRow
-                    key={`${check.name}:${i}`}
-                    title={check.name}
-                    subtitle={check.allow_failure ? checkWord(check) : BUCKET_WORD[bucket]}
-                    subtitleLines={1}
-                    leading={<StatusGlyph phase={CHECK_PHASE[bucket]} size={16} animated={bucket === "pending"} />}
-                    chevron={!!check.url}
-                    onPress={check.url ? () => void Linking.openURL(check.url) : undefined}
-                  />
-                );
-              })}
-              {checks.length > CHECKS_SHOWN && (
-                <ListRow
-                  title={allChecks ? "Show fewer" : `Show all ${checks.length}`}
-                  onPress={() => setAllChecks((v) => !v)}
-                />
+              <PrHeaderRow repository={prRepositoryLabel(project, repo)} number={number} loaded={false} />
+              <ListSeparator />
+              {pr.error ? (
+                <View style={{ paddingHorizontal: space.lg }}>
+                  <ProblemRow problem={pr.error} onRetry={pr.reload} retryLabel="Check again" />
+                </View>
+              ) : (
+                <View style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
+                  <Working label="Loading pull request" />
+                </View>
               )}
             </InsetGroup>
-
-            <SectionHeader title="Description" />
-            <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, padding: space.lg }}>
-              {detail.body.trim() ? (
-                <Markdown text={detail.body} />
-              ) : (
-                <T variant="subhead" tone="muted">
-                  No description provided.
+          ) : (
+            <>
+              <ErrorBanner error={pr.error} onRetry={pr.reload} />
+              <View style={{ gap: space.sm, paddingBottom: space.sm }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                  <PrStateGlyph kind={kind} size={17} />
+                  <T variant="subhead" style={{ color: prStateColor(kind, colors), fontWeight: "600" }}>
+                    {PR_STATE_WORDS[kind]}
+                  </T>
+                  {!!reviewDecisionWord(p!.review_decision) && open && (
+                    <T variant="subhead" tone="secondary">
+                      {`· ${reviewDecisionWord(p!.review_decision)}`}
+                    </T>
+                  )}
+                  {approve.kind === "approved" && (
+                    <T variant="subhead" style={{ color: colors.positive, fontWeight: "600" }}>· Approved</T>
+                  )}
+                  {approve.kind === "you-approved" && (
+                    <T variant="subhead" tone="secondary">· You approved</T>
+                  )}
+                </View>
+                {approve.kind === "you-approved" && (
+                  <T variant="footnote" tone="secondary">{approve.note}</T>
+                )}
+                {approve.kind === "approve" && approve.note && (
+                  <T variant="footnote" tone="secondary">{approve.note}</T>
+                )}
+                <T variant="title" selectable>
+                  {p!.title}
                 </T>
-              )}
-            </View>
+                <T variant="footnote" tone="secondary">
+                  {`${p!.author} wants to merge `}
+                  <T variant="code" tone="ink">
+                    {p!.head}
+                  </T>
+                  {" into "}
+                  <T variant="code" tone="ink">
+                    {p!.base}
+                  </T>
+                </T>
+                <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+                  {[
+                    project?.name,
+                    `Updated ${relativeTime(p!.updated_at) === "Now" ? "just now" : `${relativeTime(p!.updated_at)} ago`}`,
+                    count(detail.changed_files, "file"),
+                    p!.additions != null ? `+${p!.additions} −${p!.deletions ?? 0}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </T>
+              </View>
 
-            <SectionHeader
-              title="Conversation"
-              count={entries.length || undefined}
-              action={selected ? { title: "Clear", label: "Clear selected comments", onPress: () => pr.update({ selected: [], findings: {} }) } : undefined}
-            />
-            {pageError ? (
-              <ErrorBanner error={pageError} onRetry={pr.reload} />
-            ) : !comments.data && !reviews.data ? (
-              <Working label="Loading conversation" />
-            ) : entries.length ? (
-              <View style={{ gap: space.sm }}>
-                {entries.map(({ id, entry }) => (
-                  <Comment
-                    key={id}
-                    entry={entry}
-                    selected={pr.draft.selected.includes(id)}
-                    selectable={open && !repo}
-                    onToggle={() => {
-                      try {
-                        pr.toggleFinding(id, entry);
-                      } catch (e) {
-                        showToast((e as Error).message);
+              {(queue || detail.merge_queue_required) && (
+                <>
+                  <SectionHeader title="Queue" />
+                  <InsetGroup>
+                    <ListRow
+                      title={queue ? `In queue · #${queue.position}` : "Merge queue"}
+                      subtitle={
+                        queue
+                          ? `Position ${queue.position} for ${p!.base}${summary.pending ? ` · ${summary.pending} ${summary.pending === 1 ? "check" : "checks"} running` : ""}`
+                          : `${p!.base} merges through a queue`
                       }
-                    }}
+                      subtitleLines={1}
+                      leading="list.bullet"
+                    />
+                  </InsetGroup>
+                </>
+              )}
+
+              <SectionHeader title="Checks" count={checks.length || undefined} />
+              <InsetGroup>
+                <ListRow
+                  title={checksPhrase(summary)}
+                  leading={outcome ? <StatusGlyph phase={CHECK_PHASE[outcome]} size={18} animated={outcome === "pending"} /> : "checkmark.seal"}
+                />
+                {(allChecks ? checks : checks.slice(0, CHECKS_SHOWN)).map((check, i) => {
+                  const bucket = checkBucket(check);
+                  return (
+                    <ListRow
+                      key={`${check.name}:${i}`}
+                      title={check.name}
+                      subtitle={check.allow_failure ? checkWord(check) : BUCKET_WORD[bucket]}
+                      subtitleLines={1}
+                      leading={<StatusGlyph phase={CHECK_PHASE[bucket]} size={16} animated={bucket === "pending"} />}
+                      chevron={!!check.url}
+                      onPress={check.url ? () => void Linking.openURL(check.url) : undefined}
+                    />
+                  );
+                })}
+                {checks.length > CHECKS_SHOWN && (
+                  <ListRow
+                    title={allChecks ? "Show fewer" : `Show all ${checks.length}`}
+                    onPress={() => setAllChecks((v) => !v)}
                   />
-                ))}
-                {open && !repo && (
-                  <T variant="footnote" tone="muted" style={{ paddingHorizontal: space.lg }}>
-                    Select comments to send them to an agent that repairs this branch.
+                )}
+              </InsetGroup>
+
+              <SectionHeader title="Description" />
+              <View style={{ backgroundColor: colors.surface, borderRadius: radius.md, padding: space.lg }}>
+                {detail.body.trim() ? (
+                  <Markdown text={detail.body} />
+                ) : (
+                  <T variant="subhead" tone="muted">
+                    No description provided.
                   </T>
                 )}
               </View>
-            ) : (
-              <Empty variant="inline" title="No comments yet." />
-            )}
-          </>
-        )}
-      </ScrollView>
+
+              <SectionHeader
+                title="Conversation"
+                count={entries.length || undefined}
+                action={selected ? { title: "Clear", label: "Clear selected comments", onPress: () => pr.update({ selected: [], findings: {} }) } : undefined}
+              />
+              {pageError ? (
+                <ErrorBanner error={pageError} onRetry={pr.reload} />
+              ) : !comments.data && !reviews.data ? (
+                <Working label="Loading conversation" />
+              ) : entries.length ? (
+                <View style={{ gap: space.sm }}>
+                  {entries.map(({ id, entry }) => (
+                    <Comment
+                      key={id}
+                      entry={entry}
+                      selected={pr.draft.selected.includes(id)}
+                      selectable={open && !repo}
+                      onToggle={() => {
+                        try {
+                          pr.toggleFinding(id, entry);
+                        } catch (e) {
+                          showToast((e as Error).message);
+                        }
+                      }}
+                    />
+                  ))}
+                  {open && !repo && (
+                    <T variant="footnote" tone="muted" style={{ paddingHorizontal: space.lg }}>
+                      Select comments to send them to an agent that repairs this branch.
+                    </T>
+                  )}
+                </View>
+              ) : (
+                <Empty variant="inline" title="No comments yet." />
+              )}
+            </>
+          )}
+        </ScrollView>
+      </PullRefresh>
       {selected > 0 && open && (
         <ChromeBar edge="bottom" tone="grouped">
           <View style={{ paddingHorizontal: gutter(width), paddingTop: space.md, paddingBottom: insets.bottom ? 0 : space.lg }}>

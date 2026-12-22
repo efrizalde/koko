@@ -2,7 +2,6 @@ import { useDockInset } from "../src/ui/useDockInset";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
-  Platform,
   ScrollView,
   TextInput,
   View,
@@ -42,7 +41,7 @@ import {
   IconButton,
   T,
 } from "../src/ui/primitives";
-import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
+import { PullRefresh } from "../src/ui/PullRefresh";
 import { ProjectDot, StatusGlyph } from "../src/ui/TaskGlyphs";
 import {
   CONTENT_MAX_WIDTH,
@@ -266,7 +265,7 @@ export default function Tasks() {
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
-      offset.set(event.contentOffset.y);
+      offset.set(event.contentOffset.y + (event.contentInset?.top ?? 0));
     },
   });
 
@@ -298,8 +297,11 @@ export default function Tasks() {
 
   const reload = useCallback(async () => {
     setRefreshing(true);
-    await loadTasks();
-    setRefreshing(false);
+    try {
+      await loadTasks();
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   // A destination from another space falls back to Global.
@@ -459,11 +461,6 @@ export default function Tasks() {
               width: "100%",
               alignSelf: "center",
             }}
-            refreshControl={
-              Platform.OS === "ios" ? (
-                <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
-              ) : undefined
-            }
             ListHeaderComponent={header}
             renderItem={({ item }) =>
               item.kind === "header" ? (

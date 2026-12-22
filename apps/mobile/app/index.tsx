@@ -1,4 +1,4 @@
-import { NativeRefresh, RefreshBadge } from "../src/ui/PullRefresh";
+import { PullRefresh, usePullOffset } from "../src/ui/PullRefresh";
 import { allowEntry, useMachineAccess } from "../src/ui/ConnectionGate";
 import { AppState, BackHandler, type ViewToken } from "react-native";
 import { confirm } from "../src/ui/Alert";
@@ -158,6 +158,7 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<Filter>("all");
+  const scroll = usePullOffset();
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const scrolled = useRef(false);
@@ -249,7 +250,9 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
     reset(landing);
   }
   useFocusEffect(useCallback(() => subscribeActivityHome(reset), [reset]));
-  function onScroll({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
+  function onScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
+    scroll.onScroll(event);
+    const { nativeEvent } = event;
     const y = Math.max(
       0,
       Math.min(
@@ -378,15 +381,17 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
         />
       ) : empty && !minima ? (
         <View style={{ flex: 1, paddingBottom: insets.bottom + COMPOSER_BOTTOM }}>
-          <ScrollView
-            refreshControl={<NativeRefresh enabled={answering} refreshing={refreshing} onRefresh={() => void load(true)} />}
-            contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 18 }}
-          >
-            <PalMessage mood={welcome ? "welcome" : live ? "empty" : "offline"} />
-            {reconnecting && <T tone="secondary" style={{ textAlign: "center", marginTop: 12 }}>Reconnecting…</T>}
-            {!!error && <T tone="negative" style={{ textAlign: "center" }}>{error}</T>}
-          </ScrollView>
-          {refreshing && <RefreshBadge label="Refreshing threads" />}
+          <PullRefresh offset={scroll.offset} enabled={answering} refreshing={refreshing}
+            onRefresh={() => void load(true)} label="Refreshing threads">
+            <ScrollView
+              onScroll={scroll.onScroll} scrollEventThrottle={16}
+              contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 18 }}
+            >
+              <PalMessage mood={welcome ? "welcome" : live ? "empty" : "offline"} />
+              {reconnecting && <T tone="secondary" style={{ textAlign: "center", marginTop: 12 }}>Reconnecting…</T>}
+              {!!error && <T tone="negative" style={{ textAlign: "center" }}>{error}</T>}
+            </ScrollView>
+          </PullRefresh>
           {live ? <View style={{ height: COMPOSER_HEIGHT }} /> : (
             <View style={{ paddingHorizontal: 18 }}>
               <Button capsule role="prominent" onPress={() => router.navigate(welcome ? "/connect" : "/machines")}>
@@ -409,87 +414,90 @@ function Feed({ live, minima = false }: { live: boolean; minima?: boolean }) {
             </Tap>
           )}
           <View style={{ flex: 1 }} onLayout={minima ? e => setHeight(e.nativeEvent.layout.height) : undefined}>
-            {(!minima || height > 0) && <FlatList
-              snapToOffsets={minima ? [0, landing] : undefined}
-              snapToEnd={!minima}
-              decelerationRate={minima ? "fast" : "normal"}
-              ListHeaderComponent={minima ? (
-                <MinimaHome
-                  height={landing}
-                  clearance={insets.bottom + (regular ? space.md : COMPOSER_BOTTOM) + COMPOSER_HEIGHT}
-                  onShowThreads={() => feed.current?.scrollToOffset({ offset: landing, animated: !reduced })}
-                />
-              ) : null}
-              automaticallyAdjustKeyboardInsets
-              ref={feed}
-              viewabilityConfig={viewability}
-              onViewableItemsChanged={onVisible}
-              data={data}
-              keyExtractor={(e) => e.thread.id}
-              initialNumToRender={4}
-              windowSize={5}
-              contentContainerStyle={{ padding: 14, paddingTop: minima ? 0 : 56, gap: 12,
-                minHeight: minima ? landing * 2 : undefined,
-                paddingBottom: insets.bottom + COMPOSER_BOTTOM + COMPOSER_HEIGHT + space.xl }}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="on-drag"
-              onScroll={onScroll}
-              scrollEventThrottle={32}
-              refreshControl={<NativeRefresh progressViewOffset={50} refreshing={refreshing} onRefresh={() => void load(true)} />}
-              onEndReached={() => {
-                if (scrolled.current && !error) void load(false);
-              }}
-              onEndReachedThreshold={0.6}
-              renderItem={({ item, index }) => {
-                const home = all.machineOfThread(item.thread.id);
-                return (
-                  <>
-                    <FeedCard
-                      onOpen={openThread}
-                      thread={item.thread}
-                      visible={cloud && foreground && visible.has(item.thread.id)}
-                      sectionLabel={labels[item.section]}
-                      project={all.projectLabelOf(item.thread)}
-                      summary={summaries.get(item.thread.id)}
-                      machineName={home?.name}
-                      offline={home?.offline}
+            {(!minima || height > 0) && (
+              <PullRefresh offset={scroll.offset} enabled={answering} refreshing={refreshing}
+                onRefresh={() => void load(true)} label="Refreshing threads" top={minima ? 16 : 58}>
+                <FlatList
+                  snapToOffsets={minima ? [0, landing] : undefined}
+                  snapToEnd={!minima}
+                  decelerationRate={minima ? "fast" : "normal"}
+                  ListHeaderComponent={minima ? (
+                    <MinimaHome
+                      height={landing}
+                      clearance={insets.bottom + (regular ? space.md : COMPOSER_BOTTOM) + COMPOSER_HEIGHT}
+                      onShowThreads={() => feed.current?.scrollToOffset({ offset: landing, animated: !reduced })}
                     />
-                    {index === 1 && data.length > 2 && (
-                      <T variant="caption" tone="secondary" style={{ textAlign: "center", marginTop: space.md }}>
-                        ↓ Scroll to see all your threads
+                  ) : null}
+                  automaticallyAdjustKeyboardInsets
+                  ref={feed}
+                  viewabilityConfig={viewability}
+                  onViewableItemsChanged={onVisible}
+                  data={data}
+                  keyExtractor={(e) => e.thread.id}
+                  initialNumToRender={4}
+                  windowSize={5}
+                  contentContainerStyle={{ padding: 14, paddingTop: minima ? 0 : 56, gap: 12,
+                    minHeight: minima ? landing * 2 : undefined,
+                    paddingBottom: insets.bottom + COMPOSER_BOTTOM + COMPOSER_HEIGHT + space.xl }}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="on-drag"
+                  onScroll={onScroll}
+                  scrollEventThrottle={32}
+                  onEndReached={() => {
+                    if (scrolled.current && !error) void load(false);
+                  }}
+                  onEndReachedThreshold={0.6}
+                  renderItem={({ item, index }) => {
+                    const home = all.machineOfThread(item.thread.id);
+                    return (
+                      <>
+                        <FeedCard
+                          onOpen={openThread}
+                          thread={item.thread}
+                          visible={cloud && foreground && visible.has(item.thread.id)}
+                          sectionLabel={labels[item.section]}
+                          project={all.projectLabelOf(item.thread)}
+                          summary={summaries.get(item.thread.id)}
+                          machineName={home?.name}
+                          offline={home?.offline}
+                        />
+                        {index === 1 && data.length > 2 && (
+                          <T variant="caption" tone="secondary" style={{ textAlign: "center", marginTop: space.md }}>
+                            ↓ Scroll to see all your threads
+                          </T>
+                        )}
+                      </>
+                    );
+                  }}
+                  ListEmptyComponent={
+                    <ActivitySurface style={{ padding: space.lg }}>
+                      <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
+                      <T tone="secondary">
+                        {filter === "all"
+                          ? "Start a thread to see its progress here."
+                          : "Choose All to see your other threads."}
                       </T>
-                    )}
-                  </>
-                );
-              }}
-              ListEmptyComponent={
-                <ActivitySurface style={{ padding: space.lg }}>
-                  <T variant="headline">{filter === "all" ? "No threads yet" : "No threads in this section"}</T>
-                  <T tone="secondary">
-                    {filter === "all"
-                      ? "Start a thread to see its progress here."
-                      : "Choose All to see your other threads."}
-                  </T>
-                </ActivitySurface>
-              }
-              ListFooterComponent={
-                <>
-                  {!!error && <T>{error}</T>}
-                  {more && (
-                    <Tap
-                      label="Load older threads"
-                      onPress={() => void load(false)}
-                      style={{ minHeight: 48, justifyContent: "center" }}
-                    >
-                      <T tone="accent" style={{ textAlign: "center" }}>
-                        Load older threads
-                      </T>
-                    </Tap>
-                  )}
-                </>
-              }
-            />}
-            {refreshing && <RefreshBadge label="Refreshing threads" top={58} />}
+                    </ActivitySurface>
+                  }
+                  ListFooterComponent={
+                    <>
+                      {!!error && <T>{error}</T>}
+                      {more && (
+                        <Tap
+                          label="Load older threads"
+                          onPress={() => void load(false)}
+                          style={{ minHeight: 48, justifyContent: "center" }}
+                        >
+                          <T tone="accent" style={{ textAlign: "center" }}>
+                            Load older threads
+                          </T>
+                        </Tap>
+                      )}
+                    </>
+                  }
+                />
+              </PullRefresh>
+            )}
             {!empty && (!minima || browsing) && <Animated.View entering={minima && !reduced ? FadeIn.duration(120) : undefined} pointerEvents="box-none" style={{ position: "absolute", left: 0, right: 0, top: 0 }}>
               <LinearGradient
                 pointerEvents="none"

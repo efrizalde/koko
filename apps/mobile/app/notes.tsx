@@ -52,7 +52,7 @@ import {
   type SwipeAction,
 } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Icon, T, Tap } from "../src/ui/primitives";
-import { NativeRefresh, PullRefresh } from "../src/ui/PullRefresh";
+import { PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
 import { ProjectDot } from "../src/ui/TaskGlyphs";
 import { CONTENT_MAX_WIDTH, radius, space, useTextScale, useTheme } from "../src/ui/theme";
@@ -365,7 +365,7 @@ export default function Notes() {
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
-      offset.set(event.contentOffset.y);
+      offset.set(event.contentOffset.y + (event.contentInset?.top ?? 0));
     },
   });
 
@@ -390,8 +390,11 @@ export default function Notes() {
 
   const reload = useCallback(async () => {
     setRefreshing(true);
-    await loadNotes();
-    setRefreshing(false);
+    try {
+      await loadNotes();
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   const newNote = useCallback(
@@ -586,11 +589,6 @@ export default function Notes() {
             width: "100%",
             alignSelf: "center",
           }}
-          refreshControl={
-            Platform.OS === "ios" ? (
-              <NativeRefresh refreshing={refreshing} onRefresh={() => void reload()} />
-            ) : undefined
-          }
           // iOS keeps search in the navigation bar, so the bar leads the list.
           ListHeaderComponent={Platform.OS === "ios" ? scopeBar : undefined}
           renderItem={({ item }) => {

@@ -44,3 +44,13 @@ export const frames = Array.from({ length: stages + steps }, (_, frame) =>
     return (phase(x, y) + 1 - (frame - stages) / steps) % 1 < 0.25;
   }),
 );
+
+export function acceptsPull(distance: number, velocity: number) {
+  "worklet";
+  return distance >= 48 || (distance > 24 && velocity > 1200);
+}
+
+export function pullFrame(distance: number) {
+  "worklet";
+  return Math.round(Math.min(1, Math.max(0, (distance - 22) / 26)) * 5);
+}
