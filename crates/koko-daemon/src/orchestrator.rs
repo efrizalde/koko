@@ -465,6 +465,7 @@ impl Orchestrator {
                 }
                 let event = crate::visuals::publish(
                     &self.inner.store,
+                    &self.inner.events,
                     &self.inner.paths,
                     thread_id,
                     turn_id,
@@ -476,7 +477,6 @@ impl Orchestrator {
                 .await?;
                 let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
                 let visual = visual.clone();
-                let _ = self.inner.events.send(event);
                 if visual.ask.is_some() {
                     let wait = crate::visuals::answer_wait(params.timeout_seconds);
                     return self.execute_visual_answer(thread_id, turn_id, &live, visual, wait).await;
@@ -2553,7 +2553,10 @@ impl Orchestrator {
         // For a task run's thread the task lock spans the append and the task update,
         // so its events reach the task in the order they were stored.
         let task_order = self.task_event_guard(thread_id, &payload);
-        let ev = self.inner.store.event_append(thread_id, turn_id, payload)?;
+        let events = self.inner.events.clone();
+        let ev = self.inner.store.event_append_publishing(thread_id, turn_id, payload, |event| {
+            let _ = events.send(event.clone());
+        })?;
         if matches!(
             ev.payload,
             EventPayload::MessageQueued { .. }
@@ -2564,7 +2567,6 @@ impl Orchestrator {
         ) {
             self.inner.queue_wakeup.notify_one();
         }
-        let _ = self.inner.events.send(ev.clone());
         // The thread's agent process is gone: so are the gateway processes it had of its own (#853).
         if matches!(ev.payload, EventPayload::ProviderSessionReleased { .. })
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -3024,7 +3026,20 @@ impl Orchestrator {
             forked_from: None,
         };
         let store = self.inner.store.clone();
-        let (thread, events) = tokio::task::spawn_blocking(move || store.thread_import(thread, history.events)).await??;
+        let sender = self.inner.events.clone();
+        let (thread, events) = tokio::task::spawn_blocking(move || {
+            store.thread_import_publishing(thread, history.events, |events| {
+                // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
+                // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
+                let last = events.len().saturating_sub(1);
+                for (index, event) in events.iter().enumerate() {
+                    if announce_history || index == 0 || index == last {
+                        let _ = sender.send(event.clone());
+                    }
+                }
+            })
+        })
+        .await??;
         if events.is_empty() {
             // Another import adopted this session first.
             return Ok((thread, false));
@@ -3035,14 +3050,6 @@ impl Orchestrator {
         self.save_account_binding(&thread)?;
         if let Some(profile) = imported_profile {
             self.inner.store.meta_set(&format!("omp_profile:{}", thread.id), &profile)?;
-        }
-        // A bulk import of hundreds of chats would otherwise stream every past turn to every window, mark each
-        // thread unread on its last `turn_completed`, and can overflow the broadcast's byte budget (`events.lagged`).
-        let last = events.len().saturating_sub(1);
-        for (index, event) in events.into_iter().enumerate() {
-            if announce_history || index == 0 || index == last {
-                let _ = self.inner.events.send(event);
-            }
         }
         Ok((thread, true))
     }
