@@ -218,7 +218,7 @@ export function Tap({
   disabled?: boolean;
   selected?: boolean;
   expanded?: boolean;
-  feedback?: "scale" | "highlight" | "none";
+  feedback?: "scale" | "highlight" | "opacity" | "none";
   /** Grow the target past a small visual (keep the visual small, the target 44). */
   hitSlop?: number | { top?: number; bottom?: number; left?: number; right?: number };
   /** @deprecated Use `feedback="highlight"`. */
@@ -271,9 +271,11 @@ export function Tap({
           {
             opacity: disabled
               ? 0.38
-              : mode === "scale" && hovered && !pressed
-                ? 0.9
-                : 1,
+              : mode === "opacity" && active
+                ? 0.72
+                : mode === "scale" && hovered && !pressed
+                  ? 0.9
+                  : 1,
             transform: [
               {
                 scale: mode === "scale" && pressed && !reduced ? 0.96 : 1,
@@ -401,6 +403,7 @@ export function Button({
   disabled,
   role = "tinted",
   size = "large",
+  capsule = false,
   icon,
   label,
 }: PropsWithChildren<{
@@ -408,6 +411,7 @@ export function Button({
   busy?: boolean;
   disabled?: boolean;
   role?: ButtonRole;
+  capsule?: boolean;
   size?: "large" | "medium" | "small";
   icon?: IconName;
   /** Accessible name when the visible text alone says too little. */
@@ -441,9 +445,9 @@ export function Button({
       disabled={disabled || busy}
       hitSlop={size === "small" ? { top: 6, bottom: 6 } : undefined}
       style={{
-        minHeight: large ? 48 : size === "small" ? 32 : 36,
+        minHeight: large ? (capsule ? 52 : 48) : size === "small" ? 32 : 36,
         // 48 pt full-width buttons nest in `lg` cards at 6 pt; smaller ones are capsules.
-        borderRadius: large ? radius.md : radius.full,
+        borderRadius: large && !capsule ? radius.md : radius.full,
         paddingHorizontal: filled ? (large ? 20 : size === "small" ? 12 : 14) : 0,
         backgroundColor: fill,
         flexDirection: "row",
@@ -640,15 +644,16 @@ export function Page({
   children,
   scroll = true,
   grouped = false,
-}: PropsWithChildren<{ scroll?: boolean; grouped?: boolean }>) {
+  bottomClearance = 0,
+}: PropsWithChildren<{ scroll?: boolean; grouped?: boolean; bottomClearance?: number }>) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const background = grouped ? colors.grouped : colors.background;
+  const background = colors.page;
   const content = {
     paddingHorizontal: gutter(width),
     paddingTop: space.lg,
-    paddingBottom: insets.bottom + space["2xl"],
+    paddingBottom: insets.bottom + Math.max(space["2xl"], bottomClearance),
     width: "100%" as const,
     maxWidth: CONTENT_MAX_WIDTH,
     alignSelf: "center" as const,

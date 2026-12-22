@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { PermissionMode, ProviderKind, QuotedFrom } from "./protocol";
+import { FREE_CHAT_PROJECT_ID, type ContentPart, type PermissionMode, type ProviderKind, type QuotedFrom } from "./protocol";
 import { emptyGroupDraft, type GroupDraft } from "./groups";
 import { DraftChoiceTracker } from "./draftDefaultsModel";
 /** Group choices (`GroupDraft`) apply only to the project they were made for. */
@@ -52,6 +52,11 @@ export function applyDraftDefaults(defaults: Partial<DraftOptions>) {
 export function resetDraftChoices() {
   choices.reset();
 }
+/** General entry points start fresh without losing model choices or unsent text. */
+export function beginFreeChat() {
+  setDraft({ projectId: FREE_CHAT_PROJECT_ID, baseBranch: "", worktree: false, ...emptyGroupDraft });
+}
+
 export function getDraft() {
   return draft;
 }
@@ -68,7 +73,6 @@ export function useDraft() {
   );
 }
 
-import type { ContentPart } from "./protocol";
 const context = new Map<string, ContentPart[]>();
 const noParts: ContentPart[] = [];
 export function addContext(key: string, part: ContentPart) {

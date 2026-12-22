@@ -198,7 +198,7 @@ export default function DevKit() {
   }));
   const roles: ButtonRole[] = ["prominent", "tinted", "plain", "destructive"];
   return (
-    <View style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen options={{ title: "Design kit", headerLargeTitleEnabled: true }} />
       <HeaderActions
         buttons={[{ title: "Edit", onPress: () => showToast("Edit") }]}

@@ -1,6 +1,9 @@
 // Follow-ups queued behind a running turn. The bottom bar shows one capsule ("2 queued");
 // the list, with edit, reorder and remove, lives in the Queued messages sheet (ux-thread S2: no
 // lists expanding inside the floating chrome).
+import { runningTurnId } from "../../../../packages/koko-client/src/steering";
+import { pendingSends } from "../state/pendingSends";
+import { canSteerQueued, steerQueued } from "../state/steerQueued";
 import { randomUUID } from "expo-crypto";
 import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +17,7 @@ import type { QueueHold, QueuedMessage } from "../state/protocol";
 import { queueHoldNotice, queuedSummary } from "../../../../packages/koko-client/src/queueHold";
 import { orchestrationLabel } from "../state/orchestration";
 import { releaseQueueEdit } from "../state/queueEditLock";
-import { errorText, refreshQueue, rpc, supportsQueueEditLock, supportsQueuePause, useThreadLive } from "../state/runtime";
+import { errorText, refreshQueue, rpc, supportsQueueEditLock, supportsQueuePause, useThreadLive, useThreadValue, useListedThread, listedThread, threadConnection } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Button, Field, Icon, T, Tap } from "../ui/primitives";
@@ -66,6 +69,36 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
     [],
   );
   const starting = useRef(false);
+  const threadId = items[0]?.thread_id ?? "";
+  const thread = useListedThread(threadId);
+  const live = useThreadLive(threadId);
+  const turn = useThreadValue(threadId, snapshot => runningTurnId(snapshot.blocks, thread?.status));
+  const [steering, setSteering] = useState<string | null>(null);
+
+  async function steer(item: QueuedMessage) {
+    if (!turn || starting.current || hold || editingRef.current || !threadConnection(threadId).open ||
+        !canSteerQueued(listedThread(threadId), item)) return;
+    starting.current = true;
+    setSteering(item.id);
+    try {
+      const id = randomUUID();
+      const outcome = await steerQueued(rpc, item, turn, id, error => {
+        pendingSends.add({
+          id, threadId, message: item.message, at: new Date().toISOString(), delivery: "steer",
+          state: "failed", error: errorText(error, "steer this message"),
+        });
+      });
+      showToast(outcome === "sent" ? "Sent to the running turn" : outcome === "queued"
+        ? "Turn ended. Message queued again." : "Delivery unconfirmed. Check the thread before retrying.");
+    } catch (error) {
+      showToast(errorText(error, "take this message out of the queue"));
+    } finally {
+      refreshQueue(threadId);
+      starting.current = false;
+      setSteering(null);
+    }
+  }
+
   async function startEdit(item: QueuedMessage) {
     if (editing?.id === item.id || starting.current) return;
     starting.current = true;
@@ -123,6 +156,7 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
         {items.map((item, index) => {
           const relayed = orchestrationLabel(item.message);
           const text = promptText(item.message) || relayed || "Attached context";
+          const steerable = live && turn && !hold && !editing && !relayed && canSteerQueued(thread, item);
           const canUp = queueMoveAnchor(items, item.id, "up") !== null;
           const canDown = queueMoveAnchor(items, item.id, "down") !== null;
           const previousId = previousQueuedId(items, item.id);
@@ -134,12 +168,17 @@ export function QueuedPrompts({ items, hold = null }: { items: QueuedMessage[]; 
               key={item.id}
               title={text}
               titleLines={3}
+              trailing={steerable ? (
+                <Button size="small" capsule busy={steering === item.id} disabled={!!steering}
+                  onPress={() => void steer(item)}>Steer now</Button>
+              ) : undefined}
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
               subtitle={item.paused ? "Paused" : item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
               subtitleLines={!item.paused && item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => void startEdit(item)}
               swipe={{ trailing: [{ title: "Remove", icon: "minus.circle", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing?.id === item.id) setEditing(null); }) }] }}
               menu={[
+                ...(steerable ? [{ title: "Steer now", disabled: !!steering, onPress: () => void steer(item) }] : []),
                 ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => void startEdit(item) }]),
                 ...(supportsQueuePause(item.thread_id)
                   ? [{ title: item.paused ? "Resume" : "Pause", icon: item.paused ? "play.circle" as const : "pause.circle" as const, onPress: () => void setPaused(item) }]

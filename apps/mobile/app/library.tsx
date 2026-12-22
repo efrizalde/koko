@@ -1,9 +1,11 @@
+import { useDockInset } from "../src/ui/useDockInset";
+import { beginFreeChat } from "../src/state/draft";
 import { attentionItems } from "../../../packages/koko-client/src/threadAttention";
 import { allThreadTags } from "../../../packages/koko-client/src/threadTags";
 import Animated, { useAnimatedScrollHandler, useSharedValue } from "react-native-reanimated";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, useWindowDimensions, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { OlderDisclosure, ThreadListRow, type ThreadRowContext } from "../src/features/ThreadRows";
 import { SpaceSwitcher, useSpaceMenuItems } from "../src/features/Spaces";
 import { useLayout } from "../src/state/layout";
@@ -74,6 +76,7 @@ const ShowMoreRow = memo(function ShowMoreRow({ remaining, onPress }: { remainin
 });
 
 export default function Library() {
+  const dockInset = useDockInset();
   const app = useApp();
   const lists = useLists();
   const progressVersion = useLiveProgressVersion();
@@ -82,6 +85,7 @@ export default function Library() {
   const list = useListState();
   const spaces = useSpaces();
   const spaceId = currentSpaceId(spaces);
+  const { search } = useLocalSearchParams<{ search?: string }>();
   const spaceMenu = useSpaceMenuItems();
   const { colors } = useTheme();
   const { regular } = useLayout();
@@ -227,7 +231,7 @@ export default function Library() {
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
-      offset.set(event.contentOffset.y);
+      offset.set(event.contentOffset.y + (event.contentInset?.top ?? 0));
     },
   });
   const refreshingRef = useRef(false);
@@ -310,16 +314,16 @@ export default function Library() {
   const clear = () => setFilter((f) => ({ ...DEFAULT_FILTER, query: f.query }));
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.page }}>
       <HeaderActions
         buttons={[
           { icon: "gearshape", label: "Settings", onPress: () => router.push("/settings") },
-          { icon: "square.and.pencil", label: "New thread", onPress: () => router.dismissTo({ pathname: "/", params: { compose: "1" } }) },
+          { icon: "square.and.pencil", label: "New thread", onPress: () => { beginFreeChat(); router.dismissTo("/new-thread"); } },
         ]}
         menu={{ label: "More", items: menu }}
       />
       {Platform.OS === "ios" && (
-        <ListSearch value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+        <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
       )}
       <PullRefresh offset={offset} refreshing={refreshing} onRefresh={reload} label="Refreshing threads">
         <Animated.FlatList
@@ -331,21 +335,16 @@ export default function Library() {
           keyboardDismissMode="on-drag"
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={{
-            paddingBottom: space["2xl"],
+            paddingBottom: dockInset || space["2xl"],
             maxWidth: CONTENT_MAX_WIDTH,
             width: "100%",
             alignSelf: "center",
             flexGrow: 1,
           }}
-          refreshControl={
-            Platform.OS === "ios" ? (
-              <RefreshControl refreshing={refreshing} onRefresh={() => void reload()} tintColor={colors.secondary} />
-            ) : undefined
-          }
           ListHeaderComponent={
             <View style={{ paddingHorizontal: space.lg, gap: space.md, paddingTop: space.sm }}>
               {Platform.OS !== "ios" && (
-                <ListSearch value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+                <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
               )}
               {filter.archived ? (
                 <SectionHeader
@@ -422,7 +421,7 @@ export default function Library() {
                     Clear filters
                   </Button>
                 ) : !filter.query ? (
-                  <Button size="medium" icon="square.and.pencil" onPress={() => router.dismissTo({ pathname: "/", params: { compose: "1" } })}>
+                  <Button size="medium" icon="square.and.pencil" onPress={() => { beginFreeChat(); router.dismissTo("/new-thread"); }}>
                     Start a thread
                   </Button>
                 ) : undefined

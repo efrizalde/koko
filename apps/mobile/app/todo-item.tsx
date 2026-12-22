@@ -297,7 +297,7 @@ function TaskPage() {
 
   if (!task)
     return (
-      <View style={{ flex: 1, backgroundColor: colors.grouped, ...page }}>
+      <View style={{ flex: 1, backgroundColor: colors.page, ...page }}>
         <Stack.Screen options={{ title: "" }} />
         {missing ? (
           <Empty
@@ -385,7 +385,7 @@ function TaskPage() {
   const bar = !editing;
 
   return (
-    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.grouped }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
       <Stack.Screen
         options={{ title: task.key, headerStyle: { backgroundColor: colors.grouped } }}
       />

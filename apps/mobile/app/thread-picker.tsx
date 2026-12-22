@@ -135,12 +135,12 @@ export default function ThreadPicker() {
     addContext(threadId ?? "new", threadReferencePart(thread));
     if (threadId)
       router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-    else router.dismissTo("/");
+    else router.dismissTo("/new-thread");
   }
 
   return (
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       contentContainerStyle={{ padding: gutter(width), paddingBottom: space["2xl"], flexGrow: 1 }}
