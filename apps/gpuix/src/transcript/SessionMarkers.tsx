@@ -4,16 +4,17 @@
 // the label says when (`eventLines.ts`). The markers come from the shared projection (`session_cleared`,
 // `settings_changed`, `context_changed`, `agent_updated`, `forked`); they arrive like the refresh row and never move after.
 import { memo } from 'react'
-import { modelDisplayName } from '../../../../packages/koko-client/src/coordinatorSettings.ts'
 import { branchChangeText, changeText, permissionChangeParts, settingsChangeParts, type ChangeParts } from '../../../../packages/koko-client/src/transcript.ts'
 import { providerDisplayName } from '../../../../packages/koko-client/src/types.ts'
 import { G } from '../composer/glyphs.ts'
 import { N } from '../nav/glyphs.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { formatEffort } from '@/lib/format'
+import { modelNameIn, threadModels } from '../composer/modelName.ts'
 import { useComposer } from '../composer/store.ts'
 import { openThread } from '../nav/history.ts'
-import { Label, modelLabel, ProviderMark, useTheme } from '../ui.tsx'
+import { useApp } from '../state.ts'
+import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { Icon } from '../icons.tsx'
 import { T } from './glyphs.ts'
 import { muted } from './kit.tsx'
@@ -124,18 +125,17 @@ export const AgentUpdatedRow = memo(function AgentUpdatedRow({ block }: { block:
 })
 
 /** "∿∿ [mark] Sonnet 5.5 → Opus 5.5 ∿∿", "∿∿ [mark] Effort: Medium → High ∿∿": the model or effort the next turn runs on,
- *  and what it ran on before (`settingsChangeParts`). */
+ *  and what it ran on before (`settingsChangeParts`), named as this thread's model picker names them. */
 export const SettingsChangedRow = memo(function SettingsChangedRow({ block }: { block: Extract<Block, { kind: 'settings_changed' }> }) {
   const t = useTheme()
-  const providers = useComposer((d) => d.providers)
-  const kind = block.change.provider.kind
-  const parts = settingsChangeParts(block.change, (model) => {
-    const named = modelDisplayName(providers, kind, model)
-    return named === model ? modelLabel(model) : named
-  }, formatEffort)
+  const { provider } = block.change
+  const threadId = useApp((s) => s.open.thread?.id)
+  const machineId = useApp((s) => s.selectedMachineId)
+  const models = useComposer((d) => threadModels(d, threadId, provider, machineId))
+  const parts = settingsChangeParts(block.change, (model) => modelNameIn(models, model), formatEffort)
   return (
     <WavyRow testId="settings-changed" ariaLabel={parts.before ? `${parts.label ?? 'Model'} changed from ${parts.before} to ${parts.after}` : `Now on ${parts.after}`} fresh={useFresh(block.at)} hint={eventHint(block.at)}>
-      <ProviderMark kind={kind} size={11} />
+      <ProviderMark kind={provider.kind} size={11} />
       <ChangeLabel parts={parts} />
     </WavyRow>
   )

@@ -306,7 +306,7 @@ impl Orchestrator {
                 delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
             ),
             ResentTurnEnd::Failed { error, problem } => (
-                EventPayload::TurnFailed { error: error.clone(), problem: problem.map(|problem| *problem) },
+                EventPayload::TurnFailed { error: error.clone(), problem: problem.map(|problem| *problem), usage: None, cost_usd: None },
                 ThreadStatus::Failed,
                 delegation::TurnOutcome::Failed(error),
             ),

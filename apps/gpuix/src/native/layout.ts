@@ -9,8 +9,13 @@ export type BoundsTarget = number | { testId: string } | { id: number }
 interface LayoutRenderer {
   addLayoutObserver(target: number | { testId: string } | null, callback: (error: Error | null, value: unknown) => void): number
   removeLayoutObserver(token: number): void
+  addLayoutFollower?(target: number, key: number, library: string, callback: (error: Error | null, value: unknown) => void): number
 }
-function observe<T>(renderer: object, target: number | { testId: string } | null, callback: (event: T) => void): () => void {
+/** The web page over an element (`webHost.place`'s `follow`): `library` moves it in the frame that paints the element. */
+export type Follow = { key: number; library: string }
+/** Whether this build of the renderer can move a page with its element. */
+export const canFollow = (renderer: object) => typeof (renderer as LayoutRenderer).addLayoutFollower === 'function'
+function observe<T>(renderer: object, target: number | { testId: string } | null, callback: (event: T) => void, follow?: Follow): () => void {
   const native = renderer as LayoutRenderer
   if (typeof native.addLayoutObserver !== 'function') throw Error('Layout observers require the current Koko native build')
   let live = true
@@ -23,11 +28,12 @@ function observe<T>(renderer: object, target: number | { testId: string } | null
     callback({ elementId: typeof target === 'number' ? target : null, rect: null, clippedRect: null, frame: 0 } as T)
   }
   let token: number
-  try { token = native.addLayoutObserver(target, (error, event) => {
+  const heard = (error: Error | null, event: unknown) => {
     if (!live) return
     if (error) { if (unmounted(error)) removed(); else console.error(error); return }
     callback(event as T)
-  }) } catch (error) {
+  }
+  try { token = follow ? native.addLayoutFollower!(target as number, follow.key, follow.library, heard) : native.addLayoutObserver(target, heard) } catch (error) {
     if (!unmounted(error) || target === null) throw error
     removed()
     live = false
@@ -47,4 +53,9 @@ export function onWindowResize(renderer: object, callback: (event: WindowResizeE
 /** Numeric refs stay attached to that host; test IDs follow replacements. */
 export function observeElementBounds(renderer: object, target: BoundsTarget, callback: (event: ElementBoundsEvent) => void) {
   return observe(renderer, typeof target === 'object' && 'id' in target ? target.id : target, callback)
+}
+/** `observeElementBounds` for the element a web page sits on: the page moves natively with it, and `callback` hears only
+ *  that its size, or whether any of it is visible, changed. */
+export function followElement(renderer: object, id: number, follow: Follow, callback: (event: ElementBoundsEvent) => void) {
+  return observe(renderer, id, callback, follow)
 }

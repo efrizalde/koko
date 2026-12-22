@@ -19,7 +19,7 @@ import { NOTES_META, ProjectDot, useNotesTokens } from './kit.tsx'
 import type { TaskItem } from '../../../../packages/koko-client/src/types.ts'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { getNav } from '../nav/store.ts'
-import { openThread } from '../nav/history.ts'
+import { openThreadPromptLink } from '../transcript/promptLinkOpen.ts'
 import { parseThreadLink } from '../../../../packages/koko-client/src/forkMachine.ts'
 import { Button } from '../kit/Button.tsx'
 import { observeElementBounds } from '../native/layout.ts'
@@ -50,7 +50,7 @@ export function openLink(href: string, _noteId?: string) {
   const task = /^(?:koko|koko):\/\/task\/([a-f\d-]{36})\/?$/i.exec(href)
   if (task) { openTask(task[1]!); goPage('tasks'); return }
   const thread = parseThreadLink(href)
-  if (thread) { openThread(thread.threadId, thread.machineId); return }
+  if (thread) { openThreadPromptLink(thread); return }
   if (/^(https?:|mailto:|tel:)/i.test(href)) openQuietly(href)
 }
 /** Where a note's images are kept: the daemon that keeps the note. */

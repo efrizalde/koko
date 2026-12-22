@@ -26,12 +26,16 @@ export const N = {
   /** `PencilIcon` = Edit03 (draft marker, Rename). */
   pencil: glyph('edit-03'),
   clock: glyph('clock-01'),
+  /** Never auto-settle: the automatic cycle switched off. */
+  neverSettle: glyph('refresh-cw-off'),
   /** Thread events: an activity pulse, not another clock circle. */
   events: glyph('activity-01'),
   folder: glyph('folder-01',2),
   folderOpen: glyph('folder-open',2),
   /** Add project: a folder with a plus. */
   folderAdd: glyph('folder-add',2),
+  /** Migrate a thread to another project: data moving across, not the hand-off arrows. */
+  migrate: glyph('arrow-data-transfer-diagonal'),
   /** Group projects (several repositories under one folder): stacked folders. */
   folders: glyph('folders',2),
   /** Group project mark: stacked layers, not another folder. */

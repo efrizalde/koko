@@ -23,7 +23,7 @@ export default function QueuedSheet() {
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
-        style={{ flex: 1, backgroundColor: colors.grouped }}
+        style={{ flex: 1, backgroundColor: colors.page }}
         contentContainerStyle={{ padding: space.lg, paddingBottom: space["3xl"] }}
       >
         <QueuedPrompts items={items} hold={hold} />

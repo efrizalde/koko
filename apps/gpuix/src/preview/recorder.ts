@@ -19,6 +19,7 @@ import { problemSentence } from '../problems/sentence.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { previewDocumentId } from './Surface.tsx'
 import { RECORDER_STOP_SCRIPT, recorderStartScript } from './recordScript.ts'
+import { resolvedAppearance } from '../settings/appearance.ts'
 import {
   activityTimes, concatList, exportArgs, exportSize, outputFrames, keepRanges, posterFrame,
   recordEvent, recordSettings, type OutputFrame, type RecordEvent, type RecordFrame, type RecordSettings,
@@ -124,6 +125,7 @@ interface Session {
   manifestTimer: ReturnType<typeof setInterval> | undefined
   unsubscribe: () => void
   stopping: boolean
+  appearance: 'light' | 'dark'
 }
 
 const sessions = new Map<string, Session>()
@@ -174,6 +176,7 @@ export function startRecording(threadId: string): boolean {
     return false
   }
   const settings = currentSettings()
+  const appearance = resolvedAppearance()
   const epoch = Date.now()
   const dir = sessionDir(threadId, epoch)
   mkdirSync(dir, { recursive: true })
@@ -181,7 +184,7 @@ export function startRecording(threadId: string): boolean {
   const session: Session = {
     threadId, documentId, dir, epoch, settings,
     frames: [], events: [], token: 0, inFlight: 0, inFlightAt: 0, lastHash: '', missingTicks: 0, failedSnapshots: 0, staleSnapshots: 0,
-    timer: undefined, manifestTimer: undefined, unsubscribe: () => {}, stopping: false,
+    timer: undefined, manifestTimer: undefined, unsubscribe: () => {}, stopping: false, appearance,
   }
   sessions.set(threadId, session)
   patch(threadId, { phase: 'recording', startedAt: epoch, frames: 0, events: 0, maskedKeys: 0, result: undefined, error: undefined, failure: undefined, needsFfmpeg: undefined, settings })
@@ -194,7 +197,7 @@ export function startRecording(threadId: string): boolean {
 }
 
 function installScript(session: Session) {
-  const config = { epoch: session.epoch, cursor: session.settings.cursor, rings: session.settings.rings, keys: session.settings.keys, mac: process.platform === 'darwin' }
+  const config = { epoch: session.epoch, cursor: session.settings.cursor, rings: session.settings.rings, keys: session.settings.keys, mac: process.platform === 'darwin', appearance: session.appearance }
   void host.frame(session.documentId, recorderStartScript(config)).catch(() => { /* the page is still loading; `loaded` reinstalls */ })
 }
 

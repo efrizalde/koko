@@ -1,8 +1,10 @@
-// The media type an upload carries. Platforms name a file's type from its
-// extension, and `.jfif` (a JPEG saved by a Windows browser) is missing from
-// some of those tables: Bun calls it `application/octet-stream`, and a phone
-// picker may report nothing at all. The bytes are plain JPEG, so the name
-// decides, and the file previews and uploads as the JPEG it is.
+// The media type an upload carries. Some sources report an image with a
+// generic binary type instead of an image type: `.jfif` (a JPEG saved by a
+// Windows browser) is missing from some platform tables, so Bun calls it
+// `application/octet-stream`, a phone picker may report nothing at all, and
+// a screenshot can arrive as `binary/octet-stream`. When the reported type
+// is generic and the name carries a known image extension, the name decides,
+// and the file previews and uploads as the image it is.
 
 /**
  * Extensions whose content is plain text even though platforms report a
@@ -130,9 +132,36 @@ export function formatDurationMs(ms: number): string {
     : `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`;
 }
 
-/** The content type for uploading `name`: `image/jpeg` for a `.jfif` file, text for a text-like name, the audio type for a recording platforms misreport, else the type the platform reported. */
+const IMAGE_MEDIA_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  jfif: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+/** Whether a reported type says nothing about the content, so the name may decide. */
+export function isGenericMediaType(mediaType?: string | null): boolean {
+  const base = baseMediaType(mediaType);
+  return base === ""
+    || base === "application/octet-stream"
+    || base === "binary/octet-stream"
+    || base === "application/unknown"
+    || base === "application/x-unknown";
+}
+
+/**
+ * The content type for uploading `name`: the image type for a known image
+ * name reported with a generic binary type (a screenshot some app labelled
+ * `binary/octet-stream` still attaches as the image it is), text for a
+ * text-like name, the audio type for a recording platforms misreport, else
+ * the type the platform reported. A specific reported type always wins over
+ * the name, and a generic type on an unknown name stays a plain file.
+ */
 export function uploadMediaType(name: string, reported?: string | null): string {
-  if (/\.jfif$/i.test(name)) return "image/jpeg"
+  const image = IMAGE_MEDIA_TYPES[fileExtension(name)]
+  if (image && isGenericMediaType(reported)) return image
   if (isTextAttachmentName(name)) return "text/plain; charset=utf-8"
   const audio = AUDIO_MEDIA_TYPES[fileExtension(name)]
   if (audio && !baseMediaType(reported).startsWith("audio/")) return audio

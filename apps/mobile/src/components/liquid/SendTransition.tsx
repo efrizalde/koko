@@ -34,6 +34,7 @@ import {
   type SendSource,
   type OutgoingSend,
   DRAFT_SEND_THREAD,
+  markDraftOpened,
 } from "../../state/sendTransition";
 import { useTheme } from "../../ui/theme";
 import { sendEndpointOffset, sendProgress, sendTravel } from "./sendGeometry";
@@ -78,6 +79,7 @@ type MotionContext = {
   ) => number;
   confirm: (id: number, receipt: SendReceipt, message: UserMessage) => void;
   cancel: (id: number) => void;
+  opened: (id: number) => void;
   received: (id: number) => void;
   start: (
     receipt: SendReceipt,
@@ -93,6 +95,7 @@ const Context = createContext<MotionContext>({
   begin: () => 0,
   confirm: () => {},
   cancel: () => {},
+  opened: () => {},
   received: () => {},
   start: () => {},
   land: () => {},
@@ -171,6 +174,9 @@ export function SendTransitionProvider({ children }: PropsWithChildren) {
   const cancel = useCallback((id: number) => {
     setOutgoing((current) => (current?.id === id ? null : current));
     setFlight((current) => (current?.id === id ? null : current));
+  }, []);
+  const opened = useCallback((id: number) => {
+    setOutgoing(current => markDraftOpened(current, id));
   }, []);
   const received = useCallback((id: number) => {
     setOutgoing((current) =>
@@ -251,12 +257,13 @@ export function SendTransitionProvider({ children }: PropsWithChildren) {
       begin,
       confirm,
       cancel,
+      opened,
       received,
       start,
       land,
       finish,
     }),
-    [flight, outgoing, begin, confirm, cancel, received, start, land, finish],
+    [flight, outgoing, begin, confirm, cancel, opened, received, start, land, finish],
   );
   return (
     <Context.Provider value={context}>

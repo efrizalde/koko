@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { isSteerTurnEnded, runningTurnId } from "./steering.ts";
+import { applyEvent, emptyThreadState } from "./transcript.ts";
+
+test("a confirmed steer carries its label through transcript replay", () => {
+  const event = {
+    kind: "message_steered" as const, seq: 1, thread_id: "t", turn_id: "turn",
+    at: "2026-12-15T00:00:00.000Z", message_id: "m", message: { parts: [] },
+  };
+  const state = applyEvent(emptyThreadState(), event);
+  expect(state.blocks).toMatchObject([{ kind: "user", id: "m", steered: true }]);
+  const answer = applyEvent(state, {
+    ...event, kind: "async_questions_answered", seq: 2, message_id: "answer", request_id: "q", answers: [],
+  });
+  expect(answer.blocks[1]).toMatchObject({ kind: "user", id: "answer" });
+  expect(answer.blocks[1]).not.toHaveProperty("steered");
+});
 
 const block = (kind: string, turnId: string) => ({ kind, turnId });
 
