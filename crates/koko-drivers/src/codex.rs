@@ -3169,25 +3169,29 @@ impl AgentSession for Handle {
             return Ok(());
         }
         if matches!(command, "/goal" | "/rename") {
-            if arguments.is_empty() {
-                return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
-            }
-            let (method, params) = if command == "/goal" {
-                ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+            // Whole word only: "edition" and "editing" still set a goal.
+            let text = if command == "/goal" && arguments.split_whitespace().next() == Some("edit") {
+                let response = s.call("thread/goal/get", json!({"threadId":thread_id})).await?;
+                match response.pointer("/goal/objective").and_then(Value::as_str) {
+                    Some(objective) => format!("Current goal: {objective}"),
+                    None => "No goal is set for this thread.".into(),
+                }
             } else {
-                ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                if arguments.is_empty() {
+                    return Err(DriverError::Protocol(format!("Add text after {command} and send again.")));
+                }
+                let (method, params) = if command == "/goal" {
+                    ("thread/goal/set", json!({"threadId":thread_id, "objective":arguments}))
+                } else {
+                    ("thread/name/set", json!({"threadId":thread_id, "name":arguments}))
+                };
+                s.call(method, params).await?;
+                if command == "/rename" {
+                    s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
+                }
+                if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") }
             };
-            s.call(method, params).await?;
-            if command == "/rename" {
-                s.emit(DriverEvent::SessionMetadata { title: Some(arguments.into()), effort: None }).await;
-            }
-            s.emit(DriverEvent::MessageCompleted {
-                message_id: message_id.into(),
-                origin: EventOrigin::Root,
-                text: if command == "/goal" { format!("Goal set: {arguments}") } else { format!("Renamed to {arguments}") },
-                thinking: None,
-            })
-            .await;
+            s.emit(DriverEvent::MessageCompleted { message_id: message_id.into(), origin: EventOrigin::Root, text, thinking: None }).await;
             s.emit(DriverEvent::TurnCompleted {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
@@ -4222,6 +4226,55 @@ wait
                 }
                 assert!(completed);
             }
+            handle.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn goal_edit_shows_current_goal_without_setting_it() {
+        for (text, method, expected, response, message) in [
+            (
+                "/goal edit tighten the scope",
+                "thread/goal/get",
+                json!({"threadId":"test"}),
+                json!({"goal":{"objective":"Ship it"}}),
+                "Current goal: Ship it",
+            ),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":{"objective":"Ship it"}}), "Current goal: Ship it"),
+            ("/goal edit", "thread/goal/get", json!({"threadId":"test"}), json!({"goal":null}), "No goal is set for this thread."),
+            (
+                "/goal edition of the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"edition of the plan"}),
+                json!({}),
+                "Goal set: edition of the plan",
+            ),
+            (
+                "/goal editing the plan",
+                "thread/goal/set",
+                json!({"threadId":"test", "objective":"editing the plan"}),
+                json!({}),
+                "Goal set: editing the plan",
+            ),
+        ] {
+            let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+            let (events, mut rx) = mpsc::channel(8);
+            let session = test_session(child.clone(), events, Some("test"), None);
+            let handle = Handle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+            let sending = tokio::spawn(async move {
+                let result = handle.send_message("input", &UserMessage::text(text)).await;
+                (handle, result)
+            });
+            let request =
+                tokio::time::timeout(Duration::from_secs(2), async { child.lines.lock().await.recv().await.unwrap() }).await.unwrap();
+            assert_eq!(request["method"], method, "{text}");
+            assert_eq!(request["params"], expected, "{text}");
+            session.pending.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap().send(Ok(response)).unwrap();
+            let (handle, result) = sending.await.unwrap();
+            result.unwrap();
+            assert!(child.lines.lock().await.try_recv().is_err(), "{text} sent a second request");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::MessageCompleted { text, .. }) if text == message), "{text}");
+            assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { .. })), "{text}");
             handle.close().await.unwrap();
         }
     }
