@@ -1,17 +1,48 @@
-# Koko
+<h1><img src="assets/readme/banner.webp" alt="Koko: start another task while your agent works. A local-first workbench for coding agents."></h1>
 
-<picture>
-  <source srcset="assets/koko/lockup-bone.svg" media="(prefers-color-scheme: dark)">
-  <img src="assets/koko/lockup-carbon.svg" width="210" alt="Koko wordmark">
-</picture>
+Koko runs the coding agents you already use, side by side, in one native window. Start a conversation, give a second agent its own checkout, and come back to the patches when you have time to read them.
 
-**Start another task while your agent works.** Koko is a local-first workbench for coding agents. Start a conversation on your computer, give a second agent a separate checkout, and come back to the patches when you have time to read them.
+[Get Koko](#install-for-your-platform) · [Start a session](#start-a-session) · [Handbook](GUIDE.md) · [What's new](CHANGELOG.md) · [Bahasa Indonesia](README.id.md)
 
-[Read in Bahasa Indonesia](README.id.md) · [Get Koko](#install-for-your-platform) · [Follow a first session](#start-a-session) · [Open the handbook](GUIDE.md)
+![A finished turn in the Paper Plane demo project, with two other agents still working in the sidebar](assets/readme/desktop-thread.webp)
 
-![Koko on Windows with a new conversation open in the Paper Plane example project](assets/readme/desktop-composer.png)
+## Read the patch before you keep it
 
-The Paper Plane project is ready for a new conversation. The selectors above the message pick the checkout and starting branch.
+Every thread has its own diff. Stage a file or a single hunk, comment on a line and send the comment back to the agent, or discard what you don't want.
+
+![The Changes panel beside a conversation, showing an uncommitted diff with stage and discard controls](assets/readme/desktop-changes.webp)
+
+- **Work in parallel.** Give a thread its own git worktree, so two agents never edit the same checkout.
+- **Compare answers.** Send one prompt to several models at once and keep the best result.
+- **Ask on the side.** `/btw` asks a question while the main turn keeps running.
+- **Set a goal.** A thread keeps its goal across turns.
+- **Schedule the routine.** Run a prompt on a schedule. When an agent proposes one, it runs only after you approve it.
+- **Follow it to the merge.** Review pull requests, merge requests, and their checks in the same window.
+
+## Bring the agent you already use
+
+Koko talks to each harness through its own interface. Authentication, models, and permission modes depend on the harness and account. Run `koko providers` on the daemon host to see what it found.
+
+![Koko's model picker, listing eight agents and the Claude Code models](assets/readme/agents.webp)
+
+| Harness | Connection | Details |
+| :--- | :--- | :--- |
+| Claude Code | Native CLI | [Resume a CLI session](GUIDE.md#resume-a-conversation-started-elsewhere) |
+| Codex | App Server | [Choose permissions](GUIDE.md#full-access) |
+| OpenCode | Server API | [Select a compatible version](GUIDE.md#opencode-versions) |
+| Cursor | Local SDK | [Install and authenticate](GUIDE.md#cursor-sdk) |
+| Pi and Oh My Pi | RPC over standard I/O | [CLI and profile setup](GUIDE.md#pi-and-oh-my-pi) |
+| Antigravity | The `agy` CLI, with ACP on compatible versions | [Transport and approval behavior](GUIDE.md#antigravity) |
+| Grok Build | ACP over standard I/O | Install and sign in to `grok` on the daemon host |
+| Other ACP agents | Agent Client Protocol | Add one under **More agents** in Settings |
+
+## Answer from your phone
+
+Approve a command, reply to a question, or stop a turn from the couch. The phone is a client of the same daemon, so your agents and checkouts stay on your computer.
+
+![Koko on a phone: the home screen with inline approvals and replies, and an open conversation](assets/readme/mobile.webp)
+
+To pair, create an invitation from the desktop environment menu. On the phone, tap **Connect your computer** and scan it. The computer must stay awake and reachable. The [mobile handbook](apps/mobile/README.md#pair-with-a-machine) covers roles and reconnection.
 
 <a id="download-koko"></a>
 
@@ -54,20 +85,7 @@ The answer should give you a small set of files to open while you explore the th
 
 </details>
 
-## Pick the agent you already use
-
-Koko talks to native harness interfaces. Run `koko providers` on the daemon host to check which installations the daemon can see. Authentication, selectable models, and permission modes depend on the harness and account.
-
-| Harness | Connection | Details |
-| :--- | :--- | :--- |
-| Claude Code | Native CLI | [Resume a CLI session](GUIDE.md#resume-a-conversation-started-elsewhere) |
-| Codex | App Server | [Choose permissions](GUIDE.md#full-access) |
-| OpenCode | Server API | [Select a compatible version](GUIDE.md#opencode-versions) |
-| Cursor | Local SDK | [Install and authenticate](GUIDE.md#cursor-sdk) |
-| Pi and Oh My Pi | RPC over standard I/O | [CLI and profile setup](GUIDE.md#pi-and-oh-my-pi) |
-| Antigravity | The `agy` CLI, with ACP on compatible versions | [Transport and approval behavior](GUIDE.md#antigravity) |
-
-## Follow the work from anywhere
+## Know where the work runs
 
 The desktop, CLI, and phone are clients of the same daemon. The machine hosting `kokod` owns the agent processes, SQLite state, files, and running tasks. A remote client needs a route to that machine and credentials scoped to the work it can see.
 
@@ -89,10 +107,6 @@ flowchart LR
 | Check a branch on your forge | Pull requests for GitHub or supported GitLab merge requests and pipelines |
 | Open output from a running app | The thread’s preview, editor, or terminal |
 | Get back to a decision next week | Project Notes and Tasks |
-
-<img alt="Koko’s Android home screen with a button for connecting a computer" width="225" src="assets/readme/mobile-android.png">
-
-To keep an eye on a turn from the phone, generate an invitation from the desktop environment menu. On mobile, tap **Connect your computer** and scan the invitation. The daemon must stay awake and reachable. The [mobile handbook](apps/mobile/README.md#pair-with-a-machine) covers roles and reconnection.
 
 > [!TIP]
 > The host keeps session state locally. Providers, connectors, previews, and updates can still contact their own services. See [where traffic goes](NETWORK.md), and enter a requested credential in [the secret card](GUIDE.md#asking-for-secrets).
