@@ -429,6 +429,27 @@ struct Placement {
     logical: (f64, f64),
 }
 
+/// Where a page is, in window points: from a `place` command, or from the element it follows (`follow`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Geometry {
+    /// The page's top-left.
+    origin: (f64, f64),
+    /// Its visible part: x, y, width, height.
+    clip: [f64; 4],
+    rounded: Vec<[f64; 8]>,
+}
+
+/// `koko_web_root`, on the UI thread.
+pub fn root(hwnd: isize) -> *mut std::ffi::c_void {
+    try_host(|host| host.windows.get(&hwnd).map(|window| window.root.as_raw())).flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// `koko_web_follow`, on the UI thread, from inside GPUI's frame. `scale` is device pixels per unit of the values
+/// (GPUI's own scale: the display's times the interface zoom).
+pub fn follow(key: u32, geometry: Option<([f64; 8], f64)>, clips: Vec<[f32; 8]>) {
+    with_host(move |host| host.follow(key, geometry, &clips));
+}
+
 /// The page's frame as the DevTools protocol sees it: the session of its own (out-of-process) target and its frame id,
 /// or the wrapper's session when the frame runs in the wrapper's process (`frame` is then looked up each time).
 #[derive(Clone, Debug, PartialEq)]
@@ -457,6 +478,9 @@ struct Doc {
     pending: Vec<String>,
     pending_focus: bool,
     placement: Option<Placement>,
+    /// The element whose painted box moves this page (`place`'s `follow`), and whether JS wants the page shown.
+    follow: Option<u32>,
+    wanted: bool,
     placed: bool,
     muted: bool,
     layer: i64,
@@ -485,6 +509,8 @@ struct Host {
     windows: HashMap<isize, Window>,
     /// Creation order, which is the stacking order (macOS: subviews added in turn).
     docs: Vec<Doc>,
+    /// Followed elements by key, as GPUI last painted them.
+    followed: HashMap<u32, Geometry>,
     occlusions: BTreeMap<i64, Occlusion>,
     pointer_captured: bool,
     environment: Environment,
@@ -603,6 +629,7 @@ impl Host {
             _queue: None,
             windows: HashMap::new(),
             docs: Vec::new(),
+            followed: HashMap::new(),
             occlusions: BTreeMap::new(),
             pointer_captured: false,
             environment: Environment::Idle,
@@ -615,6 +642,25 @@ impl Host {
 
     fn doc(&mut self, id: &str) -> Option<&mut Doc> {
         self.docs.iter_mut().find(|doc| doc.id == id)
+    }
+
+    fn follow(&mut self, key: u32, geometry: Option<([f64; 8], f64)>, clips: &[[f32; 8]]) {
+        let Some((values, scale)) = geometry else {
+            // JS hides the page or places it elsewhere; until then it stays where it is.
+            self.followed.remove(&key);
+            return;
+        };
+        let docs = self.docs.iter().position(|d| d.follow == Some(key));
+        // Without a page yet, the display scale of any window will do: `place` is sent again with the page.
+        let points = scale / docs.map_or_else(|| wake_target().map_or(1.0, scale_of), |at| scale_of(self.docs[at].hwnd));
+        let v = values.map(|value| value * points);
+        let rounded = clips.iter().map(|shape| shape.map(|value| f64::from(value) * points)).collect();
+        let geometry = Geometry { origin: (v[0], v[1]), clip: [v[4], v[5], v[6], v[7]], rounded };
+        self.followed.insert(key, geometry.clone());
+        let Some(at) = docs else { return };
+        let occlusions: Vec<Occlusion> = self.occlusions.values().copied().collect();
+        let (d2d, compositor) = (self.d2d.clone(), self.compositor.clone());
+        let _ = self.docs[at].follow_to(geometry, &occlusions, d2d.as_ref(), compositor.as_ref());
     }
 
     fn handle(&mut self, command: Map<String, Value>) {
@@ -681,7 +727,7 @@ impl Host {
         match op.as_str() {
             "hide" => {
                 let doc = self.doc(&id).unwrap();
-                doc.placed = false;
+                (doc.wanted, doc.placed) = (false, false);
                 doc.visibility();
             }
             "mute" => {
@@ -690,8 +736,12 @@ impl Host {
                 doc.update_audio();
             }
             "place" => {
+                // A followed element's own box wins over the command's, which left JS some frames ago.
+                let follow = command.get("follow").and_then(Value::as_u64).and_then(|key| u32::try_from(key).ok());
+                let geometry = follow.and_then(|key| self.followed.get(&key)).cloned();
                 let doc = self.doc(&id).unwrap();
-                let _ = doc.place(&command, &occlusions, d2d.as_ref(), compositor.as_ref());
+                doc.follow = follow;
+                let _ = doc.place(&command, geometry, &occlusions, d2d.as_ref(), compositor.as_ref());
             }
             "appearance" => {
                 // Preview appearance override (#439), this document only: media emulation flips
@@ -910,6 +960,8 @@ impl Host {
             pending: Vec::new(),
             pending_focus: false,
             placement: None,
+            follow: None,
+            wanted: false,
             placed: false,
             muted: false,
             layer: 0,
@@ -1808,6 +1860,7 @@ impl Doc {
     fn place(
         &mut self,
         command: &Map<String, Value>,
+        followed: Option<Geometry>,
         occlusions: &[Occlusion],
         d2d: Option<&ID2D1Factory>,
         compositor: Option<&Compositor>,
@@ -1819,46 +1872,74 @@ impl Doc {
                 let _ = unsafe { controller.SetRasterizationScale(scale) };
             }
         }
-        let (x, y, width, height) = (num(command, "x"), num(command, "y"), num(command, "width"), num(command, "height"));
-        let rounded = command
-            .get("roundedClips")
-            .and_then(Value::as_array)
-            .map(|shapes| {
-                shapes
-                    .iter()
-                    .filter_map(|shape| {
-                        let values: Vec<f64> = shape.as_array()?.iter().filter_map(Value::as_f64).collect();
-                        <[f64; 8]>::try_from(values).ok()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Whole device pixels at any scale: the clip edge, the page's origin and the mask all land on the same pixels.
-        let clip_px = PixelRect::snap(x, y, width, height, self.scale);
-        let web = PixelRect::snap(x + num(command, "offsetX"), y + num(command, "offsetY"), 0.0, 0.0, self.scale);
-        let placement = Placement {
-            clip: clip_px.points(self.scale, 0.0),
-            web_px: (web.left, web.top),
-            radius: num(command, "radius"),
-            rounded,
-            logical: (num(command, "logicalWidth"), num(command, "logicalHeight")),
-        };
+        let geometry = followed.unwrap_or_else(|| {
+            let (x, y) = (num(command, "x"), num(command, "y"));
+            let rounded = command
+                .get("roundedClips")
+                .and_then(Value::as_array)
+                .map(|shapes| {
+                    shapes
+                        .iter()
+                        .filter_map(|shape| {
+                            let values: Vec<f64> = shape.as_array()?.iter().filter_map(Value::as_f64).collect();
+                            <[f64; 8]>::try_from(values).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Geometry {
+                origin: (x + num(command, "offsetX"), y + num(command, "offsetY")),
+                clip: [x, y, num(command, "width"), num(command, "height")],
+                rounded,
+            }
+        });
         self.layer = command.get("layer").and_then(Value::as_i64).unwrap_or(0);
-        self.clip.SetOffset(Vector3 { X: clip_px.left as f32, Y: clip_px.top as f32, Z: 0.0 })?;
-        let size = Vector2 { X: clip_px.width() as f32, Y: clip_px.height() as f32 };
-        self.clip.SetSize(size)?;
-        self.shade.SetSize(size)?;
-        self.web.SetOffset(Vector3 { X: (web.left - clip_px.left) as f32, Y: (web.top - clip_px.top) as f32, Z: 0.0 })?;
-        self.set_bounds(&placement);
-        self.placement = Some(placement);
+        self.wanted = command.get("visible").and_then(Value::as_bool).unwrap_or(false);
+        let logical = (num(command, "logicalWidth"), num(command, "logicalHeight"));
+        let placed = self.move_to(geometry, num(command, "radius"), logical)?;
+        if let Some(placement) = self.placement.clone() {
+            self.set_bounds(&placement);
+        }
         self.apply_mask(occlusions, d2d, compositor)?;
         // WebView2 bounds do not change the layout viewport; the wrapper sizes the iframe and scales it (device mode).
         if let Some(layout) = command.get("layout").and_then(Value::as_str) {
             self.run(layout.to_owned());
         }
-        self.placed = command.get("visible").and_then(Value::as_bool).unwrap_or(false) && width > 0.0 && height > 0.0;
+        self.placed = placed;
         self.visibility();
         Ok(())
+    }
+
+    /// The followed element was painted at `geometry`. Only moves, clips, shows and hides the page: its size and layout
+    /// come with `place`.
+    fn follow_to(&mut self, geometry: Geometry, occlusions: &[Occlusion], d2d: Option<&ID2D1Factory>, compositor: Option<&Compositor>) -> Result<()> {
+        let Some((radius, logical)) = self.placement.as_ref().map(|p| (p.radius, p.logical)) else { return Ok(()) };
+        let placed = self.wanted && geometry.clip[2] > 0.0 && geometry.clip[3] > 0.0;
+        if placed {
+            self.move_to(geometry, radius, logical)?;
+            self.apply_mask(occlusions, d2d, compositor)?;
+        }
+        if placed != self.placed {
+            self.placed = placed;
+            self.visibility();
+        }
+        Ok(())
+    }
+
+    /// Moves the page's visuals; answers whether the page is wanted and any of it is visible there.
+    fn move_to(&mut self, geometry: Geometry, radius: f64, logical: (f64, f64)) -> Result<bool> {
+        let [x, y, width, height] = geometry.clip;
+        // Whole device pixels at any scale: the clip edge, the page's origin and the mask all land on the same pixels.
+        let clip_px = PixelRect::snap(x, y, width, height, self.scale);
+        let web = PixelRect::snap(geometry.origin.0, geometry.origin.1, 0.0, 0.0, self.scale);
+        self.clip.SetOffset(Vector3 { X: clip_px.left as f32, Y: clip_px.top as f32, Z: 0.0 })?;
+        let size = Vector2 { X: clip_px.width() as f32, Y: clip_px.height() as f32 };
+        self.clip.SetSize(size)?;
+        self.shade.SetSize(size)?;
+        self.web.SetOffset(Vector3 { X: (web.left - clip_px.left) as f32, Y: (web.top - clip_px.top) as f32, Z: 0.0 })?;
+        self.placement =
+            Some(Placement { clip: clip_px.points(self.scale, 0.0), web_px: (web.left, web.top), radius, rounded: geometry.rounded, logical });
+        Ok(self.wanted && width > 0.0 && height > 0.0)
     }
 
     /// `-[KokoWebHost mask]`: own radius ∩ rounded ancestors − occlusions above, as a `CompositionGeometricClip`; the
