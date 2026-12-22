@@ -50,7 +50,7 @@ export type Block =
   | { kind: "visual"; id: string; turnId: TurnId; at: string; seq: number; visual: import("./types.ts").HtmlVisual; answer?: import("./types.ts").VisualAnswerRecord | null }
   | { kind: "browser_open"; id: string; turnId: TurnId; at: string; seq: number; request: import("./types.ts").BrowserOpenRequest; resolution: import("./types.ts").BrowserOpenResolution | null }
   | { kind: "image"; id: string; turnId: TurnId; at: string; seq: number; source: string }
-  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; interactionMode?: import("./types.ts").InteractionMode }
+  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; steered?: boolean; interactionMode?: import("./types.ts").InteractionMode }
   | {
       kind: "assistant"
       id: string
@@ -476,7 +476,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       goal = ev.goal ?? null
       break
     case "message_steered":
-      if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message }]
+      if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message, steered: true }]
       break
     case "thread_created":
     case "thread_updated":
