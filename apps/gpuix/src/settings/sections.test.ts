@@ -159,11 +159,11 @@ describe('searchSettings', () => {
   // Lower the pin when a row gains a searchId.
   const UNINDEXED_ROWS: Record<string, number> = {
     'About.tsx': 6, 'AcpAgents.tsx': 8, 'Antigravity.tsx': 3, 'Appearance.tsx': 11,
-    'Compaction.tsx': 6, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
+    'Compaction.tsx': 2, 'Computer.tsx': 21, 'Cursor.tsx': 1, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
     'InstalledAgents.tsx': 1, 'Keyboard.tsx': 7, 'Machines.tsx': 20,
     'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 10,
-    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 26,
+    'Storage.tsx': 5, 'Tools.tsx': 8, 'Updates.tsx': 2, 'primary.tsx': 25,
     'secondary.tsx': 4,
   }
 
