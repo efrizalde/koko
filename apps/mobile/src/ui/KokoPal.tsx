@@ -1,130 +1,134 @@
-import { useMemo } from "react";
-import { PixelRatio, View } from "react-native";
-import Svg, { Path } from "react-native-svg";
+import { memo, useEffect, useMemo, useState } from "react";
+import { Animated, Easing, StyleSheet, View } from "react-native";
+import { useIsFocused } from "expo-router";
+import { useReducedMotion } from "react-native-reanimated";
+import Svg, { Path, Rect } from "react-native-svg";
 import { T } from "./primitives";
+import { useTheme } from "./theme";
+import { brandPath } from "./Brand";
 
 type Mood = "welcome" | "pair" | "empty" | "offline";
 
-// Each letter is one pixel. Merge horizontal runs by colour so the native
-// SVG renderer draws at most three paths per pose.
-const palette: Record<string, string> = {
-  k: "#20313A",
-  l: "#B9F562",
-  w: "#FFF9E9",
-};
-
-// Lime bob, crossed clips and an oversized zip-up hoodie.
-const portrait = [
-  "..................kkkk..........",
-  "................kkllllk.........",
-  "...............kllkkkk..........",
-  "..............kllk..............",
-  "..........kkkkkllkkkkk..........",
-  ".......kkklllllwwlllllkkk.......",
-  ".....kkllllwwwwwwwwwlllllkk.....",
-  "....kllllwwwwllllllwwwllllkk....",
-  "...kllllwwllllllllllllwllllkk...",
-  "..klllllllllllllllllllllllllkk..",
-  "..klllllllllllllllllllllllllkk..",
-  ".klllllllllllllllllllllllllllkk.",
-  ".kllwwlllwwlllwllllwwlllwwlllkk.",
-  ".klwwlwlwwlllwwllwlwwwlwlwwllkk.",
-  "kllllllllllllllllllllllllllllkkk",
-  "klllllllllllllllllllllllkllllkkk",
-  "kllllllllllllkllllllllllkklllkkk",
-  "kllllllllllkkwklllllkllllklllkkk",
-  "klllllllkkkwwwkkllkkwlkklklllkkk",
-  "kllllllkwwwwwwwwkkwwwwwkkklllkkk",
-  "klllllkwwwwwwwwwwwwwwwwwwklllkkk",
-  "klllllkwwwwwwwwwwwwwwwwwwklllkkk",
-  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
-  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
-  "kkllllkwwwwwwwwwwwwwwwwwwklllkkk",
-  "kkllllklwwwwwwwwwwwwwwwwlklllkkk",
-  ".kkllllklwwwwwwwwwwwwwwlkllllkk.",
-  "kkkllllkkllwwwwwwwwwwllkkllllkkk",
-  "kkkklklkkkkllwwwwwwllkkkklklkkkk",
-  "..kkkkkkkllkkkkkkkkkkllkkkkkkk..",
-  "....kk.kwllllkllllkllllwk.kk....",
-  "......kwllklllkkkklllkllwk......",
-  ".....kwlllkklllkklllkklllwk.....",
-  ".....klllkklkllllllklkklllk.....",
-  "....kllllkkkwkkkkkkwkkkllllk....",
-  "....klllkkkkwkkllkkwkkkklllk....",
-  "....kkllkkkkkkkkkkkkkkkkllkk....",
-  ".....kkkkkkkkkkkkkkkkkkkkkk.....",
-];
-
-const openEyes = [
-  "kkkkk", ".kwkk", ".kkkk", ".kklk", ".kwlk", "..kk.",
-];
-const closedEyes = ["k...k", ".kkk."];
-const smileEyes = ["..kk.", ".k..k", "k...."];
-const sparkle = ["..l..", "..l..", "llwll", "..l..", "..l.."];
-
-function portraitPaths(mood: Mood) {
-  const pixels = Array.from({ length: 40 }, () => Array<string>(48).fill("."));
-  function stamp(x: number, y: number, rows: string[], mirror = false) {
-    rows.forEach((row, j) => {
-      [...row].forEach((pixel, i) => {
-        if (pixel !== ".") pixels[y + j][x + (mirror ? row.length - i - 1 : i)] = pixel;
-      });
-    });
-  }
-  stamp(8, 1, portrait);
-  stamp(32, 14, ["k..k", ".kk.", ".kk.", "k..k"]);
-  stamp(33, 18, ["wwww"]);
-  const eyes = mood === "offline" ? closedEyes : mood === "welcome" ? smileEyes : openEyes;
-  const eyeY = mood === "offline" ? 24 : mood === "welcome" ? 23 : 21;
-  stamp(15, eyeY, eyes);
-  stamp(28, eyeY, eyes, true);
-  stamp(15, 26, ["llll"]);
-  stamp(29, 26, ["llll"]);
-  if (mood === "offline") {
-    stamp(23, 27, ["kk"]);
-    stamp(41, 5, ["llll", "...l", "..l.", ".l..", "llll"]);
-    stamp(39, 11, ["lll", ".l.", "lll"]);
-  } else {
-    stamp(22, 26, mood === "welcome" ? ["kkkk", "kllk", ".kk."] : ["k..k", ".kk."]);
-    stamp(4, 11, sparkle);
-    stamp(39, 7, sparkle);
-  }
-  if (mood === "welcome") {
-    stamp(3, 23, [
-      "..kk.kk...", ".kwkkwwk..", ".kwwkwwkk.", "kkwwwwwwk.", "kwwwwwwlk.",
-      "klwwwwlk..", ".kwwwwkk..", "..kkkkklk.", "...kwllklk", "....kllllk", ".....kkllk", "......kkk.",
-    ]);
-  } else if (mood === "pair") {
-    stamp(32, 25, [
-      ".kkkkkkkkk.", "kwwwwwwwwwk", "kwkkkkkkkwk", "kwklllllkwk", "kwklkkklkwk",
-      "kwklklklkwk", "kwklkkklkwk", "kwklllllkwk", "kwkkkkkkkwk", "kwwwkkwwwkk",
-      "kkkkkkkkkwk", ".kkkkkkklwk", "..kllllkkk.", "..kkkkkk...",
-    ]);
-  } else if (mood === "empty") {
-    stamp(40, 22, ["..l..", ".lll.", "..l.."]);
-  }
-  const paths = new Map<string, string>();
-  pixels.forEach((row, y) => {
-    for (let x = 0; x < row.length;) {
-      const key = row[x];
-      const start = x++;
-      while (row[x] === key) x++;
-      if (key !== ".") paths.set(key, (paths.get(key) ?? "") + `M${start} ${y}h${x - start}v1H${start}z`);
-    }
-  });
-  return [...paths];
-}
-
-export function KokoPal({ mood, size = 180 }: { mood: Mood; size?: number }) {
-  const paths = useMemo(() => portraitPaths(mood), [mood]);
-  // Keep every pixel boundary aligned to a physical screen pixel.
-  const unit = Math.max(1, Math.round((size * PixelRatio.get()) / 48)) / PixelRatio.get();
+function Television({ mood, lime }: { mood: Mood; lime: string }) {
   return (
-    <Svg accessible={false} width={unit * 48} height={unit * 40} viewBox="0 0 48 40">
-      {paths.map(([key, d]) => <Path key={key} fill={palette[key]} d={d} />)}
+    <Svg accessible={false} width="100%" height="100%" viewBox="0 0 120 100">
+      <Path fill={lime} d="M57 28V19Q40 19 40 5Q55 3 60 14Q65 6 79 8Q77 21 63 21V28Z" />
+      <Path stroke={lime} strokeWidth={7} strokeLinecap="round" d="M39 81L36 90M81 81L84 90" />
+      <Path fill={lime} d="M60 23C96 23 102 26 102 54S96 85 60 85 18 82 18 54 24 23 60 23Z" />
+      <Path fill="#162820" d="M60 30C91 30 95 32 95 54S91 78 60 78 25 76 25 54 29 30 60 30Z" />
+      {mood === "offline" ? (
+        <Path d="M38 53q5 5 10 0M72 53q5 5 10 0M57 64h6" stroke={lime} strokeWidth={3} strokeLinecap="round" fill="none" />
+      ) : (
+        <>
+          <Rect x={40} y={44} width={7} height={13} rx={3.5} fill={lime} />
+          <Rect x={73} y={44} width={7} height={13} rx={3.5} fill={lime} />
+          <Path d="M54 59Q60 67 66 59" stroke={lime} strokeWidth={3} strokeLinecap="round" fill="none" />
+        </>
+      )}
+      <Path stroke="#FFAF94" strokeWidth={3} strokeLinecap="round" d="M34 60h5M81 60h5" />
+      <Path fill={lime} d="M11 30Q12 36 17 37Q12 38 11 44Q10 38 5 37Q10 36 11 30M104 9Q105 17 112 18Q105 19 104 27Q103 19 96 18Q103 17 104 9" />
     </Svg>
   );
 }
+
+// Tiny vector glyphs keep the strokes aligned on phones with different fonts.
+const glyphs = {
+  "+": "M-3 0H3M0 -3V3",
+  "/": "M-2 3L2 -3",
+  "=": "M-3 -1.6H3M-3 1.6H3",
+  "<": "M2 -3L-2 0 2 3",
+  ">": "M-2 -3L2 0 -2 3",
+  ":": "M0 -2v.2M0 2v.2",
+  "#": "M-1 -3L-2 3M2 -3L1 3M-3 -1H3M-3 1H3",
+};
+
+// Each stroke of the double K travels to a matching part of the TV.
+const trails: [number, number, number, number, string][] = [
+  [28, 17, 22, 34, "+:=/"],
+  [28, 57, 24, 58, "<:+="],
+  [36, 42, 40, 27, "/#+"],
+  [36, 58, 40, 82, ">#="],
+  [60, 17, 56, 10, "/+"],
+  [60, 37, 43, 50, "#:"],
+  [60, 63, 73, 50, "+:"],
+  [60, 83, 49, 81, "="],
+  [68, 42, 73, 26, "/+"],
+  [68, 58, 74, 82, ">="],
+  [84, 25, 95, 32, "/+"],
+  [84, 75, 97, 72, "#:"],
+];
+
+function GlyphTrail({ trail, progress, color, size }: {
+  trail: typeof trails[number]; progress: Animated.Value; color: string; size: number;
+}) {
+  const [x, y, endX, endY, symbols] = trail;
+  const start = (x - 28) / 400;
+  const move = (distance: number) => progress.interpolate({
+    inputRange: [start, start + 0.86], outputRange: [0, distance * size / 120], extrapolate: "clamp",
+  });
+  const opacity = progress.interpolate({
+    inputRange: [start, start + 0.24, start + 0.52, start + 0.86], outputRange: [0, 1, 1, 0],
+  });
+  const d = [...symbols].map((symbol, i) => {
+    const vertical = x === 28 || x === 60;
+    const dx = vertical ? 0 : i * 8;
+    const dy = i * (vertical || y > 50 ? 8 : -8);
+    return { dx, dy, path: glyphs[symbol as keyof typeof glyphs] };
+  });
+  return (
+    <Animated.View style={{ ...StyleSheet.absoluteFill, opacity,
+      transform: [{ translateX: move(endX - x) }, { translateY: move(endY - y) }] }}>
+      <Svg width="100%" height="100%" viewBox="0 0 120 100" accessible={false}>
+        {d.map(({ dx, dy, path }, i) => (
+          <Path key={i} transform={`translate(${x + dx} ${y + dy})`} d={path}
+            stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        ))}
+      </Svg>
+    </Animated.View>
+  );
+}
+
+export const KokoPal = memo(function KokoPal({ mood, size = 180 }: { mood: Mood; size?: number }) {
+  const { dark } = useTheme();
+  const focused = useIsFocused();
+  const reduced = useReducedMotion();
+  const lime = dark ? "#BFF570" : "#81C832";
+  const [finished, setFinished] = useState(false);
+  const animate = !finished && focused && !reduced && size >= 80;
+  const progress = useMemo(() => new Animated.Value(0), []);
+  useEffect(() => {
+    if (!animate) return;
+    progress.setValue(0);
+    const intro = Animated.timing(progress, {
+      toValue: 1, delay: 350, duration: 1100, easing: Easing.inOut(Easing.sin),
+      useNativeDriver: true, isInteraction: false,
+    });
+    intro.start(result => { if (result.finished) setFinished(true); });
+    return () => intro.stop();
+  }, [animate, progress]);
+  const fade = (inputRange: number[], outputRange: number[]) =>
+    progress.interpolate({ inputRange, outputRange, extrapolate: "clamp" });
+  return (
+    <View pointerEvents="none" style={{ width: size, height: size * 5 / 6 }}>
+      {animate && (
+        <>
+          <Animated.View style={{ ...StyleSheet.absoluteFill, opacity: fade([0, 0.34], [1, 0]) }}>
+            <Svg width="100%" height="100%" viewBox="0 10 120 100" accessible={false}>
+              <Path d={brandPath} stroke={lime} strokeLinecap="round" strokeLinejoin="round" strokeWidth={9} fill="none" />
+            </Svg>
+          </Animated.View>
+          {trails.map((trail, i) => (
+            <GlyphTrail key={i} trail={trail} progress={progress} size={size} color={lime} />
+          ))}
+        </>
+      )}
+      <Animated.View style={{ flex: 1, opacity: animate ? fade([0.58, 0.98], [0, 1]) : 1,
+        transform: [{ scale: animate ? fade([0.55, 0.92, 1], [0.89, 1.025, 1]) : 1 }] }}>
+        <Television mood={mood} lime={lime} />
+      </Animated.View>
+    </View>
+  );
+});
 
 const copy = {
   welcome: [
