@@ -1,5 +1,31 @@
 # Versions and what shipped
 
+### Stable 0.4.0 · 2026-12-22
+
+Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 21 updates.
+
+- [[client] feat(prompt-links): prefill a thread draft from its link](https://github.com/efrizalde/koko/pull/1432)
+- [[client] fix(attachments): treat generic-typed images as images](https://github.com/efrizalde/koko/pull/1454)
+- [[daemon] fix(usage): a failed turn shows the tokens it used, not zero](https://github.com/efrizalde/koko/pull/1476)
+- [[desktop] Migrate a thread to another project](https://github.com/efrizalde/koko/pull/1551)
+- [[desktop] feat(settings): simplify agent providers and surface the full catalog](https://github.com/efrizalde/koko/pull/1559)
+- [[Desktop] Open folder links in the system file manager](https://github.com/efrizalde/koko/pull/1565)
+- [[desktop] feat(settings): redesign the paired devices page](https://github.com/efrizalde/koko/pull/1566)
+- [[desktop] fix(transcript): name models in the settings line as the picker does](https://github.com/efrizalde/koko/pull/1567)
+- [Show current goal for slash goal edit instead of replacing it](https://github.com/efrizalde/koko/pull/1568)
+- [[drivers] fix(binary): do not trust a version from a failed launcher](https://github.com/efrizalde/koko/pull/1569)
+- [[desktop] fix(composer): follow the checked-out branch in new chats](https://github.com/efrizalde/koko/pull/1579)
+- [[desktop] fix(transcript): keep destination rows mounted during scroll jumps](https://github.com/efrizalde/koko/pull/1580)
+- [[mobile] feat(app): redesign Koko around live activity, inline replies and approvals](https://github.com/efrizalde/koko/pull/1581)
+- [[ui] feat(theme): use Koko lime for dark interactions](https://github.com/efrizalde/koko/pull/1583)
+- [[daemon] fix(events): publish events in numbered order](https://github.com/efrizalde/koko/pull/1584)
+- [[store] fix(storage): keep the daemon responsive during upload cleanup](https://github.com/efrizalde/koko/pull/1585)
+- [[security] fix(advisories): except the plist advisory blocking every new PR](https://github.com/efrizalde/koko/pull/1586)
+- [[desktop] feat(transcript): label steered messages](https://github.com/efrizalde/koko/pull/1587)
+- [[desktop] feat(transcript): open an edited file in a new tab](https://github.com/efrizalde/koko/pull/1588)
+- [[desktop] fix(visuals): keep interactive pages live while the chat scrolls](https://github.com/efrizalde/koko/pull/1589)
+- [[desktop] feat(composer): show the running turn's checklist above the composer](https://github.com/efrizalde/koko/pull/1590)
+
 ### Stable 0.3.12 · 2026-12-21
 
 Sign-in, sidebar, diff, preview, mobile and daemon reliability polish across 34 frozen updates, including the Cursor waiting card actions fix.
