@@ -895,6 +895,7 @@ pub(super) fn now_ms() -> u64 {
 /// past is due now, never a negative wait.
 pub(super) fn retry_notice(attempt: Option<u64>, next_ms: Option<u64>, reason: &str, now_ms: u64) -> (String, Value) {
     let (Some(attempt), Some(next_ms)) = (attempt.filter(|attempt| *attempt > 0), next_ms) else {
+        let reason = if reason.trim().is_empty() { "retrying" } else { reason };
         return (reason.to_string(), crate::retry_notice_data(reason));
     };
     let delay_ms = next_ms.saturating_sub(now_ms);
@@ -904,7 +905,7 @@ pub(super) fn retry_notice(attempt: Option<u64>, next_ms: Option<u64>, reason: &
         ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
         ms => format!("in {} min", ms.div_ceil(60_000)),
     };
-    let reason_line: String = reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").chars().take(120).collect();
+    let reason_line = reason_line(reason);
     let mut data = crate::retry_notice_data(reason);
     data["retry"] = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
     let text = if reason_line.is_empty() {
@@ -913,6 +914,24 @@ pub(super) fn retry_notice(attempt: Option<u64>, next_ms: Option<u64>, reason: &
         format!("Retrying {wait} (attempt {attempt}): {reason_line}")
     };
     (text, data)
+}
+
+/// The provider error as one clipped line, empty when there is none.
+fn reason_line(reason: &str) -> String {
+    reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").chars().take(120).collect()
+}
+
+/// A subagent waiting on a retry, for detail surfaces that do not tick:
+/// the attempt and the reason only, never a wait that would go stale.
+/// The transcript notice keeps the live countdown.
+pub(super) fn retry_detail(attempt: Option<u64>, reason: &str) -> String {
+    let reason_line = reason_line(reason);
+    match (attempt.filter(|attempt| *attempt > 0), reason_line.is_empty()) {
+        (Some(attempt), false) => format!("Retrying (attempt {attempt}): {reason_line}"),
+        (Some(attempt), true) => format!("Retrying (attempt {attempt})"),
+        (None, false) => reason_line,
+        (None, true) => "retrying".into(),
+    }
 }
 
 /// Why a compaction ran, in the trigger words clients read. OpenCode names
@@ -2218,10 +2237,9 @@ impl OpencodeSession {
                 match status {
                     "busy" => self.update_child(session_id, Some(RuntimeTaskStatus::Running), None, None, None, false).await,
                     "retry" => {
-                        let msg = properties.pointer("/status/message").and_then(Value::as_str).unwrap_or("retrying");
+                        let msg = properties.pointer("/status/message").and_then(Value::as_str).unwrap_or("");
                         let attempt = properties.pointer("/status/attempt").and_then(Value::as_u64);
-                        let next = properties.pointer("/status/next").and_then(Value::as_u64);
-                        let (detail, _) = retry_notice(attempt, next, msg, now_ms());
+                        let detail = retry_detail(attempt, msg);
                         self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), Some(detail), None, None, false).await;
                     }
                     _ => {}

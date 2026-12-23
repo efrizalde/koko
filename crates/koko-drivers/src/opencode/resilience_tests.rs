@@ -1510,6 +1510,19 @@ fn a_retry_notice_shows_the_attempt_and_the_wait_or_stays_plain() {
         assert_eq!(text, "rate limited");
         assert!(data.get("retry").is_none(), "{data}");
     }
+
+    // An empty or whitespace message still reads as retrying, never blank.
+    for reason in ["", "  \n "] {
+        let (text, data) = retry_notice(None, None, reason, 1_000);
+        assert_eq!(text, "retrying");
+        assert_eq!(data["key"], "retrying");
+    }
+
+    // Subagent detail carries the attempt and reason only, no wait to go stale.
+    assert_eq!(retry_detail(Some(2), "429 rate limited"), "Retrying (attempt 2): 429 rate limited");
+    assert_eq!(retry_detail(Some(2), ""), "Retrying (attempt 2)");
+    assert_eq!(retry_detail(None, "429 rate limited"), "429 rate limited");
+    assert_eq!(retry_detail(Some(0), "  "), "retrying");
 }
 
 #[tokio::test]
