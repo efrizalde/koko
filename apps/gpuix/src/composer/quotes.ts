@@ -7,7 +7,7 @@
 // quoted material, so they cannot pass as a fresh instruction.
 
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { capFileQuoteText, fileQuoteLabel, serializeFileQuote, type FileQuoteSource } from '../../../../packages/koko-client/src/quoteText.ts'
+import { capFileQuoteText, capQuoteChars, fileQuoteLabel, serializeFileQuote, type FileQuoteSource } from '../../../../packages/koko-client/src/quoteText.ts'
 
 /** The longest selection a chip keeps; longer selections are capped and say so. */
 export const MAX_QUOTE_CHARS = 4000
@@ -52,7 +52,7 @@ export interface Quote {
 export function capQuoteText(text: string): { text: string; truncated: boolean } {
   const trimmed = text.trim()
   if (trimmed.length <= MAX_QUOTE_CHARS) return { text: trimmed, truncated: false }
-  return { text: trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd(), truncated: true }
+  return { text: capQuoteChars(trimmed), truncated: true }
 }
 
 export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId, sourceSeq: number, role: QuoteRole = 'assistant'): Quote | null {
