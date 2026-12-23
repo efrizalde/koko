@@ -249,9 +249,10 @@ export function ModelPickerPanel({
     [allChoices, refusals, selectedModel?.id, model],
   );
   const ordered = useMemo(
-    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow),
-    [visibleModels, favorites, kind, instance, catalogRow],
+    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow, query),
+    [visibleModels, favorites, kind, instance, catalogRow, query],
   );
+  const exactChoice = ordered.exact;
   const favoriteChoices = ordered.favorites;
   const otherChoices = ordered.rest;
   const searching = query.trim().length > 0;
@@ -1175,6 +1176,7 @@ export function ModelPickerPanel({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            {exactChoice ? renderModelRow(exactChoice) : null}
             {favoriteChoices.map(renderModelRow)}
             {otherChoices.map(renderModelRow)}
             {matches.map(({ account, choice }) => (
