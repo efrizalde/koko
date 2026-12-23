@@ -22,6 +22,36 @@ export interface SidebarWindowEntry {
   render: (firstMount: boolean) => ReactNode
 }
 
+export const STICKY_HEADER_HEIGHT = 28
+export interface StickyHeaderState {
+  key: string | null
+  clip: number
+}
+export const NO_STICKY_HEADER: StickyHeaderState = { key: null, clip: 0 }
+
+export function stickyHeaderAt(entries: readonly SidebarWindowEntry[], top: readonly number[]): StickyHeaderState {
+  const index = top[0] ?? 0
+  const offset = top[1] ?? 0
+  const first = entries[index]
+  if (!first?.headerKey) return NO_STICKY_HEADER
+  if (first.key === first.headerKey) {
+    const headerTop = Math.max(0, (first.height ?? STICKY_HEADER_HEIGHT) - STICKY_HEADER_HEIGHT)
+    if (offset <= headerTop + 0.5) return NO_STICKY_HEADER
+  }
+  let remaining =
+    first.height === null
+      ? entries[index + 1]?.headerKey === first.headerKey
+        ? STICKY_HEADER_HEIGHT
+        : Math.max(0, 30 - offset)
+      : first.height - offset
+  for (let i = index + 1; i < entries.length && remaining < STICKY_HEADER_HEIGHT; i++) {
+    if (entries[i]!.headerKey !== first.headerKey) break
+    remaining += entries[i]!.height ?? 30
+  }
+  const clip = Math.min(STICKY_HEADER_HEIGHT, Math.round(remaining))
+  return clip > 0 ? { key: first.headerKey, clip } : NO_STICKY_HEADER
+}
+
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
 export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
@@ -31,7 +61,7 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
   setList: (node: PublicInstance | null) => void
   /** The keys of the rows in the viewport, top first (thread prefetch, #248); called when they change. */
   onVisible?: (keys: readonly string[]) => void
-  onSticky?: (headerKey: string | null) => void
+  onSticky?: (sticky: StickyHeaderState) => void
 }) {
   const renderer = useGpuixRequired()
   const live = useRef({ entries, list, viewport: 820 })
@@ -43,7 +73,7 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
   const frameSeen = useRef(-1)
   const observedTop = useRef<readonly number[] | null>(null)
   const atTop = useRef(true)
-  const sticky = useRef<string | null>(null)
+  const sticky = useRef<StickyHeaderState>(NO_STICKY_HEADER)
   // Off macOS the list's own observation carries the anchor it painted (a waited read can time out behind a modal OS dialog).
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
     const { list, entries, viewport } = live.current
@@ -53,14 +83,12 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
     const top = OBSERVED_SCROLL ? (observed ?? observedTop.current) : listScrollTop(renderer, list.id)
     if (!top) return
     atTop.current = top[0] === 0 && !top[1]
-    // Follow the painted top, not the overscanned window. Keep the toolbar in
-    // place so the sticky title never covers a clickable or focused row.
-    const first = entries[top[0] ?? 0]
-    const headerKey = first?.headerKey && (first.key !== first.headerKey || (top[1] ?? 0) > (first.height ?? 28) - 14)
-      ? first.headerKey : null
-    if (headerKey !== sticky.current) {
-      sticky.current = headerKey
-      onSticky?.(headerKey)
+    // Follow the painted top, not the overscanned window. The overlay clips
+    // the same top pixels out of the list so the viewport height never changes.
+    const nextSticky = stickyHeaderAt(entries, top)
+    if (nextSticky.key !== sticky.current.key || nextSticky.clip !== sticky.current.clip) {
+      sticky.current = nextSticky
+      onSticky?.(nextSticky)
     }
     // Include the preceding row: List can normalize a partial boundary after paint.
     const index = Math.max(0, (top[0] ?? 0) - 1), offset = top[1] ?? 0

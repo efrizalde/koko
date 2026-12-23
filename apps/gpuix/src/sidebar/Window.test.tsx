@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { useEffect, useState } from 'react'
 import type { PublicInstance } from '@gpuix/react'
-import { SidebarWindow, useSidebarRowLease, type SidebarWindowEntry } from './Window.tsx'
+import { NO_STICKY_HEADER, SidebarWindow, stickyHeaderAt, useSidebarRowLease, type SidebarWindowEntry, type StickyHeaderState } from './Window.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -37,9 +37,11 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
   }
   let entries: SidebarWindowEntry[] = Array.from({ length: 3000 }, (_, index) => ({ key: String(index), height: index % 16 === 0 ? 40 : 30, render: (first: boolean) => <Body index={index} first={first} /> }))
   entries[1000]!.key = entries[1000]!.headerKey = entries[1001]!.headerKey = 'Atlas'
+  entries[1000]!.height = 40
   entries[1002]!.key = entries[1002]!.headerKey = entries[1003]!.headerKey = 'activity:working'
+  entries[1002]!.height = 40
   const headings: (string | null)[] = []
-  const onSticky = (key: string | null) => { headings.push(key) }
+  const onSticky = (sticky: StickyHeaderState) => { headings.push(sticky.key) }
   function List() {
     const [list, setList] = useState<PublicInstance | null>(null)
     return <SidebarWindow entries={entries} list={list} box={null} setList={setList} onSticky={onSticky} />
@@ -90,4 +92,47 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
     expect(hosts.size).toBeLessThan(300)
   } finally { root.unmount() }
   expect(observers.size).toBe(0); expect(mounted.size).toBe(0); expect(hosts.size).toBe(0)
+})
+
+test('stickyHeaderAt pins open headers and pushes out across section boundaries', () => {
+  const entry = (key: string, height: number | null, headerKey?: string): SidebarWindowEntry => ({
+    key,
+    height,
+    headerKey,
+    render: () => null,
+  })
+  const entries: SidebarWindowEntry[] = [
+    entry('p1', 28, 'p1'),
+    entry('p1:empty', 36, 'p1'),
+    entry('p2', 40, 'p2'),
+    entry('p2:t1', 30, 'p2'),
+    entry('p2:var', null, 'p2'),
+    entry('p2:t2', 34, 'p2'),
+    entry('p3', 40),
+    entry('__recents', 40),
+  ]
+
+  // Leading project header (height 28): sticks once it scrolls past y = 0.
+  expect(stickyHeaderAt(entries, [0, 0])).toEqual(NO_STICKY_HEADER)
+  expect(stickyHeaderAt(entries, [0, 1])).toEqual({ key: 'p1', clip: 28 })
+
+  // Last body row of p1 (height 36): stays full height until < 28px remain, then pushes out.
+  expect(stickyHeaderAt(entries, [1, 8])).toEqual({ key: 'p1', clip: 28 })
+  expect(stickyHeaderAt(entries, [1, 22])).toEqual({ key: 'p1', clip: 14 })
+  expect(stickyHeaderAt(entries, [1, 36])).toEqual(NO_STICKY_HEADER)
+
+  // Non-first project header (height 40, 12px top gap): sticks only after the 12px gap scrolls away.
+  expect(stickyHeaderAt(entries, [2, 0])).toEqual(NO_STICKY_HEADER)
+  expect(stickyHeaderAt(entries, [2, 12])).toEqual(NO_STICKY_HEADER)
+  expect(stickyHeaderAt(entries, [2, 13])).toEqual({ key: 'p2', clip: 28 })
+
+  // Body row followed by another row in the same section keeps full clip.
+  expect(stickyHeaderAt(entries, [3, 15])).toEqual({ key: 'p2', clip: 28 })
+
+  // Variable-height row followed by another row in the same section keeps full clip.
+  expect(stickyHeaderAt(entries, [4, 12])).toEqual({ key: 'p2', clip: 28 })
+
+  // Collapsed project and Recents never stick.
+  expect(stickyHeaderAt(entries, [6, 20])).toEqual(NO_STICKY_HEADER)
+  expect(stickyHeaderAt(entries, [7, 20])).toEqual(NO_STICKY_HEADER)
 })
