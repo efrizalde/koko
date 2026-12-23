@@ -2,7 +2,7 @@ import { DOCK_ICONS } from './icons.ts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitFileStatus, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
-import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
+import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -34,6 +34,8 @@ import { diffRangeFor } from './binaryDiffInfo.ts'
 import { NativeDiffHeader } from '../native/DiffView.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useControls } from '../kit/controls.ts'
+import { focusVisibleOutline } from '../kit/focusOutline.ts'
 import { openDockFile } from './store.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
@@ -49,7 +51,7 @@ import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
-import { aheadLabel, beginGitWrite, defaultIncludeUnstaged, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, stagedFiles, stagingBlocker, subscribeGitWrites } from '../environment/commitActions.ts'
+import { aheadLabel, batchVerbLabel, beginGitWrite, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, stagedFiles, stagingBlocker, subscribeGitWrites, type FileSelectionClick } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
 import { CommitHistory } from './CommitHistory.tsx'
@@ -180,6 +182,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirmingDiscard, setConfirmingDiscard] = useState<string | null>(null)
+  // Multi-file selection (#1623): one source section at a time, so the
+  // staged and unstaged lists never mix. A plain click keeps a one-file
+  // selection as the range anchor and still opens the file as today.
+  const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(new Set())
+  const [selectionAnchor, setSelectionAnchor] = useState<string | null>(null)
+  const [confirmingBatchDiscard, setConfirmingBatchDiscard] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -303,19 +311,26 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     : thread.status === 'archived' ? 'This thread is archived.'
     : stagingBlocker(git, thread.status, false)
   const discardBlocked = fileBlocked ?? stagingBlocker(git, thread.status, true)
-  const actOnFile = async (kind: 'stage' | 'unstage' | 'discard', filePath: string) => {
-    if (busy || fileBlocked || (kind === 'discard' && discardBlocked)) return
+  const actOnFiles = async (kind: 'stage' | 'unstage' | 'discard', paths: string[]) => {
+    if (!paths.length || busy) return
+    const blocked = fileBlocked ?? (kind === 'discard' ? discardBlocked : null) ?? writeHold
+    if (blocked) { setNotice(blocked); return }
     const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage' : kind === 'unstage' ? 'Unstage' : 'Discard')
-    if (!endWrite) return
+    if (!endWrite) { setNotice(gitWriteHold(writeKey)); return }
     setBusy(kind)
     try {
-      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths: [filePath] })
+      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths })
       setGit(status)
       setConfirmingDiscard(null)
-      setNotice(kind === 'stage' ? `Staged ${filePath}` : kind === 'unstage' ? `Unstaged ${filePath}` : `Discarded ${filePath}`)
+      setConfirmingBatchDiscard(false)
+      setSelectedPaths(new Set())
+      setSelectionAnchor(null)
+      const done = kind === 'stage' ? 'Staged' : kind === 'unstage' ? 'Unstaged' : 'Discarded'
+      setNotice(paths.length === 1 ? `${done} ${paths[0]}` : `${done} ${paths.length} files`)
       refresh()
-    } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
+    } catch (e) { toastProblem(e, { action: paths.length === 1 ? `${kind} ${paths[0]}` : `${kind} ${paths.length} files`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
+  const actOnFile = (kind: 'stage' | 'unstage' | 'discard', filePath: string) => void actOnFiles(kind, [filePath])
   // Per-hunk staging (#109): the uncommitted source stages a hunk, the
   // staged source unstages it. The daemon validates the fragment and
   // applies it to the index only.
@@ -341,11 +356,51 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   // commit still act on the files the person picks, or the whole tree.
   const filtering = !path && pathFilter.trim().length > 0
   const files = useMemo(() => filtering ? filterFiles(sourceFiles, pathFilter) : sourceFiles, [sourceFiles, filtering, pathFilter])
+  // Selection follows the visible order and drops paths a refresh removed.
+  const visiblePaths = useMemo(() => files.map((file) => file.path), [files])
+  useEffect(() => {
+    setSelectedPaths((current) => {
+      const next = pruneFileSelection(current, visiblePaths)
+      return next.size === current.size ? current : next
+    })
+  }, [visiblePaths])
+  useEffect(() => { setSelectedPaths(new Set()); setSelectionAnchor(null); setConfirmingBatchDiscard(false) }, [thread.id, source.kind])
+  const selectedFiles = files.filter((file) => selectedPaths.has(file.path))
+  const multiSelected = staging && mode === 'list' && selectedFiles.length > 1
+  const clickFile = (file: FileChange, click: FileSelectionClick) => {
+    const next = nextFileSelection(visiblePaths, selectedPaths, selectionAnchor, file.path, click)
+    setSelectedPaths(next.selected)
+    setSelectionAnchor(next.anchor)
+    setConfirmingBatchDiscard(false)
+  }
+  // A mixed staged and unstaged selection stages or unstages only its
+  // subset, so each verb label names the count it acts on. Discard's
+  // warning, button and acted paths all read the one discard list.
+  const selectedStatuses = selectedFiles.map((file) => fileStatus.get(file.path))
+  const stagePaths = selectedBatchPaths(selectedStatuses, 'stage')
+  const unstagePaths = selectedBatchPaths(selectedStatuses, 'unstage')
+  const discardStatuses = selectedStatuses.filter((status) => !!status)
+  const discardPaths = discardStatuses.map((status) => status.path)
   // A group thread groups its files under one header per repository (`GroupDiff.tsx`).
   const included = includedMembers(thread.members)
   const { collapsed, toggle, expand } = useCollapsedRepos()
   const focusRequest = useDiffFocusRequest()
   const { renderer } = useGpuix()
+  const changeRowRefs = useRef(new Map<string, PublicInstance>())
+  // Arrow keys travel the list; with Shift the range extends from the anchor.
+  const moveSelectionFocus = (file: FileChange, direction: 1 | -1, extend: boolean) => {
+    const index = visiblePaths.indexOf(file.path)
+    const target = visiblePaths[Math.max(0, Math.min(visiblePaths.length - 1, index + direction))]
+    if (!target || target === file.path) return
+    const element = changeRowRefs.current.get(target)
+    if (element) renderer?.focusElement?.(element.id)
+    if (extend) {
+      const next = nextFileSelection(visiblePaths, selectedPaths, selectionAnchor ?? file.path, target, 'range')
+      setSelectedPaths(next.selected)
+      setSelectionAnchor(next.anchor)
+      setConfirmingBatchDiscard(false)
+    }
+  }
   const listRef = useRef<PublicInstance | null>(null)
   // One width observer for the entire list, independent of the number of files.
   const [listWidth, setListWidth] = useState(0)
@@ -363,6 +418,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const dirty = group ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
   const blocker = gitWriteBlocker(git, thread.status, group)
   const remote = hasRemote(git, group)
+  const barBlocker = selectionBlockerLine(fileBlocked ?? writeHold, fileBlocked ? null : discardBlocked, git?.is_git && !group ? blocker ?? writeHold : null)
   const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
   // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
   const searching = mode === 'all' && findQuery.trim().length > 0
@@ -551,6 +607,25 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <Button size="sm" variant="ghost" testId="diff-collapse-all" onClick={() => setOpenFiles((map) => setAllDiffFilesOpen(map, files.map((file) => file.path), false))}>Collapse</Button>
         </>}
       </div>
+      {multiSelected && <div testId="changes-selection-bar" style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 6, marginRight: 6, marginBottom: 4, paddingLeft: 8, paddingRight: 6, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: t.buttonSecondary, flexShrink: 0 }}>
+        {confirmingBatchDiscard ? <>
+          <Label size={12} color={t.text}>{discardBatchWarning(discardStatuses)}</Label>
+          {barBlocker && <Label size={11} color={t.textSecondary}>{barBlocker}</Label>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+            <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirmingBatchDiscard(false)}>Cancel</Button>
+            <Button size="sm" variant="destructive" disabled={!!busy || !!discardBlocked || !!writeHold} testId="changes-discard-selected-yes" onClick={() => void actOnFiles('discard', discardPaths)}>{batchVerbLabel(discardStatuses.every((status) => status.untracked) ? 'Delete' : 'Discard', discardPaths.length, selectedFiles.length)}</Button>
+          </div>
+        </> : <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <Label size={12} color={t.text} style={{ flexGrow: 1 }}>{`${selectedFiles.length} selected`}</Label>
+            {stagePaths.length > 0 && <Button size="sm" variant="ghost" disabled={!!busy || !!fileBlocked || !!writeHold} testId="changes-stage-selected" onClick={() => void actOnFiles('stage', stagePaths)}>{batchVerbLabel('Stage', stagePaths.length, selectedFiles.length)}</Button>}
+            {unstagePaths.length > 0 && <Button size="sm" variant="ghost" disabled={!!busy || !!fileBlocked || !!writeHold} testId="changes-unstage-selected" onClick={() => void actOnFiles('unstage', unstagePaths)}>{batchVerbLabel('Unstage', unstagePaths.length, selectedFiles.length)}</Button>}
+            <Button size="sm" variant="ghost" danger disabled={!!busy || !!discardBlocked || !!writeHold} testId="changes-discard-selected" onClick={() => setConfirmingBatchDiscard(true)}>{batchVerbLabel('Discard', discardPaths.length, selectedFiles.length)}</Button>
+            <Button size="sm" variant="ghost" disabled={!!busy} testId="changes-clear-selection" onClick={() => { setSelectedPaths(new Set()); setSelectionAnchor(null) }}>Clear</Button>
+          </div>
+          {barBlocker && <Label size={11} color={t.textSecondary}>{barBlocker}</Label>}
+        </>}
+      </div>}
       <virtual-list {...PR_SCROLL_LAYOUT} overdraw={0} ref={listRef} testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {rows
           ? rows.map((row) => row.kind === 'repo'
@@ -559,7 +634,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
               : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} diffRange={diffRangeFor(diff, row.file)} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} layout={layout} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
-            ? <ChangeRow key={file.path} file={file} threadId={thread.id} actions={fileActions(file)} />
+            ? <ChangeRow key={file.path} file={file} threadId={thread.id} actions={multiSelected ? undefined : fileActions(file)} selected={staging && selectedPaths.has(file.path)} onSelect={staging ? (click) => clickFile(file, click) : undefined} onMove={staging ? (direction, extend) => moveSelectionFocus(file, direction, extend) : undefined} rowRef={(element) => { if (element) changeRowRefs.current.set(file.path, element); else changeRowRefs.current.delete(file.path) }} />
             : <FileDiff listWidth={listWidth} key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} diffRange={diffRangeFor(diff, file)} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} actions={fileActions(file)} />)}
       </virtual-list>
     </>}
@@ -731,15 +806,30 @@ function EnvironmentRow({ icon, label, trailing, detail, onClick, disabled, busy
   return <div style={{ display: 'flex', flexDirection: 'column' }}>{row}<Label color={t.textTertiary} size={12} lineHeight={17} style={{ paddingLeft: 32, paddingRight: 8, paddingBottom: 4 }}>{detail}</Label></div>
 }
 
-/** A changed file in the dock: one click opens its diff as the preview tab, a double click keeps it. */
-const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions }) {
+/** A changed file in the dock: one click opens its diff as the preview tab, a double click keeps it. Where staging applies, Cmd or Ctrl-click and Ctrl+Space toggle the file in the selection, Shift-click, Shift+Space and Shift+arrows take the range, and plain arrows travel. */
+const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions, selected, onSelect, onMove, rowRef }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions; selected?: boolean; onSelect?: (click: FileSelectionClick) => void; onMove?: (direction: 1 | -1, extend: boolean) => void; rowRef?: (element: PublicInstance | null) => void }) {
   const t = useTheme()
+  const c = useControls()
   const { name, folder } = fileParts(file, repo ?? '')
   const kind = getFileIconName(file.path)
-  return <div style={{ display: 'flex', flexDirection: 'column' }}><div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
-    onClick={(e) => openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)}
-    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openDockFile(threadId, `diff:${file.path}`) }}
-    style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+  const row = <div ref={rowRef} testId={`dock-change-${file.path}`} role="button" tabIndex={0} aria-pressed={onSelect ? !!selected : undefined}
+    onClick={(e) => {
+      const modifiers = (e as { modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean } }).modifiers
+      if (onSelect && modifiers?.shift) { onSelect('range'); return }
+      if (onSelect && (modifiers?.cmd || modifiers?.ctrl)) { onSelect('toggle'); return }
+      onSelect?.('plain')
+      openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)
+    }}
+    onKeyDown={(e) => {
+      const modifiers = (e as { modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean } }).modifiers
+      if (onMove && (e.key === 'down' || e.key === 'up')) { e.preventDefault?.(); onMove(e.key === 'down' ? 1 : -1, !!modifiers?.shift); return }
+      if (e.key !== 'enter' && e.key !== 'space') return
+      if (onSelect && e.key === 'space' && (modifiers?.cmd || modifiers?.ctrl)) { e.preventDefault?.(); onSelect('toggle'); return }
+      if (onSelect && modifiers?.shift) { e.preventDefault?.(); onSelect('range'); return }
+      onSelect?.('plain')
+      openDockFile(threadId, `diff:${file.path}`)
+    }}
+    style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, flexGrow: 1, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', backgroundColor: selected ? c.primary.bg : 'transparent', focusVisible: focusVisibleOutline(c.focus, !!selected), hover: selected ? undefined : { backgroundColor: t.buttonSecondaryHover } }}>
     <Icon source={diffFileIcons[kind] ?? DOCK_ICONS.changes} size={14} color={fileIconColors[kind] ?? t.text} />
     <Label color={t.text} size={13} truncate style={{ flexShrink: 1 }}>{name}</Label>
     {folder && <Label color={t.textTertiary} size={12} truncate style={{ flexShrink: 2 }}>{folder}</Label>}
@@ -748,6 +838,8 @@ const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { f
     {file.additions > 0 && <Label color={t.green} size={11}>{`+${file.additions}`}</Label>}
     {file.deletions > 0 && <Label color={t.red} size={11}>{`−${file.deletions}`}</Label>}
   </div>
+  return <div style={{ display: 'flex', flexDirection: 'column' }}>
+  {onSelect ? <Tip label="Select several: Cmd or Ctrl-click, Shift-click for a range. Keyboard: Ctrl+Space toggles, Shift+Space or Shift+arrows take a range." side="left">{row}</Tip> : row}
   {actions && <div style={{ marginLeft: 6, marginRight: 6 }}><FileGitActionRow file={file} actions={actions} /></div>}
   </div>
 })
