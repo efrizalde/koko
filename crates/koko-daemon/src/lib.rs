@@ -49,6 +49,7 @@ mod manual_unread;
 mod mcp_apps;
 mod mcp_gateway;
 mod memory_pressure;
+mod metered;
 mod native_tools_mcp;
 // Transport (N3) is wired in below; the joining flows and `network.*` handlers (N4) use the rest.
 #[allow(dead_code)]
