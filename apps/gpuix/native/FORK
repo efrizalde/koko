@@ -78,7 +78,7 @@ repo=https://github.com/efrizalde/gpuix.git
 # `scroll-frames`: both forks' `scroll-frames` branches, one commit each on 4138fba / 7e21dd4: a smooth wheel step and a
 # scroll bar drag render only the view they belong to (no window.refresh()), a motion asks only its own virtual row for
 # another frame, and unchanged paintTransform/paintTranslate sources are not parsed or solved again. No shader change.
-# Built and tested on Windows; not yet merged into `koko`.
+# Built and tested on Windows, then fast-forwarded into both forks' `koko` (gpuix 40483e4, zed cce15e4, 2026-12-23).
 commit=40483e47c663db654811c4a021c912943c382d02
 # The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
 zed=cce15e40a887616c888d71ee88b8650c38f0f2eb
