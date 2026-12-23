@@ -7,6 +7,22 @@
       "reason": "GHSA-rwwr-mcmf-whxp (uncontrolled recursion in plist <5.0.1). Transitive only in apps/mobile through expo > @expo/cli > @expo/config-plugins > xcode > simple-plist, which pins plist ^3.0.5; the fix is plist 5, an ESM-only major outside that range. It parses this project's own Xcode and plist files during Expo prebuild on developer machines, never untrusted input. Remove once Expo ships a simple-plist or xcode release on plist >=5.0.1.",
       "reviewedAt": "2026-12-22",
       "expires": "2027-01-21"
+    },
+    {
+      "id": "1254456",
+      "package": "domutils",
+      "owner": "mobile",
+      "reason": "GHSA-42h4-gpjh-8xhf (excessive CPU in domutils removeSubsets() on many nodes from deeply nested or wide documents). Transitive only in apps/mobile through react-native-svg > css-select, which pins domutils ^3.0.1; the fix is domutils 4.1.0, an ESM-only major outside that range with no 3.x patch. Agent SVG fences are rebuilt through a whitelist parser capped at 4000 nodes and depth 64 before react-native-svg sees them, so the quadratic path gets bounded input. Remove once react-native-svg or css-select ships on domutils >=4.1.0.",
+      "reviewedAt": "2026-12-23",
+      "expires": "2027-01-22"
+    },
+    {
+      "id": "1254538",
+      "package": "domutils",
+      "owner": "mobile",
+      "reason": "GHSA-67qx-9g9r-35qr (nested feed items multiply media objects in domutils getFeed()). Transitive only in apps/mobile through react-native-svg > css-select, which pins domutils ^3.0.1; the fix is domutils 4.1.0, an ESM-only major outside that range with no 3.x patch. Koko never calls getFeed() and does not parse RSS or Atom feeds; domutils only rides along for SVG rendering, and agent SVG fences are capped at 4000 nodes and depth 64 before rendering. Remove once react-native-svg or css-select ships on domutils >=4.1.0.",
+      "reviewedAt": "2026-12-23",
+      "expires": "2027-01-22"
     }
   ]
 }
