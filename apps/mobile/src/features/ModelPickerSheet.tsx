@@ -970,7 +970,7 @@ export function ModelPickerPanel({
         {searching && <ProviderMark kind={kind} size={18} />}
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
+            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={checked || isDefault ? 2 : 1} style={{ flexShrink: 1, fontWeight: "500" }}>
               {choice.display_name}
             </T>
             {isDefault && (
