@@ -168,6 +168,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [findQuery, setFindQuery] = useState('')
   const [findPatches, setFindPatches] = useState<Map<string, string>>(new Map())
   const [findTruncated, setFindTruncated] = useState(false)
+  const [findFailed, setFindFailed] = useState<Set<string>>(new Set())
   const [openFiles, setOpenFiles] = useState<Map<string, boolean>>(new Map())
   const [diff, setDiff] = useState<ThreadDiff | null>(null)
   // Which source `diff` was read for, so a focus request never applies to a stale source's file list.
@@ -205,7 +206,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     publishSurfaceReference(`diff:${thread.id}:${mode}`, hash ? { kind: 'commit', text: hash } : null)
   }, [source, turns, thread.id, mode])
   useEffect(() => () => publishSurfaceReference(`diff:${thread.id}:${mode}`, null), [thread.id, mode])
-  useEffect(() => { setFindPatches(new Map()); setFindTruncated(false) }, [generation])
+  useEffect(() => { setFindPatches(new Map()); setFindFailed(new Set()); setFindTruncated(false) }, [generation])
   useEffect(() => { setFindTruncated(false) }, [source])
   useEffect(() => {
     const client = threadClientOrNull(thread.id)
@@ -369,7 +370,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         try {
           const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, path: file.path, include_patch: true })
           if (current) { setFindPatches((map) => new Map(map).set(file.path, result.patch)); if (result.patch_truncated) setFindTruncated(true) }
-        } catch { /* a file that fails to load simply has no matches */ }
+        } catch { if (current) setFindFailed((set) => new Set(set).add(file.path)) /* a file that fails to load simply has no matches */ }
       }
     })()
     return () => { current = false }
@@ -381,20 +382,23 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     return map
   }, [searching, findPatches, findQuery])
   const matchTotal = [...matches.values()].reduce((n, m) => n + m.count, 0)
+  // Patches load one file at a time; the spoken count waits for the last one instead of announcing partial totals.
+  const findLoading = searching && files.filter((f) => !f.binary).slice(0, FIND_FILE_CAP).some((f) => !findPatches.has(f.path) && !findFailed.has(f.path))
+  const findCountText = `${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`
   // Generated files start collapsed; a file opened as its own tab (`path`) was chosen explicitly and follows the standing default. An explicit toggle in this view always wins.
   const startsGenerated = (file: FileChange) => !path && isGeneratedFile(file)
   const fileOpen = (file: FileChange) => searching && (matches.get(file.path)?.count ?? 0) > 0 ? true : diffFileOpen(openFiles, file.path, startsGenerated(file), settings.defaultOpen)
   const toggleFile = (file: FileChange) => setOpenFiles((map) => toggleDiffFileOpen(map, file.path, startsGenerated(file), settings.defaultOpen))
   const pickSource = (kind: string) => {
-    setFindPatches(new Map())
+    setFindPatches(new Map()); setFindFailed(new Set())
     if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
     else if (kind === 'commit') setSource({ kind: 'commit', commit: selectedCommit })
     else if (kind === 'branch') setSource({ kind: 'branch', base: branchBase })
     else setSource({ kind } as DiffSource)
   }
-  const pickBase = (base: string | null) => { setFindPatches(new Map()); setBranchBase(base); setSource({ kind: 'branch', base }) }
+  const pickBase = (base: string | null) => { setFindPatches(new Map()); setFindFailed(new Set()); setBranchBase(base); setSource({ kind: 'branch', base }) }
   const pickCommit = useCallback((commit: GitLogEntry) => {
-    setFindPatches(new Map())
+    setFindPatches(new Map()); setFindFailed(new Set())
     setSelectedCommit(commit.hash)
     setSource({ kind: 'commit', commit: commit.hash })
   }, [])
@@ -505,7 +509,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, diffSource)}</Label>
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
-          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
+          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setFindFailed(new Set()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
         </Menu>}
         {source.kind === 'branch' && <DiffBaseMenu bases={bases} base={source.base ?? null} automatic={diff?.base ?? null} onPick={pickBase} />}
       </div>
@@ -515,7 +519,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </div>}
       {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>
-        {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
+        <div testId="diff-find-count" role="status" aria-live="polite" aria-label={searching ? (findLoading ? 'Searching.' : findCountText) : ''} style={{ display: 'flex', flexShrink: 0 }}>{searching && <Label color={t.textTertiary} size={11}>{findCountText}</Label>}</div>
       </div>}
     </div>}
     {!path && source.kind === 'commit' && <div style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 4, flexShrink: 0 }}>
