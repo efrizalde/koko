@@ -2996,8 +2996,8 @@ impl Store {
                 "INSERT INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                  ON CONFLICT(turn_id) DO UPDATE SET
                     input_tokens = input_tokens + excluded.input_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
@@ -3008,6 +3008,7 @@ impl Store {
                     other_output_tokens = other_output_tokens + excluded.other_output_tokens,
                     other_cache_read_tokens = other_cache_read_tokens + excluded.other_cache_read_tokens,
                     other_cache_write_tokens = other_cache_write_tokens + excluded.other_cache_write_tokens,
+                    cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
                     cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
                                     WHEN cost_usd IS NULL OR cost_usd < 0 THEN excluded.cost_usd
                                     ELSE cost_usd + excluded.cost_usd END,
@@ -3031,6 +3032,7 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
                 ],
             )?;
             Ok(())
@@ -3048,8 +3050,8 @@ impl Store {
                 "INSERT OR REPLACE INTO turn_usage(turn_id, thread_id, provider_kind, model, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, at,
                     reasoning_tokens, other_input_tokens, other_output_tokens,
-                    other_cache_read_tokens, other_cache_write_tokens, partial)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    other_cache_read_tokens, other_cache_write_tokens, partial, cache_write_1h_tokens)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     u.turn_id.to_string(),
                     u.thread_id.to_string(),
@@ -3068,6 +3070,7 @@ impl Store {
                     u.usage.other_cache_read_tokens as i64,
                     u.usage.other_cache_write_tokens as i64,
                     u.partial as i64,
+                    u.usage.cache_write_1h_tokens as i64,
                 ],
             )?;
             Ok(())
@@ -3132,7 +3135,8 @@ impl Store {
                         SUM((u.cost_usd IS NULL OR u.cost_usd < 0) AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id),
                         SUM(u.reasoning_tokens), SUM(u.other_input_tokens), SUM(u.other_output_tokens),
-                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial)
+                        SUM(u.other_cache_read_tokens), SUM(u.other_cache_write_tokens), SUM(u.partial),
+                        SUM(u.cache_write_1h_tokens)
                  FROM turn_usage u WHERE u.at >= ?1 AND {readable}
                  GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id,
                         (u.cost_usd IS NULL OR u.cost_usd < 0), COALESCE(u.cost_usd = 0, 0)
@@ -3171,6 +3175,7 @@ impl Store {
                         other_output_tokens: r.get::<_, i64>(16)? as u64,
                         other_cache_read_tokens: r.get::<_, i64>(17)? as u64,
                         other_cache_write_tokens: r.get::<_, i64>(18)? as u64,
+                        cache_write_1h_tokens: r.get::<_, i64>(20)? as u64,
                     },
                     reported_cost_usd: r.get::<_, f64>(10)?,
                     has_reported_cost: r.get::<_, i64>(11)? != 0,
@@ -3211,7 +3216,9 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_tokens ELSE 0 END),
                     SUM((cost_usd IS NULL OR cost_usd < 0) AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0),
                     SUM(reasoning_tokens), SUM(other_input_tokens), SUM(other_output_tokens),
-                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial)
+                    SUM(other_cache_read_tokens), SUM(other_cache_write_tokens), SUM(partial),
+                    SUM(CASE WHEN cost_usd IS NULL OR cost_usd < 0 THEN cache_write_1h_tokens ELSE 0 END),
+                    SUM(cache_write_1h_tokens)
                  FROM turn_usage WHERE at >= ?1 AND {readable} GROUP BY k, provider_kind, model ORDER BY k",
                 readable = readable_usage_sql(""),
             );
@@ -3219,7 +3226,14 @@ impl Store {
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)?, ..Usage::default() };
+                let unpriced = Usage {
+                    input_tokens: n(9)?,
+                    output_tokens: n(10)?,
+                    cache_read_tokens: n(11)?,
+                    cache_write_tokens: n(12)?,
+                    cache_write_1h_tokens: n(20)?,
+                    ..Usage::default()
+                };
                 let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
                 // An encoded Cursor selection groups under the model it
                 // names, marked fast when it chose fast mode, so it merges
@@ -3250,6 +3264,7 @@ impl Store {
                         other_output_tokens: n(16)?,
                         other_cache_read_tokens: n(17)?,
                         other_cache_write_tokens: n(18)?,
+                        cache_write_1h_tokens: n(21)?,
                     },
                     cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
                     cost_estimated: estimate.cost_usd.is_some(),
