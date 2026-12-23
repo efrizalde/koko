@@ -199,7 +199,7 @@ test("brand marks are distinct silhouettes, no duplicate paths", () => {
 });
 
 test("ink marks carry no colour, coloured marks match the colour table", () => {
-  for (const name of ["vercel", "nextdotjs", "apple", "deno", "unity", "expo"]) {
+  for (const name of ["vercel", "nextdotjs", "apple", "deno", "unity", "expo", "angular", "netlify"]) {
     assert.equal(fileIconMarks[name].color, undefined, name);
     assert.equal(fileIconColors[name], undefined, name);
     assert.match(fileIconSvg(name, "#123456"), /fill="#123456"/);
