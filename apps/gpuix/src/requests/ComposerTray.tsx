@@ -562,11 +562,12 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       actions={actions}
     >
       <Title testId="queued-preview">{preview.text}</Title>
+      {/* The detail holds its place (capped by Meta) so the words truncate first and the
+          mention labels a prompt carries stay readable; pause state is its own meta. */}
+      {preview.detail && <Meta>{preview.detail}</Meta>}
       {item.paused
         ? <Meta shrink color={t.warning}>Paused</Meta>
-        : item.blocked_reason
-          ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
-          : preview.detail && <Meta shrink>{preview.detail}</Meta>}
+        : item.blocked_reason && <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>

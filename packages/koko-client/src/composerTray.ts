@@ -44,8 +44,9 @@ function partLabel(part: ContentPart): string | null {
 
 /**
  * One queued follow-up as a row. A message from another thread or a batch of results reads from its parts (`Results from 2
- * agents`); a prompt shows its words. A prompt without words (an image, a file, a skill) still says what it carries instead
- * of a placeholder: `Image`, `2 images`, `$review @src/a.ts`.
+ * agents`); a prompt shows its words, with the labels of the mentions it carries as the detail, in prompt order, so two
+ * similar rows can be told apart by the model, skill, file, thread or pull request each one names. A prompt without words
+ * (an image, a file, a skill) still says what it carries instead of a placeholder: `Image`, `2 images`, `$review @src/a.ts`.
  */
 export function queuedPreview(message: Pick<UserMessage, "parts">): QueuedPreview {
   const images = message.parts.flatMap((part) => (part.type === "image" ? [`data:${part.media_type};base64,${part.data}`] : []));
@@ -59,7 +60,7 @@ export function queuedPreview(message: Pick<UserMessage, "parts">): QueuedPrevie
   }
   const words = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ").replace(/\s+/g, " ").trim();
   const labels = message.parts.flatMap((part) => partLabel(part) ?? []);
-  if (words) return { text: words, detail: null, kind: "prompt", images, imageCount, imagesOnly: false };
+  if (words) return { text: words, detail: labels.join(" ") || null, kind: "prompt", images, imageCount, imagesOnly: false };
   if (labels.length) return { text: labels.join(" "), detail: null, kind: "prompt", images, imageCount, imagesOnly: false };
   if (imageCount) return { text: imageCount === 1 ? "Image" : `${imageCount} images`, detail: null, kind: "prompt", images, imageCount, imagesOnly: true };
   return { text: "Queued follow-up", detail: null, kind: "prompt", images, imageCount, imagesOnly: false };
