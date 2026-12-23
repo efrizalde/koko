@@ -35,7 +35,10 @@ function action(call: ToolCall, complete: boolean, max = Infinity): string | nul
   const cut = (text: string) => text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
   if (target?.kind === 'files') return `${activity.verb} ${fileLabel(target.paths[0]!)}${target.paths.length > 1 ? ` and ${target.paths.length - 1} more` : ''}`
   if (target?.kind === 'command') return `${activity.verb} ${cut(target.command)}`
-  if (target?.kind === 'query') return `${activity.verb} for ${cut(target.query)}`
+  if (target?.kind === 'query') {
+    const scope = target.scope && target.scope !== 'the web' ? (target.scope.includes('*') ? target.scope : basename(target.scope)) : ''
+    return `${activity.verb} for ${cut(target.query)}${scope ? ` in ${cut(scope)}` : ''}`
+  }
   return null
 }
 
@@ -69,10 +72,23 @@ export function runSummary(blocks: readonly Block[], liveThinkingId: string | nu
     else if (block.kind === 'assistant' && block.thinking.trim()) thought = true
   }
   // The newest thing still happening is the tail: a call in flight, or reasoning still streaming.
+  // A queued read or search gives way to other work in flight, so a slow command is named while it runs.
   for (let i = blocks.length - 1; i >= 0 && live === null; i--) {
     const block = blocks[i]!
-    if (block.kind === 'tool' && !block.complete) live = liveAction(block.call)
-    else if (block.kind === 'assistant' && block.id === liveThinkingId) live = 'Thinking'
+    if (block.kind === 'assistant' && block.id === liveThinkingId) live = 'Thinking'
+    else if (block.kind === 'tool' && !block.complete) {
+      let call = block.call
+      const kind = toolLine(call, false).kind
+      if (kind === 'read' || kind === 'search') {
+        for (let j = blocks.length - 1; j >= 0; j--) {
+          const other = blocks[j]!
+          if (other.kind !== 'tool' || other.complete || other === block) continue
+          const otherKind = toolLine(other.call, false).kind
+          if (otherKind !== 'read' && otherKind !== 'search') { call = other.call; break }
+        }
+      }
+      live = liveAction(call)
+    }
   }
   if (live === null && waiting) live = 'Thinking'
   const sole = soleAction(settled.map((item) => item.call))

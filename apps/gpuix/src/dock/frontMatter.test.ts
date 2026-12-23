@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { applyDraft, applyEntryEdit, quoteScalar, reconcileDrafts, serializeFrontMatter, splitFrontMatter, validateKey } from './frontMatter.ts'
+import { applyDraft, applyEntryEdit, frontMatterStartsOpen, frontMatterSummary, quoteScalar, reconcileDrafts, serializeFrontMatter, splitFrontMatter, validateKey } from './frontMatter.ts'
 
 const doc = (source: string) => {
   const parsed = splitFrontMatter(source)
@@ -227,4 +227,17 @@ test('YAML 1.1 boolean words stay strings when a string is edited into them', ()
   expect(quoteScalar('y', plain)).toBe('"y"')
   expect(edited('---\nkey: yes\n---\nB\n', { type: 'set-scalar', entryIndex: 0, value: 'no' })).toBe('---\nkey: "no"\n---\nB\n')
   expect(edited('---\ntitle: Hi\n---\nB\n', { type: 'add-key', key: 'no', value: 'x' })).toBe('---\ntitle: Hi\n"no": x\n---\nB\n')
+})
+
+test('the folded summary names status, type and created in that order, scalars only', () => {
+  const parsed = doc('---\ncreated: 2026-12-01\ntitle: Hi\ntype: note\nstatus: draft\ntags: [a, b]\n---\nB\n')
+  expect(frontMatterSummary(parsed)).toBe('status: draft \u00b7 type: note \u00b7 created: 2026-12-01')
+  expect(frontMatterSummary(doc('---\ntitle: Hi\nstatus:\nType: note\n---\nB\n'))).toBe('Type: note')
+  expect(frontMatterSummary(doc('---\ntitle: Hi\n---\nB\n'))).toBe('')
+})
+
+test('the panel starts open for two properties or fewer and folded above that', () => {
+  expect(frontMatterStartsOpen(0)).toBe(true)
+  expect(frontMatterStartsOpen(2)).toBe(true)
+  expect(frontMatterStartsOpen(3)).toBe(false)
 })

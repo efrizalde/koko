@@ -272,7 +272,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, conf
       focusVisible: { outlineWidth: 2, outlineOffset: -2, outlineColor: t.v('--ring') } }}>
     <virtual-list ref={list} testId="dock-file-content" {...SCROLL_LAYOUT} estimatedItemHeight={ROW_ESTIMATE}
       overdraw={selecting ? SELECTION_OVERDRAW : SCROLL_OVERDRAW} style={{ flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: 'scroll' }}>
-      {doc && <div key="front-matter" style={edge(0)}><FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} /></div>}
+      {doc && <div key="front-matter" style={edge(0)}><FrontMatterProperties key={file} doc={doc} editable={editable && !!onChange} onApply={apply} /></div>}
       {taskError && <div key="task-error" testId="md-task-error" style={edge(doc ? 1 : 0)}><Label color={t.warning} size={12}>{taskError}</Label></div>}
       {rows.map((row, i) => <PreviewRowView key={row.key} row={row} rowRef={rowRef(row.key)} first={lead + i === 0} last={lead + i === total - 1}
         threadId={threadId} definitions={definitionText} base={base} interactive={tasksInteractive} onToggleTask={onToggleTask} />)}

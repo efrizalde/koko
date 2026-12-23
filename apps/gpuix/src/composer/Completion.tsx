@@ -943,7 +943,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
   if (item.type === 'task') return <StatusGlyph status={item.task.status} />
   if (item.type === 'file' || item.type === 'attachment') {
     const kind = item.type === 'file' ? getFileIconName(item.path) : getAttachmentIconName({ name: item.name, mimeType: item.mediaType })
-    const color = fileIconColors[kind] ?? (kind === 'vercel' ? t.text : fileIconColors['code-brackets']!)
+    const color = fileIconColors[kind] ?? t.text
     return <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={16} color={color} />
   }
   // A skill on another machine is dimmed until it is copied here.

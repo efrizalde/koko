@@ -166,7 +166,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
         onChange={(query) => { if (!select(query, false, node.current ? caps().getInputSelection(node.current.id).start : 0)) setFind({ query, index: -1, count: 0 }) }}
         onSubmit={(event) => { select(find.query, !!event.modifiers?.shift) }}
         onKeyDown={(event) => { if (event.key === 'escape') { event.preventDefault(); closeFind() } }} />
-      <Label color={t.textSecondary} size={12} style={{ minWidth: 72 }}>{!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results'}</Label>
+      <div testId="file-find-count" role="status" aria-live="polite" style={{ display: 'flex', minWidth: 72 }}><Label color={t.textSecondary} size={12}>{!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results'}</Label></div>
       <div style={{ flexGrow: 1 }} />
       <IconButton testId="file-find-previous" icon={A.previousMatch} motion="findPrev" label="Previous match" disabled={!find.count} onClick={() => select(find.query, true)} />
       <IconButton testId="file-find-next" icon={A.nextMatch} motion="findNext" label="Next match" disabled={!find.count} onClick={() => select(find.query, false)} />

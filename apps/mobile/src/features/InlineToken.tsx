@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import type { InlineRun, InlineTokenKind } from "../state/inlineMessage";
 import { Icon, type IconName } from "../ui/primitives";
 import { useTheme } from "../ui/theme";
+import { FindText } from "../ui/FindHighlight";
 
 /**
  * The glyph each token kind leads with. The names match the composer's
@@ -90,7 +91,7 @@ export function InlineRuns({ runs }: { runs: readonly InlineRun[] }) {
                 : undefined
             }
           >
-            {run.text}
+            <FindText text={run.text} />
           </Text>
         ),
       )}

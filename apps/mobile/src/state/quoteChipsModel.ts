@@ -1,5 +1,6 @@
 // Citation chips for the mobile composer (#39), kept free of runtime imports
-// so the model is unit-testable: a long-pressed message becomes a chip held
+// so the model is unit-testable: a long-pressed message, or a selected part
+// of one, becomes a chip held
 // above the composer (not pasted text), with its source, an editable
 // comment, and a way back to the passage. On send each chip serializes the
 // same way the desktop chip does: attributed and blockquoted, the comment
@@ -9,7 +10,7 @@
 // navigating away and back, like the rest of the draft. The store also
 // carries the versioned on-device format (`quoteChips.ts` owns the file),
 // so unsent chips and their comments survive the app restarting too.
-import { MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
+import { capQuoteChars, MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
 
 export type { QuoteRole };
 
@@ -47,14 +48,39 @@ export interface QuoteSource {
   projectId?: string;
 }
 
-/** A message as a chip: capped, source kept, no comment yet. Null when there is nothing to quote. */
+/**
+ * The part of a message a selection covers, or "" when it covers nothing
+ * quotable. Bounds may arrive reversed or past the text (a streaming reply
+ * can shrink under a held selection); both clamp to the text as it stands.
+ */
+export function selectedQuoteText(
+  text: string,
+  selection: { start: number; end: number },
+): string {
+  const start = Math.max(0, Math.min(text.length, Math.min(selection.start, selection.end)));
+  const end = Math.max(0, Math.min(text.length, Math.max(selection.start, selection.end)));
+  return text.slice(start, end).trim();
+}
+
+/** A short stable mark for one quoted text, so parts of one message stay distinct chips. */
+function quoteTextMark(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length}-${(hash >>> 0).toString(36)}`;
+}
+
+/** A message or a selected part of one as a chip: capped, source kept, no comment yet. Null when there is nothing to quote. */
 export function makeQuoteChip(selected: string, source: QuoteSource): QuoteChip | null {
   const trimmed = selected.trim();
   if (!trimmed) return null;
   const truncated = trimmed.length > MAX_QUOTE_CHARS;
+  const text = capQuoteChars(trimmed);
   return {
-    id: `${source.threadId}:${source.messageId}`,
-    text: truncated ? trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd() : trimmed,
+    id: `${source.threadId}:${source.messageId}:${quoteTextMark(text)}`,
+    text,
     role: source.role,
     truncated,
     sourceThreadId: source.threadId,
@@ -68,9 +94,18 @@ export function makeQuoteChip(selected: string, source: QuoteSource): QuoteChip 
 
 export type AddQuoteResult = "added" | "duplicate" | "full";
 
-/** Add a chip; quoting the same message again keeps the held chip (and its comment). */
+/**
+ * Add a chip; quoting the same text from the same message again keeps the
+ * held chip (and its comment), while a different part of that message is
+ * its own chip. The text comparison also catches chips saved before part
+ * quoting, whose ids named only the message.
+ */
 export function addQuoteChip(list: readonly QuoteChip[], chip: QuoteChip): { list: QuoteChip[]; result: AddQuoteResult } {
-  if (list.some((held) => held.id === chip.id)) return { list: [...list], result: "duplicate" };
+  if (list.some((held) => held.id === chip.id
+    || (held.sourceThreadId === chip.sourceThreadId
+      && held.sourceMessageId === chip.sourceMessageId
+      && held.text === chip.text)))
+    return { list: [...list], result: "duplicate" };
   if (list.length >= MAX_QUOTE_CHIPS) return { list: [...list], result: "full" };
   return { list: [...list, chip], result: "added" };
 }
@@ -167,11 +202,15 @@ export function readQuoteChip(value: unknown): QuoteChip | null {
   const text = value.text.trim();
   if (!text) return null;
   const overCap = text.length > MAX_QUOTE_CHARS;
+  // A chip stored by the old cap can sit exactly at the cap ending in half
+  // a character; that half cannot stand alone, so restore drops it.
+  const last = text.charCodeAt(text.length - 1);
+  const legacyHalf = text.length === MAX_QUOTE_CHARS && last >= 0xd800 && last <= 0xdbff;
   return {
     id: value.id,
-    text: overCap ? text.slice(0, MAX_QUOTE_CHARS).trimEnd() : text,
+    text: overCap ? capQuoteChars(text) : legacyHalf ? text.slice(0, -1).trimEnd() : text,
     role: value.role,
-    truncated: value.truncated === true || overCap,
+    truncated: value.truncated === true || overCap || legacyHalf,
     sourceThreadId: value.sourceThreadId,
     sourceSeq: Math.trunc(value.sourceSeq),
     sourceMessageId: value.sourceMessageId,

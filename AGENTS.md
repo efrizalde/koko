@@ -24,10 +24,10 @@ Use a focused local feedback loop. The [GitHub CI workflow](.github/workflows/ci
 | :--- | :--- | :--- |
 | Protocol crate | JSON-RPC 2.0 and `koko-schema` | **High.** Every Rust crate and both TypeScript clients may need changes. |
 | Store crate | SQLite WAL, events, and projections | **Medium–high.** Its `lib.rs` and schema affect daemon state. |
-| Daemon crate | `kokod` and its 670+ tests | **Medium**, rising to **high** in access, network, preview, self-update, and app-tool code. |
+| Daemon crate | `kokod` and its 2,000+ tests | **Medium**, rising to **high** in access, network, preview, self-update, and app-tool code. |
 | Drivers crate | Claude, Codex, OpenCode, Pi, Oh My Pi, Cursor, and other integrations | **Medium.** Target the affected harness. |
-| Git crate | Checkpoints, snapshots, diffs, and worktrees | **Low–medium.** About 33 fast tests. |
-| Rust client and CLI | WebSocket connection and terminal commands | **Low.** About 8 client tests and 17 CLI tests. |
+| Git crate | Checkpoints, snapshots, diffs, and worktrees | **Low–medium.** About 100 fast tests. |
+| Rust client and CLI | WebSocket connection and terminal commands | **Low.** About 12 client tests and 55 CLI tests. |
 | Binary crate | Packaging entry points for `kokod` and `koko` | **Low.** |
 | TypeScript client | Shared transport and transcript projection | **Medium.** Use the Node tests. |
 | GPUIX | Desktop React client on Bun | **Low–medium.** Use TypeScript and Bun checks. |

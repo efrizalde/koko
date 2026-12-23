@@ -82,7 +82,8 @@ export function withMarkdownStyle<T extends GpuixTheme>(theme:T,markdown:Markdow
 export function transcriptMarkdownStyle(text: string, muted: string, border: string, codeSurface: string, textSize=14, codeSize=12): MarkdownStyle {
   return {strongWeight:500,nestedListMarkers:true,codeBorderWidth:0,codeHeaderBorderWidth:0,codeHeaderLineHeight:24,codeHeaderBackground:'transparent',tableGrid:true,tableBorder:border,tableBorderWidth:1,tableHeaderRuleWidth:1,tableHeaderWeight:700,tableHeaderBackground:'transparent',tablePaddingX:7.2,tablePaddingY:5.6,
     quoteBorderWidth:2,quoteBorder:border,quoteBackground:'transparent',quoteText:muted,quotePaddingLeft:12.8,quotePaddingRight:0,quotePaddingY:0,quoteGap:10.4,
-    listIndent:20,listMarkerGap:5,listMarkerSize:4,listMarker:text,listItemGap:4,listChildGap:10.4,
+    // GPUIX wraps markers within the indent minus the gap. Leave room for three digits and a period.
+    listIndent:2.5*textSize,listMarkerGap:5,listMarkerSize:4,listMarker:text,listItemGap:4,listChildGap:10.4,
     inlineCodePaddingX:5.6,inlineCodePaddingY:1.6,inlineCodeSizeRatio:codeSize/textSize,headingSizes:[1.75,1.55,1.35,1.2,1.1,1].map(n=>n*textSize),headingLineHeights:[1.75,1.55,1.35,1.2,1.1,1].map(n=>n*textSize*1.25),headingMarginTop:1.1,headingMarginBottom:0.35,
     codeWrap:false,codeBackground:codeSurface,codeBorder:'transparent'}
 }

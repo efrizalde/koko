@@ -7,9 +7,10 @@ import { splitFocusedPane, useSplitRoot } from '../split/store.ts'
 import { closeFocusedPane } from '../tabs/open.ts'
 import { STATUS_LABEL } from '@/state/tasksModel'
 // Search palette (⌘K, the sidebar's search button): `views/Palette.tsx`. One
-// input over grouped results: suggested commands, the 40 most recent threads,
-// projects. Status tabs (Active / Archived / All, `paletteTabs.ts`) scope the
-// thread results, opening on Active every time; Ctrl+Tab steps between them.
+// input over grouped results: suggested commands, threads (the 40 most recent
+// to browse, the full active list once a query is typed, title matches ahead
+// of project-name-only matches), projects. Status tabs (Active / Archived /
+// All, `paletteTabs.ts`) scope the thread results, opening on Active every time; Ctrl+Tab steps between them.
 // Beside them a machine filter (`paletteMachines.ts`, once several machines
 // are paired) scopes the same thread results to all machines or one named
 // machine; Ctrl+M opens its menu and steps the choice, ←/→ step it while the
@@ -57,6 +58,7 @@ import {
   type ArchivedPaletteThread,
   type PaletteStatusTab,
 } from './paletteTabs.ts'
+import { rankPaletteMatches, visiblePaletteThreads } from './paletteSearch.ts'
 import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
@@ -251,6 +253,8 @@ function PaletteDialog() {
   const { groups, counts, archivedLoaded } = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
     const projectName = (id: string) => (isFreeChatProject(id) ? 'Free chat' : (projects.find((p) => p.id === id)?.name ?? ''))
+    const preparedQuery = prepareSearchQuery(query)
+    const q = preparedQuery.folded
     // While the scope spans machines every thread row names its machine, the
     // local one included, as secondary text beside the project name.
     const showMachineNames = showPaletteMachineNames(machineFilter, machineOptions)
@@ -382,11 +386,13 @@ function PaletteDialog() {
     ]
     // Active threads only, from every machine: an archived row that reached
     // the list (a remote child, a stale copy) never lists on the default tab.
-    const threadItems: Item[] = activePaletteThreads(threads)
+    const sortedThreads = activePaletteThreads(threads)
       .filter((thread) => matchesPaletteMachine(machineFilter, (thread as { machineId?: string }).machineId, localMachineId))
       .filter((thread) => inSpace(thread.project_id, projects, spaceId))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 40)
+    // Browsing keeps its recent slice; a query filters every active thread
+    // the palette holds, so an older title match still appears.
+    const threadItems: Item[] = visiblePaletteThreads(sortedThreads, !!q)
       .map((thread) => ({
         // Thread ids are unique per machine only, as in the archived rows.
         id: (thread as { machineId?: string }).machineId ? `thread:${(thread as { machineId?: string }).machineId}:${thread.id}` : `thread:${thread.id}`,
@@ -465,8 +471,6 @@ function PaletteDialog() {
       ...notes.filter((n) => !n.deleted_at && inSpace(n.project_id, projects, spaceId)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((note): Item => ({ id: `note:${note.id}`, label: note.title || 'Untitled', keywords: `${note.title} ${note.preview}`, group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => openNote(note.id) })),
     ]
     const all = [...actions, ...threadItems, ...noteItems, ...taskItems, ...projectItems, ...themeItems]
-    const preparedQuery = prepareSearchQuery(query)
-    const q = preparedQuery.folded
     // The daemons matched these on their title or messages, so they skip the
     // label filter. A project the sidebar does not list (another machine's,
     // or one since removed) just leaves the project name blank: opening the
@@ -504,25 +508,14 @@ function PaletteDialog() {
         run: () => openThread(thread.id, machineId, searchJumpTarget(entry, query), sideOwner(thread)),
       }) })
       : []
-    // Accent-insensitive matching over label and keywords; exact-accent
-    // matches rank above folded-only ones, stably within each tier, so plain
-    // ASCII queries keep their previous order.
-    const scored = (item: Item): { item: Item; exact: boolean } | null => {
-      const labelMatch = matchSearchText(prepareSearchText(item.label), preparedQuery)
-      const keywordMatch = labelMatch?.exact ? null : matchSearchText(prepareSearchText(item.keywords), preparedQuery)
-      if (!labelMatch && !keywordMatch) return null
-      return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!(labelMatch?.exact || keywordMatch?.exact) }
-    }
+    // Accent-insensitive matching over label and keywords, ranked in
+    // paletteSearch.ts: exact accents first, and thread title matches
+    // ahead of project-name-only matches inside each accent tier.
     const archivedMatched: Item[] = archivedItems.map((item) => {
       const labelMatch = q ? matchSearchText(prepareSearchText(item.label), preparedQuery) : null
       return { ...item, ranges: labelMatch?.ranges }
     })
-    const activeMatched: Item[] = q
-      ? (() => {
-          const ordered = all.map(scored).filter((entry) => entry !== null)
-          return [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item)
-        })()
-      : all
+    const activeMatched: Item[] = q ? rankPaletteMatches(all, preparedQuery) : all
     // With a query the tabs count their thread matches, exactly the rows each
     // tab lists; without one they stay bare.
     const counts = q

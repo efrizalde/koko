@@ -244,6 +244,41 @@ test("starred models come first in starred order without a synthetic default row
   assert.deepEqual(otherAccount.rest.map(c => c.id), catalog.map(c => c.id));
 });
 
+test("exact model ID search leads a starred partial match, partial search keeps favorites first", () => {
+  const exactCatalog = [
+    { id: "model-a", display_name: "Model A" },
+    { id: "model-a-mini", display_name: "Model A Mini" },
+    { id: "model-b", display_name: "Model B" },
+  ];
+  const exactById = new Map(exactCatalog.map((model) => [model.id, model]));
+  const exactRow = (choice) => exactById.get(choice.id);
+  const favorites = [{ kind: "claude-code", id: "model-a-mini" }];
+
+  const exactSearch = orderModelChoices(
+    modelChoices(exactCatalog, "", "model-a").models,
+    favorites,
+    "claude-code",
+    "default",
+    exactRow,
+    "model-a",
+  );
+  assert.equal(exactSearch.exact?.id, "model-a");
+  assert.deepEqual(exactSearch.favorites.map((choice) => choice.id), ["model-a-mini"]);
+  assert.deepEqual(exactSearch.rest, []);
+
+  const partialSearch = orderModelChoices(
+    modelChoices(exactCatalog, "", "model").models,
+    favorites,
+    "claude-code",
+    "default",
+    exactRow,
+    "model",
+  );
+  assert.equal(partialSearch.exact, undefined);
+  assert.deepEqual(partialSearch.favorites.map((choice) => choice.id), ["model-a-mini"]);
+  assert.deepEqual(partialSearch.rest.map((choice) => choice.id), ["model-a", "model-b"]);
+});
+
 test("picking a favorite recalls its effort and Fast mode; stale or refused effort falls back", () => {
   const favorites = [
     { kind: "claude-code", id: "opus", effort: "max", speed: "on" },

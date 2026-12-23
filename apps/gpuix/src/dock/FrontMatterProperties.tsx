@@ -1,4 +1,6 @@
-// The front-matter properties table in the Markdown preview (#172). Values edit in place and
+// The front-matter properties panel in the Markdown preview (#172). It starts folded when the
+// file has several properties (#1609): the header carries the count and a short summary, and one
+// click or key press opens the table. Values edit in place and
 // commit on Enter or blur through `frontMatter.ts`, which rewrites only the touched entry's
 // lines. Drafts are anchored to their entry's raw text, so a buffer change elsewhere keeps the
 // draft; a change to the entry itself drops it instead of clobbering. Read-only files render the
@@ -12,7 +14,8 @@ import { N } from '../nav/glyphs.ts'
 const REMOVE_ITEM = glyph('minus-sign'), ADD_ITEM = glyph('add-to-list'), ADD_PROPERTY = glyph('add-square')
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { reconcileDrafts, validateKey, type FmDraft, type FmEdit, type FrontMatterDoc } from './frontMatter.ts'
+import { frontMatterStartsOpen, frontMatterSummary, reconcileDrafts, validateKey, type FmDraft, type FmEdit, type FrontMatterDoc } from './frontMatter.ts'
+import { Chevron } from '../motion/Chevron.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
 const draftId = (draft: FmDraft) => `${draft.entryRaw}\0${draft.field}\0${draft.itemIndex ?? ''}`
@@ -24,6 +27,9 @@ export function FrontMatterProperties({ doc, editable, onApply }: {
   onApply: (edit: FmEdit) => string | null
 }) {
   const t = useTheme()
+  // Folded state is local to this file's panel (keyed by file in the preview). Folding only
+  // unmounts the rows: drafts, errors and the add row below keep their state while folded.
+  const [open, setOpen] = useState(() => frontMatterStartsOpen(doc.entries.length))
   const [drafts, setDrafts] = useState<FmDraft[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [newKey, setNewKey] = useState('')
@@ -70,11 +76,24 @@ export function FrontMatterProperties({ doc, editable, onApply }: {
   }
   const liveNewKeyError = newKey.trim() !== '' ? validateKey(doc, newKey) : null
 
+  const count = doc.entries.length
+  const summary = frontMatterSummary(doc)
+  const toggle = () => setOpen((value) => !value)
   return <div testId="fm-properties" style={{ display: 'flex', flexDirection: 'column', borderWidth: 0.6, borderColor: t.borderLight, borderRadius: 10, overflow: 'hidden' }}>
-    <div style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.textTertiary} size={11} weight={600}>Properties</Label>
+    <div testId="fm-properties-header" role="button" tabIndex={0} aria-expanded={open}
+      aria-label={`Properties, ${count} ${count === 1 ? 'property' : 'properties'}${!open && summary ? `, ${summary}` : ''}`}
+      onClick={toggle} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, cursor: 'pointer',
+        borderBottomWidth: open ? 0.6 : 0, borderColor: t.borderLight,
+        hover: { backgroundColor: t.buttonSecondaryHover },
+        focusVisible: { outlineWidth: 2, outlineOffset: -2, outlineColor: t.v('--ring') } }}>
+      <Chevron open={open} size={12} color={t.textTertiary} />
+      <Label color={t.textTertiary} size={11} weight={600} style={{ flexShrink: 0 }}>Properties</Label>
+      {!open && summary !== '' && <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{summary}</Label>}
+      {(open || summary === '') && <div style={{ flexGrow: 1 }} />}
+      <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{String(count)}</Label>
     </div>
-    {doc.entries.map((entry, entryIndex) => {
+    {open && doc.entries.map((entry, entryIndex) => {
       const keyDraft = draftFor(entryIndex, 'key')
       const keyError = keyDraft ? validateKey(doc, keyDraft.text, entryIndex) ?? errors[draftId(keyDraft)] ?? null : null
       const valueDraft = draftFor(entryIndex, 'value')
@@ -132,7 +151,7 @@ export function FrontMatterProperties({ doc, editable, onApply }: {
         {errors[`row-${entryIndex}`] && <Label color={t.red} size={12}>{errors[`row-${entryIndex}`]}</Label>}
       </div>
     })}
-    {editable && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
+    {open && editable && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         <div style={{ width: 160, flexShrink: 0 }}><TextField size="sm" mono label="New property name" testId="fm-add-key" placeholder="Property" invalid={!!(newError ?? liveNewKeyError)}
           value={newKey} onChange={(text) => { setNewKey(text); setNewError(null) }} onSubmit={addKey} /></div>

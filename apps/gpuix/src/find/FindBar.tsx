@@ -99,7 +99,7 @@ export function FindBar() {
           onSubmit={(event) => { stepFind(paneId, !!event.modifiers?.shift) }}
           onKeyDown={(event) => { if (event.key === 'escape') { event.preventDefault(); close() } }} />
         {/* A fixed minimum, so "9 of 41" → "10 of 41" never shifts the buttons. */}
-        <div testId="thread-find-count" style={{ display: 'flex', minWidth: 72, maxWidth: 200, paddingLeft: 4, paddingRight: 2, flexGrow: 1 }}>
+        <div testId="thread-find-count" role="status" aria-live="polite" style={{ display: 'flex', minWidth: 72, maxWidth: 200, paddingLeft: 4, paddingRight: 2, flexGrow: 1 }}>
           <Label color={failed ? destructive(t, 0.9) : t.textSecondary} size={12} truncate>{count}</Label>
         </div>
         <IconButton testId="thread-find-previous" icon={A.findPrev} label="Previous match" disabled={!hits.length} onClick={() => stepFind(paneId, true)} />

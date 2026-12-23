@@ -94,8 +94,8 @@ test("quote chips carry to the continued thread, merged beside chips already the
   assert.equal(carryQuoteChips("thread-1", "thread-2"), true);
   assert.deepEqual(quoteChipsFor("thread-1"), []);
   assert.deepEqual(
-    quoteChipsFor("thread-2").map((entry) => entry.id),
-    ["thread-1:m2", "thread-1:m1"],
+    quoteChipsFor("thread-2").map((entry) => entry.sourceMessageId),
+    ["m2", "m1"],
   );
   // A replay finds nothing under the old id.
   assert.equal(carryQuoteChips("thread-1", "thread-2"), false);

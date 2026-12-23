@@ -266,7 +266,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
   const g = useGlass()
   const pane = usePaneAccess()
   const kind = getFileIconName(path)
-  const color = fileIconColors[kind] ?? (kind === 'vercel' ? t.text : fileIconColors['code-brackets']!)
+  const color = fileIconColors[kind] ?? t.text
   const well = t.variant === 'dark' ? `rgba(0, 0, 0, ${g.on ? 0.32 : 0.16})` : `rgba(255, 255, 255, ${g.on ? 0.32 : 0.16})`
   const [image, setImage] = useState(false)
   const open = async () => {

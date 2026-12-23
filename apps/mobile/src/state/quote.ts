@@ -1,10 +1,10 @@
-// Quote and New chat from a long-pressed message (#39, #290). Mobile has no
-// text selection surface in the transcript, so the long-press menu acts on
-// the whole message: Quote holds it as a citation chip above this thread's
+// Quote and New chat from a long-pressed message (#39, #290). The menu's
+// Quote holds the whole message as a citation chip above this thread's
 // composer (comment, remove, and jump back to the source on the chip), New
 // chat holds the chip in the new-chat composer and records the source on
-// the draft so the created thread carries it (`Thread.quoted_from`).
-// Nothing sends until the person sends it.
+// the draft so the created thread carries it (`Thread.quoted_from`), and
+// Quote part opens a sheet where a selection inside the message becomes
+// the chip instead. Nothing sends until the person sends it.
 import { router } from "expo-router";
 import { isFreeChatProject } from "../../../../packages/koko-client/src/types";
 import { showToast } from "../ui/Toast";
@@ -31,13 +31,44 @@ function holdQuote(key: string, text: string, source: QuoteSource) {
   if (!chip) return;
   const result = addQuoteToDraft(key, chip);
   if (result === "full") showToast(`A draft holds at most ${MAX_QUOTE_CHIPS} quotes. Remove one first.`);
-  else if (result === "duplicate") showToast("That message is already quoted in the composer");
+  else if (result === "duplicate") showToast("That quote is already in the composer");
   else if (chip.truncated) showToast("Quote added, truncated to fit");
 }
 
 /** Quote the whole message into this thread's composer as a chip, unsent. */
 export function quoteMessage(text: string, source: QuoteSource) {
   holdQuote(source.threadId, text, source);
+}
+
+/**
+ * The message waiting in the Quote part sheet. It rides in memory, not in
+ * route params: a reply can be long, and the sheet is one tap away.
+ */
+let pendingPart: { text: string; source: QuoteSource } | null = null;
+
+export function pendingQuotePart(): { text: string; source: QuoteSource } | null {
+  return pendingPart;
+}
+
+export function clearPendingQuotePart() {
+  pendingPart = null;
+}
+
+/** Open the sheet that picks a part of this message to quote. */
+export function openQuotePart(text: string, source: QuoteSource) {
+  if (!text.trim()) return;
+  pendingPart = { text, source };
+  router.push("/quote-part");
+}
+
+/** Quote the selected part into this thread's composer as a chip, unsent. */
+export function quotePart(selected: string, source: QuoteSource) {
+  holdQuote(source.threadId, selected, source);
+}
+
+/** Start a new chat from the selected part: same project, chip held, source recorded. */
+export function newChatFromPart(selected: string, source: QuoteSource) {
+  newChatFromMessage(selected, source);
 }
 
 /** Start a new chat from the message: same project, quote chip held, source recorded. */
