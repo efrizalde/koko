@@ -13,6 +13,7 @@ import { restoreEditedMessage } from "../state/pendingSends";
 import { errorText, getState, loadThread, rpc, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
 import { Alert, confirm } from "../ui/Alert";
+import { FileIcon } from "../ui/FileIcon";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
@@ -199,6 +200,7 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
                 <T variant="code" tone={status.tone} style={{ width: 14, fontWeight: "600" }}>
                   {status.letter}
                 </T>
+                <FileIcon path={file.path} size={16} color={colors.muted} />
                 <T variant="code" numberOfLines={1} style={{ flexShrink: 0, maxWidth: "60%" }} ellipsizeMode="middle">
                   {file.path.slice(slash + 1)}
                 </T>

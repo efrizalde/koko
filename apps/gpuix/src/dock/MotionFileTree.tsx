@@ -80,7 +80,7 @@ function FolderIcon({ folder, open, reduce, path }: { folder: boolean; open: boo
   const source = folder ? open ? N.folderOpen : N.folder : N.note
   const [swap, setSwap] = useState<{ open: boolean; previous: boolean | null }>({ open, previous: null })
   if (swap.open !== open) setSwap({ open, previous: reduce ? null : swap.open })
-  if (!folder) { const kind = getFileIconName(path); return <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']} size={14} color={fileIconColors[kind] ?? (kind === 'vercel' ? t.text : '#9ca3af')} /> }
+  if (!folder) { const kind = getFileIconName(path); return <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']} size={14} color={fileIconColors[kind] ?? t.text} /> }
   if (reduce || !capability.rotate) return <Icon source={source} size={14} color={open ? t.text : t.textSecondary} />
   // A single SVG is the entire scaled object. Interpolate its centred bounds
   // inside a fixed slot: exact 0.75↔1 glyph scale without a subtree-scale API.
