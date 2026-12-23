@@ -48,6 +48,18 @@ test("the reason is one clipped line", () => {
   expect(shown.endsWith("…")).toBe(true);
 });
 
+test("a Pi retry counts down from its stated wait and keeps the attempt", () => {
+  const block: RetryNoticeBlock = {
+    text: "Retrying in 13 s (attempt 2 of 5): 529 overloaded",
+    at,
+    data: { kind: "provider_retry", key: "529 overloaded", retry: { attempt: 2, max_retries: 5, retry_delay_ms: 12_400 } },
+  };
+  expect(retryNoticeText(block, start, true)).toBe("Retrying in 13 s (attempt 2 of 5): 529 overloaded");
+  expect(retryNoticeText(block, start + 5_000, true)).toBe("Retrying in 8 s (attempt 2 of 5): 529 overloaded");
+  expect(retryNoticeText(block, start + 12_400, true)).toBe("Retrying now (attempt 2 of 5): 529 overloaded");
+  expect(retryNoticeText(block, start + 60_000, false)).toBe(block.text);
+});
+
 test("a delay without a stated wait gains one, with its attempt", () => {
   const block: RetryNoticeBlock = {
     text: "Temporary network block.",
