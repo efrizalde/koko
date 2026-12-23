@@ -251,12 +251,30 @@ export function StatusGlyph({ status, activity, unread, pinned = false }: { stat
 }
 
 /** `DraftMarker`: the 12px pencil for an unsent composer draft. */
-function DraftMarker() {
+function DraftMarker({ compact = false, side = 'top' }: { compact?: boolean; side?: 'top' | 'right' }) {
   const t = useTheme()
+  const width = compact ? 12 : 16
+  const height = compact ? 18 : 16
   return (
-    <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-      <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />
-    </div>
+    <Tip label="Unsent draft" side={side} size={side === 'right' ? height : width}>
+      <div aria-label="Unsent draft" style={{ display: 'flex', width, height, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />
+      </div>
+    </Tip>
+  )
+}
+
+/** `WorktreeMarker`: the 12px fork icon for a thread running in its own git worktree. */
+function WorktreeMarker({ branch, side = 'top' }: { branch?: string; side?: 'top' | 'right' }) {
+  const t = useTheme()
+  const label = branch ? `Worktree: ${branch}` : 'Worktree'
+  const height = side === 'right' ? 18 : 16
+  return (
+    <Tip label={label} side={side} size={side === 'right' ? height : 12}>
+      <div aria-label={label} style={{ display: 'flex', width: 12, height, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <Icon source={N.worktree} size={12} color={muted(t, 0.55)} />
+      </div>
+    </Tip>
   )
 }
 
@@ -1002,7 +1020,7 @@ export const ThreadRow = memo(function ThreadRow({
                 <MarqueeLabel hover={hover} text={thread.title || 'Untitled'} color={dim ? secondary : selected ? t.text : resting(t)} />
               </TitleSwap>
             )}
-            {hasDraft && !renaming && !tagging && <DraftMarker />}
+            {!activityView && hasDraft && !renaming && !tagging && <DraftMarker />}
             {mentionCount > 0 && !renaming && !tagging && (
               <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
                 <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
@@ -1021,7 +1039,7 @@ export const ThreadRow = memo(function ThreadRow({
               </Label>
             )}
           </div>
-          {thread.worktree && <Icon source={N.worktree} size={12} color={muted(t, 0.55)} />}
+          {!activityView && thread.worktree && <WorktreeMarker branch={thread.worktree.branch} />}
           {machineGlyph && <MachineBadge glyph={machineGlyph} name={machineName} testId={`machine-${thread.id}`} />}
           {activityView && !reveal && (
             <Label color={secondary} size={12} style={{ flexShrink: 0 }}>{relativeTime(thread.updated_at)}</Label>
@@ -1040,6 +1058,8 @@ export const ThreadRow = memo(function ThreadRow({
                   </div>
                 </Tip>
               )}
+              {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+              {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
             </div>
           )}
         </div>
@@ -1071,7 +1091,7 @@ export const ThreadRow = memo(function ThreadRow({
                 size="sm"
                 glyph={15}
                 label={thread.pinned ? 'Unpin' : 'Pin'}
-
+                tooltip={thread.pinned ? 'Unpin' : 'Pin'}
                 testId={`pin-${thread.id}`}
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
