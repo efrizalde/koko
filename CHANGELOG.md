@@ -1,5 +1,34 @@
 # Versions and what shipped
 
+### Stable 0.4.1 · 2026-12-23
+
+Mobile find, quote, goal and clone rows, desktop accessibility, edit menu, Properties and icon polish, plus sidebar and share fixes across 23 updates, plus the security advisory gate fix.
+
+- [[mobile] feat(thread): pick out the find match inside the landed message](https://github.com/efrizalde/koko/pull/1427)
+- [[mobile] feat(quote): quote a selected part of a message](https://github.com/efrizalde/koko/pull/1431)
+- [[mobile] feat(swipe-actions): answer the tap, confirm a tapped pin by feel](https://github.com/efrizalde/koko/pull/1461)
+- [[mobile] Show pending clone rows in group repositories](https://github.com/efrizalde/koko/pull/1464)
+- [[mobile] feat(chat): open the diff from a file link](https://github.com/efrizalde/koko/pull/1482)
+- [[desktop] feat(accessibility): speak search and find counts](https://github.com/efrizalde/koko/pull/1486)
+- [[desktop] feat(kit): add the edit menu to the remaining raw fields](https://github.com/efrizalde/koko/pull/1489)
+- [[mobile] feat(goal): show and edit the thread goal](https://github.com/efrizalde/koko/pull/1498)
+- [[mobile] fix(schedules): keep a hashless proposal un-runnable](https://github.com/efrizalde/koko/pull/1507)
+- [[desktop] feat(settings): open Tools server sheets from the row](https://github.com/efrizalde/koko/pull/1570)
+- [[mobile] fix(transcript): a taken answer is never reported as failed](https://github.com/efrizalde/koko/pull/1582)
+- [[desktop] Fix stale Working and Stop controls on older turns](https://github.com/efrizalde/koko/pull/1601)
+- [[desktop] fix(terminal): require exact Cmd chords for copy, paste, and find](https://github.com/efrizalde/koko/pull/1602)
+- [Resync a failed badge update on focus regain](https://github.com/efrizalde/koko/pull/1612)
+- [fix(transcript): name the running work in live rows](https://github.com/efrizalde/koko/pull/1613)
+- [Wrap long selected and default model names in the mobile picker](https://github.com/efrizalde/koko/pull/1614)
+- [fix(quote): keep the quote cap on whole characters](https://github.com/efrizalde/koko/pull/1615)
+- [[mobile] fix(configure): tell an empty branch list from a failed read](https://github.com/efrizalde/koko/pull/1616)
+- [[desktop] feat(markdown): start the Properties panel folded with count and summary](https://github.com/efrizalde/koko/pull/1617)
+- [[desktop] [mobile] feat(icons): language and file identity marks](https://github.com/efrizalde/koko/pull/1626)
+- [[desktop] fix(sidebar): move Activity row markers under time and add tooltips](https://github.com/efrizalde/koko/pull/1628)
+- [[desktop] fix(sidebar): keep sticky header out of list layout flow](https://github.com/efrizalde/koko/pull/1630)
+- [[desktop] fix(share): keep image chunks within the web view message limit](https://github.com/efrizalde/koko/pull/1631)
+- [[security] fix(advisories): bump es-toolkit, except domutils highs](https://github.com/efrizalde/koko/pull/1627)
+
 ### Stable 0.4.0 · 2026-12-22
 
 Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 22 updates.
