@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   answerValues,
+  dismissesKeyboard,
   noteBesidePick,
   noteLabel,
   pickAnswer,
@@ -83,4 +84,22 @@ test("multi-choice with a pick labels the field as a note", () => {
     noteLabel(multi, pickAnswer(multi, { selected: [], custom: "" }, ["A", "B"])),
     "Add a note",
   );
+});
+
+test("typing after a secret pick keeps the keyboard", () => {
+  const secret = { multiple: false, custom: true, secret: true };
+  const picked = pickAnswer(secret, { selected: [], custom: "" }, ["Grid"]);
+  assert.equal(dismissesKeyboard("pick"), true);
+  // The first typed character drops the exclusive pick and explicitPick
+  // stays true, but the change came from typing, so no dismiss.
+  const typed = typeAnswer(secret, picked, "h");
+  assert.deepEqual(typed, { selected: [], custom: "h", explicitPick: true });
+  assert.equal(dismissesKeyboard("type"), false);
+  assert.equal(noteLabel(secret, typed), "Or write an answer");
+  assert.deepEqual(answerValues(secret, typed), ["h"]);
+  // Typing a note beside a kept pick keeps the keyboard too.
+  const noted = typeAnswer(single, pickAnswer(single, { selected: [], custom: "" }, ["Grid"]), "note");
+  assert.equal(dismissesKeyboard("type"), false);
+  assert.equal(noteLabel(single, noted), "Add a note");
+  assert.deepEqual(answerValues(single, noted), ["Grid", "note"]);
 });

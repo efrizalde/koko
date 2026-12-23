@@ -11,6 +11,15 @@ export interface AnswerQuestion {
   secret?: boolean;
 }
 
+/** Where one answer change came from. Only a real pick drops the
+ *  keyboard. Typing never does, even when it drops an exclusive pick
+ *  (a secret question) and explicitPick still reads true. */
+export type AnswerChangeSource = "pick" | "type";
+
+export function dismissesKeyboard(source: AnswerChangeSource): boolean {
+  return source === "pick";
+}
+
 export interface QuestionAnswer {
   selected: string[];
   custom: string;

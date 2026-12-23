@@ -19,7 +19,7 @@ import {
 } from "../state/protocol";
 import { errorText, loadThread, rpc } from "../state/runtime";
 import { ApprovalCard, QuestionChoices, type CardAnswer } from "../components/beui/ApprovalCard";
-import { answerValues } from "../state/questionAnswer";
+import { answerValues, dismissesKeyboard } from "../state/questionAnswer";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { isSecretElicitationField } from "../../../../packages/koko-client/src/elicitationSecrets";
 import { SecretRequestCard } from "./SecretRequest";
@@ -154,15 +154,8 @@ export function AsyncQuestions({
         answers={Object.fromEntries(
           answers.map((answer, i) => [String(i), answer]),
         )}
-        onChange={(id, answer) => {
-          // Choosing an option drops the keyboard; typing a note beside
-          // the pick (selected unchanged) keeps it.
-          const before = answers[Number(id)]?.selected ?? [];
-          if (
-            answer.explicitPick &&
-            JSON.stringify(answer.selected) !== JSON.stringify(before)
-          )
-            Keyboard.dismiss();
+        onChange={(id, answer, source) => {
+          if (dismissesKeyboard(source)) Keyboard.dismiss();
           setAnswers((prev) =>
             prev.map((v, i) => (String(i) === id ? answer : v)),
           );
@@ -457,16 +450,8 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                   },
                 ]),
               )}
-              onChange={(id, answer) => {
-                // Choosing an option drops the keyboard; typing keeps it,
-                // beside an explicit pick and over an untouched deadline
-                // default alike (typing first drops that default in
-                // typeAnswer, so the note answers alone).
-                const picked =
-                  !!answer.explicitPick &&
-                  JSON.stringify(answer.selected) !==
-                    JSON.stringify(selected[id] ?? []);
-                if (picked) Keyboard.dismiss();
+              onChange={(id, answer, source) => {
+                if (dismissesKeyboard(source)) Keyboard.dismiss();
                 touch();
                 setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
                 setSelected((s) => ({ ...s, [id]: answer.selected }));

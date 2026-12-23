@@ -11,6 +11,7 @@ import {
   noteLabel,
   pickAnswer,
   typeAnswer,
+  type AnswerChangeSource,
   type QuestionAnswer,
 } from "../../state/questionAnswer";
 
@@ -122,7 +123,7 @@ export function ApprovalCard({
 }: {
   questions: CardQuestion[];
   answers: Record<string, CardAnswer>;
-  onChange: (id: string, answer: CardAnswer) => void;
+  onChange: (id: string, answer: CardAnswer, source: AnswerChangeSource) => void;
   onSubmit: () => void;
   busy: boolean;
 }) {
@@ -181,7 +182,7 @@ export function ApprovalCard({
               multiple={question.multiple}
               selected={answer.selected}
               onChange={(selected) =>
-                onChange(question.id, pickAnswer(question, answer, selected))
+                onChange(question.id, pickAnswer(question, answer, selected), "pick")
               }
             />
             {(question.custom || !question.options.length) && (
@@ -196,7 +197,7 @@ export function ApprovalCard({
                 secureTextEntry={question.secret}
                 multiline={!question.secret}
                 onChangeText={(custom) =>
-                  onChange(question.id, typeAnswer(question, answer, custom))
+                  onChange(question.id, typeAnswer(question, answer, custom), "type")
                 }
               />
             )}
