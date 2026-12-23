@@ -601,8 +601,12 @@ follow-up into the one directly before it from the same revealed actions
 (a short Merge label on desktop, Merge with previous in the mobile
 menu), keeping the first row's place; when an attachment would change
 paragraph, a confirmation names the body, images, and files in the order
-they will send before anything merges. When the latest turn stops, fails,
-or hits a usage limit, the daemon pauses the queue: the tray summary reads
+they will send before anything merges. Steering is the one action that does
+not wait for hover: while the running turn can take a steer, each queued row
+keeps its Steer control showing at rest, and edit, remove, move and pause
+still reveal around it without moving it. A paused row, or a row on a turn
+that cannot steer, keeps the plain hover reveal. When the latest turn stops, fails, or
+hits a usage limit, the daemon pauses the queue: the tray summary reads
 "N queued · paused", the Queued label becomes the pause reason with the
 one Resume control (mobile: the capsule says paused and the queued sheet
 carries the notice and Resume), and no extra banner repeats it. Resuming,
