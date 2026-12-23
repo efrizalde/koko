@@ -46,6 +46,9 @@ The desktop updater pins the minisign key in its updater configuration, with dae
 
 ## Verify a downloaded release
 
+> [!IMPORTANT]
+> Releases up to 0.4.1 carry no SBOM and no `integrity.json`, and no workflow runs `release-sbom.mjs` yet. What they do carry is a `.koko.sig` signature beside each asset and a GitHub build provenance attestation. The rest of this section describes the intended process.
+
 Every public release carries one CycloneDX SBOM per platform
 (`koko-<platform>.cdx.json`, plus `koko-android.cdx.json` for the APK) and an
 `integrity.json` manifest. The SBOMs are generated from the checked-in

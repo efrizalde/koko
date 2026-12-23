@@ -16,9 +16,9 @@ Respect reduced motion when changing collapse, hover, shell swaps, and zoom. Ver
 
 The zoom surface preserves the image point under a cursor or pinch and clamps scaling and panning. Verify resize, fit, reset, and reduced motion on both normal and oversized content.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>paintTransform: scale, rotate, translate, opacity, blur on a whole subtree</summary>

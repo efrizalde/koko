@@ -17,9 +17,9 @@ When changing popups or interactive regions, verify visible clipping, stacking, 
 
 The kit gallery is the fast way to inspect isolated visual states. Use a seeded application fixture as well for changes that affect menus, focus, theme, or parent layout across components.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Problems (Problem.tsx, problems/, shell/toasts.tsx)</summary>

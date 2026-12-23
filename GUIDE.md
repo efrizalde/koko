@@ -5,6 +5,9 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Goal | Jump to |
 | :--- | :--- |
 | Inspect a thread from the shell | [Terminal commands](#command-line) |
+| Redirect an agent that is mid-turn | [While it works](#while-it-works) |
+| Undo a turn or try another path | [Go back](#go-back) |
+| Keep notes, tasks and timed runs | [Plan the work](#plan-the-work) |
 | Bring back a native session | [Import and continue](#resume-a-conversation-started-elsewhere) |
 | Give an agent the right amount of access | [Permissions](#full-access) |
 | Work across repositories and folders elsewhere | [Project folders](#project-folders) |
@@ -17,6 +20,66 @@ Start with [installation and a first session](README.md#start-a-session). Return
 Settle a thread when its work is done but its history and worktree should stay put. Hover its row in Activity or Projects, use its menu, the command palette, or the phone's long-press menu. Settled threads wait in the collapsed **Settled** group; reopening, or a new turn, brings one back. Settling never archives a thread or stops what it started.
 
 **Settings → General → Auto-settle inactive threads** settles threads with no new turn for the chosen time, from 30 minutes to 30 days. Pinned, working, waiting and unread threads stay active, and a thread's menu can exempt it with **Never auto-settle**. A scheduled task that targets a thread should settle rather than archive it, since archiving makes scheduled runs fail.
+
+<a id="while-it-works"></a>
+
+## Talk to an agent while it works
+
+A running turn does not lock the composer.
+
+| You want to | Do this |
+| :--- | :--- |
+| Send something for later | **Queue follow-up**. It goes when the current work finishes. You can edit a queued message in place. |
+| Change course now | **Steer now** guides the running turn on Claude Code, Codex, Cursor, Pi, Oh My Pi and Antigravity. Other agents queue instead. |
+| Ask without interrupting | `/btw` asks a side question, answered from the transcript so far. The running agent never sees it. |
+| Stop | **Stop generation**, or `/stop`. |
+| Keep it on one objective | Set a thread goal. It is sent with every turn until you pause or clear it. |
+
+Type `/` in the composer to see the commands. The agent's own commands appear there too, labelled with its name, and some show only when the agent or daemon supports them.
+
+| Command | What it does |
+| :--- | :--- |
+| `/new`, `/fork` | Start a thread in this project, or branch from the last reply. |
+| `/resume`, `/sessions` | Continue or browse saved sessions. |
+| `/compact`, `/clear` | Compact context and keep the history, or start a fresh agent session with the transcript left in place. |
+| `/reconnect` | Release an idle agent process and resume its history on your next message. |
+| `/agents`, `/activity` | Start helpers, or see agents and background processes. |
+| `/changes`, `/files`, `/terminal`, `/attach` | Open the diff, the file browser or a terminal, or attach files. |
+| `/environment`, `/pr` | Branch, commit and pull request controls. |
+| `/usage`, `/settings`, `/archive` | Tokens and cost, settings, or put the thread away. |
+
+**Modes.** Beside the permission setting, the interaction mode changes how the agent approaches the turn. **Default** works as usual. **Plan** inspects and proposes, and refuses edits and mutating commands. **Debug** reproduces first, fixes the smallest root cause, then checks the original symptom.
+
+**Compare models.** In the model picker, choose **Compare models** or Shift-click rows to send one prompt to several models, each run in its own worktree. It needs a Git project, and every run uses your quota.
+
+<a id="go-back"></a>
+
+## Go back when it goes wrong
+
+- **Edit from here** on an earlier message. **Rewind** moves only the conversation. **Revert** also restores files, which undoes later edits, including yours.
+- **Fork from here** on any settled reply tries another approach and leaves this one alone.
+- The **Changes** panel shows the diff for the thread, the turn, uncommitted, staged, branch or a commit, and stages or unstages one hunk at a time.
+
+Checkpoints cover files and the conversation. They cannot undo what a command did elsewhere, such as a push, a database change or a request already sent.
+
+<a id="plan-the-work"></a>
+
+## Plan the work: notes, tasks and schedules
+
+**Notes** are Markdown, scoped to everything, a project or one thread. Agents can search and write them, filed as Preference, Decision, Convention or Gotcha, so what was settled once does not have to be explained again. Deleted notes are kept for 30 days.
+
+**Tasks** show as a list or a board: Inbox, To do, Running, Needs review, Done and Canceled. Running and Needs review follow the latest run on their own; you set the rest. Give a task acceptance criteria and linked notes, then choose **Send to agent** or **Schedule**.
+
+**Schedules** run a prompt daily, on chosen days, every few hours, after a run finishes, once, or on a cron line. An agent can propose one, and nothing runs until you approve it. The computer has to be on. For a missed run choose **Run once when possible** or **Skip that run**.
+
+```sh
+koko schedules list
+koko schedules run <schedule-id>
+koko schedules pause <schedule-id>
+koko schedules resume <schedule-id>
+```
+
+`koko schedules create` takes exactly one of `--at`, `--every-hours`, `--after-finish-minutes`, `--daily`, `--weekly` or `--cron`; `--help` lists the rest.
 
 ## Work on two changes at once
 

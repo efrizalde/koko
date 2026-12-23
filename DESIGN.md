@@ -1068,11 +1068,11 @@ controls win where they are better; themed equivalents keep identical
 anatomy where stock controls would break the language.
 
 - **Navigation.** One stack. On the phone, the top-level section screens
-  carry a bottom bar: Home and Threads fixed, the reader's first enabled
-  sections beside them, and the rest in a More menu with Settings.
+  carry a bottom bar: Home and Search fixed, the reader's first two enabled
+  sections beside Home, and the rest in Menu with Settings.
   Settings › Bottom bar reorders and hides the customizable sections;
   the choice is kept on the phone, sections added later append at the
-  end, and hiding every section still leaves Home, Threads and More.
+  end, and hiding every section still leaves Home, Search and Menu.
   Large titles on library-style screens; detail screens push; forms and
   pickers present as sheets (native form sheets with grabber on iOS,
   custom sheets with the same anatomy on Android). Where a 224pt list and
