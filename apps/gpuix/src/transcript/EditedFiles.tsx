@@ -22,6 +22,7 @@ import type { IconMotion } from '../motion/iconMotion.ts'
 import { Collapse } from '../motion/kit.tsx'
 import { desktopDiffTheme } from '../native/diff.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
+import { fileIconColors } from '../native/file-icon-colors.ts'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { raisedRim, useGlass } from '../platform/glass.ts'
@@ -604,7 +605,8 @@ export const EditedFileRow = memo(function EditedFileRow({
   const border = borderProp ?? cardBorder(t)
   // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
   const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
-  const iconSource = useMemo(() => diffFileIcons[getFileIconName(file.path)] ?? T.file, [file.path])
+  const iconKind = getFileIconName(file.path)
+  const iconSource = useMemo(() => diffFileIcons[iconKind] ?? T.file, [iconKind])
   const generated = useMemo(() => isGeneratedFile(file), [file])
   const { directory, name } = splitEditedFilePath(file.path)
   const openFile = useCallback(() => void actOnThreadFile(threadId, file.path, 'open'), [threadId, file.path])
@@ -648,7 +650,7 @@ export const EditedFileRow = memo(function EditedFileRow({
           style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}
         >
           <Icon source={open ? N.chevronDown : N.chevronRight} size={14} color={muted(t, 0.6)} />
-          <Icon source={iconSource} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
+          <Icon source={iconSource} size={16} color={fileIconColors[iconKind] ?? t.text} style={{ opacity: discarded ? 0.45 : 1 }} />
           {/* The directory truncates first so the file name stays whole at narrow widths;
               the name itself only ellipsizes when it alone outgrows the row. Hover and the
               row's accessible label carry the full path. */}

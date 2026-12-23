@@ -19,7 +19,7 @@ export function NativeDiffHeader({file,open,onToggle,testId,showStats=true}:{fil
  const t=useTheme(),name=file.path.split('/').pop()??file.path,dir=file.path.slice(0,file.path.length-name.length),kind=getFileIconName(file.path)
  return <div testId={testId} aria-label={file.path} role={onToggle?'button':undefined} tabIndex={onToggle?0:undefined} onClick={onToggle} onKeyDown={e=>{if(e.key==='enter'||e.key==='space')onToggle?.()}} style={{display:'flex',alignItems:'center',gap:8,height:30.25,flexShrink:0,paddingLeft:10,paddingRight:10,borderBottomWidth:1,borderColor:t.border,backgroundColor:t.v('--background'),cursor:onToggle?'pointer':'default'}}>
  {onToggle&&<Chevron open={!!open} size={14} color={alpha(t.textSecondary,0.5)}/>}
- <div style={{width:16,height:16,flexShrink:0,display:'flex',alignItems:'center',justifyContent:'center'}}><Icon source={diffFileIcons[kind]??diffFileIcons['code-brackets']!} size={14} color={colors[kind]??alpha(t.textSecondary,0.6)}/></div>
+ <div style={{width:16,height:16,flexShrink:0,display:'flex',alignItems:'center',justifyContent:'center'}}><Icon source={diffFileIcons[kind]??diffFileIcons['code-brackets']!} size={14} color={colors[kind]??t.text}/></div>
  {file.oldPath&&<><Label size={11.5} color={alpha(t.textSecondary,0.65)} style={{textDecoration:'line-through'}}>{file.oldPath.split('/').pop()}</Label><Label size={11} color={alpha(t.textSecondary,0.45)}>→</Label></>}
  <Label size={11.5} weight={500} color={alpha(t.text,0.85)}>{name}</Label>
  <Label size={11} color={alpha(t.textSecondary,0.55)} truncate style={{minWidth:0,flexShrink:1}}>{dir}</Label>

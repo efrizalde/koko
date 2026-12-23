@@ -35,6 +35,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { openDockFile } from './store.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
+import { fileIconColors } from '../native/file-icon-colors.ts'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
@@ -719,11 +720,12 @@ function EnvironmentRow({ icon, label, trailing, detail, onClick, disabled, busy
 const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions }) {
   const t = useTheme()
   const { name, folder } = fileParts(file, repo ?? '')
+  const kind = getFileIconName(file.path)
   return <div style={{ display: 'flex', flexDirection: 'column' }}><div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
     onClick={(e) => openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)}
     onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openDockFile(threadId, `diff:${file.path}`) }}
     style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
-    <Icon source={diffFileIcons[getFileIconName(file.path)] ?? DOCK_ICONS.changes} size={14} color={t.textSecondary} />
+    <Icon source={diffFileIcons[kind] ?? DOCK_ICONS.changes} size={14} color={fileIconColors[kind] ?? t.text} />
     <Label color={t.text} size={13} truncate style={{ flexShrink: 1 }}>{name}</Label>
     {folder && <Label color={t.textTertiary} size={12} truncate style={{ flexShrink: 2 }}>{folder}</Label>}
     {isGeneratedFile(file) && <Label color={t.textSecondary} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}

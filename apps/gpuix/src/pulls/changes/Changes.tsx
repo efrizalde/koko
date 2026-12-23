@@ -8,6 +8,7 @@ import { alpha } from '../../transcript/kit.tsx'
 import { NativeDiffHeader } from '../../native/DiffView.tsx'
 import { desktopDiffTheme } from '../../native/diff.ts'
 import { diffFileIcons } from '../../native/diff-file-icons.ts'
+import { fileIconColors } from '../../native/file-icon-colors.ts'
 import { parseUnifiedDiff } from '../../shared/lib/diff.ts'
 import { getFileIconName } from '../../shared/lib/kit/fileIcons.ts'
 import { Button } from '../../kit/Button.tsx'
@@ -184,7 +185,7 @@ const FileRow = memo(function FileRow({ hideEmptyStats, row: r, index, tree, sel
   return <Tip label={f.path} side="top" size={ROW_HEIGHT}>
     <div testId={`pr-file-${index}`} style={{ ...rowStyle, gap: 0, backgroundColor: selected ? ink(t, .07) : 'transparent', hover: { backgroundColor: selected ? ink(t, .07) : t.hover } }}>
       <div role="button" aria-label={f.path} tabIndex={0} onClick={choose} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') choose() }} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0, height: ROW_HEIGHT, paddingLeft: tree ? 6 + r.depth * INDENT + 18 : 8 }}>
-        <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']!} size={14} color={kind === 'react' ? '#61dafb' : t.textSecondary} />
+        <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']!} size={14} color={fileIconColors[kind] ?? t.text} />
         <Label color={t.text} size={12.5} lineHeight={16} truncate style={{ flexShrink: 1 }}>{r.name}</Label>
         {r.dir && <Label color={t.textTertiary} size={11.5} lineHeight={16} truncate style={{ flexShrink: 6, maxWidth: 96 }}>{r.dir}</Label>}
         {f.generated && <Label color={t.textSecondary} size={10} lineHeight={14} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
