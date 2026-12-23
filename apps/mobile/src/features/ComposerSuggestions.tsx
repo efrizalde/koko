@@ -17,6 +17,7 @@ import { uniqueSkills } from "../../../../packages/koko-client/src/skillSources"
 import {
   capabilityPart,
   commandText,
+  rankSkillMatches,
   type ComposerTrigger,
 } from "../state/capabilities";
 import type {
@@ -271,10 +272,13 @@ export function ComposerSuggestions({
                 part: { type: "text", text: commandText(c.invocation) },
               }))
           : []),
-        // An ACP agent's own `$` commands are skills of its own.
-        ...[...agentCommandSkills(commands, provider), ...skills]
-          .filter((s) => s.scope !== "plugin" && matches(`${s.name} ${s.display_name ?? ""} ${s.description}`))
-          .map((s): Row => ({ id: s.path, kind: "skill", title: s.display_name || s.name, detail: s.description || "Skill", part: capabilityPart(s) })),
+        // An ACP agent's own `$` commands are skills of its own. Skill
+        // names match by abbreviation, ranked as on the desktop; action
+        // and command rows above keep their plain matching.
+        ...rankSkillMatches(
+          [...agentCommandSkills(commands, provider), ...skills].filter((s) => s.scope !== "plugin"),
+          trigger.query,
+        ).map((s): Row => ({ id: s.path, kind: "skill", title: s.display_name || s.name, detail: s.description || "Skill", part: capabilityPart(s) })),
       ];
     const threads: Row[] = app.threads
       .filter((t) => t.id !== threadId && t.status !== "archived" && !isChildThread(t) && matches(t.title))
@@ -337,9 +341,10 @@ export function ComposerSuggestions({
           part: modelMentionPart({ kind: model.kind, instance: model.instance, model: model.model, label }),
         };
       });
-    const plugins: Row[] = skills
-      .filter((s) => s.scope === "plugin" && matches(`${s.name} ${s.display_name ?? ""} ${s.description}`))
-      .map((s) => ({ id: s.path, kind: "plugin", title: s.display_name || s.name, detail: "Plugin", part: capabilityPart(s) }));
+    const plugins: Row[] = rankSkillMatches(
+      skills.filter((s) => s.scope === "plugin"),
+      parsed.term,
+    ).map((s) => ({ id: s.path, kind: "plugin", title: s.display_name || s.name, detail: "Plugin", part: capabilityPart(s) }));
     // The draft's own attachments lead the list, as on the desktop; a kind
     // filter or a typed prefix (`@file:`) is about other kinds, so they
     // only stand under All.
