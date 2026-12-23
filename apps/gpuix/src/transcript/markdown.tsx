@@ -885,6 +885,7 @@ function useChatLinkHandler() {
           onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
         <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
+        <MenuItem id="copy-file" testId="reply-file-copy-file" label="Copy file" icon={A.copyFile} motion="copyFile" onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'copy')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}

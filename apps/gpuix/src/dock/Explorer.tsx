@@ -418,6 +418,7 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
         {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, folder ? { kind: 'file', root: 'thread', path: folderFile(folder, menu.row.path) } : { kind: 'file', root: rootKind, path: menu.row.path })} />}
         {/* `files.send` reads the project's checkout, so a worktree's or another folder's row would send the main checkout's file of that name. */}
         <SendToMenu thread={rootKind === 'project' && !folder ? thread : undefined} path={menu.row.path} />
+        {menu.row.kind === 'file' && threadId && <MenuItem id="copy-file" testId="dock-file-copy-file" label="Copy file" onSelect={() => void actOnThreadFile(threadId, (folder ? absoluteThreadFile(threadId, folderFile(folder, menu.row.path)) : absoluteThreadFile(threadId, menu.row.path, rootKind)) ?? menu.row.path, 'copy')} />}
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(menu.row.path)} />
       </ContextMenu>}
     </div>
@@ -607,6 +608,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <MenuItem id="open" label="Open" disabled={!threadId} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'open') }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} disabled={!threadId} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'reveal') }} />
         <SendToMenu thread={projectId && !path.startsWith('/') ? thread : undefined} path={path} separated />
+        <MenuItem id="copy-file" testId="file-action-copy-file" label="Copy file" disabled={!threadId || !!buffer?.gone} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'copy') }} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(path)} />
         <MenuItem id="absolute" label="Copy absolute path" shortcut={SHORTCUT.copySurface} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
         <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />

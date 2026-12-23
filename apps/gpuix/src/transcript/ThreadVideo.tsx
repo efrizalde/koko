@@ -437,8 +437,9 @@ export function VideoViewer({ threadId, path, label, onClose, finalFocus }: { th
               boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 50, spreadRadius: -12, color: 'rgba(0, 0, 0, 0.6)' } }}>
             {error && <div testId="video-viewer-error"><Label color="rgba(255, 255, 255, 0.8)" size={13} lineHeight={18}>{error}</Label></div>}
           </div>
-          <div testId="video-viewer-bar" style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 80, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+          <div testId="video-viewer-bar" style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
             <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
+            <BarButton label="Copy file" testId="video-viewer-copy-file" right={80} onPress={() => void actOnThreadFile(threadId, path, 'copy')} icon={A.copyFile} />
             <BarButton label={osLabels().reveal.replace('Reveal', 'Show')} testId="video-viewer-reveal" right={44} onPress={() => void actOnThreadFile(threadId, path, 'reveal')} icon={N.folderOpen} />
             <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={A.closeDialog} />
           </div>

@@ -372,6 +372,40 @@ export function clipboardHtmlReadCommands(ctx: OsContext = osContext()): Cmd[] {
 }
 const MAC_HTML_READ = `ObjC.import('AppKit');var html=$.NSPasteboard.generalPasteboard.stringForType($.NSPasteboardTypeHTML);html?ObjC.unwrap(html):''`
 
+/**
+ * Put a file itself on the clipboard, so it pastes into the file manager and
+ * into apps that accept pasted files. The path rides stdin; scripts are
+ * fixed text. macOS writes the file URL object Finder pastes, Windows a
+ * file drop list, Linux a `text/uri-list` (the type KDE and chat apps read;
+ * xsel cannot name a type, so it is not offered).
+ */
+export function clipboardFileCommands(ctx: OsContext = osContext()): Cmd[] {
+  switch (osName(ctx.platform)) {
+    case 'macos': return [{ command: 'osascript', args: ['-l', 'JavaScript', '-e', MAC_FILE_CLIPBOARD] }]
+    case 'windows': return [powershell(`${UTF8_IO}$p=[Console]::In.ReadToEnd();Add-Type -AssemblyName System.Windows.Forms;$l=New-Object System.Collections.Specialized.StringCollection;[void]$l.Add($p);$d=New-Object System.Windows.Forms.DataObject;$d.SetFileDropList($l);[System.Windows.Forms.Clipboard]::SetDataObject($d,$true)`, { sta: true })]
+    case 'linux': {
+      const wl = { command: 'wl-copy', args: ['--type', 'text/uri-list'] }
+      const xclip = { command: 'xclip', args: ['-selection', 'clipboard', '-t', 'text/uri-list', '-in'] }
+      return isWayland(ctx) ? [wl, xclip] : [xclip, wl]
+    }
+  }
+}
+const MAC_FILE_CLIPBOARD = `ObjC.import('AppKit');var data=$.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;var file=ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data,$.NSUTF8StringEncoding));var pb=$.NSPasteboard.generalPasteboard;pb.clearContents;if(!pb.writeObjects($.NSArray.arrayWithObject($.NSURL.fileURLWithPath(file))))throw new Error('pasteboard refused the file');`
+
+/** Put `file` on the clipboard as a file; rejects with a sentence when no clipboard tool runs. */
+export async function writeClipboardFile(file: string, ctx: OsContext = osContext()): Promise<void> {
+  const input = osName(ctx.platform) === 'linux' ? `${fileUri(file)}\r\n` : file
+  await runFirst(clipboardFileCommands(ctx), { input, missing: clipboardMissing('Copying', ctx), timeout: 5000, discardOutput: true })
+}
+
+/** Why this file must not be copied as a file, or null. App state and credentials never ride the clipboard. */
+export function copyFileRefusal(file: string, ctx: OsContext = osContext()): string | null {
+  const p = pathFor(ctx.platform)
+  const state = [p.join(ctx.home, '.koko'), gpuixConfigDir(ctx), desktopConfigDir(ctx), gpuixLocalDir(ctx), appCacheDir('koko-gpuix', ctx), appCacheDir('dev.koko.desktop', ctx)]
+  const inside = state.some(dir => file === dir || file.startsWith(dir + p.sep))
+  return inside ? 'That file is inside Koko\'s own state folder, so it was not copied.' : null
+}
+
 /** The fragment inside a CF_HTML payload (byte offsets, or the fragment markers), or the payload itself when it is bare HTML. */
 export function cfHtmlFragment(payload: string): string | null {
   const field = (name: string) => {

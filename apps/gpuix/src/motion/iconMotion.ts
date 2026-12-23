@@ -86,7 +86,7 @@ export type IconMotion =
   'prevPage' | 'nextPage' | 'openPicture' | 'openTab' | 'reloadVisual' | 'visualMore' |
   'closeVisual' | 'copyOutput' | 'expandOutput' | 'revealFile' | 'openFileExternal' | 'showExplorer' |
   'openDiff' | 'copyTable' | 'scrollBottom' | 'undoEdited' | 'rotationEdit' | 'memberAlert' |
-  'openChangesTab' | 'copyCode' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker' | 'mainFolder'
+  'openChangesTab' | 'copyCode' | 'copyFile' | 'machineFilter' | 'signIn' | 'parentFolder' | 'homeFolder' | 'browseFolders' | 'foldersPicker' | 'mainFolder'
 
 /** Shared, physics-matched micro-motion archetypes: every action stays visibly alive. */
 const ARCHETYPES = {
@@ -414,6 +414,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   memberAlert: ARCHETYPES.bellSwing,
   openChangesTab: ARCHETYPES.nudgeRight,
   copyCode: ARCHETYPES.pop,
+  copyFile: ARCHETYPES.nudgeDiag,
   machineFilter: ARCHETYPES.gentleRock,
   signIn: ARCHETYPES.nudgeRight,
   parentFolder: ARCHETYPES.nudgeUp,
