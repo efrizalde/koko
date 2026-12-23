@@ -1,7 +1,7 @@
 // The one checkbox (ADE-55, Direction C): a 16 px box, radius 5. Off is a 1.5 px ink ring on no fill (hover: the ring darkens);
-// on is the accent with a white tick. Checking fills the box (opacity 0 → 1 and scale 0.8 → 1, 150 ms smooth-out), then the
+// on is the accent with a contrasting tick. Checking fills the box (opacity 0 → 1 and scale 0.8 → 1, 150 ms smooth-out), then the
 // check strokes itself in (`.t-check-path`: dasharray 24, dashoffset 24 → 0 over 250 ms smooth-out after an 80 ms delay).
-// Unchecking is instant. `indeterminate` is the accent box with a white dash. Replaces the Tasks `Check`, the criteria box, the
+// Unchecking is instant. `indeterminate` is the accent box with a contrasting dash. Replaces the Tasks `Check`, the criteria box, the
 // worktree and close-guard boxes and the coordinator card glyphs. Keyboard focus draws the 2 px accent ring natively.
 // `tone="neutral"` is the quiet Tasks and Notes box (spec §3.3): checked fills with the ink and a page-coloured tick.
 //

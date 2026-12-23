@@ -321,6 +321,26 @@ pub struct ProviderPumpHealth {
     /// older daemons, which never reported it.
     #[serde(default)]
     pub unrecovered_quarantined: u64,
+    /// Bounded-ingress admission counters for sessions whose driver admits
+    /// events synchronously into a count and byte budgeted queue (#149).
+    /// Zero for drivers without such a queue and absent from older daemons.
+    /// `ingress_accepted` counts admission, `accepted` counts events the
+    /// pump handled; dropped, evicted and terminal-overflow events never
+    /// reached the pump, so they are not in `quarantined`.
+    #[serde(default)]
+    pub ingress_queued: u64,
+    #[serde(default)]
+    pub ingress_queued_bytes: u64,
+    #[serde(default)]
+    pub ingress_accepted: u64,
+    #[serde(default)]
+    pub ingress_coalesced: u64,
+    #[serde(default)]
+    pub ingress_dropped: u64,
+    #[serde(default)]
+    pub ingress_evicted: u64,
+    #[serde(default)]
+    pub ingress_terminal_overflow: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2276,6 +2296,69 @@ pub struct ThreadRootChoice {
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
+/// A draft's predicted first turn, named the way `threads.create` names it:
+/// the project, provider, model, effort, and mode the composer displays,
+/// never a path or provider options. The daemon derives the session start
+/// from its own state exactly as the first turn would, and starts it early
+/// only when that start can be predicted exactly (a local project or free
+/// chat, no worktree or branch switch to prepare, a usable provider). The
+/// session is adopted only when the real first turn's start is identical;
+/// any difference discards it and starts normally. `thread_id` is the
+/// client-chosen id the later `threads.create` will carry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmParams {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub pin_account: bool,
+    /// Omit for a free chat, as in `threads.create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub provider: ProviderInstance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmResult {
+    /// A session is starting (or already warm) for this draft.
+    pub prewarmed: bool,
+    /// Why nothing was started, when `prewarmed` is false. For logs and
+    /// tests; the composer shows nothing either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+method!(ThreadsPrewarm, "threads.prewarm", Some(Scope::OrchestrationOperate), ThreadsPrewarmParams, ThreadsPrewarmResult);
+
+/// Release a draft's prewarmed session (the draft was abandoned or its
+/// parameters changed). A session already adopted by its thread is not
+/// touched.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPrewarmCancelResult {
+    pub released: bool,
+}
+
+method!(
+    ThreadsPrewarmCancel,
+    "threads.prewarm_cancel",
+    Some(Scope::OrchestrationOperate),
+    ThreadsPrewarmCancelParams,
+    ThreadsPrewarmCancelResult
+);
+
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
 /// Params of the transient `threads.workspace_progress` notification, sent while
@@ -2983,6 +3066,17 @@ pub struct ThreadAsideAnswer {
     pub running: bool,
 }
 method!(ThreadAside, "threads.aside", Some(Scope::OrchestrationOperate), ThreadAsideParams, ThreadAsideAnswer);
+/// Suggest replies to a visible preview without starting a turn or changing the thread.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadSuggestRepliesParams {
+    pub thread_id: ThreadId,
+    pub provider: ProviderInstance,
+    pub model: String,
+    pub excerpt: String,
+    #[serde(default)]
+    pub lowercase: Option<bool>,
+}
+method!(ThreadSuggestReplies, "threads.suggest_replies", Some(Scope::OrchestrationOperate), ThreadSuggestRepliesParams, Vec<String>);
 /// A steer into a thread's running turn: a [`QueuedMessage`] plus the turn it
 /// means to join. With `expected_turn_id` set, the daemon refuses the steer
 /// before recording it (a conflict problem, subject `steer_turn_ended`) when
@@ -3985,6 +4079,11 @@ pub struct CursorSetupStatus {
     /// The page that completes the pending sign-in. Open it on any device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+    /// What the pending sign-in is doing, in plain words: starting up, or
+    /// waiting to finish. Shown as secondary text while `signing_in`; absent
+    /// when no sign-in runs or the provider gives no progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_message: Option<String>,
     /// Why the last install or sign-in failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -5451,6 +5550,21 @@ pub struct GitBranchesResult {
 }
 method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranchesParams, GitBranchesResult);
 
+/// Switch the thread's checkout to `branch`, creating it first when `create`
+/// is set. A remote-tracking name (`origin/feature`) with no local branch
+/// gets a local branch tracking it. Refused while any thread is running in
+/// the same checkout, so a switch never moves files under a running turn,
+/// and refused on a dirty tree. The reply is the fresh status. Daemons
+/// listing [`crate::network::features::GIT_SWITCH_BRANCH_V1`] answer it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitSwitchBranchParams {
+    pub thread_id: ThreadId,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub create: bool,
+}
+method!(GitSwitchBranch, "git.switch_branch", Some(Scope::OrchestrationOperate), GitSwitchBranchParams, GitStatus);
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,
@@ -5563,9 +5677,10 @@ pub struct GitPushCancelResult {
 }
 method!(GitPushCancel, "git.push_cancel", Some(Scope::OrchestrationOperate), GitPushCancelParams, GitPushCancelResult);
 
-/// Stage or unstage whole files. Paths are repository-relative; the daemon
-/// refuses anything that would escape the checkout. The reply is the fresh
-/// status, so the changes view updates from the same round trip.
+/// Stage or unstage whole files, or one hunk when `patch` is set. Paths are
+/// repository-relative; the daemon refuses anything that would escape the
+/// checkout. The reply is the fresh status, so the changes view updates from
+/// the same round trip.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitPathsParams {
     pub thread_id: ThreadId,
@@ -5574,6 +5689,12 @@ pub struct GitPathsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<ProjectRootId>,
     pub paths: Vec<String>,
+    /// One hunk as a self-contained unified patch for the single named path
+    /// (#109). Stage applies it to the index, unstage applies it in reverse.
+    /// The daemon validates that both headers name that path before applying.
+    /// Discard never takes a patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 method!(GitStage, "git.stage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
 method!(GitUnstage, "git.unstage", Some(Scope::OrchestrationOperate), GitPathsParams, GitStatus);
@@ -7575,6 +7696,10 @@ pub struct PreviewProbeResult {
     pub blocked_by: Option<PreviewFrameBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The page's site icon as a bounded data URL, fetched by the daemon from the same host.
+    /// The chrome shows it in the address bar and never loads a page-supplied image address itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
 }
@@ -8955,6 +9080,8 @@ registry!(
     ThreadsSearch,
     ThreadsRead,
     ThreadsCreate,
+    ThreadsPrewarm,
+    ThreadsPrewarmCancel,
     ThreadsGet,
     ThreadsToolOutput,
     ThreadsFind,
@@ -8978,6 +9105,7 @@ registry!(
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,
+    ThreadSuggestReplies,
     NotesList,
     NotesGet,
     NotesCreate,
@@ -9090,6 +9218,7 @@ registry!(
     GitStatusMethod,
     GitLog,
     GitBranches,
+    GitSwitchBranch,
     GitCommit,
     GitCommitDraft,
     GitPush,

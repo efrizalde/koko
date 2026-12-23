@@ -88,6 +88,8 @@ expression: names
 - threads.search
 - threads.read
 - threads.create
+- threads.prewarm
+- threads.prewarm_cancel
 - threads.get
 - threads.tool_output
 - threads.find
@@ -111,6 +113,7 @@ expression: names
 - threads.recap.get
 - threads.recap.generate
 - threads.aside
+- threads.suggest_replies
 - notes.list
 - notes.get
 - notes.create
@@ -223,6 +226,7 @@ expression: names
 - git.status
 - git.log
 - git.branches
+- git.switch_branch
 - git.commit
 - git.commit_draft
 - git.push

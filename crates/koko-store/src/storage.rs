@@ -9,10 +9,10 @@
 //! - [`Store::reclaim`] compacts the database with `VACUUM INTO` on a second
 //!   connection while the daemon keeps serving, then swaps the files.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
@@ -44,6 +44,8 @@ pub const ASSET_SWEEP_GRACE: std::time::Duration = std::time::Duration::from_sec
 pub(crate) struct StorageState {
     /// Held by a rewrite step, a sweep and a compaction, so they never overlap.
     job: Mutex<()>,
+    /// Keep read-only scans off the database file during the final compaction swap.
+    readers: std::sync::RwLock<()>,
     reclaiming: AtomicBool,
 }
 
@@ -460,166 +462,102 @@ impl Store {
     pub fn asset_sweep(&self, grace: std::time::Duration) -> Result<SweepReport> {
         let Some(dir) = self.media.clone() else { return Ok(SweepReport::default()) };
         let Ok(_job) = self.storage.job.try_lock() else { return Ok(SweepReport::default()) };
+        let mut candidates = self.asset_candidates(&dir, grace)?;
+        if candidates.is_empty() {
+            return Ok(SweepReport::default());
+        }
+
+        // Start watching before opening the reader. A send can commit at any
+        // point, including after its table has already been scanned.
+        let watch = AssetWatch::start(self, candidates.keys().copied().collect())?;
+        self.exclude_referenced(&mut candidates)?;
         let mut report = SweepReport::default();
-        for orphan in self.orphan_assets(grace)? {
-            let id = orphan.id;
-            let removed = self.with(|c| {
-                // Re-check under the connection: a send may have taken it meanwhile.
-                if uuid_referenced(c, id)? {
-                    return Ok(0);
+        if !candidates.is_empty() {
+            // Include derivatives created during the scan. Never list the
+            // whole directory once per upload while holding the writer.
+            let mut current = upload_files(&dir)?;
+            for (id, original) in candidates {
+                let files = current.remove(&id).unwrap_or_default();
+                if !original.iter().all(|file| files.contains(file)) {
+                    continue;
                 }
-                if let Some(created) =
-                    c.query_row("SELECT created_at FROM assets WHERE id = ?1", [id.to_string()], |r| r.get::<_, String>(0)).optional()?
-                {
-                    let past = created
-                        .parse::<DateTime<Utc>>()
-                        .is_ok_and(|at| Utc::now() - at >= chrono::Duration::from_std(grace).unwrap_or_default());
-                    if !past {
-                        return Ok(0);
-                    }
+                if let Some(bytes) = watch.remove(id, &files, grace)? {
+                    report.removed_files += 1;
+                    report.removed_bytes += bytes;
                 }
-                let files = asset_files(&dir, id);
-                if !files.iter().all(|path| aged(path, grace)) {
-                    return Ok(0);
-                }
-                let freed = distinct_bytes(&files);
-                for path in files {
-                    match std::fs::remove_file(&path) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => {
-                            tracing::warn!(path = %path.display(), %error, "an unused upload could not be removed");
-                            return Ok(0);
-                        }
-                    }
-                }
-                c.execute("DELETE FROM assets WHERE id = ?1", [id.to_string()])?;
-                Ok(freed)
-            })?;
-            // A reclaimed upload counts once, however many derived files went with it.
-            if self.asset_get(id)?.is_none() && !dir.path().join(id.to_string()).exists() {
-                report.removed_files += 1;
-                report.removed_bytes += removed;
             }
         }
         Ok(report)
     }
 
-    /// Uploads a sweep would reclaim now, with the bytes they hold.
-    fn orphan_assets(&self, grace: std::time::Duration) -> Result<Vec<OrphanAsset>> {
-        let Some(dir) = self.media.clone() else { return Ok(Vec::new()) };
-        let referenced = self.referenced_uuids()?;
-        let rows: Vec<(String, String)> = self.with(|c| {
+    /// Apply the cheap age checks first. Files without a registry row are
+    /// possible after a crash, and rows without files also need cleanup.
+    fn asset_candidates(&self, dir: &crate::MediaDir, grace: std::time::Duration) -> Result<HashMap<Uuid, Vec<PathBuf>>> {
+        let mut candidates = upload_files(dir)?;
+        self.with_upload_reader(|c| {
             let mut statement = c.prepare("SELECT id, created_at FROM assets")?;
-            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })?;
-        let mut on_disk: std::collections::HashMap<Uuid, Vec<PathBuf>> = std::collections::HashMap::new();
-        if let Ok(entries) = std::fs::read_dir(dir.path()) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(id) = asset_file_id(&name)
-                    && entry.metadata().is_ok_and(|meta| meta.is_file())
-                {
-                    on_disk.entry(id).or_default().push(entry.path());
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let Ok(id) = row.get::<_, String>(0)?.parse::<Uuid>() else { continue };
+                if old_upload(&row.get::<_, String>(1)?, grace) {
+                    candidates.entry(id).or_default();
+                } else {
+                    candidates.remove(&id);
                 }
             }
-        }
-        let mut orphans = Vec::new();
-        let mut seen = HashSet::new();
-        for (raw_id, created) in rows {
-            let Ok(id) = raw_id.parse::<Uuid>() else { continue };
-            seen.insert(id);
-            if referenced.contains(&id) {
-                continue;
-            }
-            let past =
-                created.parse::<DateTime<Utc>>().is_ok_and(|at| Utc::now() - at >= chrono::Duration::from_std(grace).unwrap_or_default());
-            if !past {
-                continue;
-            }
-            let files = on_disk.get(&id).cloned().unwrap_or_default();
-            if !files.iter().all(|path| aged(path, grace)) {
-                continue;
-            }
-            orphans.push(OrphanAsset { id, bytes: distinct_bytes(&files) });
-        }
-        // Files whose record never landed (a crash between writing and
-        // recording) or whose record went first: the same rules, by file age.
-        for (id, files) in on_disk {
-            if seen.contains(&id) || referenced.contains(&id) {
-                continue;
-            }
-            if files.iter().all(|path| aged(path, grace)) {
-                orphans.push(OrphanAsset { id, bytes: distinct_bytes(&files) });
-            }
-        }
-        Ok(orphans)
+            Ok(())
+        })?;
+        candidates.retain(|_, files| files.iter().all(|path| aged(path, grace)));
+        Ok(candidates)
     }
 
-    /// Every UUID named anywhere in the store except the assets registry
-    /// itself: events, queued and steered messages, the outbox, approvals,
-    /// space logos, notes, and any table added later. An upload whose id is
-    /// in this set is referenced and survives. Reads in rowid chunks so the
-    /// connection is never held for a whole table.
-    fn referenced_uuids(&self) -> Result<HashSet<Uuid>> {
-        let tables = self.with(store_tables)?;
-        let mut found = HashSet::new();
-        for table in tables {
-            let columns = self.with(|c| table_columns(c, &table))?;
-            if columns.is_empty() {
-                continue;
-            }
-            let quoted_table = quote_ident(&table);
-            let quoted_columns = columns.iter().map(|column| quote_ident(column)).collect::<Vec<_>>().join(", ");
-            let mut after: Option<i64> = None;
-            loop {
-                let chunk = self.with(|c| {
-                    let sql = match after {
-                        Some(_) => format!("SELECT rowid, {quoted_columns} FROM {quoted_table} WHERE rowid > ?1 ORDER BY rowid LIMIT 5000"),
-                        None => format!("SELECT rowid, {quoted_columns} FROM {quoted_table} ORDER BY rowid LIMIT 5000"),
-                    };
-                    let mut statement = match c.prepare(&sql) {
-                        Ok(statement) => statement,
-                        Err(_) => {
-                            // A WITHOUT ROWID table: read it in one pass.
-                            let mut statement = c.prepare(&format!("SELECT {quoted_columns} FROM {quoted_table}"))?;
-                            let mut rows = statement.query([])?;
-                            let mut found = HashSet::new();
-                            while let Some(row) = rows.next()? {
-                                for index in 0..columns.len() {
-                                    scan_value(row.get_ref(index)?, &mut found);
-                                }
-                            }
-                            return Ok((None, 0, found));
-                        }
-                    };
-                    let mut rows = match after {
-                        Some(after) => statement.query([after])?,
-                        None => statement.query([])?,
-                    };
-                    let (mut last, mut count, mut found) = (None, 0usize, HashSet::new());
-                    while let Some(row) = rows.next()? {
-                        last = row.get(0)?;
-                        count += 1;
-                        for index in 0..columns.len() {
-                            scan_value(row.get_ref(index + 1)?, &mut found);
-                        }
+    /// One streaming pass for all uploads. A WAL reader does not own the
+    /// daemon's connection, even for large blobs and WITHOUT ROWID tables.
+    fn exclude_referenced(&self, candidates: &mut HashMap<Uuid, Vec<PathBuf>>) -> Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        self.with_upload_reader(|c| {
+            for table in store_tables(c)? {
+                let mut statement = c.prepare(&format!("SELECT * FROM main.{}", quote_ident(&table)))?;
+                let columns = statement.column_count();
+                let mut rows = statement.query([])?;
+                while let Some(row) = rows.next()? {
+                    for index in 0..columns {
+                        scan_value(row.get_ref(index)?, |id| {
+                            candidates.remove(&id);
+                        });
                     }
-                    Ok((last, count, found))
-                })?;
-                let (last, count, chunk_found) = chunk;
-                found.extend(chunk_found);
-                match last {
-                    Some(last) if count == 5000 => after = Some(last),
-                    _ => break,
+                    if candidates.is_empty() {
+                        return Ok(());
+                    }
                 }
             }
-        }
-        Ok(found)
+            Ok(())
+        })
+    }
+
+    fn with_upload_reader<T>(&self, scan: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let Some(path) = &self.path else {
+            // A private in-memory database cannot be reopened.
+            return self.with(scan);
+        };
+        let _reader = self.storage.readers.read().map_err(|_| anyhow!("storage reader lock poisoned"))?;
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        scan(&reader)
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
+        let mut stats = self.database_stats()?;
+        if let Some(dir) = &self.media {
+            let mut candidates = self.asset_candidates(dir, ASSET_SWEEP_GRACE)?;
+            self.exclude_referenced(&mut candidates)?;
+            stats.reclaimable_files_bytes = candidates.values().map(|files| distinct_bytes(files)).sum();
+        }
+        Ok(stats)
+    }
+
+    fn database_stats(&self) -> Result<StorageStats> {
         let (page_size, pages, free_pages, media_bytes, media_files) = self.with(|c| {
             let page_size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
             let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
@@ -632,14 +570,13 @@ impl Store {
             Some(path) => file_len(path) + file_len(&sidecar(path, "-wal")),
             None => pages * page_size,
         };
-        let reclaimable_files_bytes = self.orphan_assets(ASSET_SWEEP_GRACE)?.iter().map(|orphan| orphan.bytes).sum();
         Ok(StorageStats {
             database_bytes,
             reclaimable_bytes: free_pages * page_size,
             compacted_bytes: pages.saturating_sub(free_pages) * page_size,
             media_bytes,
             media_files,
-            reclaimable_files_bytes,
+            reclaimable_files_bytes: 0,
             rewrite: self.media_rewrite_progress()?,
             reclaiming: self.storage.reclaiming.load(Ordering::Acquire),
         })
@@ -671,6 +608,30 @@ impl Store {
         })
     }
 
+    /// The commands the thread's current session last advertised. A session
+    /// transition clears the list, so a stale list from the session before it
+    /// never reads as the current agent's.
+    pub fn provider_commands_latest(&self, thread_id: ThreadId) -> Result<Vec<ProviderCommand>> {
+        self.with(|c| {
+            let latest: Option<(String, String)> = c
+                .query_row(
+                    "SELECT kind, payload FROM events WHERE thread_id = ?1
+                       AND kind IN ('provider_commands_updated', 'session_transitioned')
+                     ORDER BY seq DESC LIMIT 1",
+                    [thread_id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(match latest {
+                Some((kind, payload)) if kind == "provider_commands_updated" => match serde_json::from_str::<EventPayload>(&payload) {
+                    Ok(EventPayload::ProviderCommandsUpdated { commands }) => commands,
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            })
+        })
+    }
+
     /// Compact the database while the daemon keeps serving: `VACUUM INTO` a new
     /// file from a second connection (readers and writers carry on), then,
     /// holding the connection, bring over anything written meanwhile and swap
@@ -689,7 +650,7 @@ impl Store {
             }
         }
         let _clear = Clear(&self.storage.reclaiming);
-        let stats = self.storage_stats()?;
+        let stats = self.database_stats()?;
         if !stats.rewrite.done {
             return Err(ReclaimError::MediaMoving);
         }
@@ -707,7 +668,7 @@ impl Store {
             let _ = std::fs::remove_file(&compact);
         }
         result?;
-        Ok(stats.database_bytes.saturating_sub(self.storage_stats()?.database_bytes))
+        Ok(stats.database_bytes.saturating_sub(self.database_stats()?.database_bytes))
     }
 
     fn reclaim_into(&self, path: &Path, compact: &Path, total: u64, progress: &(dyn Fn(ReclaimPhase) + Sync)) -> Result<(), ReclaimError> {
@@ -738,6 +699,7 @@ impl Store {
             return Err(ReclaimError::Failed(format!("the compacted copy failed its check: {check}")));
         }
 
+        let _swap = self.storage.readers.write().map_err(|_| anyhow!("storage reader lock poisoned"))?;
         let mut guard = self.conn.lock().map_err(|_| anyhow!("store mutex poisoned"))?;
         if guard.total_changes() != changes {
             catch_up(&copy, path)?;
@@ -940,10 +902,8 @@ fn rewrite_side_tables(c: &Connection, event: &EventPayload, dir: &crate::MediaD
     Ok(())
 }
 
-/// An upload a sweep may reclaim: past the grace and referenced by nothing.
-struct OrphanAsset {
-    id: Uuid,
-    bytes: u64,
+fn old_upload(created: &str, grace: std::time::Duration) -> bool {
+    created.parse::<DateTime<Utc>>().is_ok_and(|at| (Utc::now() - at).to_std().is_ok_and(|age| age >= grace))
 }
 
 /// Whether a file is at least `grace` old. A file that cannot be dated is
@@ -963,18 +923,23 @@ fn asset_file_id(name: &str) -> Option<Uuid> {
     (name[..36] == id.to_string() && (name.len() == 36 || name.as_bytes()[36] == b'.')).then_some(id)
 }
 
-/// The files in `assets/` belonging to one upload.
-fn asset_files(dir: &crate::MediaDir, id: Uuid) -> Vec<PathBuf> {
-    std::fs::read_dir(dir.path())
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.metadata().is_ok_and(|meta| meta.is_file()))
-                .filter(|entry| asset_file_id(&entry.file_name().to_string_lossy()) == Some(id))
-                .map(|entry| entry.path())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Fail closed on an incomplete listing: an unseen derivative could be young.
+fn upload_files(dir: &crate::MediaDir) -> Result<HashMap<Uuid, Vec<PathBuf>>> {
+    let mut files = HashMap::<Uuid, Vec<PathBuf>>::new();
+    let entries = match std::fs::read_dir(dir.path()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if let Some(id) = asset_file_id(&entry.file_name().to_string_lossy())
+            && entry.file_type()?.is_file()
+        {
+            files.entry(id).or_default().push(entry.path());
+        }
+    }
+    Ok(files)
 }
 
 /// The bytes a set of one upload's files holds: hard links to the same file
@@ -1005,13 +970,13 @@ fn distinct_bytes(files: &[PathBuf]) -> u64 {
 /// registry, whose ids are the uploads themselves, not references to them.
 fn store_tables(c: &Connection) -> Result<Vec<String>> {
     let mut statement =
-        c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'assets'")?;
+        c.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name != 'assets'")?;
     let tables = statement.query_map([], |r| r.get(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(tables)
 }
 
 fn table_columns(c: &Connection, table: &str) -> Result<Vec<String>> {
-    let mut statement = c.prepare(&format!("PRAGMA table_info({})", quote_ident(table)))?;
+    let mut statement = c.prepare(&format!("PRAGMA main.table_xinfo({})", quote_ident(table)))?;
     let columns = statement.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>, _>>()?;
     Ok(columns)
 }
@@ -1022,7 +987,7 @@ fn quote_ident(name: &str) -> String {
 
 /// Collect the UUIDs a stored value names. Text and blob values are scanned
 /// byte by byte; numbers and nulls cannot name an upload.
-fn scan_value(value: rusqlite::types::ValueRef<'_>, found: &mut HashSet<Uuid>) {
+fn scan_value(value: rusqlite::types::ValueRef<'_>, mut found: impl FnMut(Uuid)) {
     let bytes = match value {
         rusqlite::types::ValueRef::Text(bytes) | rusqlite::types::ValueRef::Blob(bytes) => bytes,
         _ => return,
@@ -1038,31 +1003,119 @@ fn scan_value(value: rusqlite::types::ValueRef<'_>, found: &mut HashSet<Uuid>) {
         if let Ok(text) = std::str::from_utf8(window)
             && let Ok(id) = text.parse::<Uuid>()
         {
-            found.insert(id);
+            found(id);
         }
     }
 }
 
-/// Whether anything in the store names this upload. Runs under the store
-/// connection at deletion time, so a send that landed after the sweep's
-/// first scan is still seen.
-fn uuid_referenced(c: &Connection, id: Uuid) -> Result<bool> {
-    let lower = id.to_string().into_bytes();
-    let upper = id.to_string().to_uppercase().into_bytes();
-    for table in store_tables(c)? {
-        for column in table_columns(c, &table)? {
-            let sql = format!(
-                "SELECT EXISTS(SELECT 1 FROM {} WHERE instr(CAST({} AS BLOB), ?1) > 0 OR instr(CAST({} AS BLOB), ?2) > 0)",
-                quote_ident(&table),
-                quote_ident(&column),
-                quote_ident(&column)
-            );
-            if c.query_row(&sql, params![lower, upper], |r| r.get::<_, bool>(0))? {
-                return Ok(true);
+/// TEMP triggers belong only to the shared writer and live only for this
+/// sweep. Check new values, including updates to old rows, without rescanning
+/// history. Even a rolled-back write can only keep an upload one extra cycle.
+struct AssetWatch<'a> {
+    store: &'a Store,
+    remaining: Arc<Mutex<HashSet<Uuid>>>,
+    versions: (i64, i64),
+    cleanup: String,
+}
+
+fn database_versions(c: &Connection) -> rusqlite::Result<(i64, i64)> {
+    // Other connections do not fire our TEMP triggers. Any external commit
+    // or change to the set of tables invalidates the whole scan.
+    Ok((c.query_row("PRAGMA main.data_version", [], |r| r.get(0))?, c.query_row("PRAGMA main.schema_version", [], |r| r.get(0))?))
+}
+
+impl<'a> AssetWatch<'a> {
+    fn start(store: &'a Store, ids: HashSet<Uuid>) -> Result<Self> {
+        let remaining = Arc::new(Mutex::new(ids));
+        let pending = remaining.clone();
+        let (versions, cleanup) = store.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let versions = database_versions(&tx)?;
+            let mut cleanup = String::new();
+            for (index, table) in store_tables(&tx)?.iter().enumerate() {
+                let values =
+                    table_columns(&tx, table)?.iter().map(|name| format!("NEW.{}", quote_ident(name))).collect::<Vec<_>>().join(",");
+                for op in ["INSERT", "UPDATE"] {
+                    let name = format!("koko_watch_{index}_{op}");
+                    tx.execute_batch(&format!(
+                        "CREATE TEMP TRIGGER {name} AFTER {op} ON main.{} BEGIN SELECT koko_watch_assets({values}); END;",
+                        quote_ident(table)
+                    ))?;
+                    cleanup.push_str(&format!("DROP TRIGGER IF EXISTS temp.{name};"));
+                }
             }
+            c.create_scalar_function("koko_watch_assets", -1, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
+                let mut ids = pending.lock().unwrap_or_else(|err| err.into_inner());
+                // Never make a foreground write scan an unbounded tool
+                // result. Defer cleanup if the new row is too large.
+                let mut budget = 1024 * 1024;
+                for i in 0..ctx.len() {
+                    if ids.is_empty() {
+                        break;
+                    }
+                    let value = ctx.get_raw(i);
+                    if let rusqlite::types::ValueRef::Text(bytes) | rusqlite::types::ValueRef::Blob(bytes) = value {
+                        if bytes.len() > budget {
+                            ids.clear();
+                            break;
+                        }
+                        budget -= bytes.len();
+                    }
+                    scan_value(value, |id| {
+                        ids.remove(&id);
+                    });
+                }
+                Ok(0)
+            })?;
+            tx.commit()?;
+            Ok((versions, cleanup))
+        })?;
+        Ok(Self { store, remaining, versions, cleanup })
+    }
+
+    fn remove(&self, id: Uuid, files: &[PathBuf], grace: std::time::Duration) -> Result<Option<u64>> {
+        self.store.with(|c| {
+            if !self.remaining.lock().map_err(|_| anyhow!("asset watch poisoned"))?.contains(&id) {
+                return Ok(None);
+            }
+            // Exclude other SQLite writers between the final check and unlink.
+            let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+            if database_versions(&tx)? != self.versions {
+                return Ok(None);
+            }
+            let created: Option<String> =
+                tx.query_row("SELECT created_at FROM assets WHERE id = ?1", [id.to_string()], |r| r.get(0)).optional()?;
+            if created.as_deref().is_some_and(|at| !old_upload(at, grace)) || !files.iter().all(|path| aged(path, grace)) {
+                return Ok(None);
+            }
+            let freed = distinct_bytes(files);
+            for path in files {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "an unused upload could not be removed");
+                        return Ok(None);
+                    }
+                }
+            }
+            tx.execute("DELETE FROM assets WHERE id = ?1", [id.to_string()])?;
+            tx.commit()?;
+            Ok(Some(freed))
+        })
+    }
+}
+
+impl Drop for AssetWatch<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.store.with(|c| {
+            c.execute_batch(&self.cleanup)?;
+            c.remove_function("koko_watch_assets", -1)?;
+            Ok(())
+        }) {
+            tracing::warn!(%error, "could not unregister upload sweep triggers");
         }
     }
-    Ok(false)
 }
 
 fn file_len(path: &Path) -> u64 {

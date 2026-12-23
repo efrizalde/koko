@@ -5,6 +5,8 @@ import {
   sendPartKey,
   usableSendRect,
   createOutgoingProjection,
+  DRAFT_SEND_THREAD,
+  markDraftOpened,
 } from "../src/state/sendTransition.ts";
 const message = { parts: [{ type: "text", text: "Same words" }] };
 const flight = {
@@ -42,6 +44,17 @@ const outgoing = {
   message,
   sources: {},
 };
+test("opening a draft once keeps its pending bubble without replaying it on Back", () => {
+  const draft = { ...outgoing, sourceThreadId: DRAFT_SEND_THREAD, receipt: { threadId: "a" } };
+  const opened = markDraftOpened(draft, draft.id);
+  assert.equal(opened.opened, true);
+  assert.equal(markDraftOpened(opened, draft.id), opened);
+  assert.equal(markDraftOpened(draft, draft.id - 1), draft);
+  assert.equal(markDraftOpened(outgoing, outgoing.id), outgoing);
+  const projection = createOutgoingProjection()([], opened);
+  assert.equal(projection.received, false);
+  assert.equal(projection.rows[0].key, draft.key);
+});
 test("a pending send appears immediately and never takes an identical history row", () => {
   const project = createOutgoingProjection();
   const history = row("old", 5);

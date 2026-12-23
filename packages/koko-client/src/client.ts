@@ -32,6 +32,7 @@ import {
   BUSY_RETRY_WINDOW_MS,
   CallScheduler,
   busyDelay,
+  isTaskRead,
   laneFor,
   requestTimeoutFor,
   type CallBudget,
@@ -106,6 +107,8 @@ export function isOutcomeUnknown(error: unknown): boolean {
 export type ClientFailure = "auth" | "version" | "identity" | "refused";
 
 export interface ClientOptions {
+  /** Native runtimes without Web Crypto supply their platform UUID generator. */
+  commandId?: () => string;
   expectedEnvironmentId?: string;
   allowLanCleartext?: boolean;
   /** Native platforms can authenticate the upgrade with a header. Browsers
@@ -408,7 +411,7 @@ export class KokoClient {
     // One command id per logical mutating call, resent unchanged on every
     // retry below: the daemon runs it at most once and replays the outcome
     // when a reply is lost. Reads mint none and always read fresh state.
-    const commandId = isMutatingMethod(method) ? mintCommandId() : undefined;
+    const commandId = isMutatingMethod(method) ? (this.options.commandId ?? mintCommandId)() : undefined;
     let resends = 0;
     const started = Date.now();
     const deadline = started + timeoutMs;
@@ -458,6 +461,8 @@ export class KokoClient {
           reject,
           // Queued past its deadline: never sent, so a plain failure, not an unknown outcome.
           () => this.unanswered(false),
+          // Task reads may use the reserved part of the lane (#434).
+          isTaskRead(method),
         );
       };
       attempt(0);

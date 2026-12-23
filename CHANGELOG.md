@@ -1,5 +1,71 @@
 # Versions and what shipped
 
+### Stable 0.4.0 · 2026-12-22
+
+Mobile redesign around live activity, inline replies and approvals, plus desktop transcript, settings and reliability fixes across 22 updates.
+
+- [[client] feat(prompt-links): prefill a thread draft from its link](https://github.com/efrizalde/koko/pull/1432)
+- [[client] fix(attachments): treat generic-typed images as images](https://github.com/efrizalde/koko/pull/1454)
+- [[daemon] fix(usage): a failed turn shows the tokens it used, not zero](https://github.com/efrizalde/koko/pull/1476)
+- [[desktop] Migrate a thread to another project](https://github.com/efrizalde/koko/pull/1551)
+- [[desktop] feat(settings): simplify agent providers and surface the full catalog](https://github.com/efrizalde/koko/pull/1559)
+- [[Desktop] Open folder links in the system file manager](https://github.com/efrizalde/koko/pull/1565)
+- [[desktop] feat(settings): redesign the paired devices page](https://github.com/efrizalde/koko/pull/1566)
+- [[desktop] fix(transcript): name models in the settings line as the picker does](https://github.com/efrizalde/koko/pull/1567)
+- [Show current goal for slash goal edit instead of replacing it](https://github.com/efrizalde/koko/pull/1568)
+- [[drivers] fix(binary): do not trust a version from a failed launcher](https://github.com/efrizalde/koko/pull/1569)
+- [[desktop] fix(composer): follow the checked-out branch in new chats](https://github.com/efrizalde/koko/pull/1579)
+- [[desktop] fix(transcript): keep destination rows mounted during scroll jumps](https://github.com/efrizalde/koko/pull/1580)
+- [[mobile] feat(app): redesign Koko around live activity, inline replies and approvals](https://github.com/efrizalde/koko/pull/1581)
+- [[ui] feat(theme): use Koko lime for dark interactions](https://github.com/efrizalde/koko/pull/1583)
+- [[daemon] fix(events): publish events in numbered order](https://github.com/efrizalde/koko/pull/1584)
+- [[store] fix(storage): keep the daemon responsive during upload cleanup](https://github.com/efrizalde/koko/pull/1585)
+- [[security] fix(advisories): except the plist advisory blocking every new PR](https://github.com/efrizalde/koko/pull/1586)
+- [[desktop] feat(transcript): label steered messages](https://github.com/efrizalde/koko/pull/1587)
+- [[desktop] feat(transcript): open an edited file in a new tab](https://github.com/efrizalde/koko/pull/1588)
+- [[desktop] fix(visuals): keep interactive pages live while the chat scrolls](https://github.com/efrizalde/koko/pull/1589)
+- [[desktop] feat(composer): show the running turn's checklist above the composer](https://github.com/efrizalde/koko/pull/1590)
+- [[desktop] fix(visuals): draw a page across its whole tab or full screen on Windows](https://github.com/efrizalde/koko/pull/1592)
+
+### Stable 0.3.12 · 2026-12-21
+
+Sign-in, sidebar, diff, preview, mobile and daemon reliability polish across 34 frozen updates, including the Cursor waiting card actions fix.
+
+- [[desktop] feat(pulls): quiet hours and per-event follow notices](https://github.com/efrizalde/koko/pull/1466)
+- [[daemon] fix(git): refuse branch switches under running threads](https://github.com/efrizalde/koko/pull/1479)
+- [[desktop] feat(notifications): only when a thread needs you](https://github.com/efrizalde/koko/pull/1480)
+- [[mobile] feat(files): catch the file list up on return](https://github.com/efrizalde/koko/pull/1483)
+- [[desktop] feat(requests): lay out mostly Arabic or Hebrew card prose right to left](https://github.com/efrizalde/koko/pull/1484)
+- [[desktop] fix(diff): say when a comment quote is truncated](https://github.com/efrizalde/koko/pull/1488)
+- [[desktop] feat(palette): snooze or wake the open thread from the palette](https://github.com/efrizalde/koko/pull/1490)
+- [[desktop] feat(keyboard): name the missing built-in chords in the reference](https://github.com/efrizalde/koko/pull/1491)
+- [[desktop] feat(preview): preview RTF documents safely in the file pane](https://github.com/efrizalde/koko/pull/1493)
+- [[client] fix(math): keep accents and argument commands readable inline](https://github.com/efrizalde/koko/pull/1494)
+- [[desktop] feat(changes): stage and unstage one hunk at a time](https://github.com/efrizalde/koko/pull/1495)
+- [[daemon] feat(prewarm): start the first-turn session while composing](https://github.com/efrizalde/koko/pull/1501)
+- [[desktop] feat(composer): paste large text inline with Shift](https://github.com/efrizalde/koko/pull/1502)
+- [perf(composer): reuse the token projection within a keystroke](https://github.com/efrizalde/koko/pull/1503)
+- [[desktop] feat(preview): show the server page site icon in the chrome](https://github.com/efrizalde/koko/pull/1504)
+- [[client] fix(diff): keep ambiguous edit steps on the detail view](https://github.com/efrizalde/koko/pull/1505)
+- [[mobile] fix(reconnect): reserve lane room for task reads](https://github.com/efrizalde/koko/pull/1506)
+- [[desktop] feat(sidebar): name the Projects disclosure Settled](https://github.com/efrizalde/koko/pull/1509)
+- [[daemon] fix(spawn-env): strip control-plane env from provider children case-insensitively](https://github.com/efrizalde/koko/pull/1512)
+- [[composer] fix(fork): refuse menu fork with draft attachments or quotes](https://github.com/efrizalde/koko/pull/1524)
+- [[release] fix(release): scope version bump to workspace packages](https://github.com/efrizalde/koko/pull/1525)
+- [[mobile] fix(search): fold accents and capital I in integrations, favorites, and tag filter](https://github.com/efrizalde/koko/pull/1526)
+- [[desktop] feat(sign-in): show the sign-in progress message while waiting](https://github.com/efrizalde/koko/pull/1527)
+- [[desktop] fix(mermaid): fit diagrams to chat and smooth pan and zoom](https://github.com/efrizalde/koko/pull/1528)
+- [[daemon] fix(model): adopt the substitute a restriction notice names](https://github.com/efrizalde/koko/pull/1529)
+- [[client] fix(machines): stale mint refusal cannot undo a newer grant](https://github.com/efrizalde/koko/pull/1530)
+- [Compact an ACP thread when the agent offers a compact command](https://github.com/efrizalde/koko/pull/1532)
+- [[daemon] feat(diagnostics): expose bounded ingress counters in pump health](https://github.com/efrizalde/koko/pull/1533)
+- [[daemon] fix(orchestrator): bound pre-delivery session closes behind the release barrier](https://github.com/efrizalde/koko/pull/1534)
+- [[desktop] fix(transcript): keep message shortcuts clear of narrow split chats](https://github.com/efrizalde/koko/pull/1535)
+- [[desktop] fix(updates): reconnect to running threads after same-protocol updates](https://github.com/efrizalde/koko/pull/1536)
+- [[desktop] fix(transcript): show OMP edit targets and fold repeated thoughts](https://github.com/efrizalde/koko/pull/1537)
+- [[desktop] fix(sidebar): show a chevron on the sticky Activity section header](https://github.com/efrizalde/koko/pull/1548)
+- [[desktop] feat(shell): freeze the window behind a reconnect shield](https://github.com/efrizalde/koko/pull/1549)
+
 ### Stable 0.3.11 · 2026-12-21
 
 Reliability fixes for agents, queues, machines and math rendering, plus faster event reads and Markdown preview across 7 frozen updates.

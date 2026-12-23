@@ -80,7 +80,8 @@ pub(super) fn command(context: &ProbeContext, mode: &str) -> Result<Command> {
     // from require.resolve(). Give our embedded host its package-side origin;
     // an eval marker alone would resolve helpers from the user's workspace.
     cmd.args(["--input-type=module", "--eval", HOST, "--"]).arg(sdk.join("host.mjs")).args(["--koko-cursor-sdk", mode]);
-    cmd.envs(&context.env).env("KOKO_CURSOR_SDK_DIR", sdk);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
+    cmd.env("KOKO_CURSOR_SDK_DIR", sdk);
     if let Some(cwd) = &context.cwd {
         cmd.current_dir(cwd);
     }
@@ -183,7 +184,8 @@ pub async fn install(context: &ProbeContext) -> Result<PathBuf> {
         DriverError::BinaryNotFound("Cursor’s SDK installs with npm, which comes with Node.js. Install Node.js, then try again.".into())
     })?;
     let mut cmd = Command::new(npm).no_window();
-    cmd.args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"]).current_dir(&staging).envs(&context.env);
+    cmd.args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"]).current_dir(&staging);
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     let output = tokio::time::timeout(Duration::from_secs(300), crate::process_tree::output(&mut cmd))
         .await
         .map_err(|_| DriverError::Protocol("Cursor SDK installation timed out. Check your network and try again.".into()))??;
@@ -282,7 +284,8 @@ pub fn installed(context: &ProbeContext) -> bool {
 /// The Node.js that will run the SDK, e.g. `v24.1.0`, or why it cannot.
 pub async fn node_version(context: &ProbeContext) -> Result<String> {
     let mut cmd = Command::new(node(context)?).no_window();
-    cmd.arg("--version").envs(&context.env);
+    cmd.arg("--version");
+    koko_protocol::process::apply_spawn_env(&mut cmd, &context.env);
     let output = tokio::time::timeout(Duration::from_secs(10), crate::process_tree::output(&mut cmd))
         .await
         .map_err(|_| DriverError::Protocol("Node.js did not report its version. Check your Node.js installation.".into()))??;

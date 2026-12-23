@@ -55,8 +55,9 @@ async function readCursor() {
   try {
     const cursor = await getClient()!.call('cursor.status', {})
     agents.set({ cursor })
-    // The daemon updates an earlier SDK by itself: follow it until Cursor is ready.
-    if (cursor.installing) followCursor()
+    // The daemon updates an earlier SDK by itself, and a sign-in may already
+    // run from another client: follow either until it settles.
+    if (cursor.installing || cursor.signing_in) followCursor()
   } catch { /* a daemon without Cursor setup: the tile reads from providers */ }
 }
 
@@ -97,24 +98,28 @@ export interface Agent {
   state: AgentState
   /** What the daemon said when it is not available (shown in the popover). */
   reason: string | null
+  /** Sign-in progress words from the daemon while waiting, when it gives any. */
+  progress: string | null
   version: string | null
   email: string | null
 }
 
 /** The derived state of one agent from the three sources. Pure given its inputs. */
-export function agentFor(kind: ProviderKind, providers: readonly ProviderStatus[], accounts: readonly AccountSummary[], cursor: CursorSetupStatus | null, loaded: boolean): Pick<Agent, 'state' | 'reason' | 'version' | 'email'> {
+export function agentFor(kind: ProviderKind, providers: readonly ProviderStatus[], accounts: readonly AccountSummary[], cursor: CursorSetupStatus | null, loaded: boolean): Pick<Agent, 'state' | 'reason' | 'progress' | 'version' | 'email'> {
   const status = providers.find((p) => p.kind === kind)
   const mine = accounts.filter((a) => a.provider.kind === kind)
   let state = deriveAgent(status, mine, loaded)
   if (kind === 'cursor' && status) {
     // Cursor's sign-in lives in its own SDK status, not in the account list.
-    if (status.available && cursor) state = cursor.account === 'signed_in' || cursor.account === 'api_key' ? 'ready' : cursor.account === 'signed_out' ? 'signin' : 'unknown'
+    if (status.available && cursor) state = cursor.signing_in ? 'waiting' : cursor.account === 'signed_in' || cursor.account === 'api_key' ? 'ready' : cursor.account === 'signed_out' ? 'signin' : 'unknown'
     else if (!status.available) state = cursor?.installing ? 'installing' : cursor?.previous_version || cursor?.problem ? 'update' : 'missing'
   }
   const signed = mine.find((a) => a.status === 'signed_in')
   const reason = status?.unavailable_reason ?? (kind === 'cursor' ? (cursor?.problem ?? cursor?.error ?? null) : null)
   const email = signed?.identity?.email ?? (kind === 'cursor' ? (cursor?.email ?? null) : null)
-  return { state, reason, version: status?.version ?? null, email }
+  // Only while the sign-in runs: the words clear with it, never linger after.
+  const progress = kind === 'cursor' && cursor?.signing_in ? (cursor.progress_message ?? null) : null
+  return { state, reason, progress, version: status?.version ?? null, email }
 }
 
 export function useAgents() {
@@ -129,7 +134,7 @@ export function useAgents() {
   return useMemo(() => {
     const list: Agent[] = AGENT_ORDER.map((kind) => {
       if (disabledProviders?.includes(kind)) {
-        return { kind, name: AGENT_NAMES[kind], state: 'disabled', reason: null, version: null, email: null }
+        return { kind, name: AGENT_NAMES[kind], state: 'disabled', reason: null, progress: null, version: null, email: null }
       }
       const raw = agentFor(kind, providers, accounts, cursor, loaded)
       const own = override[kind] ?? null

@@ -2,12 +2,12 @@
 //! already holds their credentials.
 
 use koko_protocol::process::{NoWindow, SpawnError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use koko_git::{Repo, RepoState, scrub_git_env};
 use koko_protocol::methods::*;
-use koko_protocol::model::{ProjectRootId, ThreadId};
+use koko_protocol::model::{ProjectRootId, Thread, ThreadId, ThreadStatus};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use serde_json::Value;
 use tokio::process::Command;
@@ -697,6 +697,87 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     })
 }
 
+/// The canonical repository root of the checkout `path` sits in, or `None`
+/// when `path` is missing or not in a repository. Canonicalizing resolves
+/// symlinked aliases, and the root (not the folder itself) is what makes a
+/// subfolder or a sibling subfolder count as the same checkout while a
+/// nested repository or a thread's own worktree does not.
+async fn checkout_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_dir() {
+        return None;
+    }
+    let top = Repo::new(path).toplevel().await.ok()?;
+    std::fs::canonicalize(top).ok()
+}
+
+/// Every folder a running thread is working in: its cwd, its additional
+/// folders, and its group members' checkouts (a member's own worktree when
+/// it has one, else the shared source checkout).
+fn running_paths(thread: &Thread) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(&thread.cwd)];
+    paths.extend(thread.roots.iter().map(|root| PathBuf::from(&root.effective_path)));
+    paths.extend(
+        thread
+            .members
+            .iter()
+            .map(|member| PathBuf::from(member.worktree.as_ref().map(|worktree| &worktree.path).unwrap_or(&member.source_path))),
+    );
+    paths
+}
+
+/// Switch `cwd`'s checkout to `branch`, creating it first when `create` is
+/// set, and answer the fresh status. Refused while any thread in `threads`
+/// is running in the same checkout: switching would move that thread's
+/// files mid-turn. Also refused on a dirty tree, matching the desktop
+/// switcher, which only offers switching from a clean tree.
+pub async fn switch_branch(cwd: &Path, branch: &str, create: bool, threads: &[Thread]) -> Result<GitStatus> {
+    if branch.is_empty() || branch.trim() != branch || branch.starts_with('-') {
+        bail!("That is not a valid branch name.");
+    }
+    let root = checkout_root(cwd).await.ok_or_else(|| anyhow!("This folder is not a git repository."))?;
+    let mut running: Vec<String> = Vec::new();
+    for thread in threads {
+        if !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            continue;
+        }
+        let mut in_checkout = false;
+        for path in running_paths(thread) {
+            if checkout_root(&path).await.as_ref() == Some(&root) {
+                in_checkout = true;
+                break;
+            }
+        }
+        if in_checkout {
+            let title = thread.title.trim();
+            running.push(if title.is_empty() { "An untitled thread".to_string() } else { title.to_string() });
+        }
+    }
+    if !running.is_empty() {
+        let (names, verb, pronoun) = match running.as_slice() {
+            [only] => (only.clone(), "is", "it"),
+            [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are", "them"),
+            [] => unreachable!("checked non-empty above"),
+        };
+        bail!("Cannot switch branches while {names} {verb} running in this checkout. Wait for {pronoun} to finish first.");
+    }
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
+    }
+    if status(cwd).await?.dirty_files > 0 {
+        bail!("Commit or stash your changes before switching branches.");
+    }
+    let repo = Repo::new(cwd);
+    if create {
+        if !repo.is_valid_branch_name(branch).await {
+            bail!("That is not a valid branch name.");
+        }
+        repo.create_branch(branch, None).await?;
+    } else {
+        repo.switch(branch).await?;
+    }
+    status(cwd).await
+}
+
 pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
     Some(PullRequest {
         number: v.get("number")?.as_u64()?,
@@ -1246,6 +1327,116 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
     let mut args = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "-q", "--cached", "-r", "--"] };
     args.extend(specs.iter().map(String::as_str));
     run(cwd, "git", &args).await?;
+    status(cwd).await
+}
+
+/// Validate one renderer-built hunk patch for `path` (#109): both file
+/// headers name that same safe relative path (or `/dev/null` on one side for
+/// an added file), exactly one hunk, and the body is bounded by the `@@`
+/// header counts rather than prefix sniffing, so a deleted line whose text
+/// starts with `--` cannot pose as a header. Rename, copy, mode and binary
+/// patches fall back to whole-file staging.
+fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
+    if patch.len() > 1024 * 1024 {
+        bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
+    }
+    let mut lines = patch.lines();
+    let first = lines.next().unwrap_or_default();
+    if first != format!("diff --git a/{path} b/{path}") {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let mut old_header: Option<&str> = None;
+    let mut new_header: Option<&str> = None;
+    let mut counts: Option<(usize, usize)> = None;
+    for line in lines.by_ref() {
+        if let Some(rest) = line.strip_prefix("--- ") {
+            old_header = Some(rest);
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            new_header = Some(rest);
+        } else if line.starts_with("@@ ") {
+            // @@ -oldStart[,oldCount] +newStart[,newCount] @@
+            let mut parts = line.split_whitespace();
+            let _ = parts.next();
+            let parse = |part: Option<&str>, sign: char| -> Option<usize> {
+                let part = part?.strip_prefix(sign)?;
+                match part.split_once(',') {
+                    Some((_, count)) => count.parse().ok(),
+                    None => Some(1),
+                }
+            };
+            let old = parse(parts.next(), '-');
+            let new = parse(parts.next(), '+');
+            counts = match (old, new) {
+                (Some(old), Some(new)) => Some((old, new)),
+                _ => None,
+            };
+            if counts.is_none() || parts.next() != Some("@@") {
+                bail!("That hunk header is not readable. Refresh the changes and try again.");
+            }
+            break;
+        } else if line.starts_with("index ") || line.starts_with("new file mode ") {
+            continue;
+        } else {
+            bail!("That change cannot be staged by hunk. Stage the whole file instead.");
+        }
+    }
+    let named = |header: Option<&str>, prefix: &str| header == Some("/dev/null") || header == Some(format!("{prefix}{path}").as_str());
+    if !named(old_header, "a/") || !named(new_header, "b/") || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
+        bail!("That hunk does not name {path}. Refresh the changes and try again.");
+    }
+    let Some((mut old_left, mut new_left)) = counts else {
+        bail!("That hunk is empty. Refresh the changes and try again.");
+    };
+    for line in lines {
+        if old_left == 0 && new_left == 0 {
+            if line.starts_with("\\") {
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            bail!("That hunk carries more than one change. Refresh the changes and try again.");
+        }
+        match line.chars().next() {
+            Some(' ') | None => {
+                old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+                new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?;
+            }
+            Some('-') => old_left = old_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('+') => new_left = new_left.checked_sub(1).ok_or_else(|| anyhow!("That hunk does not match its header."))?,
+            Some('\\') => continue,
+            _ => bail!("That hunk does not match its header. Refresh the changes and try again."),
+        }
+    }
+    if old_left != 0 || new_left != 0 {
+        bail!("That hunk is incomplete. Refresh the changes and try again.");
+    }
+    Ok(())
+}
+
+/// Stage or unstage one hunk: apply its patch to the index only, leaving the
+/// working tree untouched. A hunk that no longer matches the index (part of
+/// it already staged, or the file moved since the diff was read) fails
+/// whole, with nothing applied.
+pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
+    let paths = safe_paths(&[path.to_string()])?;
+    let path = &paths[0];
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    validate_hunk_patch(patch, path)?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
+    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
+        anyhow!(
+            "That hunk does not match the {} version anymore. Refresh the changes and try again.",
+            if reverse { "staged" } else { "index" }
+        )
+    })?;
     status(cwd).await
 }
 
@@ -2228,6 +2419,47 @@ mod commit_push_tests {
     }
 
     #[tokio::test]
+    async fn stage_and_unstage_one_hunk_leave_the_rest_unstaged() {
+        let dir = repo("hunk");
+        let before: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(dir.join("a.txt"), &before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "lines"]);
+        let after = before.replace("line 2\n", "line two\n").replace("line 19\n", "line nineteen\n");
+        std::fs::write(dir.join("a.txt"), &after).unwrap();
+        let patch = git(&dir, &["diff", "--", "a.txt"]);
+        // The first hunk only, bounded by its header counts.
+        let mut fragment: Vec<&str> = Vec::new();
+        let mut hunks = 0;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                hunks += 1;
+                if hunks == 2 {
+                    break;
+                }
+            }
+            fragment.push(line);
+        }
+        let fragment = fragment.join("\n");
+        let status = stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(file.staged && file.unstaged, "one hunk staged, one left: {file:?}");
+        assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
+        assert!(!git(&dir, &["diff", "--cached"]).contains("nineteen"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), after, "working tree untouched");
+        // Applying the same hunk again fails whole and changes nothing.
+        assert!(stage_patch(&dir, "a.txt", &fragment, false).await.is_err());
+        // A patch naming another path is refused before git sees it.
+        let foreign = fragment.replace("a.txt", "b.txt");
+        let error = stage_patch(&dir, "a.txt", &foreign, false).await.unwrap_err().to_string();
+        assert!(error.contains("does not name a.txt"), "{error}");
+        // Unstage the hunk in reverse: back to fully unstaged.
+        let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(!file.staged && file.unstaged, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stash_create_list_apply_pop_and_drop() {
         let dir = repo("stash");
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
@@ -2432,5 +2664,83 @@ mod commit_push_tests {
         assert_eq!(git(&dir, &["log", "-1", "--format=%s"]), "init");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[tokio::test]
+    async fn switching_branches_is_refused_while_a_thread_runs_in_the_checkout() {
+        use serde_json::json;
+        fn thread(title: &str, status: &str, cwd: &Path) -> Thread {
+            serde_json::from_value(json!({
+                "id": uuid::Uuid::now_v7(), "project_id": uuid::Uuid::now_v7(), "title": title,
+                "provider": {"kind": "claude-code", "instance": "default"},
+                "permission_mode": "supervised", "status": status, "cwd": cwd.to_string_lossy(),
+                "pinned": false, "created_at": "2026-12-12T00:00:00Z",
+                "updated_at": "2026-12-12T00:00:00Z", "last_seq": 1
+            }))
+            .unwrap()
+        }
+        let dir = repo("switch-guard");
+        for sub in ["sub/a", "sub/b"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("keep.txt"), "keep\n").unwrap();
+        }
+        std::fs::write(dir.join(".gitignore"), "nested/\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "subs"]);
+        git(&dir, &["branch", "other"]);
+        // A nested repository and the thread's own worktree are other checkouts.
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "-q"]);
+        let worktree = std::env::temp_dir().join(format!("koko-switch-guard-wt-{}", uuid::Uuid::now_v7()));
+        git(&dir, &["worktree", "add", "-q", "-b", "own", worktree.to_str().unwrap()]);
+        let unrelated = repo("switch-guard-unrelated");
+
+        // Root, subfolder, and sibling subfolder all refuse, naming the work,
+        // for a switch and for a branch creation alike.
+        for (from, running) in [(&dir, &dir), (&dir, &dir.join("sub/a")), (&dir.join("sub/a"), &dir.join("sub/b"))] {
+            let threads = [thread("Busy work", "running", running)];
+            let error = switch_branch(from, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running in this checkout"), "{error}");
+            assert_eq!(git(&dir, &["branch", "--show-current"]), "main");
+        }
+        let threads = [thread("Busy work", "awaiting-approval", &dir)];
+        let error = switch_branch(&dir, "created", true, &threads).await.unwrap_err().to_string();
+        assert!(error.contains("Busy work is running"), "{error}");
+        assert!(git(&dir, &["branch", "--list", "created"]).is_empty());
+        #[cfg(unix)]
+        {
+            let alias = std::env::temp_dir().join(format!("koko-switch-guard-link-{}", uuid::Uuid::now_v7()));
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            let threads = [thread("Busy work", "running", &alias.join("sub/a"))];
+            let error = switch_branch(&dir, "other", false, &threads).await.unwrap_err().to_string();
+            assert!(error.contains("Busy work is running"), "{error}");
+            std::fs::remove_file(&alias).unwrap();
+        }
+
+        // Nested, unrelated, missing, own-worktree, and idle threads allow it.
+        for running in [
+            thread("Nested", "running", &nested),
+            thread("Elsewhere", "running", &unrelated),
+            thread("Gone", "running", &dir.join("sub/missing")),
+            thread("Own worktree", "running", &worktree),
+            thread("Idle here", "idle", &dir),
+        ] {
+            let status = switch_branch(&dir, "other", false, &[running]).await.unwrap();
+            assert_eq!(status.branch.as_deref(), Some("other"));
+            switch_branch(&dir, "main", false, &[]).await.unwrap();
+        }
+
+        // Creating works when nothing runs here, and a dirty tree refuses.
+        let status = switch_branch(&dir, "created", true, &[]).await.unwrap();
+        assert_eq!(status.branch.as_deref(), Some("created"));
+        switch_branch(&dir, "main", false, &[]).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "dirty\n").unwrap();
+        let error = switch_branch(&dir, "other", false, &[]).await.unwrap_err().to_string();
+        assert!(error.contains("Commit or stash"), "{error}");
+        git(&dir, &["checkout", "--", "a.txt"]);
+        git(&dir, &["worktree", "remove", worktree.to_str().unwrap()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&unrelated).unwrap();
     }
 }

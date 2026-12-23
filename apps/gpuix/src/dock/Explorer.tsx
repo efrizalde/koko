@@ -1,6 +1,6 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
-import { HtmlPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
+import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
@@ -41,6 +41,7 @@ import { Button } from '../kit/Button.tsx'
 import { callThread, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { copyText } from '../transcript/store.ts'
+import { controlsFor } from '../kit/controls.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Rise } from '../motion/kit.tsx'
@@ -630,6 +631,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'html' ? <HtmlPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} />
+        : kind === 'rtf' ? <RtfPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} />
         : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} conflicted={!!buffer?.conflict} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
@@ -735,7 +737,7 @@ const CodeChunk = memo(function CodeChunk({ document, start, end, mark, content,
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   return <div ref={node} testId={`dock-code-chunk-${start}`} onMouseUp={chunkMouseUp(renderer, node, start, end, { content, onSelectLines })} style={{ display: 'flex', height: (end - start) * 20, width: '100%', minWidth: 0, position: 'relative' }}>
-    {mark !== undefined && <div testId="dock-code-line-mark" style={{ position: 'absolute', left: 0, right: 0, top: (mark - 1 - start) * 20, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(51, 134, 214, 0.14)' : 'rgba(1, 105, 204, 0.08)', pointerEvents: 'none' }} />}
+    {mark !== undefined && <div testId="dock-code-line-mark" style={{ position: 'absolute', left: 0, right: 0, top: (mark - 1 - start) * 20, height: 20, backgroundColor: controlsFor(t).acc(t.variant === 'dark' ? 0.14 : 0.08), pointerEvents: 'none' }} />}
     <text style={{ width: 44, flexShrink: 0, paddingRight: 10, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20, color: t.textTertiary, textAlign: 'right', userSelect: 'none' }}>{Array.from({ length: end - start }, (_, i) => String(start + i + 1)).join('\n')}</text>
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
   </div>

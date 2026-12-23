@@ -25,11 +25,13 @@ pub(crate) fn detail(error: &anyhow::Error) -> String {
 }
 
 /// An RPC error with `code`, the error chain as its message (or plain words for a missing
-/// program) and `problem_from` as its `data.problem`.
+/// program or a refused branch switch) and `problem_from` as its `data.problem`.
 pub(crate) fn rpc_error(code: i32, error: &anyhow::Error) -> RpcError {
     let problem = problem_from(error);
     let message = match (problem.kind, problem.subject.as_deref()) {
         (ProblemKind::ToolMissing, Some(tool)) => format!("{} ({})", tool_missing_sentence(tool), detail(error)),
+        // Clients show a message only when it reads as a sentence; git's words stay in the detail.
+        (_, Some(crate::orchestrator::branch_switch::BRANCH_SWITCH_SUBJECT)) => problem.hint.clone().unwrap_or_else(|| detail(error)),
         _ => detail(error),
     };
     RpcError::new(code, message).with_problem(&problem)
@@ -103,6 +105,13 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     .with_subject(crate::orchestrator::audio_capability::MODEL_AUDIO_INPUT_SUBJECT)
                     .with_copy(format!("{} can't hear audio", refused.model), refused.reason())
                     .with_action(ProblemAction::retry("Try again")),
+            );
+        }
+        if let Some(failed) = cause.downcast_ref::<crate::orchestrator::branch_switch::BranchSwitchFailed>() {
+            return Some(
+                Problem::new(ProblemKind::Conflict, detail)
+                    .with_subject(crate::orchestrator::branch_switch::BRANCH_SWITCH_SUBJECT)
+                    .with_copy("Couldn't switch branches", failed.to_string()),
             );
         }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {

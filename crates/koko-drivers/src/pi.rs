@@ -180,9 +180,7 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     if let Some(cwd) = &context.cwd {
         command.current_dir(cwd);
     }
-    for (key, value) in &context.env {
-        command.env(key, value);
-    }
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
     match tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, crate::process_tree::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => Some(output.stdout),
         _ => None,
@@ -347,6 +345,38 @@ impl AgentDriver for PiDriver {
         crate::sessions::reader(self.kind(), context).await
     }
 
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        model: Option<&str>,
+    ) -> Result<String> {
+        let model = model.ok_or_else(|| DriverError::Unsupported("missing reply model".into()))?;
+        let bin = resolve(self.kind(), binary)?;
+        let mut cmd = crate::binary::command(&bin).no_window();
+        koko_protocol::process::apply_spawn_env(&mut cmd, env);
+        cmd.current_dir(cwd).args([
+            "--print",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-context-files",
+            "--model",
+            model,
+        ]);
+        if self.flavor == Flavor::Omp {
+            cmd.env("OMP_PROFILE", crate::omp_profile::resolve(env)?).args(["--no-rules", "--no-title", "--no-prewalk"]);
+        }
+        let output = crate::process_tree::output_with_input(&mut cmd, prompt.as_bytes()).await?;
+        if !output.status.success() {
+            return Err(DriverError::Protocol("Reply model unavailable".into()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession> {
         let kind = self.kind();
         if let Some(bridge) = config.native_tool_bridge.as_ref() {
@@ -408,9 +438,7 @@ impl AgentDriver for PiDriver {
         if let Some(effort) = &config.effort {
             cmd.args(["--thinking", effort]);
         }
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         if self.flavor == Flavor::Omp {
             let env = config.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             cmd.env("OMP_PROFILE", crate::omp_profile::resolve(&env)?);
@@ -2710,6 +2738,18 @@ pub(crate) mod tests {
         // An explicit user keep-recent value is respected, never scaled over.
         assert_eq!(omp_compaction_overlay(Some("vendor/small-32k"), None, true), (None, None));
         assert_eq!(omp_compaction_overlay(Some("vendor/tiny-16k"), None, true), (None, None));
+    }
+
+    #[tokio::test]
+    async fn reply_helpers_use_the_selected_model_and_isolated_print_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = crate::test_process::binary().to_owned();
+        let model = "vendor/small";
+        let env = std::collections::BTreeMap::from([("FIXTURE_REPLY_MODEL".to_string(), model.to_string())]);
+        for driver in [PiDriver::pi(), PiDriver::omp()] {
+            let output = driver.one_shot_model(root.path(), "Example preview", Some(&binary), &env, Some(model)).await.unwrap();
+            assert_eq!(output, r#"["Show changes","Run tests"]"#);
+        }
     }
 
     #[test]

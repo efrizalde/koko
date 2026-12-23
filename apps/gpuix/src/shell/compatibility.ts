@@ -1,17 +1,13 @@
 import { PROTOCOL_VERSION, type DaemonActivity, type DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import bundled from './daemon-compatibility.json'
-import { compareVersions } from './platform.ts'
 
-// A minimum alone would implicitly trust skipped versions and prereleases.
-export function verifiedDaemon(version: string, daemon: Pick<DaemonInfo, 'version' | 'protocol_version'>, evidence: unknown = bundled) {
+// The feed describes the target before installation. On relaunch the desktop
+// independently checks its bundled policy against the live daemon. Older
+// desktops still use verified_versions, but it isn't a protocol boundary.
+export function canReuseDaemon(version: string, daemon: Pick<DaemonInfo, 'protocol_version'>, evidence: unknown = bundled) {
   if (daemon.protocol_version !== PROTOCOL_VERSION || !evidence || typeof evidence !== 'object') return false
-  const proof = evidence as Record<string, unknown>
-  const versions = proof.verified_versions
-  if (proof.version !== version || proof.protocol_version !== PROTOCOL_VERSION || proof.requires_coordinated_restart !== false ||
-      !Array.isArray(versions) || !versions.length || proof.min_daemon_version !== versions.at(-1)) return false
-  try {
-    return versions.includes(daemon.version) && versions.every((v, i) => typeof v === 'string' && compareVersions(i ? versions[i - 1] : version, v) > 0)
-  } catch { return false }
+  const policy = evidence as Record<string, unknown>
+  return policy.version === version && policy.protocol_version === PROTOCOL_VERSION && policy.requires_coordinated_restart === false
 }
 
 export function safeToRestart(activity: DaemonActivity | null) {

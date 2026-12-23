@@ -21,6 +21,14 @@ const clean = (value: string | null, max: number) => {
   return text || undefined
 }
 
+/** A prompt carried by a link: invisible characters stripped, length capped, removals counted. */
+export function cleanLinkPrompt(raw: string): { text: string; removedInvisible: number } {
+  return {
+    text: raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX),
+    removedInvisible: (raw.match(INVISIBLE) ?? []).length,
+  }
+}
+
 /** Parse a prompt link, or null when it is not one or names an unknown host. */
 export function parsePromptLink(href: string): PromptLink | null {
   let value = href.trim()
@@ -28,9 +36,7 @@ export function parsePromptLink(href: string): PromptLink | null {
   let url: URL
   try { url = new URL(value) } catch { return null }
   if (url.protocol !== "koko:" || url.hostname !== "prompt" || (url.pathname && url.pathname !== "/")) return null
-  const raw = url.searchParams.get("text") ?? ""
-  const removedInvisible = (raw.match(INVISIBLE) ?? []).length
-  const text = raw.replace(INVISIBLE, "").slice(0, PROMPT_LINK_MAX)
+  const { text, removedInvisible } = cleanLinkPrompt(url.searchParams.get("text") ?? "")
   if (!text.trim()) return null
   return {
     text,

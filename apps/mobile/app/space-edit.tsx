@@ -68,7 +68,7 @@ export default function SpaceEdit() {
         <HeaderActions buttons={[{ title: commit, prominent: true, disabled: !ready, onPress: () => void save() }]} />
       )}
     <ScrollView
-      style={{ flex: 1, backgroundColor: colors.grouped }}
+      style={{ flex: 1, backgroundColor: colors.page }}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ padding: spacing.lg, gap: spacing.lg }}
     >
