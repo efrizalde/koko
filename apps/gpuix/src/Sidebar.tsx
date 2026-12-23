@@ -2,7 +2,7 @@
 // React mounts while keeping logical row identities and scroll anchors.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { SidebarWindow, type SidebarWindowEntry } from './sidebar/Window.tsx'
+import { NO_STICKY_HEADER, SidebarWindow, STICKY_HEADER_HEIGHT, type SidebarWindowEntry, type StickyHeaderState } from './sidebar/Window.tsx'
 import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
@@ -49,6 +49,7 @@ import {
   resting,
   rowPhase,
   SectionLabel,
+  StickySectionHeader,
   ThreadRow,
 } from './sidebar/rows.tsx'
 import { getState, goneCopiesOf, loadMoreThreads, machinesOfProject, prefetchVisible, toggleProject as toggleProjectState, useApp, type StateThread } from './state.ts'
@@ -216,8 +217,6 @@ export function Sidebar() {
   )
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
-  const [stickyKey, setStickyKey] = useState<string | null>(null)
-  useEffect(() => { setStickyKey(null) }, [sidebarView])
   setReorderContext(rows, listNode, boxNode)
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
@@ -226,16 +225,43 @@ export function Sidebar() {
   const [cursorKey, setCursorKey] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, PublicInstance>())
   const cursorKeys = useMemo(() => focusableRowKeys(rows), [rows])
-  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode })
-  cursorLive.current = { rows, cursorKeys, cursorKey, listNode }
+  const cursorLive = useRef<{ rows: Row[]; cursorKeys: string[]; cursorKey: string | null; listNode: PublicInstance | null; boxNode: PublicInstance | null; entries: SidebarWindowEntry[] }>({ rows, cursorKeys, cursorKey, listNode, boxNode, entries: [] })
+  cursorLive.current.rows = rows
+  cursorLive.current.cursorKeys = cursorKeys
+  cursorLive.current.cursorKey = cursorKey
+  cursorLive.current.listNode = listNode
+  cursorLive.current.boxNode = boxNode
   const focusRow = useCallback((key: string): boolean => {
-    const el = rowRefs.current.get(key)
-    if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id); return true }
-    // Not mounted: scroll its entry into the window, then focus once it mounts.
     const live = cursorLive.current
     const index = live.rows.findIndex(row => row.key === key)
+    const entry = index >= 0 ? live.entries[index] : undefined
+    const scrollClearOfSticky = () => {
+      if (!live.listNode || index < 0) return
+      if (entry?.headerKey && entry.key !== entry.headerKey && index > 0) {
+        const prev = live.entries[index - 1]
+        if (prev?.key === entry.headerKey) renderer?.scrollToItem?.(live.listNode.id, index - 1, 0)
+        else renderer?.scrollToItem?.(live.listNode.id, index - 1, Math.max(0, (prev?.height ?? 30) - STICKY_HEADER_HEIGHT))
+        return
+      }
+      renderer?.scrollToItem?.(live.listNode.id, index)
+    }
+    const el = rowRefs.current.get(key)
+    if (el) {
+      renderer?.focusElement?.(el.id)
+      if (entry?.headerKey && entry.key !== entry.headerKey && live.boxNode) {
+        const boxBounds = renderer?.getElementBounds?.(live.boxNode.id)
+        const elBounds = renderer?.getElementBounds?.(el.id)
+        if (boxBounds && elBounds && elBounds.y < boxBounds.y + STICKY_HEADER_HEIGHT) {
+          scrollClearOfSticky()
+          return true
+        }
+      }
+      renderer?.scrollIntoView?.(el.id)
+      return true
+    }
+    // Not mounted: scroll its entry into the window, then focus once it mounts.
     if (index < 0 || !live.listNode) return false
-    renderer?.scrollToItem?.(live.listNode.id, index)
+    scrollClearOfSticky()
     setTimeout(() => { const mounted = rowRefs.current.get(key); if (mounted) renderer?.focusElement?.(mounted.id) }, 90)
     return true
   }, [renderer])
@@ -430,7 +456,8 @@ export function Sidebar() {
     next.push(END_ENTRY)
     return next
   }, [rows, effectiveSelectedId, revealedId, cursorKey, unread, manualRecord, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
-  const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
+  cursorLive.current.entries = entries
+  const rowForKey = useCallback((key: string) => entryCache.current.get(key)?.row, [])
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
     if (listNode && index >= 0) renderer?.scrollToItem?.(listNode.id, index)
@@ -499,10 +526,10 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.resume} motion="resume" label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
-      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
-      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
+      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
+      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
         <SidebarMachines.Provider value={machineNames}>
-          <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onSticky={setStickyKey} entries={entries} />
+          <StickyViewport key={sidebarView} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
         {belowFold && (
           <div
@@ -533,6 +560,42 @@ export function Sidebar() {
       </Rise>
       <MachinesFooter />
     </div>
+  )
+}
+
+/** Clips the sticky header's footprint out of the list without resizing the virtual list. */
+function StickyViewport({
+  entries,
+  list,
+  box,
+  setList,
+  onVisible,
+  rowForKey,
+  onReturn,
+}: {
+  entries: SidebarWindowEntry[]
+  list: PublicInstance | null
+  box: PublicInstance | null
+  setList: (node: PublicInstance | null) => void
+  onVisible: (keys: readonly string[]) => void
+  rowForKey: (key: string) => Row | undefined
+  onReturn: (key: string) => void
+}) {
+  const [sticky, setSticky] = useState<StickyHeaderState>(NO_STICKY_HEADER)
+  const row = sticky.key ? rowForKey(sticky.key) : undefined
+  const active = row && (row.kind === 'project' || row.kind === 'section') && row.open ? row : null
+  const clip = active ? sticky.clip : 0
+  return (
+    <>
+      <div style={{ position: 'absolute', left: 0, right: 0, top: clip, bottom: 0, overflow: 'hidden' }}>
+        <div style={{ position: 'absolute', left: 0, right: 0, top: -clip, bottom: 0, display: 'flex', flexDirection: 'column' }}>
+          <SidebarWindow list={list} box={box} setList={setList} onVisible={onVisible} onSticky={setSticky} entries={entries} />
+        </div>
+      </div>
+      {active && clip > 0 && (
+        <StickySectionHeader sticky={active} top={clip - STICKY_HEADER_HEIGHT} onReturn={onReturn} />
+      )}
+    </>
   )
 }
 

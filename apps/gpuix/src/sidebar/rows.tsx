@@ -386,11 +386,7 @@ function ProjectActions({ id, hasCoordinator, open, hover, sticky = false }: {
   )
 }
 
-export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
-  text?: string
-  sticky: Extract<Row, { kind: 'project' | 'section' }> | null
-  onReturn: (key: string) => void
-}) {
+export const SectionLabel = memo(function SectionLabel({ text }: { text?: string }) {
   const t = useTheme()
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
@@ -406,9 +402,8 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const summaryPop = usePopOnChange(filtering)
   const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
   const tags = useMemo(() => allThreadTags(threads), [threads])
-  const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: sticky?.open ? 0 : 4, gap: 4, ...INSET }}>
+    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, ...INSET }}>
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
@@ -499,21 +494,55 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             {view === 'activity' && <SidebarIconButton icon={N.newThread} motion="newThread" size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
         </div>
       </div>
-      {sticky && (
-        <div style={{ position: 'relative', flexShrink: 0 }}>
-          <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
-            role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
-            onClick={() => onReturn(sticky.key)}
-            onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-            style={{ ...cardHeader(t, sticky.open), ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
-              backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
-            <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}</div>
-            <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-            {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+    </div>
+  )
+})
+
+export const StickySectionHeader = memo(function StickySectionHeader({
+  sticky,
+  top,
+  onReturn,
+}: {
+  sticky: Extract<Row, { kind: 'project' | 'section' }>
+  top: number
+  onReturn: (key: string) => void
+}) {
+  const t = useTheme()
+  const title = sticky.kind === 'section' ? sectionNames[sticky.section] : sticky.project.name
+  return (
+    <div style={{ position: 'absolute', left: 0, right: 0, top, ...INSET }}>
+      <div style={{ position: 'relative', flexShrink: 0 }}>
+        <div
+          testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+          role="button"
+          tabIndex={0}
+          aria-label={`Scroll to ${title}`}
+          onClick={() => onReturn(sticky.key)}
+          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+          style={{
+            ...cardHeader(t, sticky.open),
+            ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}),
+            display: 'flex',
+            alignItems: 'center',
+            gap: iconGap,
+            paddingLeft: 7,
+            paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10,
+            minWidth: 0,
+            cursor: 'pointer',
+            backgroundColor: ink(t, PROJECT_TINT),
+            hover: { backgroundColor: ink(t, 0.075) },
+            focusVisible: { boxShadow: focusRing(t) },
+            ...pressRow(t, ink(t, 0.075)),
+          }}
+        >
+          <div style={markSlot}>
+            {sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}
           </div>
-          {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
+          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
         </div>
-      )}
+        {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
+      </div>
     </div>
   )
 })
