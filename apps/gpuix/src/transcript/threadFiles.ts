@@ -3,11 +3,11 @@ import { imageSource } from '../../../../packages/koko-client/src/responseImages
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { mkdir, readFile, rename, writeFile, access, open, unlink } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile, access, open, stat, unlink } from 'node:fs/promises'
 import { getState, machineOfThreadId, requireThreadClient, ownProjectId } from '../state.ts'
 import { machineHub } from '../machines/index.ts'
 import { activeEnvironment } from '../shell/environment.ts'
-import { downloadsDir, openTarget, revealPath } from '../platform/os.ts'
+import { copyFileRefusal, downloadsDir, openTarget, revealPath, writeClipboardFile } from '../platform/os.ts'
 import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
@@ -75,7 +75,7 @@ async function downloadFile(id: string, file: string): Promise<string> {
     return target
   } finally { await output.close().catch(() => {}); reader.releaseLock(); toast.dismiss(notice); await unlink(partial).catch(() => {}) }
 }
-export async function actOnThreadFile(id: string, file: string, action: 'open' | 'reveal') {
+export async function actOnThreadFile(id: string, file: string, action: 'open' | 'reveal' | 'copy') {
   try {
     file = referencePath(file)
     let target = absoluteThreadFile(id, file)
@@ -86,7 +86,15 @@ export async function actOnThreadFile(id: string, file: string, action: 'open' |
       target = await request
     }
     if (!target) throw Error('Open the conversation again, then retry.')
-    if (action === 'open') await openTarget(target)
+    if (action === 'copy') {
+      const info = await stat(target).catch(() => null)
+      if (!info) throw Error('That file is not on this computer any more, so nothing was copied.')
+      if (!info.isFile()) throw Error('Only a file can be copied this way, not a folder.')
+      const refusal = copyFileRefusal(target)
+      if (refusal) throw Error(refusal)
+      await writeClipboardFile(target)
+      toast.success('File copied', { description: `${path.basename(target)} pastes as a file now.` })
+    } else if (action === 'open') await openTarget(target)
     else {
       try { await access(target) } catch (error) {
         if (threadFilesAreLocal(id) && (error as NodeJS.ErrnoException).code === 'ENOENT') { await openTarget(path.dirname(target)); return }
@@ -94,5 +102,5 @@ export async function actOnThreadFile(id: string, file: string, action: 'open' |
       }
       await revealPath(target)
     }
-  } catch (error) { toastProblem(error, { action: action === 'open' ? 'open the file' : 'show the file' }) }
+  } catch (error) { toastProblem(error, { action: action === 'open' ? 'open the file' : action === 'copy' ? 'copy the file' : 'show the file' }) }
 }

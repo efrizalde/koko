@@ -132,6 +132,7 @@ export const A = {
   copyBranchName: glyph('copy-01'),
   copyFolderPath: glyph('copy-01'),
   copyPath: glyph('copy-01'),
+  copyFile: glyph('copy-01'),
   duplicateSchedule: glyph('copy-01'),
   askApproval: glyph('shield-check'),
   editAnswer: glyph('edit-03'),
