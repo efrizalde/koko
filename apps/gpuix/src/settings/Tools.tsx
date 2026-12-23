@@ -18,10 +18,11 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
 import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
-import { Row, Section } from './controls.tsx'
+import { PageBlock, Row, Section } from './controls.tsx'
+import { SearchField } from '../kit/SearchField.tsx'
 import { useResource } from './resource.ts'
 import { S } from './glyphs.ts'
-import { emptyForm, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
+import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
 
 export function Tools() {
   const t = useTheme()
@@ -31,6 +32,7 @@ export function Tools() {
   const [error, setError] = useState<Failure | null>(null)
   const [editing, setEditing] = useState<McpGatewayServerView | 'new' | null>(null)
   const [adding, setAdding] = useState<McpGatewayFoundServer | null>(null)
+  const [query, setQuery] = useState('')
   const found = useResource('mcp_gateway.found', {})
   const projects = useApp((s) => s.projects)
   const view = latest ?? gateway.data
@@ -51,19 +53,29 @@ export function Tools() {
   const servers = view ? serverOrder(view.servers) : []
   const full = !!view && view.servers.length >= view.max_servers
   const newlyFound = (found.data?.servers ?? []).filter((entry) => !entry.added)
+  const searching = query.trim() !== ''
+  const filtered = filterTools(servers, newlyFound, query)
+  const nothingMatches = searching && !!view && !!found.data && !filtered.servers.length && !filtered.found.length
   const saved = (next: McpGatewayView) => { setLatest(next); gateway.refresh(); found.refresh() }
   return <>
+    <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingBottom: 24 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><SearchField testId="tools-search" label="Search servers" placeholder="Search servers" value={query} onChange={setQuery} width="100%" interceptKeys={query ? ['escape'] : undefined} onKeyDown={(event) => { if (event.key === 'escape' && query) { event.preventDefault(); setQuery('') } }} /></div>
+        <Button testId="tools-add-server" size="sm" variant="secondary" disabled={!view || full} onClick={() => setEditing('new')}>Add server</Button>
+      </div>
+      {searching && filtered.hiddenAttention > 0 && <div testId="tools-hidden-attention" role="status"><Label color={t.warning} size={13} lineHeight={19.5}>{`${filtered.hiddenAttention} hidden ${filtered.hiddenAttention === 1 ? 'server needs' : 'servers need'} attention.`}</Label></div>}
+    </div></PageBlock>
     <Section id="tools-gateway" title="MCP gateway">
       <Row title="Offer these servers to agents" description="Set up an MCP server once and Koko gives its tools to the threads you choose, through Koko’s own connection. Agents never see its sign-ins or secret values. Changes apply from each thread’s next turn.">
         <Switch testId="tools-gateway-switch" aria-label="Offer MCP servers to agents" checked={on} disabled={!view || busy === 'gateway'} onCheckedChange={setEnabled} />
       </Row>
     </Section>
-    <Section id="tools-servers" title="Servers" accessory={<Button testId="tools-add-server" size="sm" variant="secondary" disabled={!view || full} onClick={() => setEditing('new')}>Add server</Button>}>
+    {(!searching || filtered.servers.length > 0 || !view || !!error) && <Section id="tools-servers" title="Servers">
       {error && <div key="problem" style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} testId="tools-problem" /></div>}
       {gateway.error && !view && <div key="load-problem" style={{ padding: 16 }}><ProblemLine error={gateway.error} action="read the MCP gateway" retry={gateway.refresh} testId="tools-load-problem" /></div>}
       {!view && !gateway.error && <Row key="loading" title="" description="Reading the servers…" />}
       {view && !servers.length && <Row key="empty" title="No servers yet" description="Add a server by the command that starts it, or by its web address." />}
-      {servers.map((entry) => {
+      {filtered.servers.map((entry) => {
         const status = serverStatus(entry, on)
         const name = entry.server.name
         return <Row key={name} testId={`tools-server-${name}`} pressTestId={`tools-open-${name}`} pressLabel={`Edit ${name}`} pressDisabled={!!busy} onPress={() => setEditing(entry)} title={name} lead={<ServerTile />} description={<StatusLine line={status.line} tone={status.tone} dimmed={!!busy} />} status={[transportSummary(entry.server), processSummary(entry), scopeSummary(entry.server, projectName)].filter(Boolean).join(' · ')}>
@@ -72,14 +84,18 @@ export function Tools() {
           <Switch testId={`tools-enabled-${name}`} aria-label={`Use ${name}`} checked={entry.server.enabled !== false} disabled={!!busy} onCheckedChange={(enabled) => toggleServer(entry, enabled)} />
         </Row>
       })}
-      {full && <Row key="full" title="" description={<Label color={t.textSecondary} size={14} lineHeight={21.7}>{`This machine has ${view!.max_servers} servers, the most it keeps. Remove one to add another.`}</Label>} />}
-    </Section>
-    <Section id="tools-found" title="Found in your agents’ settings">
+      {full && !searching && <Row key="full" title="" description={<Label color={t.textSecondary} size={14} lineHeight={21.7}>{`This machine has ${view!.max_servers} servers, the most it keeps. Remove one to add another.`}</Label>} />}
+    </Section>}
+    {(!searching || filtered.found.length > 0 || !found.data) && <Section id="tools-found" title="Found in your agents’ settings">
       {found.error && !found.data && <div key="found-problem" style={{ padding: 16 }}><ProblemLine error={found.error} action="read your agents’ MCP settings" retry={found.refresh} testId="tools-found-problem" /></div>}
       {!found.data && !found.error && <Row key="found-loading" title="" description="Reading your agents’ settings…" />}
       {found.data && !newlyFound.length && <Row key="found-empty" title="Nothing new" description="Servers named in Claude Code, Codex, OpenCode, Omp or Pi settings show up here. Koko reads those files and changes nothing in them." />}
-      {newlyFound.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
-    </Section>
+      {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
+    </Section>}
+    {nothingMatches && <PageBlock><div testId="tools-no-matches" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, paddingBottom: 30 }}>
+      <Label color={t.textSecondary} size={14} lineHeight={21.7}>{`No servers match “${query.trim()}”.`}</Label>
+      <Button testId="tools-clear-search" size="sm" variant="ghost" onClick={() => setQuery('')}>Clear search</Button>
+    </div></PageBlock>}
     {editing && <ServerSheet key={editing === 'new' ? 'new' : editing.server.name} entry={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
     {adding && <ServerSheet key={`found:${adding.harness}:${adding.name}`} entry={null} found={adding} onClose={() => setAdding(null)} onSaved={saved} />}
   </>
