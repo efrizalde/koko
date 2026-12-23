@@ -292,7 +292,11 @@ export function approvalHash(schedule: ListedSchedule): string | null {
  */
 export function proposalChangedSinceReview(reviewedHash: string, schedule: Pick<ListedSchedule, "proposal">): boolean {
   const proposal = schedule.proposal;
-  return !!proposal && proposal.approved_hash !== proposal.content_hash && reviewedHash !== "" && reviewedHash !== proposal.content_hash;
+  // No reviewed hash means this screen never reviewed the waiting content:
+  // the proposal appeared, or gained its hash, after the screen opened.
+  // That is unreviewed, not unchanged, so Approve stays blocked until the
+  // latest is reviewed. A hashless proposal has nothing to approve yet.
+  return !!proposal && !!proposal.content_hash && proposal.approved_hash !== proposal.content_hash && reviewedHash !== proposal.content_hash;
 }
 
 /** "Ran", "Failed", "Didn't start", "Skipped", "Starting": what one past run did. */
