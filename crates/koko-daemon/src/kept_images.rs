@@ -70,6 +70,7 @@ pub(crate) fn keep_message_pictures(data_root: &Path, root: &Path, home: Option<
         return;
     }
     let mut kept_bytes = 0usize;
+    let mut fresh: Vec<PathBuf> = Vec::new();
     for reference in references.into_iter().take(caps.per_message) {
         if kept_bytes >= caps.message_bytes {
             break;
@@ -77,9 +78,12 @@ pub(crate) fn keep_message_pictures(data_root: &Path, root: &Path, home: Option<
         let limit = caps.picture.min(caps.message_bytes - kept_bytes);
         let Ok(Loaded::Fresh(image)) = load(root, home, &reference, limit, None) else { continue };
         kept_bytes += image.bytes.len();
-        write_copy(&dir, &file_name(thread_id, &reference), &image.bytes);
+        let name = file_name(thread_id, &reference);
+        if write_copy(&dir, &name, &image.bytes) {
+            fresh.push(dir.join(name));
+        }
     }
-    evict(&dir, caps.store);
+    evict(&dir, caps.store, &fresh);
 }
 
 /// The kept copy for a reference the live file no longer answers for, read with the route's checks and version
@@ -90,16 +94,19 @@ pub(crate) fn load_kept(data_root: &Path, thread_id: Uuid, reference: &str, limi
 
 /// Write one copy whole or not at all: a temp file in the same folder, renamed over any older copy of the same
 /// reference, so a reader never sees half a picture and a re-shown picture keeps its newest version.
-fn write_copy(dir: &Path, name: &str, bytes: &[u8]) {
+fn write_copy(dir: &Path, name: &str, bytes: &[u8]) -> bool {
     let temp = dir.join(format!(".{name}.{}", Uuid::now_v7().simple()));
     if std::fs::write(&temp, bytes).is_ok() && std::fs::rename(&temp, dir.join(name)).is_ok() {
-        return;
+        return true;
     }
     let _ = std::fs::remove_file(&temp);
+    false
 }
 
 /// Drop the oldest copies until the store is under `cap`. Only this module's own files count: `<hash>.img`.
-fn evict(dir: &Path, cap: u64) {
+/// Copies this pass just wrote go last, in write order: they can share one modified time, and the newest
+/// message's pictures are the ones worth keeping.
+fn evict(dir: &Path, cap: u64, fresh: &[PathBuf]) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut copies: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
         .flatten()
@@ -113,7 +120,10 @@ fn evict(dir: &Path, cap: u64) {
     if total <= cap {
         return;
     }
-    copies.sort_by_key(|(modified, _, _)| *modified);
+    copies.sort_by_key(|(modified, _, path)| match fresh.iter().position(|kept| kept == path) {
+        Some(order) => (1, std::time::SystemTime::UNIX_EPOCH, order),
+        None => (0, *modified, 0),
+    });
     for (_, len, path) in copies {
         if total <= cap {
             break;
@@ -134,7 +144,7 @@ fn references(text: &str) -> Vec<String> {
     let mut fence: Option<(u8, usize)> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        let marker = [b'`', b'~'].into_iter().find(|mark| trimmed.bytes().take_while(|byte| byte == mark).count() >= 3);
+        let marker = (*b"`~").into_iter().find(|mark| trimmed.bytes().take_while(|byte| byte == mark).count() >= 3);
         if let Some(mark) = marker {
             let run = trimmed.bytes().take_while(|byte| *byte == mark).count();
             match fence {
