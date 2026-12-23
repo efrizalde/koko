@@ -1229,12 +1229,8 @@ impl PiSession {
                     st.activity_revision += 1;
                 }
                 let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("retrying ({reason})"),
-                    data: Some(crate::retry_notice_data(reason)),
-                })
-                .await;
+                let (text, data) = retry_notice(&v, reason);
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
             }
             "auto_retry_end" => {
                 let mut st = self.state.lock().await;
@@ -2112,6 +2108,36 @@ fn omp_runtime_status(status: &str) -> RuntimeTaskStatus {
         "waiting" | "idle" | "parked" => RuntimeTaskStatus::Waiting,
         _ => RuntimeTaskStatus::Running,
     }
+}
+
+/// A Pi or Oh My Pi retry wait, in the words a person reads. Both report
+/// `attempt`, `maxAttempts`, and `delayMs` on `auto_retry_start`; the wait
+/// and attempt lead so the clipped reason never pushes them off the line,
+/// and the same fields ride in the notice data for the live countdown.
+/// A frame missing the attempt or the delay keeps the plain notice as it was.
+fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
+    let reason = if reason.trim().is_empty() { "provider error" } else { reason };
+    let attempt = frame.get("attempt").and_then(Value::as_u64).filter(|attempt| *attempt > 0);
+    let delay_ms = frame.get("delayMs").and_then(Value::as_u64);
+    let (Some(attempt), Some(delay_ms)) = (attempt, delay_ms) else {
+        return (format!("retrying ({reason})"), crate::retry_notice_data(reason));
+    };
+    let max = frame.get("maxAttempts").and_then(Value::as_u64).filter(|max| *max >= attempt);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let of = max.map(|max| format!(" of {max}")).unwrap_or_default();
+    let reason_line = first_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    let mut retry = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    if let Some(max) = max {
+        retry["max_retries"] = json!(max);
+    }
+    data["retry"] = retry;
+    (format!("Retrying {wait} (attempt {attempt}{of}): {reason_line}"), data)
 }
 
 fn first_line(value: &str) -> String {
