@@ -113,8 +113,9 @@ test("the composer camera holds to record and the draft admits the clip", () => 
   const composer = read("../src/features/Composer.tsx");
   assert.match(composer, /onAttachVideo=\{landVideo\}/);
   assert.match(composer, /maxVideoBytes=\{/);
-  // The clip joins through the same budget admission as a photo.
-  assert.equal(composer.match(/admitFiles\(/g).length, 4);
+  // The clip joins through the same budget admission as a photo, a
+  // picked file, a re-attached file, a menu pick, and a pasted file.
+  assert.equal(composer.match(/admitFiles\(/g).length, 5);
 });
 
 test("the app declares microphone access for recorded sound", () => {
