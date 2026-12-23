@@ -62,11 +62,13 @@ export function ringArc({ size, radius, strokeWidth, fraction, half }: { size: n
   const f = Math.min(1, Math.max(0, fraction)), c = size / 2, angle = f * 2 * Math.PI
   const point = (a: number) => `${(c + radius * Math.sin(a)).toFixed(3)} ${(c - radius * Math.cos(a)).toFixed(3)}`
   // Leave room for the rounded caps and a small gap on each side.
-  const inset = strokeWidth / radius
-  const start = (half === 'top' ? -Math.PI / 2 : Math.PI / 2) + inset
-  const sweep = f * (Math.PI - 2 * inset)
+  // Split the drawable circumference 40/60 between the 5h and weekly windows.
+  const available = 2 * Math.PI - 4 * strokeWidth / radius
+  const span = available * (half === 'top' ? 0.4 : 0.6)
+  const start = (half === 'top' ? 0 : Math.PI) - span / 2
+  const sweep = f * span
   const d = half
-    ? `M ${point(start)} A ${radius} ${radius} 0 0 1 ${point(start + sweep)}`
+    ? `M ${point(start)} A ${radius} ${radius} 0 ${sweep > Math.PI ? 1 : 0} 1 ${point(start + sweep)}`
     : f >= 0.9999
     ? `M ${point(0)} A ${radius} ${radius} 0 1 1 ${point(Math.PI)} A ${radius} ${radius} 0 1 1 ${point(0)}`
     : `M ${point(0)} A ${radius} ${radius} 0 ${f > 0.5 ? 1 : 0} 1 ${point(angle)}`
