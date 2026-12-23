@@ -13,6 +13,14 @@ export function visibleSavedSessions<S>(list: SavedSessionsList<S>, scope: strin
   return list.scope === scope ? list.sessions : [];
 }
 
+// The empty state only speaks when the load actually answered with no rows.
+// A scoped error with no rows is the sole state, so "no sessions yet" never
+// contradicts a failed load. Rows on screen keep the empty state hidden too,
+// which leaves a same-scope search failure as rows plus its error banner.
+export function savedSessionsShowsEmpty(sessionCount: number, scopedError: string): boolean {
+  return sessionCount === 0 && !scopedError;
+}
+
 export function savedSessionsCursor<S>(
   list: SavedSessionsList<S>,
   scope: string,

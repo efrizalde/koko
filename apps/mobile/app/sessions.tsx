@@ -14,6 +14,7 @@ import { machineClient } from "../src/state/machineRequests";
 import {
   appendSavedSessionsPage,
   savedSessionsCursor,
+  savedSessionsShowsEmpty,
   visibleSavedSessions,
   type SavedSessionsList,
 } from "../src/state/savedSessionsModel";
@@ -51,6 +52,7 @@ export default function Sessions() {
   const loadRef = useRef(0);
   const sessions = visibleSavedSessions(list, scope);
   const cursor = savedSessionsCursor(list, scope, query);
+  const scopedError = error?.scope === scope ? error.message : "";
   const agent = providers.find((p) => p.kind === provider);
   const unavailable = agent && !agent.available;
   useEffect(() => {
@@ -148,7 +150,7 @@ export default function Sessions() {
           }))}
         />
       </Section>
-      <ErrorBanner error={error?.scope === scope ? error.message : ""} />
+      <ErrorBanner error={scopedError} />
       {unavailable ? (
         <Empty
           icon="exclamationmark.circle"
@@ -166,13 +168,13 @@ export default function Sessions() {
             ))}
           </LoadingPlaceholder>
         </Section>
-      ) : !sessions.length ? (
+      ) : savedSessionsShowsEmpty(sessions.length, scopedError) ? (
         <Empty
           icon="clock"
           title={query ? `No sessions match “${query}”` : "No sessions yet"}
           detail={query ? "Try another title or project." : `Sessions ${agent?.display_name ?? "this agent"} saves on your computer show up here.`}
         />
-      ) : (
+      ) : !sessions.length ? null : (
         <Section title="Sessions">
           {sessions.map((s) => (
             <ListRow
