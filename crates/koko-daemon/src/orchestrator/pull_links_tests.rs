@@ -10,7 +10,7 @@ fn shell_call(fixture: &Fixture, thread: &Thread, turn: TurnId, id: &str, input:
         .emit(
             thread.id,
             Some(turn),
-            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error: false },
+            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error: false, result_unknown: false },
         )
         .unwrap();
 }

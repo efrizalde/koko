@@ -500,6 +500,7 @@ mod tests {
             output_omitted: false,
             stream_omitted: false,
             is_error,
+            result_unknown: false,
             complete,
             at: chrono::Utc::now(),
             mcp_app: None,

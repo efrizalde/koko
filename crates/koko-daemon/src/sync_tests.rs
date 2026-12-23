@@ -751,6 +751,7 @@ async fn a_first_load_stays_inside_its_transfer_budget() {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -882,6 +883,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             );
             // Image bytes never count.
@@ -900,6 +902,7 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             );
         }

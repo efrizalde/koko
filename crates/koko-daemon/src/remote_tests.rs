@@ -966,6 +966,7 @@ async fn compact_event_subscription_defers_large_tool_output_to_exact_rpc() {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: true,
+                result_unknown: false,
             },
         )
         .unwrap();
@@ -2145,6 +2146,7 @@ async fn artifacts_paginate_receipts_and_confine_isolated_previews() {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: index == 1,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -2162,6 +2164,7 @@ async fn artifacts_paginate_receipts_and_confine_isolated_previews() {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: true,
+                result_unknown: false,
             },
         )
         .unwrap();
@@ -2598,6 +2601,7 @@ async fn tool_hydration_preserves_snapshot_and_reused_call_identity_over_real_rp
         output_omitted: false,
         stream_recoverable: false,
         is_error: true,
+        result_unknown: false,
     })
     .seq;
     let corrected = json!({"stdout": "corrected é😀\n".repeat(1000)});
@@ -2607,6 +2611,7 @@ async fn tool_hydration_preserves_snapshot_and_reused_call_identity_over_real_rp
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     let second = append(start()).seq;
     let b = json!({"stdout": "second é😀\n".repeat(1000)});
@@ -2616,6 +2621,7 @@ async fn tool_hydration_preserves_snapshot_and_reused_call_identity_over_real_rp
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     let client = host.client().await;
     let params = ThreadsGetParams { thread_id: thread.id, transcript_limit: Some(60), through_seq: Some(barrier), ..Default::default() };

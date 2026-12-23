@@ -3957,6 +3957,11 @@ pub enum TranscriptEntry {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stream_omitted: bool,
         is_error: bool,
+        /// The call never returned a result (see the completion event), so
+        /// whether it ran is unknown. Clients label the row result unknown
+        /// instead of failed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result_unknown: bool,
         complete: bool,
         at: DateTime<Utc>,
         /// The MCP App this call opened (`McpAppAttached`). Older clients show the plain result.

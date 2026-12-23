@@ -1566,6 +1566,8 @@ export type TranscriptEntry =
       /** Settled output deltas exist in the event log but were not inlined here. */
       stream_omitted?: boolean;
       is_error: boolean;
+      /** The call never returned a result, so whether it ran is unknown. */
+      result_unknown?: boolean;
       complete: boolean;
       at: DateTime;
       /** The MCP App this call opened; older daemons never send it. */
@@ -1971,6 +1973,8 @@ export type EventPayload =
       /** This daemon can reconstruct the exact persisted output-delta stream. */
       stream_recoverable?: boolean;
       is_error: boolean;
+      /** No result was recorded: the agent exited before the tool returned. */
+      result_unknown?: boolean;
     }
   | { kind: "runtime_task_started"; task: RuntimeTask }
   | { kind: "runtime_task_updated"; task: RuntimeTask }

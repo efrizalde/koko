@@ -1454,3 +1454,22 @@ test("numbered provider retries distinguish capacity from a dropped link without
   assert.equal(notice(disconnected), text)
   assert.equal(notice(capacity, false), text)
 })
+
+test("a result unknown mark folds live, seeds from history, and a real result clears it", () => {
+  const live = fold([
+    start,
+    { kind: "tool_call_started", call: readTool("read-1"), origin: ROOT },
+    { kind: "tool_call_completed", tool_call_id: "read-1", output: "The agent exited before finishing this tool call.", is_error: true, result_unknown: true },
+  ])
+  assert.equal(live.blocks.find((block) => block.kind === "tool").resultUnknown, true)
+  const replayed = applyEvent(live, { seq: 99, turn_id: T, at: AT, kind: "tool_call_completed", tool_call_id: "read-1", output: "done", is_error: false })
+  assert.equal(replayed.blocks.find((block) => block.kind === "tool").resultUnknown, false)
+  const seeded = seedFromGet({
+    thread: { id: "t", last_seq: 2 },
+    transcript: [
+      { role: "tool_call", turn_id: T, seq: 2, origin: ROOT, call: readTool("read-1"), output: "unknown", is_error: true, result_unknown: true, complete: true, at: AT },
+    ],
+    pending_approvals: [],
+  })
+  assert.equal(seeded.blocks[0].resultUnknown, true)
+})
