@@ -363,8 +363,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       const dayKey = dates.timestamp(turn, at).day
       const startsDay = !!at && ((!hasEarlier && i === 0) || (i > 0 && dayKey !== previousDayKey))
       previousDayKey = dayKey
-      const running = turn.running || (i === turns.length - 1 && threadRunning && !turn.end)
       const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
+      // A resumed segment can lack an end marker after a newer turn takes over.
+      const running = isLast && (turn.running || (threadRunning && !turn.end))
       const diff = !running && lastOfTurn && turn.end ? loadedTurnDiff(threadId, turn.turnId) : undefined
       const expanded = diff && diff.files.length > 0
         ? readRowState(pane.id, rowStateScope, turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`, !turn.discarded)
@@ -679,7 +680,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const logicalEstimates = useMemo(() => [hasEarlier ? 48 : 16, ...estimates, OVERLAY_FALLBACK + OVERLAY_GAP], [estimates, hasEarlier])
   const nativeWindow = useSparseList(logicalKeys, logicalEstimates, `${threadId}:${paneWidth}:${t.variant}`)
   const pinnedCandidates = useMemo(() => rows.flatMap((row,index) => {
-    const live = row.turn.running || (threadRunning && row.turn === turns.at(-1))
+    const live = (row.turn === turns.at(-1) && (row.turn.running || threadRunning))
     const until = freshUntil.get(row.turn) ?? 0
     return live || (until > now && until < now + 6000) ? [{ index: index + 1, live, until }] : []
   }), [rows, threadRunning, turns, freshUntil])
@@ -1021,7 +1022,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
-            const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || row.turn.running || (threadRunning && row.turn === turns.at(-1)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
+            const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || (row.turn === turns.at(-1) && (row.turn.running || threadRunning)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
             const node = materializeRowNode(row.node)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
             // Only an unmounted placeholder uses the measured height.
