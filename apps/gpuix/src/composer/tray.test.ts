@@ -41,6 +41,13 @@ test('a prompt of only skills, mentions or files names them', () => {
   expect(queuedPreview({ parts: [] }).text).toBe('Queued follow-up')
 })
 
+// A long path keeps its folder and file name: end truncation in the row would
+// cut the name that tells two queued rows apart.
+test('a long file path keeps its folder and file name', () => {
+  const preview = queuedPreview({ parts: [{ type: 'text', text: 'review this' }, { type: 'file_mention', path: 'apps/gpuix/src/requests/ComposerTray.tsx' }] })
+  expect(preview.detail).toBe('@…/requests/ComposerTray.tsx')
+})
+
 test('a command loses its cd prefix and keeps the folder', () => {
   expect(commandSummary('cd /Users/me/projects/ade-motion-fps/apps/gpuix && MOTION_SHOTS=1 bun scripts/x.ts')).toEqual({ text: 'MOTION_SHOTS=1 bun scripts/x.ts', folder: 'gpuix' })
   expect(commandSummary('cd "/tmp/with space/" ; cd sub && make')).toEqual({ text: 'make', folder: 'sub' })

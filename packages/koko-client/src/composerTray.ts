@@ -22,11 +22,22 @@ export interface QueuedPreview {
 
 const isImageAttachment = (part: ContentPart) => part.type === "attachment" && part.media_type.startsWith("image/");
 
+/**
+ * A file path for a one-line row. Short paths read whole; a long one keeps its folder and file name
+ * (`…/requests/ComposerTray.tsx`), since end truncation would cut the name that tells rows apart.
+ */
+function fileLabel(path: string): string {
+  if (path.length <= 32) return `@${path}`;
+  const segments = path.split(/[\\/]+/).filter(Boolean);
+  const tail = segments.slice(-2).join("/");
+  return tail.length <= 30 ? `@…/${tail}` : `@…/${segments[segments.length - 1] ?? path}`;
+}
+
 /** How a non-text part reads inside a one-line preview: `@src/a.ts`, `$review`, `@Notes`, the file name. */
 function partLabel(part: ContentPart): string | null {
   switch (part.type) {
     case "file_mention":
-      return `@${part.path}`;
+      return fileLabel(part.path);
     case "skill":
       return `$${part.name}`;
     case "mention":
@@ -64,6 +75,22 @@ export function queuedPreview(message: Pick<UserMessage, "parts">): QueuedPrevie
   if (labels.length) return { text: labels.join(" "), detail: null, kind: "prompt", images, imageCount, imagesOnly: false };
   if (imageCount) return { text: imageCount === 1 ? "Image" : `${imageCount} images`, detail: null, kind: "prompt", images, imageCount, imagesOnly: true };
   return { text: "Queued follow-up", detail: null, kind: "prompt", images, imageCount, imagesOnly: false };
+}
+
+/**
+ * The mobile queued row title: the words, then the mention labels. The title clips at three lines, so a long
+ * prompt gives way first: its words cap to keep the whole title near 90 characters, about three narrow lines,
+ * and the labels land inside the clip instead of past it. Update rows keep their detail whole, as before.
+ */
+export function queuedRowTitle(preview: Pick<QueuedPreview, "text" | "detail" | "kind">): string {
+  if (!preview.detail) return preview.text;
+  if (preview.kind !== "prompt") return `${preview.text} ${preview.detail}`;
+  const room = Math.max(90 - preview.detail.length - 2, 16);
+  if (preview.text.length <= room) return `${preview.text} ${preview.detail}`;
+  const cut = preview.text.slice(0, room);
+  const boundary = cut.lastIndexOf(" ");
+  const words = (boundary > room * 0.6 ? cut.slice(0, boundary) : cut).trimEnd();
+  return `${words}… ${preview.detail}`;
 }
 
 /**
