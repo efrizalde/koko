@@ -5,14 +5,15 @@ import { useRef, useState, type ReactNode } from 'react'
 import { nativeCapabilities } from '../native/api.ts'
 import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
 import { readClipboardText, writeClipboardText } from '../platform/os.ts'
-import { claimEditClick, editReplacement, editRows, selectedText, type EditAction, type EditMenuState } from './editMenuModel.ts'
+import { claimEditClick, editReplacement, editRows, editValue, selectedText, type EditAction, type EditMenuState } from './editMenuModel.ts'
 
 // Attach onAuxClick to a wrapper around the field, not the raw input: the
 // native input does not receive aux clicks, the wrapper does (kit Field does
 // the same). A container menu behind the field must also yield while the
 // field is open, since aux click propagation is not stopped.
 export function useEditMenu(opts: {
-  value: string
+  /** A getter for ref-held values (secret fields), read at click time. */
+  value: string | (() => string)
   disabled?: boolean
   secure?: boolean
   testId?: string
@@ -22,7 +23,7 @@ export function useEditMenu(opts: {
   const { renderer } = useGpuix()
   const [at, setAt] = useState<{ x: number; y: number } | null>(null)
   const openRef = useRef(false)
-  const [state, setState] = useState<EditMenuState>({ value: opts.value, start: 0, end: 0 })
+  const [state, setState] = useState<EditMenuState>({ value: '', start: 0, end: 0 })
   const caps = () => { try { return renderer ? nativeCapabilities(renderer) : null } catch { return null } }
   const onAuxClick = (e: { isRightClick?: boolean; button?: number; x?: number; y?: number; stopPropagation?: () => void }) => {
     // The innermost editable target wins over a container menu behind the field.
@@ -31,7 +32,7 @@ export function useEditMenu(opts: {
     const id = opts.elementId()
     let start = 0, end = 0
     try { const sel = id != null ? caps()?.getInputSelection(id) : null; if (sel) { start = Math.min(sel.start, sel.end); end = Math.max(sel.start, sel.end) } } catch { /* no selection known */ }
-    setState({ value: opts.value, start, end, disabled: opts.disabled, secure: opts.secure })
+    setState({ value: editValue(opts.value), start, end, disabled: opts.disabled, secure: opts.secure })
     setAt({ x: e.x ?? 0, y: e.y ?? 0 })
     void readClipboardText().then(text => setState(s => ({ ...s, clipboardHasText: text.length > 0 }))).catch(() => setState(s => ({ ...s, clipboardHasText: false })))
   }
@@ -47,7 +48,7 @@ export function useEditMenu(opts: {
     }
     if (action === 'select-all') {
       opts.focus()
-      try { if (id != null) api?.setInputSelection(id, 0, opts.value.length, false) } catch { /* field unmounted */ }
+      try { if (id != null) api?.setInputSelection(id, 0, state.value.length, false) } catch { /* field unmounted */ }
       return
     }
     if (action === 'paste') {

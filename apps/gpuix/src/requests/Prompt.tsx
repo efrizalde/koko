@@ -2,11 +2,13 @@
 // passphrase, git credentials, or a yes/no on an unknown SSH host key). Always a closed form: the composer input hides, Esc is
 // ignored, it is never answered automatically, and it rises in even right after a keyboard answer (`PanelEnter always`). The value
 // lives in a ref, is cleared after sending and on unmount, and never reaches React state. Spec: `cards/spec.md` §2.
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import type { ApprovalRequest, PromptRequestInput, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { lockLine, passwordCopy, passwordMeta, passwordPurpose, wrongAnswerError } from '../../../../packages/koko-client/src/requestCards.ts'
 import { useApp } from '../state.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell } from '../kit/Field.tsx'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
@@ -76,6 +78,9 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const wrong = wrongAnswerError(input)
+  const { renderer } = useGpuix()
+  const promptInput = useRef<PublicInstance | null>(null)
+  const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: input.secret && !revealed, testId: 'prompt-input', elementId: () => promptInput.current?.id ?? null, focus: () => { if (promptInput.current) renderer?.focusElement?.(promptInput.current.id) } })
   const respond = async (send: boolean) => {
     if (busy || (send && !value.current)) return
     setBusy(true); setError('')
@@ -90,7 +95,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
       <FieldShell size="lg" focused={focused} style={{ marginTop: copy.label ? 6 : 12, paddingRight: canReveal ? 4 : undefined }} trailing={canReveal
         ? <Button variant="ghost" size="sm" testId="prompt-reveal" label={revealed ? `Hide ${copy.noun}` : `Show ${copy.noun}`} onClick={() => setRevealed((v) => !v)}>{revealed ? 'Hide' : 'Show'}</Button>
         : undefined}>
-        <div style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
+        <div onAuxClick={editMenu.onAuxClick} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
           {!hasValue && (
             <div style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
               <Label color={k.t.textPlaceholder} size={14} truncate>{copy.placeholder}</Label>
@@ -98,7 +103,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
           )}
           <input
             {...{ secure: input.secret && !revealed, spellcheck: false, autocomplete: 'off' }} autoFocus={autoFocus}
-            ref={ownerRef} testId="prompt-input" aria-label={copy.label ?? copy.placeholder} readOnly={busy}
+            ref={(el) => { ownerRef(el); promptInput.current = el }} testId="prompt-input" aria-label={copy.label ?? copy.placeholder} readOnly={busy}
             onFocus={() => { editableFocus.onFocus(); setFocused(true) }} onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
             onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }}
             onSubmit={() => void respond(true)}
@@ -106,6 +111,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
           />
         </div>
       </FieldShell>
+      {editMenu.menu}
       {wrong && !hasValue && <text testId="prompt-wrong" style={{ color: k.del, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginTop: 8, paddingLeft: 2, minWidth: 0 }}>{wrong}</text>}
       {input.secret && (
         <div testId="prompt-lock-line" style={{ display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 8, paddingLeft: 2, minWidth: 0 }}>
