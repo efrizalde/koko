@@ -109,8 +109,9 @@ test("the mobile composer shows and enforces the shared budget", () => {
   assert.match(composer, /Attachments \$\{budgetLabel\(budget\)\}/);
   assert.match(composer, /admitFiles\(budget, named\)/);
   assert.match(composer, /refused\.name\}: \$\{refused\.reason\}/);
-  // Camera captures, menu picks, and stale re-attach replacements are
-  // admitted through the same budget, and seeded context parts too.
-  assert.equal(composer.match(/admitFiles\(/g).length, 4);
+  // Camera captures, menu picks, stale re-attach replacements, and
+  // pasted files are admitted through the same budget, and seeded
+  // context parts too.
+  assert.equal(composer.match(/admitFiles\(/g).length, 5);
   assert.match(composer, /admitSeededParts\(/);
 });
