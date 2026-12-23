@@ -699,3 +699,27 @@ export function applyDraft(doc: FrontMatterDoc, draft: FmDraft): FmEditResult {
   if (draft.field === 'item') return applyEntryEdit(doc, { type: 'set-list-item', entryIndex, itemIndex: draft.itemIndex ?? -1, value: draft.text })
   return applyEntryEdit(doc, { type: 'set-scalar', entryIndex, value: draft.text })
 }
+
+// ---------------------------------------------------------------- folded panel ----
+
+/** One or two properties cost less open than a fold control hunt; more start folded (#1609). */
+export function frontMatterStartsOpen(count: number): boolean {
+  return count <= 2
+}
+
+const SUMMARY_KEYS = ['status', 'type', 'created']
+
+/**
+ * The folded header summary: the values people scan for, in a fixed order, scalar entries with a
+ * non-empty value only. Empty when none of them is present, so the header shows just the count.
+ */
+export function frontMatterSummary(doc: FrontMatterDoc): string {
+  const parts: string[] = []
+  for (const wanted of SUMMARY_KEYS) {
+    const entry = doc.entries.find((e) => e.key.toLowerCase() === wanted && e.kind === 'scalar' && e.scalar!.value.trim() !== '')
+    if (!entry) continue
+    const value = entry.scalar!.value.trim()
+    parts.push(`${entry.key}: ${value.length > 32 ? `${value.slice(0, 32)}…` : value}`)
+  }
+  return parts.join(' · ')
+}
