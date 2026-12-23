@@ -537,7 +537,7 @@ test("tool targets name the files, command or query a chip shows", () => {
   assert.deepEqual(toolTarget(call("shell", { command: `/bin/zsh -lc "pnpm typecheck"` })), { kind: "command", command: "pnpm typecheck" })
   assert.deepEqual(toolTarget(call("Bash", { command: "cat src/system.css" })), { kind: "files", paths: ["src/system.css"] }, "a reading command names its file")
   assert.deepEqual(toolTarget(call("Grep", { pattern: "chunkWork", path: "src" })), { kind: "query", query: "chunkWork", scope: "src" })
-  assert.deepEqual(toolTarget(call("Bash", { command: "rg useFresh src" })), { kind: "query", query: "useFresh" })
+  assert.deepEqual(toolTarget(call("Bash", { command: "rg useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
   assert.deepEqual(toolTarget(call("WebSearch", { query: "gpui list" })), { kind: "query", query: "gpui list", scope: "the web" })
   assert.equal(toolTarget(call("Bash", { command: "git status" })), null, "git status keeps its own label")
   assert.equal(toolTarget(call("TodoWrite", { todos: [] })), null)
@@ -642,4 +642,72 @@ test("patch targets come from the arguments even when the tool failed", () => {
   assert.deepEqual(toolTarget(call("apply_patch", { input: "*** Begin Patch\n*** Update File: a#1234\n*** End Patch" })), { kind: "files", paths: ["a#1234"] })
   assert.equal(toolTarget(call("write", { input })), null)
   assert.equal(toolTarget(call("edit", { input: "text\n[body]" })), null)
+})
+
+test("timed and priority wrapped commands name the wrapped program", () => {
+  const wrapped = [
+    "time bun test",
+    "time -p bun test",
+    "time --verbose bun test",
+    "time -f '%e seconds' bun test",
+    "time --format=%e bun test",
+    "time -o timing.txt bun test",
+    "time >timing.txt bun test",
+    "time 2> timing.txt bun test",
+    "/usr/bin/time bun test",
+    "nice bun test",
+    "nice -n 5 bun test",
+    "nice -n5 bun test",
+    "nice --adjustment=-5 bun test",
+    "nice -5 bun test",
+    "time nice -n 5 bun test",
+    "nice time -p bun test",
+    "time sudo bun test",
+  ]
+  for (const command of wrapped) {
+    const expected = command.includes("sudo") ? "sudo bun test" : "bun test"
+    assert.equal(toolLine(call("Bash", { command }), false).detail, expected, command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "command", command: expected }, command)
+  }
+  assert.deepEqual(toolTarget(call("Bash", { command: "cd /repo && time bun test" })), { kind: "command", command: "cd /repo && bun test" })
+  // Kind follows the program, so a timed read or search counts as one.
+  assert.deepEqual(toolLine(call("Bash", { command: "time cat src/a.ts" }), false), { verb: "Reading", detail: "src/a.ts", mono: true, kind: "read" })
+  assert.equal(toolLine(call("Bash", { command: "nice rg useFresh" }), false).kind, "search")
+  assert.equal(toolLine(call("Bash", { command: "time git status" }), false).detail, "repository status")
+  assert.equal(toolLine(call("Bash", { command: "sudo time cat src/a.ts" }), false).kind, "read")
+})
+
+test("an unrecognized wrapper keeps today's label exactly", () => {
+  for (const command of [
+    "time",
+    "time -p",
+    "time --bogus bun test",
+    "time -f",
+    "time FOO=bar bun test",
+    "nice",
+    "nice -n soon bun test",
+    "nice --bogus bun test",
+    "time nice --bogus bun test",
+  ]) {
+    assert.equal(toolLine(call("Bash", { command }), false).detail, command, command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "command", command }, command)
+  }
+})
+
+test("a search limited to a file pattern names the pattern when there is no folder", () => {
+  assert.equal(toolLine(call("Grep", { pattern: "useFresh", glob: "**/*.ts" }), false).detail, "for useFresh in **/*.ts")
+  assert.equal(toolLine(call("grep", { pattern: "useFresh", include: "*.ts" }), false).detail, "for useFresh in *.ts")
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh", glob: "**/*.ts" })), { kind: "query", query: "useFresh", scope: "**/*.ts" })
+  assert.deepEqual(toolTarget(call("grep", { pattern: "useFresh", include: "*.ts" })), { kind: "query", query: "useFresh", scope: "*.ts" })
+  // A folder wins over the pattern.
+  assert.equal(toolLine(call("Grep", { pattern: "useFresh", path: "src", glob: "*.ts" }), false).detail, "for useFresh in src")
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh", path: "src", glob: "*.ts" })), { kind: "query", query: "useFresh", scope: "src" })
+  assert.deepEqual(toolTarget(call("Grep", { pattern: "useFresh" })), { kind: "query", query: "useFresh" })
+  // Shell searches read the glob flag the same way.
+  for (const command of ["rg -g '*.ts' useFresh", "rg -g'*.ts' useFresh", "rg --glob '*.ts' useFresh", "rg --glob=*.ts useFresh"]) {
+    assert.equal(toolLine(call("Bash", { command }), false).detail, "for useFresh in *.ts", command)
+    assert.deepEqual(toolTarget(call("Bash", { command })), { kind: "query", query: "useFresh", scope: "*.ts" }, command)
+  }
+  assert.deepEqual(toolTarget(call("Bash", { command: "rg -g '*.ts' useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
+  assert.equal(toolLine(call("Bash", { command: "rg useFresh" }), false).detail, "for useFresh")
 })

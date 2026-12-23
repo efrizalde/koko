@@ -4,10 +4,12 @@
 // logged, or shown back. The target is checked as the name and file change
 // (`secrets.target`, no value), so a tracked or unignored file is refused with
 // guidance before anything is written.
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import type { SecretsTargetResult } from '../../../../packages/koko-client/src/types.ts'
 import { SECRET_REQUEST_COPY } from '../../../../packages/koko-client/src/secretRequest.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell, TextField } from '../kit/Field.tsx'
 import { Dialog, useDialogClose } from '../nav/overlay.tsx'
 import { problemLine } from '../problems/describe.ts'
@@ -45,6 +47,9 @@ function AddSecretSheet({ threadId, projectId, close, busy, setBusy }: { threadI
   const [focused, setFocused] = useState(false)
   const [hasValue, setHasValue] = useState(false)
   const [error, setError] = useState('')
+  const { renderer } = useGpuix()
+  const valueInput = useRef<PublicInstance | null>(null)
+  const editMenu = useEditMenu({ value: () => value.current, disabled: busy, secure: !revealed, testId: 'add-secret-value', elementId: () => valueInput.current?.id ?? null, focus: () => { if (valueInput.current) renderer?.focusElement?.(valueInput.current.id) } })
   const [check, setCheck] = useState<SecretsTargetResult | { error: string } | null>(null)
   const valid = NAME_RULE.test(name)
   const threadLive = useThreadLive(threadId), projectLive = useProjectLive(threadId ? null : projectId)
@@ -114,8 +119,11 @@ function AddSecretSheet({ threadId, projectId, close, busy, setBusy }: { threadI
         <FieldShell size="lg" focused={focused} style={{ paddingRight: 4 }} trailing={
           <Button variant="ghost" size="sm" testId="add-secret-reveal" label={revealed ? 'Hide value' : 'Show value'} onClick={() => setRevealed((v) => !v)}>{revealed ? 'Hide' : 'Show'}</Button>
         }>
-          <input {...{ secure: !revealed, spellcheck: false, autocomplete: 'off' }} testId="add-secret-value" aria-label="Secret value" readOnly={busy} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }} onSubmit={() => void save()} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 14, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+          <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
+          <input ref={valueInput} {...{ secure: !revealed, spellcheck: false, autocomplete: 'off' }} testId="add-secret-value" aria-label="Secret value" readOnly={busy} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }} onSubmit={() => void save()} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 14, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+          </div>
         </FieldShell>
+        {editMenu.menu}
       </div>
       {message && <Label color={failing ? t.red : t.textTertiary} size={12} lineHeight={17}>{message}</Label>}
       {error && <Label color={t.red} size={12} lineHeight={17}>{error}</Label>}

@@ -16,8 +16,8 @@ import { Alert, confirm } from "../ui/Alert";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
+import { cacheTurnDiff, cachedTurnDiff, clearTurnDiffs, hasCachedTurnDiff, turnDiffKey } from "../state/turnDiffs";
 
-const diffs = new Map<string, Diff | null>();
 const VISIBLE = 5;
 
 const STATUS: Record<string, { letter: string; tone: "positive" | "negative" | "warning" | "secondary" }> = {
@@ -42,7 +42,7 @@ function useCanUndo(threadId: string, turnId: string) {
 export async function rewindTurn(threadId: string, turnId: string, restoreFiles = true) {
   try {
     const result = await rpc("threads.revert", { thread_id: threadId, turn_id: turnId, restore_files: restoreFiles });
-    for (const key of [...diffs.keys()]) if (key.startsWith(`${threadId}:`)) diffs.delete(key);
+    clearTurnDiffs(threadId);
     await loadThread(threadId);
     showToast(rewindOutcomeText(result.files_restored ?? restoreFiles, result.conversation ?? "forked"));
     return result;
@@ -102,8 +102,8 @@ export async function regenerateReply(threadId: string) {
 
 export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId }: { threadId: string; turnId: string }) {
   const { colors } = useTheme();
-  const key = `${threadId}:${turnId}`;
-  const [diff, setDiff] = useState<Diff | null | undefined>(() => diffs.get(key));
+  const key = turnDiffKey(threadId, turnId);
+  const [diff, setDiff] = useState<Diff | null | undefined>(() => cachedTurnDiff(key));
   const [openChoice, setOpenChoice] = useState<boolean | null>(null);
   const [all, setAll] = useState(false);
   // A reverted turn's edits no longer exist in the workspace: the card says so itself, starts collapsed, and
@@ -114,17 +114,16 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
   const open = openChoice ?? !discarded;
   const canUndo = useCanUndo(threadId, turnId) && !discarded && !rewound;
   useEffect(() => {
-    if (diffs.has(key)) return setDiff(diffs.get(key));
+    if (hasCachedTurnDiff(key)) return setDiff(cachedTurnDiff(key));
     let alive = true;
     rpc("threads.diff", { thread_id: threadId, turn_id: turnId, include_patch: false })
       .then((result) => {
-        diffs.set(key, result);
-        if (diffs.size > 200) diffs.delete(diffs.keys().next().value!);
+        cacheTurnDiff(key, result);
         if (alive) setDiff(result);
       })
       .catch(() => {
         // No git, or the checkpoint is gone: no card.
-        diffs.set(key, null);
+        cacheTurnDiff(key, null);
         if (alive) setDiff(null);
       });
     return () => {

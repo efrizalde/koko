@@ -9,8 +9,16 @@ test('macOS: ⌘C ⌘V ⌘F ⌘End and ⌘A are the terminal\'s; ⌃C reaches th
   try {
     expect(terminalCommand(key('c', { cmd: true }))).toBe('copy')
     expect(terminalCommand(key('v', { cmd: true }))).toBe('paste')
+    expect(terminalCommand(key('v', { cmd: true, shift: true }))).toBe('paste')
     expect(terminalCommand(key('f', { cmd: true }))).toBe('find')
     expect(terminalCommand(key('end', { cmd: true }))).toBe('latest')
+    expect(terminalCommand(key('end', { cmd: true, shift: true }))).toBe('latest')
+    // Alt or Ctrl added to Cmd is a different chord, not copy, paste, find, or latest.
+    for (const k of ['c', 'v', 'f', 'end']) {
+      expect(terminalCommand(key(k, { cmd: true, alt: true }))).toBeNull()
+      expect(terminalCommand(key(k, { cmd: true, ctrl: true }))).toBeNull()
+    }
+    expect(terminalCommand(key('v', { cmd: true, ctrl: true, shift: true }))).toBeNull()
     expect(terminalViewportKey(key('a', { cmd: true }))).toBe('selectall')
     expect(terminalCommand(key('c', { ctrl: true }))).toBeNull()
     expect(terminalKey(key('c', { ctrl: true }))).toBe('\x03')

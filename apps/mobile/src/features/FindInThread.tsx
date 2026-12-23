@@ -8,11 +8,7 @@ import { Working } from "../ui/Working";
 // Closing hands the reading place back to the thread screen, which restores
 // it. The composer is never touched.
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
-import {
-  searchSegments,
-  searchTextMatch,
-} from "../../../../packages/koko-client/src/searchText";
+import { ScrollView, View } from "react-native";
 import {
   FIND_PAGE,
   FIND_RENDER_PAGE,
@@ -26,6 +22,7 @@ import type { ThreadFindHit } from "../state/protocol";
 import { problemFor, rpc } from "../state/runtime";
 import { IconButton, T, Tap } from "../ui/primitives";
 import { SearchField } from "../ui/Search";
+import { FindHighlightProvider, FindText } from "../ui/FindHighlight";
 import { radius, space, useTheme } from "../ui/theme";
 
 /** Typing settles this long before a search is sent. */
@@ -41,21 +38,11 @@ const whenLabel = (hit: ThreadFindHit): string => {
 
 /** The snippet with the match picked out, the way list search marks titles. */
 function Snippet({ hit, query }: { hit: ThreadFindHit; query: string }) {
-  const { colors } = useTheme();
-  const match = searchTextMatch(hit.snippet, query);
   return (
     <T variant="subhead" numberOfLines={2}>
-      {match
-        ? searchSegments(hit.snippet, match.ranges).map((segment, index) =>
-            segment.matched ? (
-              <Text key={index} style={{ color: colors.accent, fontWeight: "600" }}>
-                {segment.text}
-              </Text>
-            ) : (
-              segment.text
-            ),
-          )
-        : hit.snippet}
+      <FindHighlightProvider query={query}>
+        <FindText text={hit.snippet} />
+      </FindHighlightProvider>
     </T>
   );
 }
@@ -72,7 +59,7 @@ export function FindInThread({
   machineName: string;
   machineOpen: boolean;
   /** Picking or stepping to a result: the thread screen pages it in and scrolls to it. */
-  onJump: (hit: ThreadFindHit) => void;
+  onJump: (hit: ThreadFindHit, query: string) => void;
   onClose: () => void;
 }) {
   const { colors } = useTheme();
@@ -169,7 +156,7 @@ export function FindInThread({
     const hit = list[at];
     if (!hit) return;
     setIndex(at);
-    onJump(hit);
+    onJump(hit, searched);
   };
 
   const step = (backwards: boolean) => {
