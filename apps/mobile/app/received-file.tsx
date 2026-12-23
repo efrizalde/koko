@@ -1,6 +1,6 @@
-import { router } from "expo-router";
+import { router, usePreventRemove } from "expo-router";
 import { File } from "expo-file-system";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { formatBytes } from "../../../packages/koko-client/src/textPreview";
 import { admitFiles } from "../src/state/attachmentBudgetModel";
@@ -14,15 +14,17 @@ import { receivedFileRefusal, type ReceivedFile } from "../src/state/receivedFil
 import { errorText } from "../src/state/runtime";
 import { relativeTime } from "../src/state/threadList";
 import { useLists } from "../src/state/useLists";
+import { Busy } from "../src/ui/Busy";
 import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
 import { Button, Empty, ErrorBanner, Icon } from "../src/ui/primitives";
 import { ProviderMark } from "../src/ui/ProviderMark";
 import { gutter, space, useTheme } from "../src/ui/theme";
 
-// A file another app handed to Koko (#1675): shown once, attached to a
-// new or existing thread on a chosen machine, or cancelled with its
-// temporary copy. Attaching stages it like a picked file and lands in
-// that composer for review. Nothing sends from here.
+// A file another app handed to Koko (#1675): shown once and attached to
+// a new or existing thread on a chosen machine. Leaving without
+// attaching cancels and deletes the temporary copy. Attaching stages
+// it like a picked file and lands in that composer for review. Nothing
+// sends from here.
 export default function ReceivedFileScreen() {
   const file = usePendingReceivedFile();
   const lists = useLists(null);
@@ -30,6 +32,34 @@ export default function ReceivedFileScreen() {
   const { width } = useWindowDimensions();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const scroll = useRef<ScrollView>(null);
+
+  // Header back, swipe back, and Android back all pop this screen
+  // without touching the pending file, and the host will not push the
+  // same file twice, so leaving has to be the cancel: unmount drops
+  // the pending file and its copy. Attaching clears the pending file
+  // first, so the cleanup no-ops on that path.
+  const pending = useRef(file);
+  pending.current = file;
+  useEffect(
+    () => () => {
+      if (pending.current) clearPendingReceivedFile(pending.current, true);
+    },
+    [],
+  );
+
+  // Attaching copies the file; leaving mid-copy could delete the
+  // source under it. The rows already disable while busy, the back
+  // paths join them until the copy lands or fails.
+  const disablePrevention = useRef<() => void>(() => {});
+  const disable = usePreventRemove(!!busy, () => {});
+  disablePrevention.current = disable;
+
+  // The error banner sits under the file row at the top; a row far
+  // down the list would fail off screen without this.
+  useEffect(() => {
+    if (error) scroll.current?.scrollTo({ y: 0, animated: true });
+  }, [error]);
 
   // iOS names no size or type; the inbox copy itself reports its size.
   const sized = useMemo<ReceivedFile | null>(() => {
@@ -104,6 +134,7 @@ export default function ReceivedFileScreen() {
         target.owner,
       );
       // Staged: the queue owns its copy now, the received copy goes.
+      disablePrevention.current();
       clearPendingReceivedFile(file!, true);
       target.go();
     } catch (cause) {
@@ -141,6 +172,7 @@ export default function ReceivedFileScreen() {
 
   return (
     <ScrollView
+      ref={scroll}
       style={{ flex: 1, backgroundColor: colors.page }}
       contentContainerStyle={{ padding: gutter(width), paddingBottom: space["2xl"], flexGrow: 1 }}
     >
@@ -165,6 +197,8 @@ export default function ReceivedFileScreen() {
               <ListRow
                 title="New thread"
                 leading={<Icon name="square.and.pencil" size={20} color={colors.secondary} />}
+                trailing={busy === `new:${section.machineId ?? ""}` ? <Busy /> : undefined}
+                label={busy === `new:${section.machineId ?? ""}` ? "New thread, attaching" : undefined}
                 disabled={!!busy}
                 onPress={() => attachNew(section.machineId)}
               />
@@ -177,6 +211,12 @@ export default function ReceivedFileScreen() {
                     .join(" · ")}
                   meta={relativeTime(thread.updated_at)}
                   leading={<ProviderMark kind={thread.provider.kind} size={20} />}
+                  trailing={busy === thread.id ? <Busy /> : undefined}
+                  label={
+                    busy === thread.id
+                      ? `${thread.title || "Untitled conversation"}, attaching`
+                      : undefined
+                  }
                   disabled={!!busy}
                   onPress={() => attachThread(thread)}
                 />
@@ -185,11 +225,15 @@ export default function ReceivedFileScreen() {
           </View>
         ))
       ) : null}
-      <View style={{ paddingTop: space.lg, alignItems: "center" }}>
-        <Button role="plain" size="medium" disabled={!!busy} onPress={cancel}>
-          Cancel
-        </Button>
-      </View>
+      {/* Back is the cancel control. An in-screen Cancel only earns
+          its place when this screen is the root and has no back. */}
+      {!router.canGoBack() ? (
+        <View style={{ paddingTop: space.lg, alignItems: "center" }}>
+          <Button role="plain" size="medium" disabled={!!busy} onPress={cancel}>
+            Cancel
+          </Button>
+        </View>
+      ) : null}
     </ScrollView>
   );
 }

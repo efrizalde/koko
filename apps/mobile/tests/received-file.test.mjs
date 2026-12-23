@@ -138,3 +138,17 @@ test("ios document types copy into the inbox, never open in place", () => {
   assert.equal(plist.CFBundleDocumentTypes[0].LSHandlerRank, "Alternate");
   assert.deepEqual(plist.CFBundleDocumentTypes[0].LSItemContentTypes, [...RECEIVED_UTIS]);
 });
+
+test("leaving the screen without attaching cancels the pending file", () => {
+  const screen = readFileSync(path.join(mobileRoot, "app", "received-file.tsx"), "utf8");
+  // Header back, swipe back, and Android back pop the screen without
+  // clearing the pending file, and the host never pushes the same file
+  // twice, so unmount itself has to clear and delete it.
+  assert.match(screen, /useEffect\(\s*\(\) => \(\) => \{\s*if \(pending\.current\) clearPendingReceivedFile\(pending\.current, true\);/);
+  // Back is the one cancel control; the in-screen Cancel only shows
+  // when the screen is the root and has no back.
+  assert.match(screen, /\{!router\.canGoBack\(\) \? \(/);
+  // Leaving mid-copy is blocked, and the attaching row says so.
+  assert.match(screen, /usePreventRemove\(!!busy/);
+  assert.match(screen, /trailing=\{busy === thread\.id \? <Busy \/> : undefined\}/);
+});
