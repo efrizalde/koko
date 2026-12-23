@@ -6,6 +6,13 @@ import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { Button, Field, Icon, T, Tap, styles } from "../../ui/primitives";
 import { haptics } from "../../ui/haptics";
 import { radius, space, useTheme } from "../../ui/theme";
+import {
+  answerValues,
+  noteBesidePick,
+  pickAnswer,
+  typeAnswer,
+  type QuestionAnswer,
+} from "../../state/questionAnswer";
 
 /** Scrolls the surrounding question sheet back to this card's top, provided by the sheet when it holds
  *  this one card. Null outside a sheet (or with several cards, where the top is another card): the
@@ -105,7 +112,7 @@ export type CardQuestion = {
   custom?: boolean;
   secret?: boolean;
 };
-export type CardAnswer = { selected: string[]; custom: string };
+export type CardAnswer = QuestionAnswer;
 export function ApprovalCard({
   questions,
   answers,
@@ -174,26 +181,24 @@ export function ApprovalCard({
               multiple={question.multiple}
               selected={answer.selected}
               onChange={(selected) =>
-                onChange(question.id, {
-                  selected,
-                  custom: question.multiple ? answer.custom : "",
-                })
+                onChange(question.id, pickAnswer(question, answer, selected))
               }
             />
             {(question.custom || !question.options.length) && (
               <Field
                 label={
-                  question.options.length ? "Or write an answer" : "Your answer"
+                  !question.options.length
+                    ? "Your answer"
+                    : noteBesidePick(question) && answer.selected.length
+                      ? "Add a note"
+                      : "Or write an answer"
                 }
                 value={answer.custom}
                 editable={!busy}
                 secureTextEntry={question.secret}
                 multiline={!question.secret}
                 onChangeText={(custom) =>
-                  onChange(question.id, {
-                    selected: question.multiple ? answer.selected : [],
-                    custom,
-                  })
+                  onChange(question.id, typeAnswer(question, answer, custom))
                 }
               />
             )}
@@ -211,12 +216,10 @@ export function ApprovalCard({
               <T variant="footnote" tone="secondary">
                 {q.secret
                   ? "Answer hidden"
-                  : [
-                      ...(answers[q.id]?.selected ?? []),
-                      answers[q.id]?.custom ?? "",
-                    ]
-                      .filter(Boolean)
-                      .join(", ")}
+                  : answerValues(
+                      q,
+                      answers[q.id] ?? { selected: [], custom: "" },
+                    ).join(", ")}
               </T>
               <T variant="footnote" tone="accent">
                 Edit answer
