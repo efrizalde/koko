@@ -370,6 +370,7 @@ function RowLine({
   shimmer,
   chevron,
   trailing,
+  ariaLabel,
   onClick,
   testId,
   stem = false,
@@ -383,6 +384,8 @@ function RowLine({
   shimmer?: boolean
   chevron?: 'open' | 'closed' | 'forward'
   trailing?: React.ReactNode
+  /** Full row text for assistive tech when the visible label truncates. */
+  ariaLabel?: string
   onClick?: () => void
   testId?: string
   /** Its children are open below: the tree's stem starts under the icon. */
@@ -399,7 +402,7 @@ function RowLine({
       testId={testId}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
-      aria-label={onClick ? label : undefined}
+      aria-label={onClick ? (ariaLabel ?? label) : undefined}
       aria-expanded={chevron === 'open' ? true : chevron === 'closed' ? false : undefined}
       onClick={onClick}
       onKeyDown={onClick ? (e) => {
@@ -584,10 +587,11 @@ export function toolView(block: ToolBlock, active: boolean) {
   const itemResult = item && block.complete && !block.isError ? parseAgentItemResult(block.output) : null
   const screenshots = surface?.screenshots ?? responseImages(block.output).map((image) => image.source)
   const hasText = surface ? surfaceHasOutputText(block.output) : hasOutputText(block.output, block.stream)
-  // A call that never returned is not a failure: keep the plain verb and
-  // name the unknown result on the same line.
+  // A call that never returned is not a failure: keep the plain verb here.
+  // Rows render "Result unknown" as a trailing label that never truncates,
+  // so a long command cannot ellipsize the mark away.
   const labelError = block.isError && !block.resultUnknown
-  const baseLabel = isPreviewOpenTool(block.call.name)
+  const label = isPreviewOpenTool(block.call.name)
     ? previewToolLabel(block.call.input, complete, labelError)
     : orchestration
       ? orchestrationLabel(orchestration, complete, labelError)
@@ -596,7 +600,6 @@ export function toolView(block: ToolBlock, active: boolean) {
         : surface
           ? surfaceLabel(surface, block.call.input, complete, labelError)
           : workLabel(activity, block.call.name, complete, labelError)
-  const label = block.resultUnknown ? `${baseLabel}, result unknown` : baseLabel
   const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted ||
     (complete && activity.kind === 'command' && block.output != null) ||
     (complete && !block.isError && !surface && !item && !!toolDiff(activity.kind, block.call.input, block.output))
@@ -637,13 +640,19 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         label={view.label}
         labelColor={tone}
         shimmer={!block.complete || active}
+        ariaLabel={block.resultUnknown ? `${view.label}, result unknown` : undefined}
         trailing={
-          ctx.signIn?.get(block.call.id) ? (
-            <SignInChip callId={block.call.id} threadId={ctx.threadId} recipe={ctx.signIn.get(block.call.id)!} />
-          ) : view.surface?.app && !view.label.endsWith(view.surface.app) ? (
-            <Label color={muted(t, 0.55)} size={11}>
-              {view.surface.app}
-            </Label>
+          block.resultUnknown || ctx.signIn?.get(block.call.id) || (view.surface?.app && !view.label.endsWith(view.surface.app)) ? (
+            <>
+              {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={ROW_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
+              {ctx.signIn?.get(block.call.id) ? (
+                <SignInChip callId={block.call.id} threadId={ctx.threadId} recipe={ctx.signIn.get(block.call.id)!} />
+              ) : view.surface?.app && !view.label.endsWith(view.surface.app) ? (
+                <Label color={muted(t, 0.55)} size={11} style={{ flexShrink: 0 }}>
+                  {view.surface.app}
+                </Label>
+              ) : null}
+            </>
           ) : undefined
         }
         chevron={opensActivity ? 'forward' : canExpand ? (open ? 'open' : 'closed') : undefined}

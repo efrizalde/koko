@@ -214,7 +214,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
           role={toggle ? 'button' : undefined}
           tabIndex={toggle ? 0 : undefined}
           aria-expanded={toggle ? open : undefined}
-          aria-label={toggle ? verb : undefined}
+          aria-label={toggle ? (block.resultUnknown ? `${verb}, result unknown` : verb) : undefined}
           onClick={toggle}
           onKeyDown={toggle ? (e) => {
             const k = e.key?.toLowerCase()
@@ -225,7 +225,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
           } : undefined}
           style={{ display: 'flex', flexShrink: target ? 0 : 1, minWidth: 0, cursor: toggle ? 'pointer' : 'default' }}
         >
-          {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError ? tone : t.text } }}>{verb}</Label>}
+          {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError && !block.resultUnknown ? tone : t.text } }}>{verb}</Label>}
         </div>
         {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
         {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
