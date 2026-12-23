@@ -57,9 +57,19 @@ impl Orchestrator {
 
     /// Close open tool calls on one thread as failed with `wording`.
     /// `root_only` leaves nested subagent calls to the child's own log;
-    /// `turn` limits the closure to one turn's calls. Returns how many closed.
-    pub(super) fn close_open_tool_calls(&self, thread_id: ThreadId, turn: Option<TurnId>, root_only: bool, wording: &str) -> Result<usize> {
-        self.close_open_tool_calls_except(thread_id, turn, root_only, wording, &HashSet::new())
+    /// `turn` limits the closure to one turn's calls. `result_unknown`
+    /// marks calls whose outcome nobody saw (the agent exited, the daemon
+    /// stopped or restarted); a stop the person initiated never marks.
+    /// Returns how many closed.
+    pub(super) fn close_open_tool_calls(
+        &self,
+        thread_id: ThreadId,
+        turn: Option<TurnId>,
+        root_only: bool,
+        wording: &str,
+        result_unknown: bool,
+    ) -> Result<usize> {
+        self.close_open_tool_calls_except(thread_id, turn, root_only, wording, result_unknown, &HashSet::new())
     }
 
     /// [`Self::close_open_tool_calls`], sparing calls that launched work still
@@ -70,11 +80,12 @@ impl Orchestrator {
         turn: Option<TurnId>,
         root_only: bool,
         wording: &str,
+        result_unknown: bool,
         exclude: &HashSet<String>,
     ) -> Result<usize> {
         let open = self.inner.store.open_work(thread_id)?;
         let calls: Vec<_> = open.tool_calls.into_iter().filter(|call| !exclude.contains(&call.id)).collect();
-        self.close_tool_calls(thread_id, &calls, turn, root_only, wording)
+        self.close_tool_calls(thread_id, &calls, turn, root_only, wording, result_unknown)
     }
 
     /// Close a settling turn's open root tool calls, sparing the calls that
@@ -87,6 +98,7 @@ impl Orchestrator {
         live: &LiveSession,
         turn_id: TurnId,
         wording: &str,
+        result_unknown: bool,
     ) -> Result<usize> {
         let (launch_calls, active_tasks): (HashSet<String>, HashSet<String>) = {
             let tasks = live.tasks.lock().await;
@@ -102,7 +114,7 @@ impl Orchestrator {
             .filter(|call| !launch_calls.contains(&call.id))
             .filter(|call| call.origin_task_id.as_ref().is_none_or(|task| !active_tasks.contains(task)))
             .collect();
-        self.close_tool_calls(thread_id, &calls, Some(turn_id), false, wording)
+        self.close_tool_calls(thread_id, &calls, Some(turn_id), false, wording, result_unknown)
     }
 
     fn close_tool_calls(
@@ -112,6 +124,7 @@ impl Orchestrator {
         turn: Option<TurnId>,
         root_only: bool,
         wording: &str,
+        result_unknown: bool,
     ) -> Result<usize> {
         let mut closed = 0;
         for call in calls {
@@ -130,6 +143,7 @@ impl Orchestrator {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: true,
+                    result_unknown,
                 },
             )?;
             closed += 1;
@@ -169,7 +183,7 @@ impl Orchestrator {
         // turn ends and a root's nested copies close before the task row does.
         for scan in &scans {
             if scan.thread.status != ThreadStatus::Archived {
-                self.close_tool_calls(scan.thread.id, &scan.tool_calls, None, false, RESTART_TOOL_UNKNOWN)?;
+                self.close_tool_calls(scan.thread.id, &scan.tool_calls, None, false, RESTART_TOOL_UNKNOWN, true)?;
             }
         }
 

@@ -456,6 +456,7 @@ impl AgentDriver for OpencodeDriver {
             events: tx,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: None,
@@ -877,6 +878,80 @@ where
             }
             Err(failure) => return Err(failure.error),
         }
+    }
+}
+
+/// Epoch milliseconds now, for turning OpenCode's absolute retry time into a wait.
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
+}
+
+/// A retry wait OpenCode reported, in the words a person reads. Both APIs
+/// report the upcoming attempt and the absolute epoch-millisecond time of
+/// the next try (`next` on 1.x, `at` on 2.x); the wait and attempt lead so
+/// the clipped reason never pushes them off the line, and the same fields
+/// ride in the notice data for the live countdown. A report missing the
+/// attempt or the time keeps the plain notice as it was. A time already
+/// past is due now, never a negative wait.
+pub(super) fn retry_notice(attempt: Option<u64>, next_ms: Option<u64>, reason: &str, now_ms: u64) -> (String, Value) {
+    let (Some(attempt), Some(next_ms)) = (attempt.filter(|attempt| *attempt > 0), next_ms) else {
+        let reason = if reason.trim().is_empty() { "retrying" } else { reason };
+        return (reason.to_string(), crate::retry_notice_data(reason));
+    };
+    let delay_ms = next_ms.saturating_sub(now_ms);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let reason_line = reason_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    data["retry"] = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    let text = if reason_line.is_empty() {
+        format!("Retrying {wait} (attempt {attempt}).")
+    } else {
+        format!("Retrying {wait} (attempt {attempt}): {reason_line}")
+    };
+    (text, data)
+}
+
+/// The provider error as one clipped line, empty when there is none.
+fn reason_line(reason: &str) -> String {
+    reason.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").chars().take(120).collect()
+}
+
+/// A subagent waiting on a retry, for detail surfaces that do not tick:
+/// the attempt and the reason only, never a wait that would go stale.
+/// The transcript notice keeps the live countdown.
+pub(super) fn retry_detail(attempt: Option<u64>, reason: &str) -> String {
+    let reason_line = reason_line(reason);
+    match (attempt.filter(|attempt| *attempt > 0), reason_line.is_empty()) {
+        (Some(attempt), false) => format!("Retrying (attempt {attempt}): {reason_line}"),
+        (Some(attempt), true) => format!("Retrying (attempt {attempt})"),
+        (None, false) => reason_line,
+        (None, true) => "retrying".into(),
+    }
+}
+
+/// Why a compaction ran, in the trigger words clients read. OpenCode names
+/// its own (`auto`, `overflow`) and the asked-for one (`manual`); anything
+/// else is unknown and stays unsaid.
+pub(super) fn compaction_trigger(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("auto" | "automatic" | "overflow" | "threshold") => Some("auto"),
+        Some("manual") => Some("manual"),
+        _ => None,
+    }
+}
+
+/// The notice a finished compaction leaves: automatic reads differently
+/// from asked-for, and an unknown reason keeps the plain notice.
+pub(super) fn compacted_notice(trigger: Option<&str>) -> (String, Option<Value>) {
+    match trigger {
+        Some("auto") => ("Context compacted automatically".into(), Some(json!({ "trigger": "auto" }))),
+        Some("manual") => ("context compacted".into(), Some(json!({ "trigger": "manual" }))),
+        _ => ("context compacted".into(), None),
     }
 }
 
@@ -1329,6 +1404,9 @@ fn opencode_child_session(info: &Value, parent_id: Option<String>) -> Option<(St
 
 struct State {
     compact_operation: Option<String>,
+    /// A compaction Koko asked for has not been reported finished yet, so
+    /// the next `session.compacted` is the asked-for one, not automatic.
+    manual_compaction: bool,
     context_windows: HashMap<String, u64>,
     commands: Vec<koko_protocol::ProviderCommand>,
     session_id: Option<String>,
@@ -2095,10 +2173,12 @@ impl OpencodeSession {
                         st.turn_cost = None;
                     }
                     "retry" => {
-                        let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying").to_string();
+                        let msg = p.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("retrying");
+                        let attempt = p.pointer("/status/attempt").and_then(Value::as_u64);
+                        let next = p.pointer("/status/next").and_then(Value::as_u64);
+                        let (text, data) = retry_notice(attempt, next, msg, now_ms());
                         drop(st);
-                        let data = Some(crate::retry_notice_data(&msg));
-                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text: msg, data }).await;
+                        self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
                     }
                     _ => {}
                 }
@@ -2106,8 +2186,15 @@ impl OpencodeSession {
             "session.idle" => self.finish_turn_idle().await,
             "session.error" => self.handle_session_error(&p["error"]).await,
             "session.compacted" => {
-                self.state.lock().await.context_overflow = None;
-                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "context compacted".into(), data: None }).await
+                // 1.x does not name the trigger: a compaction Koko asked for
+                // is manual, one OpenCode ran on its own is automatic.
+                let manual = {
+                    let mut state = self.state.lock().await;
+                    state.context_overflow = None;
+                    std::mem::take(&mut state.manual_compaction)
+                };
+                let (text, data) = compacted_notice(Some(if manual { "manual" } else { "auto" }));
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text, data }).await
             }
             "todo.updated" => {
                 self.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "todo list updated".into(), data: Some(p.clone()) }).await
@@ -2150,8 +2237,10 @@ impl OpencodeSession {
                 match status {
                     "busy" => self.update_child(session_id, Some(RuntimeTaskStatus::Running), None, None, None, false).await,
                     "retry" => {
-                        let detail = properties.pointer("/status/message").and_then(Value::as_str).map(str::to_string);
-                        self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), detail, None, None, false).await;
+                        let msg = properties.pointer("/status/message").and_then(Value::as_str).unwrap_or("");
+                        let attempt = properties.pointer("/status/attempt").and_then(Value::as_u64);
+                        let detail = retry_detail(attempt, msg);
+                        self.update_child(session_id, Some(RuntimeTaskStatus::Waiting), Some(detail), None, None, false).await;
                     }
                     _ => {}
                 }
@@ -2569,6 +2658,7 @@ impl AgentSession for Handle {
             state.current_message_id = None;
             state.context_overflow = None;
             state.compact_operation = Some(operation.clone());
+            state.manual_compaction = true;
             (id, provider, model)
         };
         self.0.emit(DriverEvent::Notice { level: NoticeLevel::Info, text: "Compacting context…".into(), data: None }).await;
@@ -2580,6 +2670,10 @@ impl AgentSession for Handle {
                 return Ok(());
             }
             state.compact_operation = None;
+            if result.is_err() {
+                // No compaction is coming: the next one is not this ask.
+                state.manual_compaction = false;
+            }
             std::mem::take(&mut state.active)
         };
         result?;
@@ -2784,6 +2878,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: vec![],
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),
@@ -2909,6 +3004,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: vec![koko_protocol::ProviderCommand {
                     name: "review".into(),
                     description: "Review".into(),
@@ -3015,6 +3111,7 @@ mod tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),
@@ -3582,6 +3679,7 @@ pub(crate) mod compaction_tests {
             events,
             state: Mutex::new(State {
                 compact_operation: None,
+                manual_compaction: false,
                 commands: Vec::new(),
                 context_windows: HashMap::new(),
                 session_id: Some("root".into()),

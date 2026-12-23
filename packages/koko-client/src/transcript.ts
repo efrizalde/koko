@@ -82,6 +82,8 @@ export type Block =
       output: JsonValue | null
       outputOmitted?: boolean
       isError: boolean
+      /** The call never returned a result, so whether it ran is unknown. */
+      resultUnknown?: boolean
       complete: boolean
       /** The MCP App this call opened: the transcript shows the app in place of the call. */
       mcpApp?: McpApp
@@ -337,6 +339,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
         output: e.output ?? null,
         outputOmitted: e.output_omitted ?? false,
         isError: e.is_error,
+        resultUnknown: e.result_unknown ?? false,
         complete: e.complete,
         ...(e.mcp_app ? { mcpApp: e.mcp_app } : {}),
       }
@@ -683,6 +686,8 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         output: ev.output_omitted ? null : ev.output,
         outputOmitted: ev.output_omitted ?? false,
         isError: ev.is_error,
+        // A later real result replaces an earlier unknown mark.
+        resultUnknown: ev.result_unknown ?? false,
         complete: true,
       })
       break

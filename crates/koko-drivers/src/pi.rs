@@ -157,7 +157,11 @@ impl PiDriver {
                                 Vec::new()
                             }
                         },
-                        Flavor::Omp => omp_models(&bin, context).await,
+                        Flavor::Omp => {
+                            let (models, reason) = omp_models_with_reason(omp_catalog(&bin, context).await);
+                            status.unavailable_reason = reason;
+                            models
+                        }
                     };
                     for model in &status.models {
                         for effort in &model.efforts {
@@ -187,8 +191,24 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     }
 }
 
-async fn omp_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
-    omp_catalog(bin, context).await.unwrap_or_default()
+/// The catalog with a short reason when it is empty, so the picker can say why.
+/// The provider stays available either way: a thread can use its configured model.
+/// An empty list does not prove a sign-in problem, so the wording only asks to check.
+fn omp_models_with_reason(catalog: Option<Vec<ProviderModel>>) -> (Vec<ProviderModel>, Option<String>) {
+    match catalog {
+        Some(models) if !models.is_empty() => (models, None),
+        Some(models) => (
+            models,
+            Some(
+                "Oh My Pi listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        ),
+        None => (
+            Vec::new(),
+            Some("Oh My Pi's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+        ),
+    }
 }
 
 /// omp's chat models (`omp models ls --json`), or `None` when omp could not answer.
@@ -1209,12 +1229,8 @@ impl PiSession {
                     st.activity_revision += 1;
                 }
                 let reason = v.get("errorMessage").and_then(|e| e.as_str()).unwrap_or("provider error");
-                self.emit(DriverEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    text: format!("retrying ({reason})"),
-                    data: Some(crate::retry_notice_data(reason)),
-                })
-                .await;
+                let (text, data) = retry_notice(&v, reason);
+                self.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: Some(data) }).await;
             }
             "auto_retry_end" => {
                 let mut st = self.state.lock().await;
@@ -2094,6 +2110,36 @@ fn omp_runtime_status(status: &str) -> RuntimeTaskStatus {
     }
 }
 
+/// A Pi or Oh My Pi retry wait, in the words a person reads. Both report
+/// `attempt`, `maxAttempts`, and `delayMs` on `auto_retry_start`; the wait
+/// and attempt lead so the clipped reason never pushes them off the line,
+/// and the same fields ride in the notice data for the live countdown.
+/// A frame missing the attempt or the delay keeps the plain notice as it was.
+fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
+    let reason = if reason.trim().is_empty() { "provider error" } else { reason };
+    let attempt = frame.get("attempt").and_then(Value::as_u64).filter(|attempt| *attempt > 0);
+    let delay_ms = frame.get("delayMs").and_then(Value::as_u64);
+    let (Some(attempt), Some(delay_ms)) = (attempt, delay_ms) else {
+        return (format!("retrying ({reason})"), crate::retry_notice_data(reason));
+    };
+    let max = frame.get("maxAttempts").and_then(Value::as_u64).filter(|max| *max >= attempt);
+    let wait = match delay_ms {
+        0 => "now".to_string(),
+        ms if ms < 1_000 => "in under a second".to_string(),
+        ms if ms < 60_000 => format!("in {} s", ms.div_ceil(1_000)),
+        ms => format!("in {} min", ms.div_ceil(60_000)),
+    };
+    let of = max.map(|max| format!(" of {max}")).unwrap_or_default();
+    let reason_line = first_line(reason);
+    let mut data = crate::retry_notice_data(reason);
+    let mut retry = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
+    if let Some(max) = max {
+        retry["max_retries"] = json!(max);
+    }
+    data["retry"] = retry;
+    (format!("Retrying {wait} (attempt {attempt}{of}): {reason_line}"), data)
+}
+
 fn first_line(value: &str) -> String {
     value.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(value).chars().take(120).collect()
 }
@@ -2778,6 +2824,26 @@ pub(crate) mod tests {
         assert!(omp_configured_providers(&omp_models_from_json(br#"{"models":[]}"#).unwrap()).is_empty());
         assert!(omp_models_from_json(b"not json").is_none());
         assert!(omp_models_from_json(br#"{"error":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn omp_empty_or_unreadable_catalog_says_why() {
+        let (models, reason) = omp_models_with_reason(Some(Vec::new()));
+        assert!(models.is_empty());
+        let reason = reason.expect("an empty list carries a reason");
+        assert!(reason.contains("listed no models") && reason.contains("signed in") && reason.contains("refresh models"), "{reason}");
+
+        let (models, reason) = omp_models_with_reason(None);
+        assert!(models.is_empty());
+        let reason = reason.expect("a failed read carries a reason");
+        assert!(reason.contains("could not be listed") && reason.contains("configured model"), "{reason}");
+
+        let listed =
+            omp_models_from_json(br#"{"models":[{"provider":"apple","id":"on-device","selector":"apple/on-device","name":"Apple"}]}"#)
+                .unwrap();
+        let (models, reason) = omp_models_with_reason(Some(listed));
+        assert_eq!(models.len(), 1);
+        assert!(reason.is_none());
     }
 
     #[test]

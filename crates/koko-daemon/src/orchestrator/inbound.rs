@@ -576,7 +576,14 @@ impl Orchestrator {
         let _ = self.emit(
             thread.id,
             Some(turn_id),
-            EventPayload::ToolCallCompleted { tool_call_id: call_id, output, output_omitted: false, stream_recoverable: false, is_error },
+            EventPayload::ToolCallCompleted {
+                tool_call_id: call_id,
+                output,
+                output_omitted: false,
+                stream_recoverable: false,
+                is_error,
+                result_unknown: false,
+            },
         );
         let result = PeerToolCallResult { result: outcome?, inbound_thread_id: thread.id };
         self.inbound_remember(from, params.origin.operation_id, &result);

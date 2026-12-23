@@ -11,6 +11,7 @@ import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout 
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
+import { filterFiles } from '../pulls/changes/model.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -168,6 +169,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [branchBase, setBranchBase] = useState<string | null>(null)
   const [copying, setCopying] = useState(false)
   const [repoFilter, setRepoFilter] = useState<string | null>(null)
+  const [pathFilter, setPathFilter] = useState('')
   const [findQuery, setFindQuery] = useState('')
   const [findPatches, setFindPatches] = useState<Map<string, string>>(new Map())
   const [findTruncated, setFindTruncated] = useState(false)
@@ -349,7 +351,11 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
-  const files = useMemo(() => orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles), [allFiles, repoFilter])
+  const sourceFiles = useMemo(() => orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles), [allFiles, repoFilter])
+  // Path filter (#1624): narrows the visible list only. Stage, discard and
+  // commit still act on the files the person picks, or the whole tree.
+  const filtering = !path && pathFilter.trim().length > 0
+  const files = useMemo(() => filtering ? filterFiles(sourceFiles, pathFilter) : sourceFiles, [sourceFiles, filtering, pathFilter])
   // Selection follows the visible order and drops paths a refresh removed.
   const visiblePaths = useMemo(() => files.map((file) => file.path), [files])
   useEffect(() => {
@@ -489,6 +495,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     }
     if (repoFilter && (file.repo ?? '') !== repoFilter) { setRepoFilter(null); return }
     if (findQuery) { setFindQuery(''); return }
+    if (pathFilter) { setPathFilter(''); return }
     if (group && file.repo && collapsed.has(file.repo)) { expand(file.repo); return }
     if (focusSeeded.current !== focusRequest.nonce) {
       focusSeeded.current = focusRequest.nonce
@@ -499,7 +506,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     if (index < 0 || !listRef.current) return
     renderer?.scrollToItem?.(listRef.current.id, index)
     clearDiffFocus(focusRequest)
-  }, [acceptDiffFocus, mode, path, focusRequest, thread.id, source.kind, loaded, diff, diffSource, repoFilter, findQuery, group, collapsed, expand, rows, files, renderer, refresh])
+  }, [acceptDiffFocus, mode, path, focusRequest, thread.id, source.kind, loaded, diff, diffSource, repoFilter, findQuery, pathFilter, group, collapsed, expand, rows, files, renderer, refresh])
   return <>
     {mode === 'list' && <>
     <div {...ISLAND} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2, padding: 6, flexShrink: 0 }}>
@@ -560,7 +567,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <MenuCheckboxItem id="rich-markdown" testId="diff-rich-markdown" label="Rich Markdown preview" checked={settings.richMarkdown} onCheckedChange={(value) => setDiffSettings({ richMarkdown: value })} />
           <MenuCheckboxItem id="default-open" label="Files open by default" checked={settings.defaultOpen} onCheckedChange={(value) => setDiffSettings({ defaultOpen: value })} />
           <MenuSeparator />
-          <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !files.length} onSelect={() => void copyPatch()} />
+          <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !sourceFiles.length} onSelect={() => void copyPatch()} />
         </Menu>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -574,6 +581,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
         <Label color={t.textTertiary} size={11}>Repository</Label>
         <Segmented testId="diff-repo-filter" aria-label="Repository filter" size="sm" value={repoFilter ?? ''} onChange={(value) => setRepoFilter(value || null)} options={[{ value: '', label: 'All' }, ...repoNames.map((repo) => ({ value: repo, label: repo.split('/').pop() ?? repo }))]} />
       </div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Filter files" testId="diff-files-filter" value={pathFilter} onChange={setPathFilter} placeholder="Filter files" size="sm" width="100%" /></div>
+        <div testId="diff-files-filter-count" role="status" aria-live="polite" aria-label={filtering ? `${files.length} of ${sourceFiles.length} files shown` : ''} style={{ display: 'flex', flexShrink: 0 }}>{filtering && !files.length && <Label color={t.textTertiary} size={11}>{`${files.length} of ${sourceFiles.length}`}</Label>}</div>
+      </div>
       {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>
         <div testId="diff-find-count" role="status" aria-live="polite" aria-label={searching ? (findLoading ? 'Searching.' : findCountText) : ''} style={{ display: 'flex', flexShrink: 0 }}>{searching && <Label color={t.textTertiary} size={11}>{findCountText}</Label>}</div>
@@ -584,10 +595,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn, these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
-        <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{`${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
+        <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{filtering ? `${files.length} of ${sourceFiles.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
         <Label color={t.green} size={11}>{`+${files.reduce((n, f) => n + f.additions, 0)}`}</Label>
         <Label color={t.red} size={11}>{`−${files.reduce((n, f) => n + f.deletions, 0)}`}</Label>
         {group && <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{`· ${changedReposLabel(changedRepos, included.length)}`}</Label>}

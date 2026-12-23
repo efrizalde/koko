@@ -472,8 +472,12 @@ impl Orchestrator {
 
     pub fn schedule_detail(&self, params: SchedulesGetParams) -> Result<ScheduleDetail> {
         let schedule = self.stamp(self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?);
-        let runs = self.inner.store.schedule_runs(params.id, params.run_limit.unwrap_or(50).clamp(1, 500))?;
-        Ok(ScheduleDetail { schedule, runs })
+        let limit = params.run_limit.unwrap_or(50).clamp(1, 500);
+        // One extra run tells whether older runs are hidden behind the limit.
+        let mut runs = self.inner.store.schedule_runs(params.id, limit + 1)?;
+        let older_runs_exist = runs.len() > limit as usize;
+        runs.truncate(limit as usize);
+        Ok(ScheduleDetail { schedule, runs, older_runs_exist })
     }
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
@@ -3232,6 +3236,7 @@ mod quiet_tests {
             output_omitted: false,
             stream_recoverable: false,
             is_error,
+            result_unknown: false,
         })
     }
 

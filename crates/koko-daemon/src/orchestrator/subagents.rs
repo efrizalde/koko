@@ -511,19 +511,21 @@ impl Orchestrator {
         // A child that settles with tool calls still open closes them here, in
         // the same session, before its turn ends. The wording names why: a
         // restart is unknown, an exit is a failure, a stop is a stop.
-        let wording = match task.status {
-            RuntimeTaskStatus::Completed => "The subagent finished before this tool call reported a result.",
-            RuntimeTaskStatus::Failed => super::open_work::AGENT_EXITED_TOOL,
-            RuntimeTaskStatus::Stopped => "Stopped before this tool call finished.",
+        // Only an exit or a restart leaves the outcome unknown; a stop the
+        // person initiated is explained by the stop itself.
+        let (wording, result_unknown) = match task.status {
+            RuntimeTaskStatus::Completed => ("The subagent finished before this tool call reported a result.", false),
+            RuntimeTaskStatus::Failed => (super::open_work::AGENT_EXITED_TOOL, true),
+            RuntimeTaskStatus::Stopped => ("Stopped before this tool call finished.", false),
             RuntimeTaskStatus::Interrupted if task.detail.as_deref().is_some_and(|detail| detail.contains("daemon restarted")) => {
-                super::open_work::RESTART_TOOL_UNKNOWN
+                (super::open_work::RESTART_TOOL_UNKNOWN, true)
             }
             RuntimeTaskStatus::Interrupted
                 if task.detail.as_deref().is_some_and(|detail| detail.contains("did not finish interrupting")) =>
             {
-                "Stopped before this tool call finished."
+                ("Stopped before this tool call finished.", false)
             }
-            _ => "The agent ended before finishing this tool call.",
+            _ => ("The agent ended before finishing this tool call.", false),
         };
         // Restart reconcile may already have closed these in the log before
         // settling the task; only calls still open there close here.
@@ -541,6 +543,7 @@ impl Orchestrator {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: true,
+                    result_unknown,
                 },
             )?;
         }
@@ -702,7 +705,14 @@ impl Orchestrator {
                 self.emit(
                     child_id,
                     turn,
-                    EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted: false, stream_recoverable: false, is_error },
+                    EventPayload::ToolCallCompleted {
+                        tool_call_id,
+                        output,
+                        output_omitted: false,
+                        stream_recoverable: false,
+                        is_error,
+                        result_unknown: false,
+                    },
                 )?;
             }
             _ => {}
@@ -755,6 +765,7 @@ impl Orchestrator {
                                 output_omitted: false,
                                 stream_recoverable: false,
                                 is_error: true,
+                                result_unknown: false,
                             },
                         )?;
                     }

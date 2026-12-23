@@ -297,7 +297,7 @@ export const TranscriptRow = memo(function TranscriptRow({
   if (row.kind === "work")
     return (
       <View style={{ paddingTop: space.md }}>
-        <WorkSummaryRow label={row.label} failed={row.failed} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
+        <WorkSummaryRow label={row.label} failed={row.failed} unknown={row.unknown} expanded={row.expanded} onPress={() => onToggleWork(row.turnId)} />
       </View>
     );
   if (row.kind === "agents")

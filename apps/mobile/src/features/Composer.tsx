@@ -209,6 +209,8 @@ import {
   withoutSentItems,
 } from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
+import { claimFilePaste, releaseFilePasteFocus, type FilePasteEvent } from "../state/filePaste";
+import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
   composerHeightCaps,
@@ -1298,6 +1300,10 @@ export const Composer = memo(function Composer({
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
     if (stashBusy) return;
+    // A pasted file still staging joins this send, not the next draft:
+    // wait for it, then adopt its upload with the rest.
+    if (pastePending.current) await pastePending.current.catch(() => {});
+    const queuedUploads = attachmentQueue(queueKey).entries();
     if (thread && text.trim() === "/fork" && !attachments.length && !quoteChips.length) {
       forkFromLastReply(() => setText(""));
       return;
@@ -1316,7 +1322,7 @@ export const Composer = memo(function Composer({
       busy ||
       (!text.trim() &&
         !attachments.length &&
-        !uploads.length &&
+        !queuedUploads.length &&
         !quoteChips.length &&
         !foldedPastes.length)
     )
@@ -1368,7 +1374,7 @@ export const Composer = memo(function Composer({
       });
       for (const id of sentAssetIds) attachmentUris.current.delete(id);
     };
-    const sentUploadIds = uploads.map((entry) => entry.id);
+    const sentUploadIds = queuedUploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
     // failed file keeps the message here and retries alone from its chip.
     let adoptedParts: ContentPart[];
@@ -1379,7 +1385,7 @@ export const Composer = memo(function Composer({
       sendLock.current = false;
       setBusy(false);
       if (e instanceof UploadFailedError) {
-        const name = uploads.find((entry) => entry.id === e.entryId)?.meta.name;
+        const name = queuedUploads.find((entry) => entry.id === e.entryId)?.meta.name;
         setError(
           name
             ? `${name} couldn't attach. Tap it to try again, then send.`
@@ -1394,7 +1400,7 @@ export const Composer = memo(function Composer({
       ...baseAttachments,
       ...adoptedParts.map((part, index) => ({
         part,
-        label: uploads[index]?.meta.label,
+        label: queuedUploads[index]?.meta.label,
       })),
     ];
     const sentRefs = attachmentReferences(sentDraft);
@@ -1612,6 +1618,58 @@ export const Composer = memo(function Composer({
       setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
     }
   }
+  // A file copied in another app and pasted here (#1595) attaches like a
+  // picked file: the same budget, the same staging queue send adopts, the
+  // same readable refusal. The native watch copies it to a temporary file
+  // first; that copy is deleted once it has staged or been refused.
+  const pastePending = useRef<Promise<void> | null>(null);
+  const releasePasteClaim = useRef<(() => void) | null>(null);
+  const attachPasted = async (event: FilePasteEvent) => {
+    const errors = event.error ? [event.error] : [];
+    if (event.files.length) {
+      const admission = admitFiles(budget, event.files);
+      const accepted = new Set(admission.accepted);
+      for (const refused of admission.refused)
+        errors.push(`${refused.name}: ${refused.reason}`);
+      for (const file of event.files) {
+        try {
+          if (accepted.has(file))
+            await stageAttachment(
+              queueKey,
+              { uri: file.uri, name: file.name, mimeType: file.mimeType, size: file.size },
+              uploadOwner,
+              attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
+            );
+        } catch (e) {
+          errors.push(
+            problemText(
+              problemFor(e, "attach that file", {
+                params: thread ? { thread_id: thread.id } : { project_id: draft.projectId },
+              }),
+            ),
+          );
+        } finally {
+          try {
+            const temporary = new File(file.uri);
+            if (temporary.exists) temporary.delete();
+          } catch {
+            // The caches folder is swept by the system.
+          }
+        }
+      }
+    }
+    if (errors.length) setError(errors.join("\n"));
+    else if (event.files.length) setError("");
+  };
+  const attachPastedRef = useRef(attachPasted);
+  attachPastedRef.current = attachPasted;
+  useEffect(
+    () => () => {
+      releasePasteClaim.current?.();
+      releaseFilePasteFocus();
+    },
+    [],
+  );
   const draftEmpty =
     !text.trim() &&
     !attachments.length &&
@@ -2711,6 +2769,16 @@ export const Composer = memo(function Composer({
             maxFontSizeMultiplier={maxScale("body")}
             value={Platform.OS === "android" ? text : undefined}
             selection={requestedSelection}
+            onFocus={() => {
+              releasePasteClaim.current = claimFilePaste((event) => {
+                const run = attachPastedRef.current(event);
+                pastePending.current = run;
+                void run.finally(() => {
+                  if (pastePending.current === run) pastePending.current = null;
+                });
+              });
+            }}
+            onBlur={() => releaseFilePasteFocus()}
             onScroll={(event) =>
               inputScrollY.set(event.nativeEvent.contentOffset.y)
             }

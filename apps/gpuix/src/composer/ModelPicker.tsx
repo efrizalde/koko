@@ -839,7 +839,7 @@ function ModelPickerPanel({
     notes.push(['note:empty', (
       <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 8 }}>
         <Label color={muted(t, 0.6)} size={13} lineHeight={17.875} style={{ flexShrink: 1, minWidth: 0 }}>
-          {catalogLoading ? 'Loading models…' : `${agentName} didn’t list any models. It uses its own setting until you reload or enter an ID.`}
+          {catalogLoading ? 'Loading models…' : (status?.available && status.unavailable_reason) || `${agentName} didn’t list any models. It uses its own setting until you reload or enter an ID.`}
         </Label>
       </div>
     )])

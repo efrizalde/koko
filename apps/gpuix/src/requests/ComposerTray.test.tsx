@@ -99,6 +99,8 @@ function harness() {
       }
     },
     props: (id: number) => custom.get(id) ?? {},
+    /** The nearest ancestor motion animation (a collapsing action slot), if any. */
+    motionAbove: (id: number) => { for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) { const motion = custom.get(at)?.motion; if (motion?.animate?.opacity !== undefined) return motion } return undefined },
     style: (id: number) => styles.get(id) ?? {},
     isDescendant: (child: number, ancestor: number) => {
       for (let at: number | undefined = child; at !== undefined; at = parent.get(at)) if (at === ancestor) return true
@@ -222,6 +224,38 @@ test('Steer now follows the queued thread across turn and provider changes in a 
   expect(render('running', 'opencode')).toEqual([])
   expect(render('running', 'claude-code')).toEqual(['queued-steer-a', 'queued-steer-b'])
   expect(h.find('queued-a')).toBe(row)
+})
+
+test('Steer stays showing at rest on every queued row while the other actions reveal on focus', () => {
+  const h = harness()
+  const paused = { id: 'c', thread_id: 'parent', paused: true, message: { parts: [{ type: 'text', text: 'third' }] } } as never
+  const data = queueData([queuedItem('a', 'first'), queuedItem('b', 'second'), paused])
+  const threads = [{ id: 'parent', status: 'running', provider: { kind: 'codex' } }]
+  const snapshot = { ...realState.getState(), threads: threads as never }
+  h.render(<realState.PaneProvider id="main" snapshot={snapshot}><ThemeProvider><ComposerTray data={data} /></ThemeProvider></realState.PaneProvider>)
+  // No hover, no focus: Steer is not under a hidden reveal, the rest of its row is.
+  for (const id of ['a', 'b']) {
+    expect(h.motionAbove(h.find(`queued-steer-${id}`))).toBeUndefined()
+    for (const action of ['move-up', 'move-down', 'edit', 'pause', 'remove']) {
+      expect(h.motionAbove(h.find(`queued-${action}-${id}`))?.animate.opacity).toBe(0)
+    }
+  }
+  // Focus order is unchanged: Steer still sits between pause and remove.
+  const ids = h.testIds().filter(id => id.startsWith('queued-') && id.endsWith('-b'))
+  expect(ids.indexOf('queued-pause-b')).toBeLessThan(ids.indexOf('queued-steer-b'))
+  expect(ids.indexOf('queued-steer-b')).toBeLessThan(ids.indexOf('queued-remove-b'))
+  // Keyboard focus reveals the whole row, leaving it hides the rest again.
+  const edit = h.find('queued-edit-b')
+  h.fire(edit, 'focus')
+  expect(h.motionAbove(edit)?.animate).toEqual({ width: 26, opacity: 1 })
+  expect(h.motionAbove(h.find('queued-remove-b'))?.animate.opacity).toBe(1)
+  h.fire(edit, 'blur')
+  expect(h.motionAbove(edit)?.animate).toEqual({ width: 0, opacity: 0 })
+  // A paused row has no Steer and no collapsing slots: it keeps the plain hover reveal.
+  expect(h.testIds()).not.toContain('queued-steer-c')
+  expect(h.motionAbove(h.find('queued-edit-c'))).toBeUndefined()
+  // Remove keeps its slot at rest, so Steer does not move when the row reveals.
+  expect(h.motionAbove(h.find('queued-remove-b'))?.animate).toEqual({ width: 26, opacity: 0 })
 })
 
 test('only pure reorders slide, and exiting rows do not count toward move boundaries', () => {

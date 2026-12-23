@@ -4,6 +4,7 @@ import {
   capabilityPart,
   commandText,
   composerTrigger,
+  rankSkillMatches,
   replaceComposerTrigger,
 } from "../src/state/capabilities.ts";
 import { parsePairingInvitation } from "../../../packages/koko-client/src/address.ts";
@@ -191,4 +192,47 @@ test("a chip picked after full-width punctuation hugs the punctuation around it"
   // Ordinary word boundaries still get their separating spaces.
   const plain = insertComposerPart("see @src then", { start: 8, end: 8 }, file, true);
   assert.equal(plain.text, "see @src/app.ts then");
+});
+
+test("skill search finds a skill by an abbreviation of its name or display name", () => {
+  const skills = [
+    { name: "code-review", description: "Review a change" },
+    { name: "figma", display_name: "Design Sync", description: "Sync designs" },
+    { name: "notes", description: "Write notes" },
+  ];
+  assert.deepEqual(rankSkillMatches(skills, "crv").map((s) => s.name), ["code-review"]);
+  assert.deepEqual(rankSkillMatches(skills, "dsy").map((s) => s.name), ["figma"]);
+});
+
+test("skill search ranks prefix and substring matches ahead of scattered letters", () => {
+  const skills = [
+    { name: "release-view" },
+    { name: "code-review" },
+    { name: "preview" },
+    { name: "revise" },
+    { name: "review" },
+  ];
+  // "rev" is a prefix of review and revise, a word start in code-review,
+  // a substring of preview, and only scattered letters in release-view.
+  assert.deepEqual(rankSkillMatches(skills, "rev").map((s) => s.name), [
+    "review",
+    "revise",
+    "code-review",
+    "preview",
+    "release-view",
+  ]);
+});
+
+test("skill search keeps descriptions as plain text and drops no-matches", () => {
+  const skills = [
+    { name: "alpha", description: "Review a change carefully" },
+    { name: "beta", description: "Something else" },
+  ];
+  // Plain text in the description still finds the skill.
+  assert.deepEqual(rankSkillMatches(skills, "change").map((s) => s.name), ["alpha"]);
+  // Scattered letters through a description do not.
+  assert.deepEqual(rankSkillMatches(skills, "rvc"), []);
+  assert.deepEqual(rankSkillMatches(skills, "zzz"), []);
+  // An empty query keeps the catalog order.
+  assert.deepEqual(rankSkillMatches(skills, "").map((s) => s.name), ["alpha", "beta"]);
 });

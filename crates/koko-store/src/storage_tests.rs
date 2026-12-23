@@ -94,7 +94,14 @@ fn image_result(data: &str) -> Value {
 }
 
 fn completed(id: &str, output: Value, is_error: bool) -> EventPayload {
-    EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error }
+    EventPayload::ToolCallCompleted {
+        tool_call_id: id.into(),
+        output,
+        output_omitted: false,
+        stream_recoverable: false,
+        is_error,
+        result_unknown: false,
+    }
 }
 
 fn started(id: &str) -> EventPayload {

@@ -275,6 +275,12 @@ pub struct Terminal {
     budget: Arc<ScrollbackBudget>,
     pub events: broadcast::Sender<Arc<TerminalEvent>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// Windows only: the job holding the shell and everything it starts, so
+    /// closing the terminal ends the whole tree as a hangup does on Unix.
+    /// `None` for sign-in terminals (a browser they open must survive) and
+    /// when the job could not be set up, which is logged at creation.
+    #[cfg(windows)]
+    job: Option<windows_job::Job>,
     /// Last input, output, or subscription. Idle release counts from here.
     last_activity: Mutex<Instant>,
     /// When the process ended; the record is purged after `EXITED_RETENTION`.
@@ -913,7 +919,24 @@ impl TerminalManager {
         command: Option<Vec<String>>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Arc<Terminal>> {
-        self.create_impl(requested_id, thread_id, cwd, cols, rows, command, env, std::env::var(SHELL_ENV).ok())
+        self.create_impl(requested_id, thread_id, cwd, cols, rows, command, env, std::env::var(SHELL_ENV).ok(), true)
+    }
+
+    /// A sign-in terminal. On Windows its process tree is not owned: a
+    /// sign-in can open the user's browser as its child, and ending the
+    /// terminal must not kill that browser. Same choice as the interactive
+    /// provider trees in `koko_drivers::process_tree`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_sign_in_with_env(
+        &self,
+        thread_id: Option<ThreadId>,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        command: Vec<String>,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Arc<Terminal>> {
+        self.create_impl(None, thread_id, cwd, cols, rows, Some(command), env, std::env::var(SHELL_ENV).ok(), false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -927,6 +950,7 @@ impl TerminalManager {
         command: Option<Vec<String>>,
         env: &std::collections::BTreeMap<String, String>,
         shell_override: Option<String>,
+        own_tree: bool,
     ) -> Result<Arc<Terminal>> {
         let _create = self.create_lock.lock().unwrap();
         let id = requested_id.unwrap_or_else(Uuid::now_v7);
@@ -1066,6 +1090,28 @@ impl TerminalManager {
         };
         drop(pair.slave);
 
+        // Own the shell's tree before anything else runs: on Windows the
+        // shell joins a job now, and anything it already started in the
+        // first moments is swept into the same job, so closing this
+        // terminal ends all of it. A setup failure never stops the
+        // terminal opening; it is logged in plain words instead.
+        #[cfg(windows)]
+        let job = if own_tree {
+            match child.process_id() {
+                Some(pid) => windows_job::Job::adopt(pid),
+                None => {
+                    tracing::warn!(
+                        "could not set up process cleanup for this terminal; programs it starts may keep running after it closes"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let _ = own_tree;
+
         let mut reader = pair.master.try_clone_reader().context("clone pty reader")?;
         let writer = pair.master.take_writer().context("pty writer")?;
         let (events, _) = broadcast::channel(4096, 2 * 1024 * 1024);
@@ -1093,6 +1139,8 @@ impl TerminalManager {
             budget: self.budget.clone(),
             events,
             child: Mutex::new(child),
+            #[cfg(windows)]
+            job,
             last_activity: Mutex::new(Instant::now()),
             exited_at: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -1217,7 +1265,7 @@ impl TerminalManager {
         // Wait out a hangup already in progress so the kill cannot reap the
         // shell and free its session id while leftovers are signalled.
         let _teardown = t.teardown.lock().unwrap();
-        let _ = t.child.lock().unwrap().kill();
+        t.end_tree();
         Ok(())
     }
 
@@ -1227,7 +1275,7 @@ impl TerminalManager {
             t.closed.store(true, Ordering::SeqCst);
             self.budget.unregister(t.info().id);
             let _teardown = t.teardown.lock().unwrap();
-            let _ = t.child.lock().unwrap().kill();
+            t.end_tree();
         }
     }
 
@@ -1395,12 +1443,38 @@ impl Terminal {
         Ok(())
     }
 
+    /// End the shell and everything it started. On Windows that is the
+    /// terminal's job, with the shell kill as the fallback when no job
+    /// could be set up. Elsewhere the shell kill is the hangup the exit
+    /// watcher already gives leftovers. Already exited is success.
+    fn end_tree(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+        let _ = self.child.lock().unwrap().kill();
+    }
+
+    /// The shell ended on its own: end what it left running, the way the
+    /// Unix exit watcher hangs up the session. Windows only; elsewhere
+    /// `watch_exit_unix` owns this.
+    fn end_leftovers(&self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+    }
+
     /// Record the process exit once: mark the terminal dead, stamp the retention
     /// clock and tell subscribers. Later calls do nothing.
     fn finish(&self, code: Option<i32>) {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Backstop for the reader reaching end of file before the exit
+        // watcher notices the shell is gone: the terminal ended, so what
+        // it started ends too. Idempotent with a deliberate close.
+        self.end_leftovers();
         {
             let mut info = self.info.lock().unwrap();
             info.alive = false;
@@ -1476,6 +1550,15 @@ impl Terminal {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             };
+            // The shell is gone: end its leftovers now, not after the
+            // output drain below. A deliberate close owns its teardown
+            // instead and has already ended the tree.
+            {
+                let _teardown = self.teardown.lock().unwrap();
+                if !self.closed.load(Ordering::SeqCst) {
+                    self.end_leftovers();
+                }
+            }
             // Output the shell wrote before exiting is still in the pipe: wait for it to go quiet.
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
@@ -1654,6 +1737,244 @@ fn session_pids(shell: u32) -> Vec<u32> {
         // SAFETY: getsid only queries the pid's session.
         .filter(|pid| unsafe { libc::getsid(*pid as libc::pid_t) } == shell as libc::pid_t)
         .collect()
+}
+
+/// The descendants of `root` in a `(pid, parent pid, created)` listing.
+/// A process created before the root cannot be its descendant, whatever
+/// its recorded parent says: that parent id belonged to an earlier
+/// process and was reused. Such a process and its whole subtree stay
+/// out, so nothing outside the terminal's tree is ever taken in.
+#[cfg(any(windows, test))]
+fn descendants_of(root: u32, root_created: u64, processes: &[(u32, u32, u64)]) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::from([root]);
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(pid, parent_pid, created) in processes {
+            if parent_pid == parent && created >= root_created && seen.insert(pid) {
+                found.push(pid);
+                frontier.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// One job object per Windows terminal, holding the shell and everything
+/// it starts, so teardown ends the tree and not just the shell.
+///
+/// - No `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, matching provider process
+///   trees: the daemon exiting without closing terminals (a crash, an
+///   update restart that does not shut down) does not hard-kill what a
+///   terminal started. An explicit daemon shutdown closes every
+///   terminal, and that ends their trees, as it already ended shells.
+/// - The shell is not created suspended, because portable-pty gives no
+///   handle to resume it. It joins the job right after spawn, and a
+///   sweep then takes in anything it already started, repeating until
+///   a listing shows every descendant inside. From then on new
+///   descendants inherit the job from their parent, so none escapes.
+/// - A process in another job (the daemon's own, under a terminal or
+///   service host) can still join a nested job on Windows 8 and later.
+///   If setup fails anyway, the terminal still opens, the failure is
+///   logged in plain words, and closing falls back to killing the shell.
+#[cfg(windows)]
+mod windows_job {
+    use std::collections::HashSet;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, TerminateJobObject};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        WaitForSingleObject,
+    };
+
+    const SETUP_FAILED: &str = "could not set up process cleanup for this terminal; programs it starts may keep running after it closes";
+
+    pub(super) struct Job(HANDLE);
+
+    // SAFETY: a job handle is a kernel handle; any thread may use or close
+    // it, and the job calls used here are safe to make concurrently.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        /// A new job holding `shell` and everything it has already
+        /// started, or `None` when that cannot be set up.
+        pub(super) fn adopt(shell: u32) -> Option<Self> {
+            // SAFETY: plain Win32 calls. Every handle opened here is
+            // closed here or owned by the returned `Job`.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    tracing::warn!(error = %std::io::Error::last_os_error(), "{SETUP_FAILED}");
+                    return None;
+                }
+                let job = Job(handle);
+                match assign(&job, shell) {
+                    Ok(Some(shell_created)) => job.sweep(shell, shell_created),
+                    // The shell is in the job, so what it starts from now
+                    // on is covered; without its creation time the sweep
+                    // cannot tell its early descendants from a reused
+                    // parent id, so it does not guess.
+                    Ok(None) => tracing::warn!("{SETUP_FAILED}"),
+                    Err(()) => {
+                        tracing::warn!("{SETUP_FAILED}");
+                        return None;
+                    }
+                }
+                Some(job)
+            }
+        }
+
+        /// Take in descendants spawned before the shell joined the job.
+        /// Repeats until a listing shows none outside: a descendant that
+        /// was outside at one listing could start a child before joining,
+        /// and the next listing finds that child by its parent. Once a
+        /// listing is clean, every later descendant is born inside.
+        fn sweep(&self, shell: u32, shell_created: u64) {
+            let mut inside: HashSet<u32> = HashSet::from([shell]);
+            let mut refused: HashSet<u32> = HashSet::new();
+            for _ in 0..50 {
+                let Some(processes) = snapshot() else {
+                    tracing::warn!("{SETUP_FAILED}");
+                    return;
+                };
+                let pending: Vec<u32> = super::descendants_of(shell, shell_created, &processes)
+                    .into_iter()
+                    .filter(|pid| !inside.contains(pid) && !refused.contains(pid))
+                    .collect();
+                if pending.is_empty() {
+                    return;
+                }
+                for pid in pending {
+                    // SAFETY: `assign` opens and closes its own handle.
+                    match unsafe { assign(self, pid) } {
+                        Ok(_) => {
+                            inside.insert(pid);
+                        }
+                        // Already exited is success, not an escape.
+                        Err(()) if !running(pid) => {
+                            inside.insert(pid);
+                        }
+                        Err(()) => {
+                            tracing::warn!(pid, "{SETUP_FAILED}");
+                            refused.insert(pid);
+                        }
+                    }
+                }
+            }
+            tracing::warn!("{SETUP_FAILED}");
+        }
+
+        /// End every process in the job. Already exited, or a teardown
+        /// racing a deliberate close, is success rather than an error.
+        pub(super) fn terminate(&self) {
+            // SAFETY: `self.0` is a live job handle.
+            let ended = unsafe { TerminateJobObject(self.0, 1) } != 0;
+            if !ended {
+                tracing::debug!(error = %std::io::Error::last_os_error(), "could not end a terminal process tree");
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is owned and closed once. Without
+            // kill-on-close this never ends a process by itself.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    /// Put `pid` in the job; its creation time when it can be read.
+    ///
+    /// # Safety
+    /// `job` must hold a live job handle.
+    unsafe fn assign(job: &Job, pid: u32) -> Result<Option<u64>, ()> {
+        // SAFETY: the process handle opened here is closed here.
+        unsafe {
+            let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return Err(());
+            }
+            let created = created_at(process);
+            // Born inside the job already, from a parent that joined
+            // before it started: that is covered, not a failure.
+            let mut in_job = 0;
+            if IsProcessInJob(process, job.0, &mut in_job) != 0 && in_job != 0 {
+                CloseHandle(process);
+                return Ok(created);
+            }
+            let assigned = AssignProcessToJobObject(job.0, process) != 0;
+            CloseHandle(process);
+            if assigned { Ok(created) } else { Err(()) }
+        }
+    }
+
+    /// Whether `pid` still runs. A process that cannot be opened is gone
+    /// for teardown purposes; one that can is checked by its handle.
+    fn running(pid: u32) -> bool {
+        // SAFETY: the handle opened here is closed here.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            CloseHandle(process);
+            alive
+        }
+    }
+
+    /// When the process behind `process` was created, in FILETIME units.
+    ///
+    /// # Safety
+    /// `process` must be a live process handle with query access.
+    unsafe fn created_at(process: HANDLE) -> Option<u64> {
+        let mut created: FILETIME = unsafe { std::mem::zeroed() };
+        let mut rest: FILETIME = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffers are zeroed FILETIMEs of the size expected.
+        let ok = unsafe { GetProcessTimes(process, &mut created, &mut rest, &mut rest, &mut rest) } != 0;
+        ok.then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    /// Every process as `(pid, parent pid, created)`. A process whose
+    /// creation time cannot be read counts as created at zero, so it is
+    /// never taken for a descendant of a terminal shell.
+    fn snapshot() -> Option<Vec<(u32, u32, u64)>> {
+        // SAFETY: the snapshot handle is closed here; the entry buffer is
+        // zeroed with its size set, as the ToolHelp calls require.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut processes = Vec::new();
+            let mut more = Process32FirstW(snap, &mut entry) != 0;
+            while more {
+                let created = {
+                    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+                    if process.is_null() {
+                        0
+                    } else {
+                        let created = created_at(process).unwrap_or(0);
+                        CloseHandle(process);
+                        created
+                    }
+                };
+                processes.push((entry.th32ProcessID, entry.th32ParentProcessID, created));
+                more = Process32NextW(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+            Some(processes)
+        }
+    }
 }
 
 /// Environment inherited by a daemon-owned terminal. Provider credentials and other ambient
@@ -2296,6 +2617,7 @@ mod tests {
                 None,
                 &Default::default(),
                 Some(fake.display().to_string()),
+                true,
             )
             .expect("terminal must open with the default shell");
         assert!(terminal.info().alive);
@@ -2309,7 +2631,17 @@ mod tests {
     fn a_shell_override_runs_for_new_shell_terminals() {
         let manager = TerminalManager::default();
         let terminal = manager
-            .create_impl(None, None, std::env::temp_dir().display().to_string(), 80, 24, None, &Default::default(), Some("/bin/sh".into()))
+            .create_impl(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                None,
+                &Default::default(),
+                Some("/bin/sh".into()),
+                true,
+            )
             .unwrap();
         assert_eq!(terminal.info().title, "sh");
         terminal.write(b"echo override-shell-works\n").unwrap();
@@ -2320,7 +2652,7 @@ mod tests {
         manager.close(terminal.info().id).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn wait_until(check: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -2731,5 +3063,149 @@ mod tests {
         assert!(manager.get(terminal.info().id).is_some());
         assert_eq!(manager.purge_exited(Duration::ZERO), 1);
         assert!(manager.get(terminal.info().id).is_none());
+    }
+
+    #[test]
+    fn descendant_selection_stays_inside_the_shell_tree() {
+        // (pid, parent pid, created). The shell is 10, created at 100.
+        let processes = [
+            (10, 1, 100),
+            (11, 10, 100),
+            (12, 11, 101),
+            (13, 1, 101),
+            // Created before the shell: its recorded parent id was reused,
+            // so it and its child stay out however new the child is.
+            (14, 10, 50),
+            (15, 14, 150),
+            // A parent cycle and a self-parent never join the tree.
+            (16, 17, 101),
+            (17, 16, 101),
+            (18, 18, 101),
+        ];
+        let mut found = descendants_of(10, 100, &processes);
+        found.sort_unstable();
+        assert_eq!(found, [11, 12]);
+    }
+
+    /// The `ping -t` child of `parent`, found by its recorded parent id.
+    /// Independent of the job under test, as in the provider tree tests.
+    #[cfg(windows)]
+    fn ping_child(parent: u32) -> u32 {
+        let query = format!(
+            "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | Where-Object {{ $_.CommandLine -like '*ping*-t*' }} | Select-Object -First 1 -ExpandProperty ProcessId"
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+                .output()
+                .expect("powershell");
+            if let Ok(pid) = String::from_utf8_lossy(&output.stdout).trim().parse::<u32>() {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "terminal {parent} never started its child");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(windows)]
+    fn process_running(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: the handle opened here is closed here.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            CloseHandle(process);
+            running
+        }
+    }
+
+    #[cfg(windows)]
+    fn kill_process(pid: u32) {
+        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output();
+    }
+
+    /// A terminal whose command starts a long-running child at once, in
+    /// the first moments after spawn, then keeps running itself.
+    #[cfg(windows)]
+    fn terminal_with_child(manager: &TerminalManager) -> (Arc<Terminal>, u32) {
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["cmd".into(), "/d".into(), "/c".into(), "start /b ping -t 127.0.0.1 >nul & ping -t 127.0.0.1 >nul".into()]),
+            )
+            .unwrap();
+        let shell = terminal.child.lock().unwrap().process_id().expect("shell pid");
+        let child = ping_child(shell);
+        (terminal, child)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_windows_terminal_ends_what_it_started() {
+        let manager = TerminalManager::default();
+        let (terminal, child) = terminal_with_child(&manager);
+        assert!(process_running(child), "child should run before the close");
+        manager.close(terminal.info().id).unwrap();
+        if !wait_until(|| !process_running(child)) {
+            kill_process(child);
+            panic!("child {child} survived closing its terminal");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_shell_exiting_on_its_own_ends_what_it_started() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["cmd".into(), "/d".into(), "/c".into(), "start /b ping -t 127.0.0.1 >nul & ping -n 3 127.0.0.1 >nul".into()]),
+            )
+            .unwrap();
+        let shell = terminal.child.lock().unwrap().process_id().expect("shell pid");
+        let child = ping_child(shell);
+        assert!(wait_until(|| !terminal.info().alive), "terminal stayed alive after its shell exited");
+        if !wait_until(|| !process_running(child)) {
+            kill_process(child);
+            panic!("child {child} survived its shell exiting");
+        }
+    }
+
+    /// A sign-in terminal does not own its tree, so a browser it opens is
+    /// not killed when the terminal closes.
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_windows_sign_in_terminal_leaves_its_child_running() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create_sign_in_with_env(
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                vec!["cmd".into(), "/d".into(), "/c".into(), "start /b ping -t 127.0.0.1 >nul & ping -t 127.0.0.1 >nul".into()],
+                &Default::default(),
+            )
+            .unwrap();
+        let shell = terminal.child.lock().unwrap().process_id().expect("shell pid");
+        let child = ping_child(shell);
+        manager.close(terminal.info().id).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let running = process_running(child);
+        kill_process(child);
+        assert!(running, "sign-in child {child} was killed with its terminal");
     }
 }

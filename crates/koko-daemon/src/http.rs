@@ -1025,12 +1025,20 @@ async fn get_thread_image(
         });
         // Finding and reading the file blocks, and a hung network mount can block it for good: it runs on the blocking
         // pool, and the request gets an answer after IMAGE_READ_TIMEOUT whatever the thread is stuck on.
+        let data_root = state.paths.root.clone();
         let read = tokio::task::spawn_blocking(move || {
             // Relative references resolve against the thread's folder; one that is gone (a removed worktree) still
             // serves absolute and `~/` references.
             let cwd = std::path::PathBuf::from(&thread.cwd);
             let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-            crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref())
+            // The live file wins while it exists, so an updated picture shows its new version. Only a gone file
+            // falls back to the copy kept when the reply completed; a file the route refuses stays refused.
+            match crate::thread_image::load(&root, home.as_deref(), &reference, MAX_ASSET_BYTES, known.as_deref()) {
+                Err(ImageError::NotFound) => {
+                    crate::kept_images::load_kept(&data_root, id, &reference, MAX_ASSET_BYTES, known.as_deref()).ok_or(ImageError::NotFound)
+                }
+                live => live,
+            }
         });
         let image = match tokio::time::timeout(IMAGE_READ_TIMEOUT, read).await {
             Ok(Ok(Ok(Loaded::Fresh(image)))) => image,

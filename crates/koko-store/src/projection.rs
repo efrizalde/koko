@@ -850,6 +850,7 @@ fn apply_transcript_event(
                     output_omitted: false,
                     stream_omitted: false,
                     is_error: false,
+                    result_unknown: false,
                     complete: false,
                     at: ev.at,
                     mcp_app: None,
@@ -862,8 +863,8 @@ fn apply_transcript_event(
                     *mcp_app = Some(app.clone());
                 }
             }
-            EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted: omitted, is_error, .. } => {
-                if let Some(TranscriptEntry::ToolCall { output: o, output_omitted, is_error: e, complete, .. }) =
+            EventPayload::ToolCallCompleted { tool_call_id, output, output_omitted: omitted, is_error, result_unknown, .. } => {
+                if let Some(TranscriptEntry::ToolCall { output: o, output_omitted, is_error: e, result_unknown: unknown, complete, .. }) =
                     out.iter_mut().rev().find(|e| matches!(e, TranscriptEntry::ToolCall { call, .. } if &call.id == tool_call_id))
                 {
                     if lookup.omit_tool_outputs && (*omitted || should_omit_tool_output(output)) {
@@ -874,6 +875,8 @@ fn apply_transcript_event(
                         *output_omitted = false;
                     }
                     *e = *is_error;
+                    // A later real result replaces an earlier unknown mark.
+                    *unknown = *result_unknown;
                     *complete = true;
                 }
             }
@@ -2006,6 +2009,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(4, EventPayload::AssistantTextDelta { message_id, origin: EventOrigin::Root, delta: "Here is the answer.".into() }),
@@ -2030,6 +2034,38 @@ mod tests {
             .collect();
 
         assert_eq!(rendered, vec!["assistant:1:0:Let me look. :true", "tool:call-1", "assistant:4:1:Here is the answer.:true"]);
+    }
+
+    #[test]
+    fn a_result_unknown_mark_persists_until_a_real_result_replaces_it() {
+        let thread_id = Uuid::from_u128(1);
+        let turn_id = Uuid::from_u128(2);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn_id), at, payload };
+        let started = EventPayload::ToolCallStarted {
+            call: ToolCall { id: "call-1".into(), name: "bash".into(), input: serde_json::Value::Null, parent_id: None },
+            origin: EventOrigin::Root,
+        };
+        let completed = |output: &str, is_error: bool, result_unknown: bool| EventPayload::ToolCallCompleted {
+            tool_call_id: "call-1".into(),
+            output: serde_json::Value::String(output.into()),
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+            result_unknown,
+        };
+        let unknown = vec![ev(1, started.clone()), ev(2, completed("The agent exited before finishing this tool call.", true, true))];
+        assert!(matches!(
+            project_transcript(&unknown).as_slice(),
+            [TranscriptEntry::ToolCall { is_error: true, result_unknown: true, complete: true, .. }]
+        ));
+        // A result arriving through replay clears the mark.
+        let mut replayed = unknown;
+        replayed.push(ev(3, completed("done", false, false)));
+        assert!(matches!(
+            project_transcript(&replayed).as_slice(),
+            [TranscriptEntry::ToolCall { is_error: false, result_unknown: false, complete: true, .. }]
+        ));
     }
 
     /// `"\n- Har"`, then `between`, then `"nesses that need sign-in"`, all one root message.
@@ -2132,6 +2168,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(
@@ -2291,6 +2328,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
             ev(
@@ -2308,6 +2346,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             ),
         ];

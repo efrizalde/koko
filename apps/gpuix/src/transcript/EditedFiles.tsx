@@ -283,6 +283,7 @@ const FileActionsMenu = memo(function FileActionsMenu({ threadId, filePath, dele
       <MenuItem id="review" testId={`edited-review-${filePath}`} label="Open diff in tab" icon={T.panelRight} motion="openChangesTab" onSelect={() => openTab(threadId, { kind: 'diff', path: filePath })} />
       <MenuItem id="reveal" label={osLabels().reveal} icon={A.revealFile} motion="revealFile" onSelect={() => void actOnThreadFile(threadId, filePath, 'reveal')} />
       <MenuItem id="open" label="Open" icon={A.openFileExternal} motion="openFileExternal" onSelect={() => void actOnThreadFile(threadId, filePath, 'open')} />
+      <MenuItem id="copy-file" testId={`edited-copy-file-${filePath}`} label="Copy file" icon={A.copyFile} motion="copyFile" disabled={deleted} onSelect={() => void actOnThreadFile(threadId, filePath, 'copy')} />
       <ShowInExplorerItem threadId={threadId} file={filePath} />
     </Menu>
   )

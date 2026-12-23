@@ -1203,8 +1203,7 @@ fn spawn_attempt(state: &AppState, spec: &Spec, visible_terminal: bool) -> Resul
         let binary = spec.binary.clone().ok_or_else(|| anyhow!("This sign-in has no terminal form."))?;
         let command: Vec<String> = std::iter::once(binary.to_string_lossy().into_owned()).chain(spec.args.iter().cloned()).collect();
         let (cols, rows) = if visible_terminal { (100, 30) } else { (400, 30) };
-        let terminal =
-            state.terminals.create_with_env(None, None, spec.cwd.to_string_lossy().into_owned(), cols, rows, Some(command), &env)?;
+        let terminal = state.terminals.create_sign_in_with_env(None, spec.cwd.to_string_lossy().into_owned(), cols, rows, command, &env)?;
         let (events, rx) = mpsc::channel(256);
         let (mut output, replay) = terminal.subscribe_output(true);
         let reader = terminal.clone();

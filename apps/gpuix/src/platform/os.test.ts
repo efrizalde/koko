@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, cfHtmlFragment, clipboardHtmlCommands, clipboardHtmlReadCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands, foldersPickerCommands, parsePickedFolders, pickFoldersDialog,
+  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, cfHtmlFragment, clipboardFileCommands, clipboardHtmlCommands, copyFileRefusal, clipboardHtmlReadCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands, foldersPickerCommands, parsePickedFolders, pickFoldersDialog,
   gpuixCacheDir, gpuixConfigDir, homeFor, launchFirst, observeLaunch, openCommands, openManyCommands, osLabels, pathPlan, pickFolderDialog, powershell, revealCommands, runFirst, runFirstSync,
   openTarget, openTargets, savePanelCommands, userDirsDownload, windowCaptureCommand, windowsTarget, withPath, type Cmd, type OsContext,
 } from './os.ts'
@@ -137,6 +137,32 @@ test('rich clipboard writes HTML with a plain fallback per platform', () => {
     ['wl-copy', '--type', 'text/html'],
   ])
   expect(clipboardHtmlCommands(wayland)[0]!.command).toBe('wl-copy')
+})
+
+test('copying a file writes the file itself per platform, path on stdin only', () => {
+  const [macFile] = clipboardFileCommands(mac)
+  expect(macFile!.command).toBe('osascript')
+  expect(macFile!.args.at(-1)).toContain('writeObjects')
+  expect(macFile!.args.at(-1)).toContain('fileURLWithPath')
+  expect(macFile!.args.join(' ')).not.toContain('/Users/ada/out/report.pdf')
+  const [winFile] = clipboardFileCommands(win)
+  expect(winFile!.args).toContain('-STA')
+  expect(decode(winFile!)).toContain('SetFileDropList')
+  expect(decode(winFile!)).toContain('SetDataObject($d,$true)')
+  expect(clipboardFileCommands(linux).map(c => [c.command, ...c.args])).toEqual([
+    ['xclip', '-selection', 'clipboard', '-t', 'text/uri-list', '-in'],
+    ['wl-copy', '--type', 'text/uri-list'],
+  ])
+  expect(clipboardFileCommands(wayland)[0]!.command).toBe('wl-copy')
+})
+
+test('app state files are refused, project files are not', () => {
+  expect(copyFileRefusal('/Users/ada/.koko/daemon.token', mac)).toContain('state folder')
+  expect(copyFileRefusal('/Users/ada/Library/Application Support/koko-gpuix/app.json', mac)).toContain('state folder')
+  expect(copyFileRefusal('C:\\Users\\ada\\AppData\\Roaming\\koko-gpuix\\app.json', win)).toContain('state folder')
+  expect(copyFileRefusal('/home/ada/.config/koko-gpuix/app.json', linux)).toContain('state folder')
+  expect(copyFileRefusal('/Users/ada/work/out/report.pdf', mac)).toBeNull()
+  expect(copyFileRefusal('/Users/ada/.koko-notes/report.pdf', mac)).toBeNull()
 })
 
 test('CF_HTML offsets are byte offsets around the fragment', () => {

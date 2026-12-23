@@ -325,7 +325,7 @@ export async function approveSchedule(schedule: ListedSchedule, contentHash: str
 /** The schedule and its past runs, fresh from the keeper. */
 export async function loadScheduleRuns(
   schedule: ListedSchedule,
-): Promise<{ schedule: Schedule; runs: ScheduleRun[] }> {
+): Promise<{ schedule: Schedule; runs: ScheduleRun[]; older_runs_exist?: boolean }> {
   const result = await rpc("schedules.get", { id: schedule.id, run_limit: 50 }, schedule.holder);
   put(result.schedule, schedule.holder);
   return result;

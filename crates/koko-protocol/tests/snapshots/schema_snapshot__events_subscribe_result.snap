@@ -2083,6 +2083,10 @@ expression: schema_for!(EventsSubscribeResult)
             "is_error": {
               "type": "boolean"
             },
+            "result_unknown": {
+              "description": "The call never returned a result (see the completion event), so\nwhether it ran is unknown. Clients label the row result unknown\ninstead of failed.",
+              "type": "boolean"
+            },
             "complete": {
               "type": "boolean"
             },

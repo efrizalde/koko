@@ -578,11 +578,11 @@ export async function deleteSchedule(key: string, sessions: ScheduleSessionsOnDe
   }
 }
 
-export async function loadRuns(schedule: ListedSchedule): Promise<ScheduleRun[]> {
+export async function loadRuns(schedule: ListedSchedule): Promise<{ runs: ScheduleRun[]; olderRunsExist: boolean }> {
   const result = await holderClient(schedule.holder).call('schedules.get', { id: schedule.id, run_limit: 50 })
   putIn(schedule.holder, result.schedule)
   publish()
-  return result.runs
+  return { runs: result.runs, olderRunsExist: !!result.older_runs_exist }
 }
 
 /** Whether an error means the keeping machine is away. */

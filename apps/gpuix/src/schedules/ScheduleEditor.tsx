@@ -999,12 +999,13 @@ function RunStrip({ runs }: { runs: ScheduleRun[] }) {
 function PastRuns({ schedule }: { schedule: ListedSchedule }) {
   const t = useTheme()
   const [runs, setRuns] = useState<ScheduleRun[] | null>(null)
+  const [olderRunsExist, setOlderRunsExist] = useState(false)
   const [error, setError] = useState('')
   // Every change to the schedule (a run started or finished) reads the runs again.
   useEffect(() => {
     let live = true
     loadRuns(schedule)
-      .then((next) => { if (live) { setRuns(next); setError('') } })
+      .then((next) => { if (live) { setRuns(next.runs); setOlderRunsExist(next.olderRunsExist); setError('') } })
       .catch((e) => { if (live) setError(problemLine(e, { action: 'load the past runs' })) })
     return () => { live = false }
   }, [schedule.id, schedule.last_run?.id, schedule.last_run?.outcome, schedule.last_run?.queued])
@@ -1036,6 +1037,11 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
           </div>
         )
       })}
+      {runs && olderRunsExist && (
+        <div testId="schedule-runs-older-note" style={{ paddingTop: 6, paddingLeft: 26 }}>
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{`Showing the ${runs.length} most recent runs.`}</Label>
+        </div>
+      )}
     </div>
   )
 }
