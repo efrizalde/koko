@@ -168,6 +168,16 @@ export function findInPatch(patch: string, query: string): PatchMatch {
   return { lines, count: lines.length }
 }
 
+/** Find matches for the visible files only. Loaded patches outlive a path filter change, so a filtered out file must not add to the count beside Find in diff. */
+export function findInVisiblePatches(patches: ReadonlyMap<string, string>, visiblePaths: readonly string[], query: string): Map<string, PatchMatch> {
+  const map = new Map<string, PatchMatch>()
+  for (const path of visiblePaths) {
+    const patch = patches.get(path)
+    if (patch !== undefined) map.set(path, findInPatch(patch, query))
+  }
+  return map
+}
+
 export interface SplitRow {
   left: DiffLine | null
   right: DiffLine | null

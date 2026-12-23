@@ -2,7 +2,7 @@
 // content lines only, split rows pair removals with additions, and word
 // segments pick out the changed tokens inside a paired line.
 import { expect, test } from 'bun:test'
-import { diffViewport, findInPatch, hunkPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
+import { diffViewport, findInPatch, findInVisiblePatches, hunkPatch, hideWhitespaceOnly, hunkWordSegments, patchCopyVerdict, splitRows, whitespaceHiddenLabel, wordDiffSegments } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -105,6 +105,14 @@ test('find counts content lines, not headers', () => {
   const match = findInPatch(PATCH, 'INDENTED')
   expect(match.count).toBe(2)
   expect(match.lines[0]).toEqual({ kind: 'del', text: '  indented()', oldNo: 10, newNo: null })
+})
+
+test('find counts only visible files, not patches loaded before filtering', () => {
+  const patches = new Map([['a.ts', PATCH], ['b.ts', PATCH]])
+  const visible = findInVisiblePatches(patches, ['a.ts'], 'const b')
+  expect([...visible.keys()]).toEqual(['a.ts'])
+  expect([...visible.values()].reduce((n, m) => n + m.count, 0)).toBe(2)
+  expect(findInVisiblePatches(patches, [], 'const b').size).toBe(0)
 })
 
 test('split rows pair removals with additions and pad the short side', () => {

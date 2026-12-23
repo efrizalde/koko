@@ -6,7 +6,7 @@ import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, Tip } from 
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
+import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
@@ -438,16 +438,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     })()
     return () => { current = false }
   }, [searching, files, findPatches, source, thread.id])
-  const matches = useMemo(() => {
-    if (!searching) return new Map<string, ReturnType<typeof findInPatch>>()
-    const map = new Map<string, ReturnType<typeof findInPatch>>()
-    for (const [filePath, patch] of findPatches) map.set(filePath, findInPatch(patch, findQuery))
-    return map
-  }, [searching, findPatches, findQuery])
+  // Only visible files count: loaded patches outlive a path filter change.
+  const matches = useMemo(() => searching ? findInVisiblePatches(findPatches, files.map((f) => f.path), findQuery) : new Map<string, ReturnType<typeof findInPatch>>(), [searching, findPatches, files, findQuery])
   const matchTotal = [...matches.values()].reduce((n, m) => n + m.count, 0)
   // Patches load one file at a time; the spoken count waits for the last one instead of announcing partial totals.
   const findLoading = searching && files.filter((f) => !f.binary).slice(0, FIND_FILE_CAP).some((f) => !findPatches.has(f.path) && !findFailed.has(f.path))
-  const findCountText = `${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`
+  const findCountText = `${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${files.filter((f) => !f.binary).length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`
   // Generated files start collapsed; a file opened as its own tab (`path`) was chosen explicitly and follows the standing default. An explicit toggle in this view always wins.
   const startsGenerated = (file: FileChange) => !path && isGeneratedFile(file)
   const fileOpen = (file: FileChange) => searching && (matches.get(file.path)?.count ?? 0) > 0 ? true : diffFileOpen(openFiles, file.path, startsGenerated(file), settings.defaultOpen)
