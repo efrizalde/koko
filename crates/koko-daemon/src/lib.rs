@@ -38,6 +38,7 @@ mod http;
 mod integrations;
 mod invalid_unicode;
 mod keep_awake;
+mod kept_images;
 mod lead_git;
 mod link_icon;
 mod link_metadata;

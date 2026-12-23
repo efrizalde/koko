@@ -2576,6 +2576,22 @@ impl Orchestrator {
             let (gateway, released_at) = (self.inner.mcp_gateway.clone(), std::time::Instant::now());
             runtime.spawn(async move { gateway.release_thread(thread_id, released_at).await });
         }
+        // A completed reply's pictures are copied into the data folder, so they still load after their files or
+        // worktree are deleted (`kept_images`). Off the turn path: copying never delays or fails the turn, and a
+        // picture that cannot be copied is passed over.
+        if let EventPayload::AssistantMessageCompleted { text, .. } = &ev.payload
+            && text.contains("![")
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (store, data_root, text) = (self.inner.store.clone(), self.inner.paths.root.clone(), text.clone());
+            runtime.spawn_blocking(move || {
+                let Ok(Some(thread)) = store.thread_get(thread_id) else { return };
+                let cwd = std::path::PathBuf::from(&thread.cwd);
+                let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+                crate::kept_images::keep_message_pictures(&data_root, &root, home.as_deref(), thread_id, &text, crate::kept_images::CAPS);
+            });
+        }
         // A move that waited for this thread's turn to end can go now.
         if let EventPayload::ThreadUpdated { thread } = &ev.payload {
             self.move_thread_idle(thread);
