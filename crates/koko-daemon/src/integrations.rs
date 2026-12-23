@@ -48,5 +48,5 @@ pub async fn login(state: &AppState, params: IntegrationLoginParams) -> Result<T
     let command =
         vec![binary.to_string_lossy().into_owned(), "mcp".into(), "login".into(), "--no-browser".into(), "--".into(), params.name];
     // A real PTY retains Claude's redirect-paste flow on a remote phone too.
-    Ok(state.terminals.create_with_env(None, Some(thread.id), thread.cwd, 100, 30, Some(command), &context.env)?.info())
+    Ok(state.terminals.create_sign_in_with_env(Some(thread.id), thread.cwd, 100, 30, command, &context.env)?.info())
 }
