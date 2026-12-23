@@ -370,6 +370,7 @@ function Navigation() {
         <Stack.Screen name="machine/[id]" options={{ title: "Machine" }} />
         <Stack.Screen name="machine-rename" options={{ title: "Rename machine", ...sheet }} />
         <Stack.Screen name="thread-tags" options={{ title: "Tags", ...sheet }} />
+        <Stack.Screen name="thread-goal" options={{ title: "Thread goal", ...sheet }} />
         <Stack.Screen name="network-check" options={{ title: "Check the network", ...sheet }} />
         <Stack.Screen name="fork-machine" options={{ title: "Fork to another machine", ...sheet }} />
         <Stack.Screen name="setup-project" options={{ title: "Set up project", ...sheet }} />

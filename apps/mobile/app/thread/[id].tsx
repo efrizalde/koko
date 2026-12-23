@@ -27,6 +27,7 @@ import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
 import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
+import { ThreadGoalBar } from "../../src/features/ThreadGoal";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
@@ -1270,6 +1271,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
         )}
         <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
           <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
+          {!thread?.subagent && <ThreadGoalBar threadId={id} />}
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
