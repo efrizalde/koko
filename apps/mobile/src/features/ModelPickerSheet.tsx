@@ -1230,7 +1230,7 @@ export function ModelPickerPanel({
             ) : null}
             {visibleModels.length === 0 && matches.length === 0 && !customId && shownCrossFavorites.length === 0 ? (
               <T variant="footnote" tone="secondary" style={{ paddingHorizontal: space.lg, paddingVertical: 14 }}>
-                {searching ? `No models match “${query.trim()}”` : "No models listed. Search for an exact model ID."}
+                {searching ? `No models match “${query.trim()}”` : (provider?.available && provider.unavailable_reason) || "No models listed. Search for an exact model ID."}
               </T>
             ) : null}
             {shownCrossFavorites.length > 0 ? (

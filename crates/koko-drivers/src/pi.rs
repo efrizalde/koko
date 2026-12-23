@@ -157,7 +157,11 @@ impl PiDriver {
                                 Vec::new()
                             }
                         },
-                        Flavor::Omp => omp_models(&bin, context).await,
+                        Flavor::Omp => {
+                            let (models, reason) = omp_models_with_reason(omp_catalog(&bin, context).await);
+                            status.unavailable_reason = reason;
+                            models
+                        }
                     };
                     for model in &status.models {
                         for effort in &model.efforts {
@@ -187,8 +191,24 @@ async fn model_command_output(bin: &std::path::Path, args: &[&str], context: &Pr
     }
 }
 
-async fn omp_models(bin: &std::path::Path, context: &ProbeContext) -> Vec<ProviderModel> {
-    omp_catalog(bin, context).await.unwrap_or_default()
+/// The catalog with a short reason when it is empty, so the picker can say why.
+/// The provider stays available either way: a thread can use its configured model.
+/// An empty list does not prove a sign-in problem, so the wording only asks to check.
+fn omp_models_with_reason(catalog: Option<Vec<ProviderModel>>) -> (Vec<ProviderModel>, Option<String>) {
+    match catalog {
+        Some(models) if !models.is_empty() => (models, None),
+        Some(models) => (
+            models,
+            Some(
+                "Oh My Pi listed no models. Check you are signed in, then refresh models, or start a thread to use its configured model."
+                    .into(),
+            ),
+        ),
+        None => (
+            Vec::new(),
+            Some("Oh My Pi's models could not be listed. Start a thread to use its configured model, or refresh models.".into()),
+        ),
+    }
 }
 
 /// omp's chat models (`omp models ls --json`), or `None` when omp could not answer.
@@ -2778,6 +2798,26 @@ pub(crate) mod tests {
         assert!(omp_configured_providers(&omp_models_from_json(br#"{"models":[]}"#).unwrap()).is_empty());
         assert!(omp_models_from_json(b"not json").is_none());
         assert!(omp_models_from_json(br#"{"error":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn omp_empty_or_unreadable_catalog_says_why() {
+        let (models, reason) = omp_models_with_reason(Some(Vec::new()));
+        assert!(models.is_empty());
+        let reason = reason.expect("an empty list carries a reason");
+        assert!(reason.contains("listed no models") && reason.contains("signed in") && reason.contains("refresh models"), "{reason}");
+
+        let (models, reason) = omp_models_with_reason(None);
+        assert!(models.is_empty());
+        let reason = reason.expect("a failed read carries a reason");
+        assert!(reason.contains("could not be listed") && reason.contains("configured model"), "{reason}");
+
+        let listed =
+            omp_models_from_json(br#"{"models":[{"provider":"apple","id":"on-device","selector":"apple/on-device","name":"Apple"}]}"#)
+                .unwrap();
+        let (models, reason) = omp_models_with_reason(Some(listed));
+        assert_eq!(models.len(), 1);
+        assert!(reason.is_none());
     }
 
     #[test]
