@@ -1,5 +1,129 @@
 [
   {
+    "version": "0.4.3",
+    "channel": "Stable",
+    "date": "2026-12-24",
+    "summary": "Desktop changes filtering and multi-select, terminal exit marks, provider limit rings and retry notices, plus mobile right to left prose, pull request card actions and composer paste across 29 updates.",
+    "links": [
+      {
+        "label": "Lay out mostly Arabic or Hebrew reply prose right to left",
+        "url": "https://github.com/efrizalde/koko/pull/1531"
+      },
+      {
+        "label": "Long-press a pull request card to copy its link",
+        "url": "https://github.com/efrizalde/koko/pull/1629"
+      },
+      {
+        "label": "Split provider rings into 5h and weekly limits",
+        "url": "https://github.com/efrizalde/koko/pull/1644"
+      },
+      {
+        "label": "Name the agent when resume titles collide",
+        "url": "https://github.com/efrizalde/koko/pull/1645"
+      },
+      {
+        "label": "Read account names and sign-in state from the chat's machine",
+        "url": "https://github.com/efrizalde/koko/pull/1646"
+      },
+      {
+        "label": "Copy a file itself from file menus",
+        "url": "https://github.com/efrizalde/koko/pull/1647"
+      },
+      {
+        "label": "Mark tools whose agent exits before returning as result unknown",
+        "url": "https://github.com/efrizalde/koko/pull/1648"
+      },
+      {
+        "label": "Return declined question answers to the composer",
+        "url": "https://github.com/efrizalde/koko/pull/1649"
+      },
+      {
+        "label": "Filter changed files by path",
+        "url": "https://github.com/efrizalde/koko/pull/1650"
+      },
+      {
+        "label": "Zoom double-tap toward the tapped point",
+        "url": "https://github.com/efrizalde/koko/pull/1651"
+      },
+      {
+        "label": "Queued Steer stays visible without hover",
+        "url": "https://github.com/efrizalde/koko/pull/1652"
+      },
+      {
+        "label": "Attach files pasted from other apps",
+        "url": "https://github.com/efrizalde/koko/pull/1653"
+      },
+      {
+        "label": "Search filters the Tools page servers",
+        "url": "https://github.com/efrizalde/koko/pull/1654"
+      },
+      {
+        "label": "End what a Windows terminal started when it closes",
+        "url": "https://github.com/efrizalde/koko/pull/1655"
+      },
+      {
+        "label": "Clear saved sessions when the machine or agent scope changes",
+        "url": "https://github.com/efrizalde/koko/pull/1656"
+      },
+      {
+        "label": "Mobile slash menu fuzzy-matches skill names",
+        "url": "https://github.com/efrizalde/koko/pull/1657"
+      },
+      {
+        "label": "Markdown outline is one tab stop with arrow keys",
+        "url": "https://github.com/efrizalde/koko/pull/1658"
+      },
+      {
+        "label": "Keep the picked option and its note together",
+        "url": "https://github.com/efrizalde/koko/pull/1659"
+      },
+      {
+        "label": "Select several files for one stage, unstage, or discard",
+        "url": "https://github.com/efrizalde/koko/pull/1660"
+      },
+      {
+        "label": "Mark finished commands with their exit status",
+        "url": "https://github.com/efrizalde/koko/pull/1663"
+      },
+      {
+        "label": "Hold background update downloads on metered connections",
+        "url": "https://github.com/efrizalde/koko/pull/1664"
+      },
+      {
+        "label": "Say why the model list is empty",
+        "url": "https://github.com/efrizalde/koko/pull/1665"
+      },
+      {
+        "label": "Schedule past runs say when older runs are hidden",
+        "url": "https://github.com/efrizalde/koko/pull/1666"
+      },
+      {
+        "label": "Pi retry notice shows the attempt and the wait",
+        "url": "https://github.com/efrizalde/koko/pull/1667"
+      },
+      {
+        "label": "OpenCode retry notice shows the attempt and the wait, compaction says why it ran",
+        "url": "https://github.com/efrizalde/koko/pull/1668"
+      },
+      {
+        "label": "Stop nested columns freezing layout",
+        "url": "https://github.com/efrizalde/koko/pull/1669"
+      },
+      {
+        "label": "Keep a copy of each picture a reply names",
+        "url": "https://github.com/efrizalde/koko/pull/1670"
+      },
+      {
+        "label": "Keep the result unknown mark visible on narrow rows",
+        "url": "https://github.com/efrizalde/koko/pull/1671"
+      },
+      {
+        "label": "Count find matches in visible files only",
+        "url": "https://github.com/efrizalde/koko/pull/1672"
+      }
+    ]
+  },
+  {
     "version": "0.4.2",
     "channel": "Stable",
     "date": "2026-12-23",

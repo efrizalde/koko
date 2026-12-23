@@ -1,5 +1,39 @@
 # Versions and what shipped
 
+### Stable 0.4.3 · 2026-12-24
+
+Desktop changes filtering and multi-select, terminal exit marks, provider limit rings and retry notices, plus mobile right to left prose, pull request card actions and composer paste across 29 updates.
+
+- [[mobile] feat(chat): lay out mostly Arabic or Hebrew reply prose right to left](https://github.com/efrizalde/koko/pull/1531)
+- [[mobile] feat(chat): long-press a pull request card to copy its link](https://github.com/efrizalde/koko/pull/1629)
+- [[desktop] feat(usage): split provider rings into 5h and weekly limits](https://github.com/efrizalde/koko/pull/1644)
+- [[desktop] feat(sessions): name the agent when resume titles collide](https://github.com/efrizalde/koko/pull/1645)
+- [[mobile] fix(picker): read account names and sign-in state from the chat's machine](https://github.com/efrizalde/koko/pull/1646)
+- [[desktop] feat(files): copy a file itself from file menus](https://github.com/efrizalde/koko/pull/1647)
+- [[daemon] fix(transcript): mark tools whose agent exits before returning as result unknown](https://github.com/efrizalde/koko/pull/1648)
+- [[desktop] fix(requests): return declined question answers to the composer](https://github.com/efrizalde/koko/pull/1649)
+- [[desktop] feat(changes): filter changed files by path](https://github.com/efrizalde/koko/pull/1650)
+- [[mobile] fix(lightbox): zoom double-tap toward the tapped point](https://github.com/efrizalde/koko/pull/1651)
+- [Queued Steer stays visible without hover](https://github.com/efrizalde/koko/pull/1652)
+- [[mobile] fix(composer): attach files pasted from other apps](https://github.com/efrizalde/koko/pull/1653)
+- [[desktop] feat(settings): search filters the Tools page servers](https://github.com/efrizalde/koko/pull/1654)
+- [[daemon] fix(terminal): end what a Windows terminal started when it closes](https://github.com/efrizalde/koko/pull/1655)
+- [Clear saved sessions when the machine or agent scope changes](https://github.com/efrizalde/koko/pull/1656)
+- [Mobile slash menu fuzzy-matches skill names](https://github.com/efrizalde/koko/pull/1657)
+- [[desktop] Markdown outline is one tab stop with arrow keys](https://github.com/efrizalde/koko/pull/1658)
+- [[mobile] fix(questions): keep the picked option and its note together](https://github.com/efrizalde/koko/pull/1659)
+- [[desktop] feat(changes): select several files for one stage, unstage, or discard](https://github.com/efrizalde/koko/pull/1660)
+- [[desktop] feat(terminal): mark finished commands with their exit status](https://github.com/efrizalde/koko/pull/1663)
+- [fix(daemon): hold background update downloads on metered connections](https://github.com/efrizalde/koko/pull/1664)
+- [[drivers] feat(omp): say why the model list is empty](https://github.com/efrizalde/koko/pull/1665)
+- [Schedule past runs say when older runs are hidden](https://github.com/efrizalde/koko/pull/1666)
+- [Pi retry notice shows the attempt and the wait](https://github.com/efrizalde/koko/pull/1667)
+- [OpenCode retry notice shows the attempt and the wait, compaction says why it ran](https://github.com/efrizalde/koko/pull/1668)
+- [[desktop] fix(native): stop nested columns freezing layout](https://github.com/efrizalde/koko/pull/1669)
+- [Keep a copy of each picture a reply names](https://github.com/efrizalde/koko/pull/1670)
+- [[desktop] fix(transcript): keep the result unknown mark visible on narrow rows](https://github.com/efrizalde/koko/pull/1671)
+- [[desktop] fix(changes): count find matches in visible files only](https://github.com/efrizalde/koko/pull/1672)
+
 ### Stable 0.4.2 · 2026-12-23
 
 Desktop scroll performance, palette ranking, inline code selection, transcript list numbers and pull request mention links, plus mobile exact model search across 6 updates.
