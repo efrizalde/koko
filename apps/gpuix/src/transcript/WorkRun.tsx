@@ -74,7 +74,7 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
     if (old.length === members.length && members.every((b, i) => {
       const a = old[i]!
       return a === b || (a.kind === 'tool' && b.kind === 'tool' && a.call === b.call &&
-        a.isError === b.isError && a.complete === b.complete)
+        a.isError === b.isError && a.resultUnknown === b.resultUnknown && a.complete === b.complete)
     })) return old
     prior.current = members
     return members
@@ -114,6 +114,12 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
             <>
               {(summary.label || summary.live) && <Dot />}
               <Label color={destructive(t, 0.8)} size={13} lineHeight={LINE} style={{ flexShrink: 0 }}>{summary.failed}</Label>
+            </>
+          )}
+          {summary.unknown && (
+            <>
+              {(summary.label || summary.live || summary.failed) && <Dot />}
+              <Label color={muted(t)} size={13} lineHeight={LINE} style={{ flexShrink: 0 }}>{summary.unknown}</Label>
             </>
           )}
         </div>
@@ -200,7 +206,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const toggle = canExpand ? () => setOpen(!open) : undefined
   // A harness's skill tool ("Used skill review"): the verb, then the skill as a chip that opens its page.
   const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
-  const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError)
+  const verb = skill ? view.activity.verb : memberVerb(view, target, block.isError && !block.resultUnknown)
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
@@ -236,6 +242,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
             {counts.deletions > 0 && <Label color={t.v('--color-decoration-deleted')} size={12} lineHeight={MEMBER_LINE}>{`−${counts.deletions}`}</Label>}
           </div>
         )}
+        {block.resultUnknown && <Label color={muted(t)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>Result unknown</Label>}
         {view.surface?.app && !view.label.endsWith(view.surface.app) && <Label color={muted(t, 0.55)} size={11}>{view.surface.app}</Label>}
         <div onClick={toggle} style={{ display: 'flex', alignItems: 'center', alignSelf: 'stretch', flexGrow: 1, minWidth: 8, cursor: toggle ? 'pointer' : 'default' }}>
           {canExpand && <Chevron open={open} size={12} color={muted(t, 0.55)} />}

@@ -24,6 +24,7 @@ fn conversation(fixture: &Fixture, thread: &Thread) {
         output_omitted: false,
         stream_recoverable: false,
         is_error: false,
+        result_unknown: false,
     });
     emit(EventPayload::AssistantMessageCompleted {
         message_id: Uuid::now_v7(),

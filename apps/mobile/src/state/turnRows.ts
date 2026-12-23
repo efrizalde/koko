@@ -59,6 +59,8 @@ export type TurnRow =
       label: string;
       /** "1 failed", shown apart from the label. */
       failed: string | null;
+      /** "1 result unknown", shown apart from the label. */
+      unknown: string | null;
       expanded: boolean;
     }
   | {
@@ -291,7 +293,7 @@ export function createTurnRows(threadId: string) {
             const key = `${group.key}:run:${run[0]!.id}`;
             const open = expandedTurns.has(key);
             const summary = runSummary(run);
-            rows.push({ kind: "work", key, turnId: key, label: summary.label, failed: summary.failed, expanded: open });
+            rows.push({ kind: "work", key, turnId: key, label: summary.label, failed: summary.failed, unknown: summary.unknown, expanded: open });
             if (open) run.forEach((block) => add(block, true));
           }
           run = [];
@@ -334,6 +336,7 @@ export function createTurnRows(threadId: string) {
             turnId: group.key,
             label: settledLabel(work, group.end.durationMs),
             failed: summary.failed,
+            unknown: summary.unknown,
             expanded: expandedTurns.has(group.key),
           });
           if (expandedTurns.has(group.key)) work.forEach((block) => add(block, true));

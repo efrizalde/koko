@@ -217,6 +217,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             )
             .unwrap();

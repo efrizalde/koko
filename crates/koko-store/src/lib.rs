@@ -3675,6 +3675,8 @@ struct BorrowedToolCompletion<'a> {
     #[serde(default)]
     output_omitted: bool,
     is_error: bool,
+    #[serde(default)]
+    result_unknown: bool,
 }
 
 fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> std::result::Result<EventPayload, serde_json::Error> {
@@ -3690,6 +3692,7 @@ fn compact_or_decode_tool_completion(payload: &str, preserve_omission: bool) -> 
         output_omitted: (preserve_omission && raw.output_omitted) || raw.output.get().len() > LARGE_TOOL_OUTPUT_BYTES,
         stream_recoverable: false,
         is_error: raw.is_error,
+        result_unknown: raw.result_unknown,
     })
 }
 
@@ -4725,6 +4728,7 @@ mod tests {
                     output_omitted: false,
                     stream_recoverable: false,
                     is_error: false,
+                    result_unknown: false,
                 },
             )
             .unwrap();
@@ -4750,6 +4754,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -4827,6 +4832,7 @@ mod older_page_stream_tests {
             output_omitted: false,
             stream_recoverable: false,
             is_error: false,
+            result_unknown: false,
         }
     }
     fn marks(store: &Store, thread: ThreadId, through: EventSeq) -> Vec<(EventSeq, String, bool)> {
@@ -4990,8 +4996,14 @@ mod tool_output_allocation_tests {
     }
 
     fn complete(store: &Store, thread: ThreadId, id: &str, output: serde_json::Value, is_error: bool) {
-        let payload =
-            EventPayload::ToolCallCompleted { tool_call_id: id.into(), output, output_omitted: false, stream_recoverable: false, is_error };
+        let payload = EventPayload::ToolCallCompleted {
+            tool_call_id: id.into(),
+            output,
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+            result_unknown: false,
+        };
         store.with(|c| {
             let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=?1 AND kind='tool_call_started' AND json_extract(payload, '$.call.id')=?2)", params![thread.to_string(), id], |row| row.get(0))?;
             if !exists {
@@ -5322,6 +5334,7 @@ mod transcript_scan_allocation_tests {
                     output_omitted: i % 5 == 0,
                     stream_recoverable: false,
                     is_error: i % 3 == 0,
+                    result_unknown: false,
                 },
             );
             let message = MessageId::new_v4();
@@ -5356,6 +5369,7 @@ mod transcript_scan_allocation_tests {
                 output_omitted: false,
                 stream_recoverable: false,
                 is_error: false,
+                result_unknown: false,
             },
         );
         store

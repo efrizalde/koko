@@ -440,6 +440,7 @@ mod tests {
             output_omitted: false,
             stream_omitted: false,
             is_error,
+            result_unknown: false,
             complete: true,
             at: chrono::Utc::now(),
             mcp_app: None,

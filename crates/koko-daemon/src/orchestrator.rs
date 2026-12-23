@@ -8769,23 +8769,30 @@ impl Orchestrator {
         // (#1083). A session Koko closed itself is not this, and neither is
         // a daemon shutdown, which has its own interrupted wording.
         let sigterm_exit = !released_before_exit && !shutting_down && self.is_sigterm_exit(thread_id, exit_code, exit_error.as_deref());
+        // Tool calls this exit left with no result, for the turn error.
+        let mut unknown_tools = 0;
         if !shutting_down {
             // The agent process is gone while the daemon stays up: its native
             // subagents and tool calls end failed, with the exit wording. A
             // session the daemon closed on purpose (archive, idle release),
             // or one an external SIGTERM stopped, ends them interrupted
             // instead: nobody crashed.
-            let (status, detail, tool_wording) = if released_before_exit || sigterm_exit {
+            let (status, detail, tool_wording, result_unknown) = if released_before_exit || sigterm_exit {
                 (
                     RuntimeTaskStatus::Interrupted,
                     "The agent session ended before this work finished.",
                     "The agent ended before finishing this tool call.",
+                    false,
                 )
             } else {
-                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL)
+                (RuntimeTaskStatus::Failed, open_work::AGENT_EXITED, open_work::AGENT_EXITED_TOOL, true)
             };
-            if let Err(error) = self.close_open_tool_calls(thread_id, None, false, tool_wording) {
-                tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+            match self.close_open_tool_calls(thread_id, None, false, tool_wording, result_unknown) {
+                Ok(closed) if result_unknown => unknown_tools = closed,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%thread_id, %error, "could not close tool calls the exited agent left open");
+                }
             }
             self.end_runtime_tasks(thread_id, &live, status, detail).await;
         }
@@ -8815,7 +8822,8 @@ impl Orchestrator {
             } else if sigterm_exit {
                 self.interrupt_exited_turn(thread_id, &live, turn.id).await;
             } else if !self.fail_retained_login_recovery(thread_id, &mut turn) {
-                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref()).await;
+                self.fail_exited_turn(thread_id, &live, turn.id, turn.pending_completion.take(), exit_error.as_deref(), unknown_tools)
+                    .await;
             }
         } else if let Some(error) = exit_error.as_deref().filter(|_| !shutting_down && !sigterm_exit) {
             // No turn was waiting, but the next one would resume the same missing conversation.
@@ -8864,7 +8872,7 @@ impl Orchestrator {
     /// failed, and its subagents are left for the next start to record as
     /// outcome unknown.
     async fn interrupt_turn_for_shutdown(&self, thread_id: ThreadId, turn_id: TurnId) {
-        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.");
+        let _ = self.close_open_tool_calls(thread_id, Some(turn_id), true, "The daemon stopped before this tool call finished.", true);
         let _ = self.emit(
             thread_id,
             Some(turn_id),
@@ -8956,6 +8964,21 @@ impl Orchestrator {
         );
     }
 
+    /// The turn error sentence for tool calls left with no result, or
+    /// `None` when every call returned. `exited` names the agent exit as
+    /// the cause; a plain turn failure only states the unknown outcome.
+    fn unknown_tools_sentence(unknown_tools: usize, exited: bool) -> Option<String> {
+        match (unknown_tools, exited) {
+            (0, _) => None,
+            (1, true) => Some("The agent exited before 1 tool call returned, so its outcome is unknown. Check it before retrying.".into()),
+            (n, true) => {
+                Some(format!("The agent exited before {n} tool calls returned, so their outcome is unknown. Check them before retrying."))
+            }
+            (1, false) => Some("1 tool call never returned a result, so its outcome is unknown. Check it before retrying.".into()),
+            (n, false) => Some(format!("{n} tool calls never returned a result, so their outcome is unknown. Check them before retrying.")),
+        }
+    }
+
     /// The provider exited in the middle of a user's turn.
     async fn fail_exited_turn(
         &self,
@@ -8964,18 +8987,29 @@ impl Orchestrator {
         turn_id: TurnId,
         carried: Option<PendingTurnCompletion>,
         cause: Option<&str>,
+        unknown_tools: usize,
     ) {
         let _ = self.resolve_finished_requests(thread_id, turn_id, live).await;
-        let text = match cause {
+        let mut text = match cause {
             Some(cause) => format!("provider exited before finishing the turn: {cause}"),
             None => "provider exited before finishing the turn".to_string(),
         };
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            text = format!("{text} {sentence}");
+        }
         // Always a problem: without one, clients would show `text`, the
         // harness's raw stderr, as the failure itself. Read the problem
         // from the harness's own words, not the prefixed `text`: a signal
         // exit names itself at the start of its exit text, and that is
         // what gives SIGKILL its low-memory guidance (#1083).
-        let problem = Some(self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true));
+        let mut problem = self.exited_problem(thread_id, Some(cause.unwrap_or(&text)), true);
+        if let Some(sentence) = Self::unknown_tools_sentence(unknown_tools, true) {
+            problem.hint = Some(match problem.hint.take() {
+                Some(hint) => format!("{sentence} {hint}"),
+                None => sentence,
+            });
+        }
+        let problem = Some(problem);
         // Figures an earlier attempt of this turn reported settle here,
         // on the row and on the failure alike.
         let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
@@ -9467,6 +9501,7 @@ impl Orchestrator {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error,
+                        result_unknown: false,
                     },
                 )?;
                 // A stable loop of repeated calls ends the turn here, with
@@ -9805,7 +9840,7 @@ impl Orchestrator {
                     StopReason::Completed => "The agent ended its turn before this tool call finished.",
                     _ => "The turn ended before this tool call finished.",
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, stop_reason != StopReason::Interrupted).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 self.inner.store.usage_add(&TurnUsageRow {
                     turn_id,
@@ -9950,7 +9985,7 @@ impl Orchestrator {
                 } else {
                     "The turn failed before this tool call finished."
                 };
-                self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording).await?;
+                let unknown_tools = self.close_turn_tool_calls(thread_id, live, turn_id, tool_wording, true).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
                     live.tasks.lock().await.values().any(|task| task.origin_turn_id == turn_id && task.status.is_active());
@@ -9999,7 +10034,7 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = if koko_drivers::failure::is_network_edge_block(&error) {
+                let mut problem = if koko_drivers::failure::is_network_edge_block(&error) {
                     // Still blocked after the retries (or never labelled for
                     // one): a named temporary block, never a sign-out.
                     Some(koko_drivers::failure::network_edge_problem(t.provider.kind, &error))
@@ -10013,6 +10048,20 @@ impl Orchestrator {
                 if let Some(trip) = live.compaction_breaker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_turn_settled() {
                     self.compaction_breaker_tripped(thread_id, Some(turn_id), trip, false)?;
                 }
+                // Tools this failure left with no result are marked result
+                // unknown on their rows; the turn error says so too.
+                let error = match Self::unknown_tools_sentence(unknown_tools, false) {
+                    Some(sentence) => {
+                        if let Some(problem) = problem.as_mut() {
+                            problem.hint = Some(match problem.hint.take() {
+                                Some(hint) => format!("{sentence} {hint}"),
+                                None => sentence.clone(),
+                            });
+                        }
+                        format!("{error} {sentence}")
+                    }
+                    None => error,
+                };
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -13790,6 +13839,7 @@ mod tests {
                         output_omitted: false,
                         stream_recoverable: false,
                         is_error: false,
+                        result_unknown: false,
                     },
                 )
                 .unwrap();
@@ -17844,15 +17894,15 @@ for line in sys.stdin:
         assert!(!kinds.contains(&"turn_failed"));
     }
 
-    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool)> {
+    fn tool_completions(fixture: &Fixture, thread_id: ThreadId) -> Vec<(String, String, bool, bool)> {
         fixture
             .store
             .events_for_thread(thread_id)
             .unwrap()
             .into_iter()
             .filter_map(|event| match event.payload {
-                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, .. } => {
-                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error))
+                EventPayload::ToolCallCompleted { tool_call_id, output, is_error, result_unknown, .. } => {
+                    Some((tool_call_id, output.as_str().unwrap_or_default().to_string(), is_error, result_unknown))
                 }
                 _ => None,
             })
@@ -17911,17 +17961,17 @@ for line in sys.stdin:
         let root_completions = tool_completions(&fixture, thread.id);
         for id in ["launch-1", "child-read", "root-read"] {
             assert!(
-                root_completions
-                    .iter()
-                    .any(|(call, output, is_error)| call == id && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN),
+                root_completions.iter().any(|(call, output, is_error, unknown)| call == id
+                    && *is_error
+                    && output == super::open_work::RESTART_TOOL_UNKNOWN
+                    && *unknown),
                 "{id}: {root_completions:?}"
             );
         }
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
@@ -17972,7 +18022,7 @@ for line in sys.stdin:
                 .unwrap();
             let events = fixture.store.events_for_thread(child.id).unwrap();
             let completion = events.iter().position(|event| {
-                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, .. }
+                matches!(&event.payload, EventPayload::ToolCallCompleted { tool_call_id, output, is_error: true, result_unknown: false, .. }
                     if tool_call_id == "child-read" && output.as_str() == Some(wording))
             });
             let turn_end = events.iter().position(|event| matches!(event.payload, EventPayload::TurnCompleted { .. }));
@@ -18007,14 +18057,15 @@ for line in sys.stdin:
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         let completions = tool_completions(&fixture, thread.id);
         assert!(
-            completions.iter().any(|(call, output, is_error)| call == "root-read"
+            completions.iter().any(|(call, output, is_error, unknown)| call == "root-read"
                 && *is_error
+                && *unknown
                 && output == "The agent ended its turn before this tool call finished."),
             "{completions:?}"
         );
         // The settled child's launch and nested copies close with the turn too.
         for id in ["launch-1", "child-read"] {
-            assert!(completions.iter().any(|(call, _, is_error)| call == id && *is_error), "{id}: {completions:?}");
+            assert!(completions.iter().any(|(call, _, is_error, _)| call == id && *is_error), "{id}: {completions:?}");
         }
     }
 
@@ -18046,8 +18097,8 @@ for line in sys.stdin:
         assert_eq!(child_after.subagent.unwrap().status, RuntimeTaskStatus::Running);
         assert!(tool_completions(&fixture, child.id).is_empty());
         let completions = tool_completions(&fixture, thread.id);
-        assert!(completions.iter().any(|(call, _, is_error)| call == "root-read" && *is_error), "{completions:?}");
-        assert!(!completions.iter().any(|(call, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
+        assert!(completions.iter().any(|(call, _, is_error, _)| call == "root-read" && *is_error), "{completions:?}");
+        assert!(!completions.iter().any(|(call, _, _, _)| call == "launch-1" || call == "child-read"), "{completions:?}");
     }
 
     #[tokio::test]
@@ -18063,17 +18114,25 @@ for line in sys.stdin:
         let info = after.subagent.unwrap();
         assert_eq!(info.status, RuntimeTaskStatus::Failed);
         assert_eq!(info.result.as_deref(), Some(super::open_work::AGENT_EXITED));
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::AGENT_EXITED_TOOL)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::AGENT_EXITED_TOOL));
         let tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
         assert!(
             tasks
                 .iter()
                 .all(|task| task.status == RuntimeTaskStatus::Failed && task.detail.as_deref() == Some(super::open_work::AGENT_EXITED))
         );
+        // The turn error names the exit and the unknown outcome.
+        let failure = fixture.store.events_for_thread(thread.id).unwrap().into_iter().find_map(|event| match event.payload {
+            EventPayload::TurnFailed { error, problem, .. } => Some((error, problem)),
+            _ => None,
+        });
+        let (error, problem) = failure.expect("the exited turn failed");
+        assert!(error.contains("The agent exited before") && error.contains("outcome is unknown"), "{error}");
+        let hint = problem.and_then(|problem| problem.hint).unwrap_or_default();
+        assert!(hint.contains("outcome is unknown"), "{hint}");
     }
 
     #[tokio::test]
@@ -18104,11 +18163,10 @@ for line in sys.stdin:
         let after = child_of(&fixture, thread.id, "task-1");
         assert_eq!(after.status, ThreadStatus::Idle);
         assert_eq!(after.subagent.unwrap().status, RuntimeTaskStatus::Interrupted);
-        assert!(
-            tool_completions(&fixture, child.id)
-                .iter()
-                .any(|(call, output, is_error)| call == "child-read" && *is_error && output == super::open_work::RESTART_TOOL_UNKNOWN)
-        );
+        assert!(tool_completions(&fixture, child.id).iter().any(|(call, output, is_error, unknown)| call == "child-read"
+            && *is_error
+            && *unknown
+            && output == super::open_work::RESTART_TOOL_UNKNOWN));
     }
 
     include!("orchestrator/antigravity_tests.rs");

@@ -12,6 +12,8 @@ export interface RunSummary {
   live: string | null
   /** "1 failed": calls that ended in an error (not counted in `label`). */
   failed: string | null
+  /** "1 result unknown": calls that never returned a result. */
+  unknown: string | null
 }
 
 export const basename = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
@@ -61,12 +63,14 @@ function soleAction(calls: readonly ToolCall[]): string | null {
 export function runSummary(blocks: readonly Block[], liveThinkingId: string | null = null, waiting = false): RunSummary {
   const settled: { call: ToolCall; complete: boolean; isError: boolean }[] = []
   let failed = 0
+  let unknown = 0
   let background = 0
   let thought = false
   let live: string | null = null
   for (const block of blocks) {
     if (block.kind === 'tool') {
-      if (block.isError) failed++
+      if (block.resultUnknown) unknown++
+      else if (block.isError) failed++
       else if (block.complete) settled.push({ call: block.call, complete: true, isError: false })
     } else if (block.kind === 'runtime_task') background++
     else if (block.kind === 'assistant' && block.thinking.trim()) thought = true
@@ -94,10 +98,11 @@ export function runSummary(blocks: readonly Block[], liveThinkingId: string | nu
   const sole = soleAction(settled.map((item) => item.call))
   const phrases = sole ? [sole] : toolSummaryPhrases(settled)
   if (background > 0) phrases.push(`started ${background} background ${background === 1 ? 'task' : 'tasks'}`)
-  const label = phrases.length > 0 ? joinSummaryPhrases(phrases) : !live && !failed ? (thought ? 'Thought' : 'Used tools') : ''
+  const label = phrases.length > 0 ? joinSummaryPhrases(phrases) : !live && !failed && !unknown ? (thought ? 'Thought' : 'Used tools') : ''
   return {
     label,
     live: live === null ? null : label ? lower(live) : upper(live),
     failed: failed === 0 ? null : label || live ? `${failed} failed` : `${failed} ${failed === 1 ? 'call' : 'calls'} failed`,
+    unknown: unknown === 0 ? null : `${unknown} result unknown`,
   }
 }

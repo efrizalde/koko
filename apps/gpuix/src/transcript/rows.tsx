@@ -584,15 +584,19 @@ export function toolView(block: ToolBlock, active: boolean) {
   const itemResult = item && block.complete && !block.isError ? parseAgentItemResult(block.output) : null
   const screenshots = surface?.screenshots ?? responseImages(block.output).map((image) => image.source)
   const hasText = surface ? surfaceHasOutputText(block.output) : hasOutputText(block.output, block.stream)
-  const label = isPreviewOpenTool(block.call.name)
-    ? previewToolLabel(block.call.input, complete, block.isError)
+  // A call that never returned is not a failure: keep the plain verb and
+  // name the unknown result on the same line.
+  const labelError = block.isError && !block.resultUnknown
+  const baseLabel = isPreviewOpenTool(block.call.name)
+    ? previewToolLabel(block.call.input, complete, labelError)
     : orchestration
-      ? orchestrationLabel(orchestration, complete, block.isError)
+      ? orchestrationLabel(orchestration, complete, labelError)
       : item
-        ? agentItemLabel(item, block.call.input, itemResult, complete, block.isError)
+        ? agentItemLabel(item, block.call.input, itemResult, complete, labelError)
         : surface
-          ? surfaceLabel(surface, block.call.input, complete, block.isError)
-          : workLabel(activity, block.call.name, complete, block.isError)
+          ? surfaceLabel(surface, block.call.input, complete, labelError)
+          : workLabel(activity, block.call.name, complete, labelError)
+  const label = block.resultUnknown ? `${baseLabel}, result unknown` : baseLabel
   const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted ||
     (complete && activity.kind === 'command' && block.output != null) ||
     (complete && !block.isError && !surface && !item && !!toolDiff(activity.kind, block.call.input, block.output))

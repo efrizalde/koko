@@ -3232,6 +3232,7 @@ mod quiet_tests {
             output_omitted: false,
             stream_recoverable: false,
             is_error,
+            result_unknown: false,
         })
     }
 
