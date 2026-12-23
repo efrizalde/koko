@@ -23,6 +23,7 @@ import {
   staleFix,
   staleReason,
   updatedAgo,
+  windowLabel,
 } from '@/lib/providerUsage'
 import { useLimitFillMode } from '../usage/fillMode.ts'
 import type { ProviderKind, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
@@ -48,7 +49,7 @@ import { signInOn } from '../accounts/actions.ts'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { pressTransform } from '../motion/press.ts'
 import { DURATION, EASE } from '../motion/kit.tsx'
-import { ringValue } from '../motion/success.ts'
+import { ringArc, ringValue } from '../motion/success.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { fadeTo, pressRow } from '../shell/motion.ts'
 import { RailSpaces, useRailSpacesVisible } from '../spaces/RailSpaces.tsx'
@@ -180,21 +181,24 @@ function TasksReviewDot() {
 
 type Limit = ProviderLimits['limits'][number]
 
-const R = 10.25
+const ring = { size: 24, radius: 10.25, strokeWidth: 2 }
 
-/** A 24px ring: the track, and an arc for the filled share, starting at 12 o'clock (`ringValue`: drawn in on its first value, then
- *  easing from value to value natively). */
-const RING_TRACK = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="${R}" stroke="#000" stroke-width="2"/></svg>`
-function ringSvg(fill: number | null): { track: string; arc: ReturnType<typeof ringValue> | null } {
-  if (fill === null || fill <= 0) return { track: RING_TRACK, arc: null }
-  return { track: RING_TRACK, arc: ringValue({ size: 24, radius: R, strokeWidth: 2, fraction: Math.min(100, fill) / 100, drawIn: true }) }
+function railWindows(limits: readonly Limit[], now: number) {
+  const session = limits.filter(limit => windowLabel(limit) === '5h')
+  const weekly = limits.filter(limit => windowLabel(limit) === 'Weekly')
+  const used = (group: readonly Limit[]) => bindingLimit(group, now)?.used ?? null
+  if (!session.length && !weekly.length) return [{ half: undefined, label: '', used: used(limits) }]
+  return [
+    { half: 'top' as const, label: '5h', used: used(session) },
+    { half: 'bottom' as const, label: 'Weekly', used: used(weekly) },
+  ]
 }
 
 function toneColor(t: Theme, tone: ReturnType<typeof limitTone>) {
   return tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.62)
 }
 
-/** One ring per agent, filled by the reader's chosen direction from its default account's tightest limit, read on whichever machine has it;
+/** One ring per agent, filled by the reader's chosen direction for each window, read on whichever machine has it;
  *  hovering opens its card. */
 function RailUsage() {
   useSettingsConnection()
@@ -214,7 +218,6 @@ function RailUsage() {
           key={rail.kind}
           rail={rail}
           view={view}
-          used={bindingLimit(rail.entry.limits, now)?.used ?? null}
           now={now}
           open={state.active === rail.kind}
           instant={state.instant}
@@ -231,7 +234,6 @@ function RailUsage() {
 function UsageRing({
   rail,
   view,
-  used,
   now,
   open,
   onEnter,
@@ -243,7 +245,6 @@ function UsageRing({
   rail: RailEntry
   view: UnifiedView
   instant: boolean
-  used: number | null
   now: number
   open: boolean
   onEnter: () => void
@@ -254,16 +255,17 @@ function UsageRing({
   const t = useTheme()
   const entry = rail.entry
   const fillMode = useLimitFillMode()
-  const stale = used === null || limitsStale(entry, now)
-  const svg = ringSvg(limitFillPercent(used, fillMode))
-  // `.rail-usage-arc` (400 ms ease-out): the arc strokes itself in when it first has a value, then eases from the old value to the
-  // new one (native, N2). Stale data dims (150 ms).
+  const windows = railWindows(entry.limits, now)
+  const stale = windows.every(w => w.used === null) || limitsStale(entry, now)
+  const description = windows.map(({ label, used }) =>
+    [label, used === null ? 'unavailable' : limitScreenReaderText(used)].filter(Boolean).join(' ')
+  ).join(', ')
   const dim = fadeTo(stale ? 0.5 : 1)
   return (
     <div style={{ display: 'flex', position: 'relative' }}>
       <div
         testId={`rail-usage-${rail.kind}`}
-        aria-label={`${used === null ? `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: not read since reset` : `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: ${limitScreenReaderText(used)}`}`}
+        aria-label={`${PROVIDER_NAMES[rail.kind] ?? rail.kind}: ${description}`}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onClick={() => { setNav({ usageTab: 'limits' }); goPage('usage') }}
@@ -281,8 +283,18 @@ function UsageRing({
         }}
       >
         <div paintTransform={dim.paintTransform} style={{ position: 'relative', width: 24, height: 24, pointerEvents: 'none', ...dim.style }}>
-          <svg source={svg.track} style={{ position: 'absolute', left: 0, top: 0, width: 24, height: 24, color: ink(t, 0.12), pointerEvents: 'none' }} />
-          {svg.arc && <svg source={svg.arc.source} {...(svg.arc.paintAnimation ? { paintAnimation: svg.arc.paintAnimation } : {})} style={{ position: 'absolute', left: 0, top: 0, width: 24, height: 24, color: toneColor(t, limitTone(used)), pointerEvents: 'none' }} />}
+          {windows.map(({ half, used }) => {
+            const fill = limitFillPercent(used, fillMode) ?? 0
+            const track = ringArc({ ...ring, half, fraction: 1 })
+            const arc = ringValue({ ...ring, half, fraction: fill / 100, drawIn: true })
+            const layer = { position: 'absolute', left: 0, top: 0, width: 24, height: 24, pointerEvents: 'none' } as const
+            return (
+              <div key={half ?? 'full'} style={layer}>
+                <svg source={track.source} style={{ ...layer, color: ink(t, 0.12) }} />
+                {fill > 0 && <svg {...arc} style={{ ...layer, color: toneColor(t, limitTone(used)) }} />}
+              </div>
+            )
+          })}
           <div style={{ position: 'absolute', left: 0, top: 0, width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
             <ProviderMark kind={rail.kind} size={11} />
           </div>
