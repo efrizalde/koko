@@ -58,14 +58,20 @@ export function arcKey(percent: number): number {
  * of `radius` centred in a `size` box, round-capped. Returns the SVG `source` (black, tinted by `style.color`) and the path `length`
  * to pass to `arcDraw`. A full circle is drawn as two half arcs (a single SVG arc cannot close on itself).
  */
-export function ringArc({ size, radius, strokeWidth, fraction }: { size: number; radius: number; strokeWidth: number; fraction: number }): { source: string; length: number } {
+export function ringArc({ size, radius, strokeWidth, fraction, half }: { size: number; radius: number; strokeWidth: number; fraction: number; half?: 'top' | 'bottom' }): { source: string; length: number } {
   const f = Math.min(1, Math.max(0, fraction)), c = size / 2, angle = f * 2 * Math.PI
   const point = (a: number) => `${(c + radius * Math.sin(a)).toFixed(3)} ${(c - radius * Math.cos(a)).toFixed(3)}`
-  const d = f >= 0.9999
+  // Leave room for the rounded caps and a small gap on each side.
+  const inset = strokeWidth / radius
+  const start = (half === 'top' ? -Math.PI / 2 : Math.PI / 2) + inset
+  const sweep = f * (Math.PI - 2 * inset)
+  const d = half
+    ? `M ${point(start)} A ${radius} ${radius} 0 0 1 ${point(start + sweep)}`
+    : f >= 0.9999
     ? `M ${point(0)} A ${radius} ${radius} 0 1 1 ${point(Math.PI)} A ${radius} ${radius} 0 1 1 ${point(0)}`
     : `M ${point(0)} A ${radius} ${radius} 0 ${f > 0.5 ? 1 : 0} 1 ${point(angle)}`
   const source = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" fill="none"><path d="${d}" stroke="#000" stroke-width="${strokeWidth}" stroke-linecap="round"/></svg>`
-  return { source, length: f * 2 * Math.PI * radius }
+  return { source, length: (half ? sweep : angle) * radius }
 }
 
 /**
@@ -81,10 +87,10 @@ export function ringArc({ size, radius, strokeWidth, fraction }: { size: number;
  * <svg source={ring.source} {...(ring.paintAnimation ? { paintAnimation: ring.paintAnimation } : {})} style={{ width: 24, height: 24, color }} />
  * ```
  */
-export function ringValue({ size, radius, strokeWidth, fraction, drawIn = false }: { size: number; radius: number; strokeWidth: number; fraction: number; drawIn?: boolean }): { source: string; paintAnimation?: StrokeAnimation } {
+export function ringValue({ size, radius, strokeWidth, fraction, half, drawIn = false }: { size: number; radius: number; strokeWidth: number; fraction: number; half?: 'top' | 'bottom'; drawIn?: boolean }): { source: string; paintAnimation?: StrokeAnimation } {
   const f = Math.min(1, Math.max(0, fraction))
-  if (!PATCHED_NATIVE) return { source: ringArc({ size, radius, strokeWidth, fraction: f }).source }
-  const ring = ringArc({ size, radius, strokeWidth, fraction: 1 })
+  if (!PATCHED_NATIVE) return { source: ringArc({ size, radius, strokeWidth, half, fraction: f }).source }
+  const ring = ringArc({ size, radius, strokeWidth, half, fraction: 1 })
   const length = Math.round(ring.length * 1000) / 1000, to = Math.round(length * (1 - f) * 1000) / 1000
   return {
     source: ring.source,
