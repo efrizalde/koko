@@ -93,6 +93,38 @@ describe('forgeFormat', () => {
   })
 })
 
+describe('mentions link only to real profiles', () => {
+  const url = 'https://github.com/acme/api/pull/1'
+  test('bot mentions and package scopes stay plain text', () => {
+    for (const input of [
+      'Thanks @dependabot[bot] for the bump.',
+      'Thanks @my-ci-bot[bot], noted.',
+      'Install @acme/pkg first.',
+      'Install @my-org/pkg first.',
+      'Seen by (@dependabot[bot]) and (@acme/pkg).',
+    ]) {
+      expect(formatForgeMarkdown(input, { url })).toBe(input)
+    }
+  })
+  test('ordinary mentions still link, punctuation outside', () => {
+    expect(formatForgeMarkdown('Hi @alice.', { url })).toBe('Hi [@alice](https://github.com/alice).')
+    expect(formatForgeMarkdown('Hi @alice, and (@alice-smith)', { url })).toBe(
+      'Hi [@alice](https://github.com/alice), and ([@alice-smith](https://github.com/alice-smith))',
+    )
+  })
+  test('code, links, emails, and bare URLs are unchanged', () => {
+    for (const input of [
+      'mail alice@example.com now',
+      'See https://example.com/@alice now',
+      'Keep `@dependabot[bot]` and `@acme/pkg` as code.',
+      '[@alice](https://example.com/alice) and [@dependabot[bot]](https://example.com/bot)',
+      '```md\n@dependabot[bot] @acme/pkg\n```',
+    ]) {
+      expect(formatForgeMarkdown(input, { url })).toBe(input)
+    }
+  })
+})
+
 describe('commit references stand alone', () => {
   const url = 'https://github.com/acme/api/pull/1'
   test('UUIDs, filenames, paths, tags, ranges, and emails do not link', () => {

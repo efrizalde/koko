@@ -104,9 +104,9 @@ Use a build reservation and a bounded UI lease. Do not put benchmark activity in
 
 The [source notes at the pre-overhaul commit](https://github.com/efrizalde/koko/blob/02d1cca354ff20ef49ed8233d8b61922ab179adc/apps/gpuix/native/README.md) retain the complete per-round diagnostics, historical package ledgers, patch anchors, and original raw comparisons. Use those alongside the fork commits if you need to explain a historical number or recover a prerequisite for an old fixture. Apply the active pins and verification guidance above to current builds.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Rounded overflow and Explorer motion (round 7)</summary>

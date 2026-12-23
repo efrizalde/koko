@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { Toggle } from "../src/ui/Toggle";
 import { getDraft, setDraft, type DraftOptions } from "../src/state/draft";
@@ -44,6 +44,15 @@ import { providerMachine, threadProviderMachine } from "../src/state/providerSou
 import { useTheme } from "../src/ui/theme";
 import { modelChoices } from "../../../packages/koko-client/src/models";
 import { useLists } from "../src/state/useLists";
+import {
+  applyBranchReadFailure,
+  applyBranchReadSuccess,
+  beginBranchRead,
+  branchSectionView,
+  createBranchListState,
+  shouldReloadBranchesOnOpen,
+  type BranchListState,
+} from "../src/state/branchListModel";
 
 const permissions: { value: PermissionMode; title: string; detail: string }[] =
   [
@@ -93,9 +102,16 @@ export default function Configure() {
         }
       : getDraft(),
   );
-  const [branches, setBranches] = useState<BranchInfo[]>([]);
-  // The checked-out branch and the one remembered for this project: a new chat opens on the remembered one.
-  const [branchDefaults, setBranchDefaults] = useState<{ current?: string | null; remembered?: string | null }>({});
+  // Loading, loaded, and failed stay apart: a failed read is not an empty list.
+  // The defaults hold the checked-out branch and the one remembered for this
+  // project: a new chat opens on the remembered one.
+  const [branchList, setBranchList] = useState<BranchListState<BranchInfo>>(() =>
+    createBranchListState(options.projectId),
+  );
+  const branchListRef = useRef(branchList);
+  const branches = branchList.branches;
+  const branchDefaults = branchList.defaults;
+  const branchView = branchSectionView(branchList);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [section, setSection] = useState("");
@@ -114,23 +130,35 @@ export default function Configure() {
   const patch = (value: Partial<DraftOptions>) => {
     setOptions((p) => ({ ...p, ...value }));
   };
+  const loadBranches = useCallback((projectId: string) => {
+    const begun = beginBranchRead(branchListRef.current, projectId);
+    if (!begun.started) return;
+    branchListRef.current = begun.state;
+    setBranchList(begun.state);
+    const { generation } = begun.state;
+    void rpc("git.branches", { project_id: projectId })
+      .then((r) => {
+        branchListRef.current = applyBranchReadSuccess(
+          branchListRef.current,
+          generation,
+          projectId,
+          r.branches,
+          { current: r.current, remembered: r.remembered },
+        );
+        setBranchList(branchListRef.current);
+      })
+      .catch(() => {
+        // Plain failed state only, never the raw transport error.
+        branchListRef.current = applyBranchReadFailure(branchListRef.current, generation, projectId);
+        setBranchList(branchListRef.current);
+      });
+  }, []);
   useEffect(() => {
-    let alive = true;
     if (options.projectId && !threadId && !isGroupProject(project))
-      void rpc("git.branches", { project_id: options.projectId })
-        .then((r) => {
-          if (alive) {
-            setBranches(r.branches);
-            setBranchDefaults({ current: r.current, remembered: r.remembered });
-          }
-        })
-        .catch(() => {
-          if (alive) setBranches([]);
-        });
-    return () => {
-      alive = false;
-    };
-  }, [options.projectId, threadId]);
+      loadBranches(options.projectId);
+    // project only gates group projects; the read itself keys on the project id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.projectId, threadId, loadBranches]);
   function chooseProvider(kind: ProviderKind) {
     const next = providers.find((p) => p.kind === kind);
     if (!next?.available) return;
@@ -442,7 +470,11 @@ export default function Configure() {
           <Row
             title="Base branch"
             detail={options.baseBranch || branchDefaults.remembered || branchDefaults.current || "Current branch"}
-            onPress={() => setSection(section === "branch" ? "" : "branch")}
+            onPress={() => {
+              if (section !== "branch" && shouldReloadBranchesOnOpen(branchListRef.current))
+                loadBranches(options.projectId);
+              setSection(section === "branch" ? "" : "branch");
+            }}
           />
           {section === "branch" && (
             <>
@@ -455,6 +487,23 @@ export default function Configure() {
                   patch({ baseBranch: branchDefaults.current ?? "" });
                   setSection("");
                 },
+              )}
+              {branchView.label && (
+                <View style={[styles.spread, { padding: 14 }]}>
+                  <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+                    {branchView.label}
+                  </T>
+                  {branchView.retry && (
+                    <Button
+                      role="plain"
+                      size="small"
+                      label="Retry loading branches"
+                      onPress={() => loadBranches(options.projectId)}
+                    >
+                      Retry
+                    </Button>
+                  )}
+                </View>
               )}
               {branches.map((b) =>
                 choose(b.name, b.name, b.name === (options.baseBranch || branchDefaults.remembered || branchDefaults.current), () => {

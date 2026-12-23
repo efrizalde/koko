@@ -251,12 +251,30 @@ export function StatusGlyph({ status, activity, unread, pinned = false }: { stat
 }
 
 /** `DraftMarker`: the 12px pencil for an unsent composer draft. */
-function DraftMarker() {
+function DraftMarker({ compact = false, side = 'top' }: { compact?: boolean; side?: 'top' | 'right' }) {
   const t = useTheme()
+  const width = compact ? 12 : 16
+  const height = compact ? 18 : 16
   return (
-    <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-      <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />
-    </div>
+    <Tip label="Unsent draft" side={side} size={side === 'right' ? height : width}>
+      <div aria-label="Unsent draft" style={{ display: 'flex', width, height, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />
+      </div>
+    </Tip>
+  )
+}
+
+/** `WorktreeMarker`: the 12px fork icon for a thread running in its own git worktree. */
+function WorktreeMarker({ branch, side = 'top' }: { branch?: string; side?: 'top' | 'right' }) {
+  const t = useTheme()
+  const label = branch ? `Worktree: ${branch}` : 'Worktree'
+  const height = side === 'right' ? 18 : 16
+  return (
+    <Tip label={label} side={side} size={side === 'right' ? height : 12}>
+      <div aria-label={label} style={{ display: 'flex', width: 12, height, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <Icon source={N.worktree} size={12} color={muted(t, 0.55)} />
+      </div>
+    </Tip>
   )
 }
 
@@ -368,11 +386,7 @@ function ProjectActions({ id, hasCoordinator, open, hover, sticky = false }: {
   )
 }
 
-export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
-  text?: string
-  sticky: Extract<Row, { kind: 'project' | 'section' }> | null
-  onReturn: (key: string) => void
-}) {
+export const SectionLabel = memo(function SectionLabel({ text }: { text?: string }) {
   const t = useTheme()
   const view = useNav(s => s.sidebarView)
   const filter = useNav((s) => s.filter)
@@ -388,9 +402,8 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
   const summaryPop = usePopOnChange(filtering)
   const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
   const tags = useMemo(() => allThreadTags(threads), [threads])
-  const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: sticky?.open ? 0 : 4, gap: 4, ...INSET }}>
+    <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, ...INSET }}>
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(view === 'activity' ? 4 : 3), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
@@ -481,21 +494,55 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             {view === 'activity' && <SidebarIconButton icon={N.newThread} motion="newThread" size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
         </div>
       </div>
-      {sticky && (
-        <div style={{ position: 'relative', flexShrink: 0 }}>
-          <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
-            role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
-            onClick={() => onReturn(sticky.key)}
-            onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
-            style={{ ...cardHeader(t, sticky.open), ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10, minWidth: 0, cursor: 'pointer',
-              backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
-            <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}</div>
-            <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-            {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
+    </div>
+  )
+})
+
+export const StickySectionHeader = memo(function StickySectionHeader({
+  sticky,
+  top,
+  onReturn,
+}: {
+  sticky: Extract<Row, { kind: 'project' | 'section' }>
+  top: number
+  onReturn: (key: string) => void
+}) {
+  const t = useTheme()
+  const title = sticky.kind === 'section' ? sectionNames[sticky.section] : sticky.project.name
+  return (
+    <div style={{ position: 'absolute', left: 0, right: 0, top, ...INSET }}>
+      <div style={{ position: 'relative', flexShrink: 0 }}>
+        <div
+          testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+          role="button"
+          tabIndex={0}
+          aria-label={`Scroll to ${title}`}
+          onClick={() => onReturn(sticky.key)}
+          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+          style={{
+            ...cardHeader(t, sticky.open),
+            ...(sticky.open ? { paddingBottom: 0, borderBottomWidth: 1 } : {}),
+            display: 'flex',
+            alignItems: 'center',
+            gap: iconGap,
+            paddingLeft: 7,
+            paddingRight: sticky.kind === 'project' ? actionInset(sticky.hasCoordinator ? 2 : 3) - 1 : 10,
+            minWidth: 0,
+            cursor: 'pointer',
+            backgroundColor: ink(t, PROJECT_TINT),
+            hover: { backgroundColor: ink(t, 0.075) },
+            focusVisible: { boxShadow: focusRing(t) },
+            ...pressRow(t, ink(t, 0.075)),
+          }}
+        >
+          <div style={markSlot}>
+            {sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Chevron open={sticky.open} size={14} color={t.textSecondary} />}
           </div>
-          {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
+          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
         </div>
-      )}
+        {sticky.kind === 'project' && <ProjectActions id={sticky.project.id} hasCoordinator={sticky.hasCoordinator} open={sticky.open} hover={false} sticky />}
+      </div>
     </div>
   )
 })
@@ -1002,7 +1049,7 @@ export const ThreadRow = memo(function ThreadRow({
                 <MarqueeLabel hover={hover} text={thread.title || 'Untitled'} color={dim ? secondary : selected ? t.text : resting(t)} />
               </TitleSwap>
             )}
-            {hasDraft && !renaming && !tagging && <DraftMarker />}
+            {!activityView && hasDraft && !renaming && !tagging && <DraftMarker />}
             {mentionCount > 0 && !renaming && !tagging && (
               <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
                 <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
@@ -1021,7 +1068,7 @@ export const ThreadRow = memo(function ThreadRow({
               </Label>
             )}
           </div>
-          {thread.worktree && <Icon source={N.worktree} size={12} color={muted(t, 0.55)} />}
+          {!activityView && thread.worktree && <WorktreeMarker branch={thread.worktree.branch} />}
           {machineGlyph && <MachineBadge glyph={machineGlyph} name={machineName} testId={`machine-${thread.id}`} />}
           {activityView && !reveal && (
             <Label color={secondary} size={12} style={{ flexShrink: 0 }}>{relativeTime(thread.updated_at)}</Label>
@@ -1040,6 +1087,8 @@ export const ThreadRow = memo(function ThreadRow({
                   </div>
                 </Tip>
               )}
+              {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+              {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
             </div>
           )}
         </div>
@@ -1071,7 +1120,7 @@ export const ThreadRow = memo(function ThreadRow({
                 size="sm"
                 glyph={15}
                 label={thread.pinned ? 'Unpin' : 'Pin'}
-
+                tooltip={thread.pinned ? 'Unpin' : 'Pin'}
                 testId={`pin-${thread.id}`}
                 onClick={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />

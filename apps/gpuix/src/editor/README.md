@@ -36,9 +36,9 @@ Copy writes plain text and a structured block fragment. Ordinary editor paste ca
 
 Test paragraph and heading conversion, lists and checklist state, quote and code blocks, task references, image loading, slash item order, selection commands, undo/redo, paste, and IME. The native element owns shaping, paint, text selection, and key handling. Size variation within one line uses the Zed fork’s per-run font scale. Run pure Markdown tests separately from the native behavior lab and typing measurements.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Using it</summary>

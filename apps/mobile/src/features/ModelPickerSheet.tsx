@@ -249,9 +249,10 @@ export function ModelPickerPanel({
     [allChoices, refusals, selectedModel?.id, model],
   );
   const ordered = useMemo(
-    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow),
-    [visibleModels, favorites, kind, instance, catalogRow],
+    () => orderModelChoices(visibleModels, favorites, kind, instance, catalogRow, query),
+    [visibleModels, favorites, kind, instance, catalogRow, query],
   );
+  const exactChoice = ordered.exact;
   const favoriteChoices = ordered.favorites;
   const otherChoices = ordered.rest;
   const searching = query.trim().length > 0;
@@ -970,7 +971,7 @@ export function ModelPickerPanel({
         {searching && <ProviderMark kind={kind} size={18} />}
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
+            <T variant="callout" tone={refused ? "muted" : "ink"} numberOfLines={checked || isDefault ? 2 : 1} style={{ flexShrink: 1, fontWeight: "500" }}>
               {choice.display_name}
             </T>
             {isDefault && (
@@ -1175,6 +1176,7 @@ export function ModelPickerPanel({
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            {exactChoice ? renderModelRow(exactChoice) : null}
             {favoriteChoices.map(renderModelRow)}
             {otherChoices.map(renderModelRow)}
             {matches.map(({ account, choice }) => (

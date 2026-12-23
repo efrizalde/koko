@@ -1,13 +1,15 @@
 // The Repositories section on a group project's page: members with their live
-// state, removing one (with Undo), adding more, the shared AGENTS.md / CLAUDE.md
-// the group folder offers (P2-10), and the top-level entries copied into each
-// new worktree. Members can never drop below the minimum.
+// state, repositories another machine added that are still cloning here (or
+// failed to), removing one (with Undo), adding more, the shared AGENTS.md /
+// CLAUDE.md the group folder offers (P2-10), and the top-level entries copied
+// into each new worktree. Members can never drop below the minimum.
 import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import {
   GROUP_COPY,
   canRemoveMember,
+  cloneProgressLabel,
   instructionsCreatedText,
   instructionsOfferBody,
   memberMissingError,
@@ -16,13 +18,16 @@ import {
   repoBadge,
   uncommittedHint,
 } from "../../../../packages/koko-client/src/groups";
+import { describeProblem } from "../../../../packages/koko-client/src/problems";
 import { toggleCopyEntry } from "../state/groups";
-import type { Project, ProjectsMembersStatusResult } from "../state/protocol";
+import type { PendingMember, Project, ProjectsMembersStatusResult } from "../state/protocol";
 import { errorText, refresh, rpc } from "../state/runtime";
 import { Alert, confirm } from "../ui/Alert";
+import { Busy } from "../ui/Busy";
 import { CheckRow } from "../ui/CheckRow";
 import { DisclosureRow, InsetGroup, ListRow, SectionFooter, SectionHeader } from "../ui/List";
-import { ErrorBanner, T } from "../ui/primitives";
+import { Button, ErrorBanner, T } from "../ui/primitives";
+import { Details } from "../ui/Problem";
 import { radius, space, useTheme } from "../ui/theme";
 import { showToast } from "../ui/Toast";
 
@@ -49,22 +54,49 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
   const [copyOpen, setCopyOpen] = useState(false);
   const [copy, setCopy] = useState<string[]>(project.worktree_copy ?? []);
   const [creating, setCreating] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [cancelling, setCancelling] = useState("");
   const [error, setError] = useState("");
   const members = project.members ?? [];
   const memberKey = members.map((member) => member.path).join("\n");
-  const load = () =>
+  // Repositories another machine added: cloning ones show until they land, failed ones offer Try again.
+  const pending = state?.pending ?? [];
+  const adding = pending.some((member) => !member.problem);
+  const wasAdding = useRef(false);
+  const load = (quiet = false) =>
     rpc("projects.members.status", { project_id: project.id })
-      .then(setState)
-      .catch((e) => setError(errorText(e, "load the repositories")));
+      .then((result) => {
+        setState(result);
+        // A clone landed or failed since the last look: the member list itself may have changed.
+        const nowAdding = (result.pending ?? []).some((member) => !member.problem);
+        if (wasAdding.current && !nowAdding) void refresh();
+        wasAdding.current = nowAdding;
+        return result;
+      })
+      .catch((e) => {
+        if (!quiet) setError(errorText(e, "load the repositories"));
+        return undefined;
+      });
   useEffect(() => {
     let alive = true;
     void rpc("projects.members.status", { project_id: project.id })
-      .then((result) => alive && setState(result))
+      .then((result) => {
+        if (!alive) return;
+        setState(result);
+        wasAdding.current = (result.pending ?? []).some((member) => !member.problem);
+      })
       .catch((e) => alive && setError(errorText(e, "load the repositories")));
     return () => {
       alive = false;
     };
   }, [project.id, memberKey]);
+  useEffect(() => {
+    if (!adding) return;
+    const timer = setInterval(() => void load(true), 1000);
+    return () => clearInterval(timer);
+    // load reads the current project; the interval only needs to follow `adding`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adding, project.id]);
   useEffect(() => setCopy(project.worktree_copy ?? []), [project.id, (project.worktree_copy ?? []).join("\n")]);
 
   async function setMembers(paths: string[]) {
@@ -88,6 +120,28 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
     const message =
       status === "missing" ? memberMissingError(name, project.path) : status === "not_git" ? memberNotGitError(name) : GROUP_COPY.minimumReason;
     Alert.alert(name, message, [{ text: "OK", style: "cancel" }]);
+  }
+  function retryPending(copyLarge: boolean, shallow = false) {
+    if (retrying) return;
+    setRetrying(true);
+    setError("");
+    void rpc("projects.members.retry", {
+      project_id: project.id,
+      ...(copyLarge ? { copy_large: true } : {}),
+      ...(shallow ? { shallow: true } : {}),
+    })
+      .then(() => load())
+      .catch((e) => setError(errorText(e, "add the repositories")))
+      .finally(() => setRetrying(false));
+  }
+  function cancelPending(path: string) {
+    if (cancelling) return;
+    setCancelling(path);
+    setError("");
+    void rpc("projects.members.cancel", { project_id: project.id, path })
+      .then(() => load())
+      .catch((e) => setError(errorText(e, "cancel the clone")))
+      .finally(() => setCancelling(""));
   }
   function toggleCopy(name: string) {
     const before = copy;
@@ -162,6 +216,16 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
             />
           );
         })}
+        {pending.map((member) => (
+          <PendingRow
+            key={`pending-${member.path}`}
+            member={member}
+            retrying={retrying}
+            cancelling={cancelling === member.path}
+            onRetry={(copyLarge, shallow) => retryPending(copyLarge, shallow)}
+            onCancel={() => cancelPending(member.path)}
+          />
+        ))}
         <ListRow
           title={GROUP_COPY.addRepositories}
           leading="folder.badge.plus"
@@ -215,5 +279,64 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
       </InsetGroup>
       <SectionFooter inset>{GROUP_COPY.alsoCopyDetail(project.name)}</SectionFooter>
     </>
+  );
+}
+
+/** A repository another machine added to this group: cloning here, or waiting for Try again. */
+function PendingRow({
+  member,
+  retrying,
+  cancelling,
+  onRetry,
+  onCancel,
+}: {
+  member: PendingMember;
+  retrying: boolean;
+  cancelling: boolean;
+  onRetry: (copyLarge: boolean, shallow?: boolean) => void;
+  onCancel: () => void;
+}) {
+  if (!member.problem) {
+    return (
+      <ListRow
+        title={member.name}
+        subtitle={cloneProgressLabel(member.progress)}
+        subtitleLines={1}
+        leading={<Busy accessibilityLabel={cloneProgressLabel(member.progress)} />}
+        trailing={
+          <Button role="plain" size="small" busy={cancelling} label={`${GROUP_COPY.cancelClone} cloning ${member.name}`} onPress={onCancel}>
+            {GROUP_COPY.cancelClone}
+          </Button>
+        }
+      />
+    );
+  }
+  const view = describeProblem({ data: { problem: member.problem } }, { action: `add ${member.name}` });
+  return (
+    <ListRow
+      title={member.name}
+      subtitle={`${view.title}. ${view.body}`}
+      subtitleLines={3}
+      leading="exclamationmark.triangle"
+      chips={
+        <View style={{ gap: space.xs, paddingTop: space.xs }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+            <Button
+              role="tinted"
+              size="small"
+              busy={retrying}
+              label={`${view.action?.label ?? "Try again"} adding ${member.name}`}
+              onPress={() => onRetry(view.action?.params?.copy_large === true)}
+            >
+              {view.action?.label ?? "Try again"}
+            </Button>
+            <Button role="plain" size="small" busy={retrying} label={`${GROUP_COPY.shallowClone} ${member.name}`} onPress={() => onRetry(false, true)}>
+              {GROUP_COPY.shallowClone}
+            </Button>
+          </View>
+          <Details text={view.detail} />
+        </View>
+      }
+    />
   );
 }

@@ -1,5 +1,141 @@
 [
   {
+    "version": "0.4.2",
+    "channel": "Stable",
+    "date": "2026-12-23",
+    "summary": "Desktop scroll performance, palette ranking, inline code selection, transcript list numbers and pull request mention links, plus mobile exact model search across 6 updates.",
+    "links": [
+      {
+        "label": "Keep multi-digit list numbers on one line",
+        "url": "https://github.com/efrizalde/koko/pull/1633"
+      },
+      {
+        "label": "Render only what moved while a chat scrolls",
+        "url": "https://github.com/efrizalde/koko/pull/1634"
+      },
+      {
+        "label": "Keep bot mentions and package scopes plain in pull request text",
+        "url": "https://github.com/efrizalde/koko/pull/1635"
+      },
+      {
+        "label": "Rank title matches ahead of project-name matches",
+        "url": "https://github.com/efrizalde/koko/pull/1636"
+      },
+      {
+        "label": "Rank exact model ID search first",
+        "url": "https://github.com/efrizalde/koko/pull/1637"
+      },
+      {
+        "label": "Select the whole inline code snippet on double click",
+        "url": "https://github.com/efrizalde/koko/pull/1638"
+      }
+    ]
+  },
+  {
+    "version": "0.4.1",
+    "channel": "Stable",
+    "date": "2026-12-23",
+    "summary": "Mobile find, quote, goal and clone rows, desktop accessibility, edit menu, Properties and icon polish, plus sidebar and share fixes across 23 updates, plus the security advisory gate fix.",
+    "links": [
+      {
+        "label": "Pick out the find match inside the landed message",
+        "url": "https://github.com/efrizalde/koko/pull/1427"
+      },
+      {
+        "label": "Quote a selected part of a message",
+        "url": "https://github.com/efrizalde/koko/pull/1431"
+      },
+      {
+        "label": "Answer the tap, confirm a tapped pin by feel",
+        "url": "https://github.com/efrizalde/koko/pull/1461"
+      },
+      {
+        "label": "Show pending clone rows in group repositories",
+        "url": "https://github.com/efrizalde/koko/pull/1464"
+      },
+      {
+        "label": "Open the diff from a file link",
+        "url": "https://github.com/efrizalde/koko/pull/1482"
+      },
+      {
+        "label": "Speak search and find counts",
+        "url": "https://github.com/efrizalde/koko/pull/1486"
+      },
+      {
+        "label": "Add the edit menu to the remaining raw fields",
+        "url": "https://github.com/efrizalde/koko/pull/1489"
+      },
+      {
+        "label": "Show and edit the thread goal",
+        "url": "https://github.com/efrizalde/koko/pull/1498"
+      },
+      {
+        "label": "Keep a hashless proposal un-runnable",
+        "url": "https://github.com/efrizalde/koko/pull/1507"
+      },
+      {
+        "label": "Open Tools server sheets from the row",
+        "url": "https://github.com/efrizalde/koko/pull/1570"
+      },
+      {
+        "label": "A taken answer is never reported as failed",
+        "url": "https://github.com/efrizalde/koko/pull/1582"
+      },
+      {
+        "label": "Fix stale Working and Stop controls on older turns",
+        "url": "https://github.com/efrizalde/koko/pull/1601"
+      },
+      {
+        "label": "Require exact Cmd chords for copy, paste, and find",
+        "url": "https://github.com/efrizalde/koko/pull/1602"
+      },
+      {
+        "label": "Resync a failed badge update on focus regain",
+        "url": "https://github.com/efrizalde/koko/pull/1612"
+      },
+      {
+        "label": "Name the running work in live rows",
+        "url": "https://github.com/efrizalde/koko/pull/1613"
+      },
+      {
+        "label": "Wrap long selected and default model names in the mobile picker",
+        "url": "https://github.com/efrizalde/koko/pull/1614"
+      },
+      {
+        "label": "Keep the quote cap on whole characters",
+        "url": "https://github.com/efrizalde/koko/pull/1615"
+      },
+      {
+        "label": "Tell an empty branch list from a failed read",
+        "url": "https://github.com/efrizalde/koko/pull/1616"
+      },
+      {
+        "label": "Start the Properties panel folded with count and summary",
+        "url": "https://github.com/efrizalde/koko/pull/1617"
+      },
+      {
+        "label": "[mobile] feat(icons): language and file identity marks",
+        "url": "https://github.com/efrizalde/koko/pull/1626"
+      },
+      {
+        "label": "Move Activity row markers under time and add tooltips",
+        "url": "https://github.com/efrizalde/koko/pull/1628"
+      },
+      {
+        "label": "Keep sticky header out of list layout flow",
+        "url": "https://github.com/efrizalde/koko/pull/1630"
+      },
+      {
+        "label": "Keep image chunks within the web view message limit",
+        "url": "https://github.com/efrizalde/koko/pull/1631"
+      },
+      {
+        "label": "Bump es-toolkit, except domutils highs",
+        "url": "https://github.com/efrizalde/koko/pull/1627"
+      }
+    ]
+  },
+  {
     "version": "0.4.0",
     "channel": "Stable",
     "date": "2026-12-22",

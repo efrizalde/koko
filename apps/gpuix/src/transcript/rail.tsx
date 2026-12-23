@@ -6,7 +6,7 @@
 // rows in that box; one 28×14 row per user prompt with a 1px tick, 16px wide for the highlighted
 // prompt and 0.68 / 0.44 / 0.25 of that at distance 1 / 2 / more. The highlighted prompt is the
 // hovered one, else the one at the reader's position. Ticks resize on `SPRING_LAYOUT`
-// (stiffness 360, damping 32, mass .6), which the native spring reproduces as `RAIL_SPRING`.
+// (stiffness 360, damping 32, mass .6), which the native spring reproduces as `RAIL_SPRING` and the ticks as `TICK_EASE`.
 //
 // The hover card is 256×80 at x = 60 (`left-14` + `ml-1`), radius 18, 12px padding, a one-line
 // title and a two-line description. It appears at once, glides between rows on the same spring
@@ -32,6 +32,9 @@ const TICK = 16
 const CARD = { left: 60, width: 256, height: 80 }
 /** `SPRING_LAYOUT` (stiffness 360, damping 32, mass 0.6) fitted to the desktop's frames: settles in 0.54 s, no overshoot. */
 const RAIL_SPRING = () => REDUCED_MOTION ? { duration: 0 } : { type: 'spring' as const, duration: 0.54, bounce: 0 }
+
+/** The same spring for the ticks, as the curve `paintTransform` takes (within half a pixel of it all the way). */
+const TICK_EASE = () => REDUCED_MOTION ? { duration: 0 } : { duration: 0.54, ease: [0.29, 0.73, 0, 1] as [number, number, number, number] }
 
 const scale = (distance: number) => (distance === 0 ? 1 : distance === 1 ? 0.68 : distance === 2 ? 0.44 : 0.25)
 
@@ -91,11 +94,10 @@ export const MessageRail = memo(function MessageRail({ items, active, height, bo
           }}
           style={{ display: 'flex', alignItems: 'center', flexShrink: 0, width: COLUMN_WIDTH, height: ROW, cursor: 'pointer' }}
         >
-          <motion.div
-            initial={{ width: TICK * scale(highlightedRow < 0 ? 9 : Math.abs(index - highlightedRow)) }}
-            animate={{ width: TICK * scale(highlightedRow < 0 ? 9 : Math.abs(index - highlightedRow)) }}
-            transition={RAIL_SPRING()}
-            style={{ height: 1, backgroundColor: lit ? t.text : t.v('--muted-foreground'), pointerEvents: 'none' }}
+          <div
+            // Paint only: a width would lay the whole chat out again on every frame of a tick, all the way through a scroll.
+            paintTransform={{ initial: false, animate: { scaleX: scale(highlightedRow < 0 ? 9 : Math.abs(index - highlightedRow)) }, transition: TICK_EASE(), origin: [0, 0.5], retain: true }}
+            style={{ width: TICK, height: 1, backgroundColor: lit ? t.text : t.v('--muted-foreground'), pointerEvents: 'none' }}
           />
         </div>
       })}

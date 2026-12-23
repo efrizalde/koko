@@ -214,7 +214,7 @@ function FolderRow({ folder }: { folder: string }) {
 function FileIcon({ path, size = 14 }: { path: string; size?: number }) {
   const t = useTheme()
   const kind = getFileIconName(path)
-  return <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={size} color={fileIconColors[kind] ?? (kind === 'vercel' ? t.text : fileIconColors['code-brackets']!)} />
+  return <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={size} color={fileIconColors[kind] ?? t.text} />
 }
 
 function FileRow({ row, selected, onPick }: { row: SkillFileRow; selected: boolean; onPick: () => void }) {

@@ -6,6 +6,33 @@ Koko Desktop opens agent activity, project files, reviews, and approvals in a na
 
 On first launch, **Get started** sets up this host. Choose **Connect to another machine** if your daemon already runs elsewhere. The [desktop product flow](../../GUIDE.md) explains what to do when the first thread is ready.
 
+## What is in the window
+
+![A finished turn in a demo project, with two other agents still working in the sidebar](../../assets/readme/desktop-thread.webp)
+
+| Area | What you do there |
+| :--- | :--- |
+| Sidebar and rail | Switch Spaces and projects, and see which threads are working, waiting or done. |
+| Conversation | Send, queue and steer, answer approvals and questions, go back to an earlier turn. |
+| Side dock | Changes, review, pull requests, files, notes, tasks, artifacts, browser and terminal, beside the chat. |
+| Home, Tasks, Notes, Schedules, Pull requests | Full pages for work that spans threads. |
+| Settings | Agents and accounts, permissions, appearance, machines, storage and updates. |
+
+![The Changes panel beside a conversation, showing an uncommitted diff with stage and discard controls](../../assets/readme/desktop-changes.webp)
+
+The [field guide](../../GUIDE.md) walks through each of these.
+
+## Where the code lives
+
+| Folder in `src/` | Owns |
+| :--- | :--- |
+| `composer/`, `transcript/`, `requests/` | Writing, reading and answering a turn. The [request cards](src/requests/README.md) have their own notes. |
+| `dock/`, `environment/`, `preview/` | The panels beside a chat. |
+| `notes/`, `tasks/`, `schedules/`, `pulls/` | Their pages. See the [notes reference](src/notes/README.md). |
+| `kit/`, `motion/`, `editor/` | Shared [controls](src/kit/README.md), [animation](src/motion/README.md) and the [code editor](src/editor/README.md). |
+| `onboarding/`, `settings/`, `shell/` | [First run](src/onboarding/README.md), preferences and the app frame. |
+| `native/`, `platform/` | Operating system bridges. |
+
 ## Who draws the window and owns the session
 
 [GPUIX](https://gpuix.dev) renders the React app through GPUI. The backends are Metal on macOS, Direct3D 11 on Windows, and Vulkan on Linux. The daemon handles agent state. The app shares wire transport, transcript projection, and tool summaries with `packages/koko-client`. Theme variables come from `buildThemeCssVariables`, and the `@/` imports refer to logic under `src/shared`.

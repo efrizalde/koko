@@ -9,11 +9,25 @@ export type QuoteRole = "user" | "assistant";
 /** The same cap the desktop citation chip applies. */
 export const MAX_QUOTE_CHARS = 4000;
 
+/**
+ * Text cut at the cap, whole characters only: a character stored as a
+ * surrogate pair that straddles the cap is left out whole instead of
+ * keeping its first half. Text at or under the cap returns untouched.
+ */
+export function capQuoteChars(text: string): string {
+  if (text.length <= MAX_QUOTE_CHARS) return text;
+  let end = MAX_QUOTE_CHARS;
+  const last = text.charCodeAt(end - 1);
+  const next = text.charCodeAt(end);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  return text.slice(0, end).trimEnd();
+}
+
 /** The quote as it lands in the composer: attributed, blockquoted, capped. */
 export function serializeQuoteText(selected: string, role: QuoteRole): string {
   const trimmed = selected.trim();
   const truncated = trimmed.length > MAX_QUOTE_CHARS;
-  const text = truncated ? trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd() : trimmed;
+  const text = capQuoteChars(trimmed);
   const whose = role === "user" ? "my own earlier message" : "the assistant's earlier reply";
   const head = truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`;
   const body = text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
@@ -75,7 +89,7 @@ export function capFileQuoteText(
   }
   let text = kept.join("\n");
   if (text.length > MAX_QUOTE_CHARS) {
-    text = text.slice(0, MAX_QUOTE_CHARS).trimEnd();
+    text = capQuoteChars(text);
     truncated = true;
   }
   return { text, truncated, endLine: keptEnd };

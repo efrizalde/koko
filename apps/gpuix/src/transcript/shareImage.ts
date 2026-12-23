@@ -96,6 +96,8 @@ const ID = 'share-renderer'
 const JOB_MS = 30_000
 const IDLE_MS = 10_000
 const SCALE = 2
+// All three native hosts drop JSON over 64 KiB. Leave room for the message envelope.
+export const SHARE_CHUNK_SIZE = 60 * 1024
 
 // The card SVG is self-contained (data URIs only), so the canvas is never tainted and
 // nothing reaches the network: CSP refuses everything but inline script and data/blob.
@@ -116,7 +118,7 @@ window.kokoRaster = async job => {
     g.drawImage(img, 0, 0, canvas.width, canvas.height)
     URL.revokeObjectURL(url)
     const data = canvas.toDataURL('image/png').split(',')[1]
-    const CHUNK = 262144
+    const CHUNK = ${SHARE_CHUNK_SIZE}
     const chunks = Math.ceil(data.length / CHUNK)
     for (let i = 0; i < chunks; i++) send({ kind: 'share-chunk', id: job.id, index: i, data: data.slice(i * CHUNK, (i + 1) * CHUNK) })
     send({ kind: 'share-done', id: job.id, chunks })

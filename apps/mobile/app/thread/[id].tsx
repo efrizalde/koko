@@ -27,6 +27,7 @@ import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
 import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
+import { ThreadGoalBar } from "../../src/features/ThreadGoal";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
@@ -69,6 +70,7 @@ import {
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { FindInThread } from "../../src/features/FindInThread";
+import { FindHighlightProvider } from "../../src/ui/FindHighlight";
 import { findExpandTurnIds, findHitKey, findRowIndex } from "../../src/state/findModel";
 import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
@@ -305,6 +307,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   );
   const [findOpen, setFindOpen] = useState(false);
   const [findHit, setFindHit] = useState<ThreadFindHit | null>(null);
+  const [findQuery, setFindQuery] = useState("");
   const findSaved = useRef<{ topKey: string; following: boolean; moved: boolean } | null>(null);
   const findJumpGeneration = useRef(0);
   // The computer is away: it reconnects by itself, and Try again asks it to now.
@@ -352,6 +355,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     setExpandedTurns(new Set());
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     findSaved.current = null;
     findJumpGeneration.current++;
   }, [id, expansions]);
@@ -418,6 +422,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     findJumpGeneration.current++;
     setFindOpen(false);
     setFindHit(null);
+    setFindQuery("");
     Keyboard.dismiss();
     const saved = findSaved.current;
     findSaved.current = null;
@@ -435,8 +440,9 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
     }
   }, []);
-  const jumpToFindHit = useCallback((hit: ThreadFindHit) => {
+  const jumpToFindHit = useCallback((hit: ThreadFindHit, query: string) => {
     setFindHit(hit);
+    setFindQuery(query);
     const generation = ++findJumpGeneration.current;
     void (async () => {
       for (let pages = 0; pages < 400 && findJumpGeneration.current === generation; pages++) {
@@ -795,17 +801,19 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
             : undefined
         }
       >
-        <TranscriptRow
-          row={item}
-          threadId={id}
-          focused={focused}
-          expansions={expansions}
-          onToggleWork={toggleWork}
-          onLoadGap={loadGap}
-        />
+        <FindHighlightProvider query={item.key === findRowKey ? findQuery : ""}>
+          <TranscriptRow
+            row={item}
+            threadId={id}
+            focused={focused}
+            expansions={expansions}
+            onToggleWork={toggleWork}
+            onLoadGap={loadGap}
+          />
+        </FindHighlightProvider>
       </View>
     ),
-    [id, focused, expansions, toggleWork, loadGap, findRowKey, colors.accentSoft],
+    [id, focused, expansions, toggleWork, loadGap, findRowKey, findQuery, colors.accentSoft],
   );
   const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
@@ -1105,7 +1113,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
             keyExtractor={rowKey}
             getItemType={rowType}
             renderItem={renderItem}
-            extraData={[focused, findHit ? findHitKey(findHit) : ""]}
+            extraData={[focused, findHit ? findHitKey(findHit) : "", findQuery]}
             viewabilityConfig={viewabilityConfig}
             onViewableItemsChanged={({ viewableItems }) => {
               const top = viewableItems
@@ -1263,6 +1271,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
         )}
         <ChromeBar edge="top" scrollY={scrollY} style={{ backgroundColor: colors.background }}>
           <ThreadHeader thread={thread} threadId={id} onFind={openFind} />
+          {!thread?.subagent && <ThreadGoalBar threadId={id} />}
           {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (

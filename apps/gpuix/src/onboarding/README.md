@@ -29,9 +29,9 @@ Scenes unmount as you move through them. Stores hold data that must survive that
 
 For performance, measure time spent per draw, not the gaps between timestamps that include idle periods. The original target was below 16.7 ms per draw on the reference M-series Mac, with roughly 8 ms preferred for high-refresh screens. Confirm reduced-motion and focus paths in addition to the normal animation.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Opening it again</summary>

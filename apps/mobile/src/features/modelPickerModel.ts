@@ -270,14 +270,22 @@ export function switchTargetDraft(
 export const effortWord = (effort: string | null | undefined) =>
   effort ? effort.charAt(0).toUpperCase() + effort.slice(1) : "Default";
 
-/** Favorites first in starred order, then the rest in catalog order. */
+/**
+ * An exact model ID match leads a search. Otherwise favorites come first in
+ * starred order, then the rest in catalog order.
+ */
 export function orderModelChoices<T extends ModelChoice>(
   choices: readonly T[],
   favorites: readonly FavoriteModel[],
   kind: string,
   instance: string,
   catalogRow: (choice: ModelChoice) => ProviderModel | undefined,
-): { favorites: T[]; rest: T[] } {
+  query = "",
+): { exact?: T; favorites: T[]; rest: T[] } {
+  const needle = query.trim().toLowerCase();
+  const exact = needle
+    ? choices.find((choice) => choice.id.toLowerCase() === needle)
+    : undefined;
   const rows = choices.flatMap((choice) => {
     const row = catalogRow(choice);
     return row ? [row] : [];
@@ -286,11 +294,14 @@ export function orderModelChoices<T extends ModelChoice>(
   const favoriteChoices: T[] = [];
   for (const row of starred) {
     const choice = choices.find((item) => catalogRow(item) === row);
-    if (choice) favoriteChoices.push(choice);
+    if (choice && choice !== exact) favoriteChoices.push(choice);
   }
   return {
+    ...(exact ? { exact } : {}),
     favorites: favoriteChoices,
-    rest: choices.filter((choice) => !!choice.id && !favoriteChoices.includes(choice)),
+    rest: choices.filter(
+      (choice) => !!choice.id && choice !== exact && !favoriteChoices.includes(choice),
+    ),
   };
 }
 

@@ -67,7 +67,9 @@ import { Sidebar } from './Sidebar.tsx'
 import { startAgentToasts } from './shell/agentToasts.ts'
 import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
-import { startOsBadge } from './shell/osBadge.ts'
+import { startOsBadge, subscribeOnFocusRegain } from './shell/osBadge.ts'
+import { isWindowFocused } from './shell/window.ts'
+import { onWindowStateChange } from './native/windowState.ts'
 import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
@@ -211,7 +213,7 @@ function Workspace() {
     startAgentToasts()
     startTerminalNotifications()
     startProactivePanels()
-    startOsBadge()
+    startOsBadge(subscribeOnFocusRegain(isWindowFocused, onWindowStateChange))
     startTurnAnnouncer()
     startRequestProgress()
     startFollowWatch()

@@ -76,9 +76,9 @@ The [original packaging record](https://github.com/efrizalde/koko/blob/02d1cca35
 
 Inspect payload, dependencies, desktop entry, app ID, notification behavior, and updater routing separately. A container can verify distribution metadata and installed files. Display validation needs a real or dedicated test display. Verify daemon version selection across installs and store-schema protection before testing rollback against real data.
 
-## Retained reference material
+## Commands and examples
 
-These listings preserve recorded values and reproducible command or code examples from the original notes. Follow the prerequisites above and treat old timing outputs as revision-specific.
+Open a block for the commands and code behind this page. Timings apply only to the revision they name.
 
 <details>
 <summary>Build</summary>
@@ -134,63 +134,5 @@ pnpm exec tsc --noEmit -p packaging/tsconfig.json
 |  Initial bundle | 2 | 2.33% | 99 MiB | 0.0 ms |
 |  Final bundle | 1 | 2.53% | 100 MiB | 0.0 ms |
 |  Final bundle | 2 | 2.40% | 100 MiB | 0.0 ms |
-
-</details>
-
-<details>
-<summary>Exact unapplied shell patch</summary>
-
-```diff
---- a/apps/gpuix/src/shell/agentToasts.ts
-+++ b/apps/gpuix/src/shell/agentToasts.ts
-@@ -1,4 +1,4 @@
--import { onEnvironmentChange } from './environment.ts'
-+import { environmentKey, onEnvironmentChange } from './environment.ts'
- // Agent event toasts (desktop `state/rpc.ts` `announce`): a turn that finishes or
- // fails, or an agent that needs an approval or an answer, while the reader is not
- // looking at that thread. Finished and failed toasts last 6 s; approval and
-@@ -11,6 +11,7 @@
- import { openThread } from '../nav/history.ts'
- import { onLiveEvent } from '../nav/live.ts'
- import { getNav } from '../nav/store.ts'
-+import { notifications } from '../native/notifications.ts'
- import { isWindowVisible } from '../native/visibility.ts'
- import { getClient, getState } from '../state.ts'
- import { isWindowFocused } from './window.ts'
-@@ -29,6 +30,13 @@
-   const startedAt = Date.now()
-   const announced = new Map<ThreadId, number>()
-   const finished = new Map<ThreadId, string>()
-+  const targets = new Map<string, { environment: string; thread: string }>()
-+  stops.push(notifications.onClick(id => {
-+    const target = targets.get(id)
-+    // The native delegate activates the app/window. Never open a thread on a
-+    // different daemon after an environment switch.
-+    if (target?.environment === environmentKey()) openThread(target.thread)
-+  }))
-   let enabled = true
- 
-   const readSettings = (settings: Settings | undefined) => {
-@@ -67,6 +75,19 @@
-       if (event.turn_id) finished.set(event.thread_id, event.turn_id)
-     }
-     const title = thread.title || 'Thread'
-+    if (!isWindowFocused()) {
-+      const id = `agent:${event.thread_id}:${event.seq}`
-+      targets.set(id, { environment: environmentKey(), thread: event.thread_id })
-+      if (targets.size > 256) targets.delete(targets.keys().next().value!)
-+      const body = event.kind === 'turn_failed' ? `Failed: ${event.error}`
-+        : event.kind === 'approval_requested' ? `Needs approval: ${event.approval.summary}`
-+        : event.kind === 'user_input_requested' ? 'Needs your input' : 'Finished working'
-+      void notifications.requestPermission().then(status => {
-+        if (status === 'granted' && getClient() === client && enabled && !isWindowFocused()) {
-+          return notifications.post({ id, title, body })
-+        }
-+      }).catch(error => console.error('[notifications]', error))
-+    }
-     const open = { label: 'Open thread', onClick: () => openThread(event.thread_id) }
-     if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
-       toast(title, {
-```
 
 </details>

@@ -20,6 +20,7 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { useEditMenu } from '../kit/EditMenu.tsx'
 import { FieldShell, TextField } from '../kit/Field.tsx'
 import { isSecretElicitationField } from '../../../../packages/koko-client/src/elicitationSecrets.ts'
 import { Label, proseDirectionStyle } from '../ui.tsx'
@@ -646,6 +647,27 @@ export function elicitationContent(fieldEntries: [string, unknown][], required: 
   return content
 }
 
+/** One masked form secret, with the same edit menu as the other secret fields. */
+function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChange }: { fieldKey: string; label: string; shown: boolean; busy: boolean; value: () => string; onToggle: () => void; onChange: (value: string) => void }) {
+  const k = useCardTokens()
+  const renderer = useGpuixRequired()
+  const input = useRef<PublicInstance | null>(null)
+  const editMenu = useEditMenu({ value, disabled: busy, secure: !shown, testId: `form-secret-${fieldKey}`, elementId: () => input.current?.id ?? null, focus: () => { if (input.current) renderer.focusElement?.(input.current.id) } })
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
+      <FieldShell style={{ paddingRight: 4 }} trailing={
+        <Button variant="ghost" size="sm" testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={onToggle}>{shown ? 'Hide' : 'Show'}</Button>
+      }>
+        <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
+          <input ref={input} {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${fieldKey}`} aria-label={label} readOnly={busy} onChange={e => onChange(e.value ?? '')} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+        </div>
+      </FieldShell>
+      {editMenu.menu}
+    </div>
+  )
+}
+
 /** A blocking request from the harness: questions, a form, or a confirmation. */
 export function UserInputPanel({ approval, count }: { approval: ApprovalRequest; count: number }) {
   const k = useCardTokens()
@@ -743,16 +765,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
             const label = `${string(spec.title) || key}${required ? ' *' : ' (optional)'}`
             if (isSecretElicitationField(key, spec)) {
               const shown = !!revealed[key]
-              return (
-                <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
-                  <FieldShell style={{ paddingRight: 4 }} trailing={
-                    <Button variant="ghost" size="sm" testId={`form-secret-reveal-${key}`} label={shown ? 'Hide value' : 'Show value'} onClick={() => setRevealed({ ...revealed, [key]: !shown })}>{shown ? 'Hide' : 'Show'}</Button>
-                  }>
-                    <input {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${key}`} aria-label={label} readOnly={busy} onChange={e => { secretValues.current[key] = e.value ?? '' }} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
-                  </FieldShell>
-                </div>
-              )
+              return <FormSecretField key={key} fieldKey={key} label={label} shown={shown} busy={busy} value={() => secretValues.current[key] ?? ''} onToggle={() => setRevealed({ ...revealed, [key]: !shown })} onChange={v => { secretValues.current[key] = v }} />
             }
             return (
               <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
