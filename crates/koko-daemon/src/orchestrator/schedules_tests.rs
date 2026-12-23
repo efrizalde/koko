@@ -197,6 +197,46 @@ mod schedule_tests {
         }
     }
 
+    #[test]
+    fn schedule_detail_says_when_older_runs_are_hidden() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let detail = |limit| t.fixture.orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: Some(limit) }).unwrap();
+        assert!(!detail(1).older_runs_exist, "no runs, nothing hidden");
+        // Finished runs straight into the store; no agent needs to run for the cap.
+        let seed_run = |started_at| {
+            let run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: None,
+                occurrences: 1,
+                trigger: ScheduleRunTrigger::Manual,
+                started_at,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: ScheduleRunOutcome::Succeeded,
+                queued: false,
+                reason: None,
+                late_note: None,
+                after_sleep: false,
+                ended_at: Some(started_at),
+                check_output: None,
+                output: None,
+            };
+            let claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+            assert!(t.fixture.store.schedule_claim(&run, &claim).unwrap());
+        };
+        seed_run(Utc::now() - chrono::Duration::hours(1));
+        assert!(!detail(1).older_runs_exist, "exactly as many runs as shown");
+        seed_run(Utc::now());
+        let capped = detail(1);
+        assert_eq!(capped.runs.len(), 1);
+        assert!(capped.older_runs_exist, "an older run sits behind the limit");
+        assert!(!detail(2).older_runs_exist, "both runs shown, nothing hidden");
+    }
+
     #[tokio::test]
     async fn a_due_time_fires_once_even_across_restarts() {
         let t = Scheduled::new();

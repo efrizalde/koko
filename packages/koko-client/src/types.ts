@@ -7440,7 +7440,10 @@ export interface Methods {
   ];
   "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
-  "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
+  "schedules.get": [
+    { id: ScheduleId; run_limit?: number | null },
+    { schedule: Schedule; runs: ScheduleRun[]; older_runs_exist?: boolean },
+  ];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
