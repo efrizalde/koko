@@ -701,7 +701,10 @@ line with a way back. Escape in a comment editor closes it like Save,
 keeping the comment on the chip. On mobile the long-press menu carries
 Quote and New chat for the whole message, including a reply still
 streaming; Quote holds the same citation chip above the composer, with
-its comment editor, remove, and a tap back to the source message. Unsent
+its comment editor, remove, and a tap back to the source message. Quote
+part opens the message in a sheet that cannot be edited, where the
+selection becomes the chip, or seeds a new chat; different parts of one
+message are separate chips, the same part twice is one. Unsent
 mobile chips and their comments persist on the device with the rest of
 the draft state and restore into the same draft after a restart, without
 stealing the keyboard on launch; sending, removing, or clearing the draft

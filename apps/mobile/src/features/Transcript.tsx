@@ -35,7 +35,7 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { clearQuestionDraftIfUnchanged, questionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
-import { newChatFromMessage, quoteMessage } from "../state/quote";
+import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
@@ -504,6 +504,7 @@ function answerMenu(
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
     { title: "Quote", icon: "quote.bubble", onPress: () => quoteMessage(text, source) },
+    { title: "Quote part", icon: "quote.bubble", onPress: () => openQuotePart(text, source) },
     { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(text, source) },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
@@ -657,6 +658,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
                 ),
             },
             { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(block.text, source) },
+            { title: "Quote part", icon: "quote.bubble" as const, onPress: () => openQuotePart(block.text, source) },
             { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(block.text, source) },
           ];
       return (

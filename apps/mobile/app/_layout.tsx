@@ -420,6 +420,13 @@ function Navigation() {
             ...sheet,
           }}
         />
+        <Stack.Screen
+          name="quote-part"
+          options={{
+            title: "Quote part",
+            ...sheet,
+          }}
+        />
         <Stack.Screen name="activity" options={{ animation: "fade", title: "Activity" }} />
         <Stack.Screen name="sessions" options={{ animation: "fade", title: "Resume a session" }} />
         <Stack.Screen name="pair" options={{ headerShown: false }} />

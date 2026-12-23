@@ -27,7 +27,7 @@ import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { InlineRuns } from "./InlineToken";
 import { createNote } from "../state/notes";
-import { newChatFromMessage, quoteMessage } from "../state/quote";
+import { newChatFromMessage, openQuotePart, quoteMessage } from "../state/quote";
 import { errorText, getState, useThreadValue } from "../state/runtime";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import type { ThreadState } from "../state/transcript";
@@ -78,6 +78,7 @@ function bubbleMenu(
     ...(text.trim()
       ? [
           { title: "Quote", icon: "quote.bubble" as const, onPress: () => quoteMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
+          { title: "Quote part", icon: "quote.bubble" as const, onPress: () => openQuotePart(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
           { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(text, { threadId, seq: block.seq, messageId: block.id, turnId: block.turnId, role: "user" }) },
         ]
       : []),
