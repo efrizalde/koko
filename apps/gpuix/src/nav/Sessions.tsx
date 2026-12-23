@@ -19,7 +19,7 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionRow } from './sessionPickerModel.ts'
+import { collidingSessionLabels, LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionCollisionLabel, type SessionRow } from './sessionPickerModel.ts'
 import { sessionProjectId, useSessionSource } from './sessionSource.ts'
 import { getNav, setNav, useNav, type NavState } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -111,6 +111,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
   const [selection, setSelection] = useState<Selection | null>(null)
   const active = selectedSessionIndex(visible, selection && selection.search === search && selection.page === pageIndex ? selection.key : undefined)
   const selected = visible[active]
+  const collisionLabels = useMemo(() => collidingSessionLabels(visible), [visible])
   const displayed = useRef<{ search: Search; page: number; rows: readonly SessionRow[]; key?: string } | null>(null)
   const listRef = useRef<PublicInstance | null>(null)
   const [rowRefs] = useState(() => new Map<string, PublicInstance>())
@@ -338,6 +339,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
             row={row}
             at={at}
             active={at === active}
+            collision={collisionLabels.get(row.key)}
             opening={opening}
             enter={result?.enter && at >= result.enter.from ? result.enter.kind : undefined}
             refs={rowRefs}
@@ -436,10 +438,11 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
   )
 }
 
-const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, refs, onPoint, onResume }: {
+const PickerRow = memo(function PickerRow({ row, at, active, collision, opening, enter, refs, onPoint, onResume }: {
   row: SessionRow
   at: number
   active: boolean
+  collision?: SessionCollisionLabel
   opening: string | null
   enter?: 'row' | 'pane'
   refs: Map<string, PublicInstance>
@@ -456,6 +459,7 @@ const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, ref
         else refs.delete(key)
       }}
       testId={`session-${at}`}
+      aria-label={collision?.label}
       onMouseMove={() => onPoint(row)}
       onClick={() => void onResume(row)}
       style={{
@@ -480,6 +484,11 @@ const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, ref
           {session.title || 'Untitled session'}
         </Label>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+          {collision?.agent && (
+            <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0 }}>
+              {collision.agent}
+            </Label>
+          )}
           <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0, maxWidth: 220 }}>
             {folder}
           </Label>
