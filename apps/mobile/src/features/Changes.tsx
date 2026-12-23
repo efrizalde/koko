@@ -1,12 +1,16 @@
 // Changes (ux-thread M8): the thread's changed files and the git actions on them. 44 pt file
 // rows: a status letter badge, the file name, its directory in MONO (middle-truncated) and a
 // tabular +n −m. Group threads get one section per repository. Tapping a file shows its patch
-// in place, so the screen works the same full-screen and in the iPad inspector.
-import { useEffect, useState } from "react";
+// in place, so the screen works the same full-screen and in the iPad inspector. With a
+// turnId it shows that one turn's changes instead (a chat file link's Open diff lands
+// on its file), and the git actions stay with the thread-wide view.
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, View, useWindowDimensions } from "react-native";
 import { confirm } from "../ui/Alert";
 import type { Diff, FileChange, FileStatus, GitStatus } from "../state/protocol";
-import { problemFor, rawErrorMessage, rpc, useApp } from "../state/runtime";
+import { problemFor, rawErrorMessage, rpc, useApp, useThreadValue } from "../state/runtime";
+import { discardedTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
+import type { ThreadState } from "../state/transcript";
 import type { ProblemModel } from "../state/problems";
 import {
   changedReposLabel,
@@ -166,10 +170,15 @@ function FileList({ files, prefix = "", onOpen }: { files: FileChange[]; prefix?
   );
 }
 
-export function Changes({ threadId }: { threadId: string }) {
+export function Changes({ threadId, turnId, initialPath }: { threadId: string; turnId?: string; initialPath?: string }) {
   const { colors } = useTheme();
   const edge = gutter(useWindowDimensions().width);
   const thread = useApp().threads.find((t) => t.id === threadId);
+  // A turn whose changes were reverted still shows its diff, labelled as such.
+  const discarded = useThreadValue(threadId, useCallback(
+    (snapshot: ThreadState) => !!turnId && discardedTurnIds(snapshot.blocks).has(turnId),
+    [turnId],
+  ));
   const [diff, setDiff] = useState<Diff>();
   const [status, setStatus] = useState<GitStatus>();
   const [selected, setSelected] = useState("");
@@ -183,10 +192,10 @@ export function Changes({ threadId }: { threadId: string }) {
     setFailure({ problem: problemFor(e, action, { params: { thread_id: threadId } }), retry });
   // Overlapping reloads commit by latest success, not latest start (#1072):
   // a reload that succeeds still lands when a newer one failed or is pending.
-  const refreshKey = `changes:${threadId}`;
+  const refreshKey = `changes:${threadId}:${turnId ?? ""}`;
   useEffect(
     () =>
-      gitStatusRefreshes.subscribe<{ diff: Diff; status: GitStatus }>(refreshKey, (snapshot) => {
+      gitStatusRefreshes.subscribe<{ diff: Diff; status?: GitStatus }>(refreshKey, (snapshot) => {
         setDiff(snapshot.diff);
         setStatus(snapshot.status);
         setFailure(null);
@@ -201,11 +210,11 @@ export function Changes({ threadId }: { threadId: string }) {
         async () => {
           const [diff, status] = await Promise.all([
             // A thread with no finished turn has no checkpoint to diff against yet: nothing changed.
-            rpc("threads.diff", { thread_id: threadId, include_patch: false }).catch((e) => {
+            rpc("threads.diff", { thread_id: threadId, ...(turnId ? { turn_id: turnId } : {}), include_patch: false }).catch((e) => {
               if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
               throw e;
             }),
-            rpc("git.status", { thread_id: threadId }),
+            turnId ? Promise.resolve(undefined) : rpc("git.status", { thread_id: threadId }),
           ]);
           return { diff, status };
         },
@@ -220,13 +229,21 @@ export function Changes({ threadId }: { threadId: string }) {
   }
   useEffect(() => {
     void reload();
-  }, [threadId]);
+  }, [threadId, turnId]);
+  // Land on the file the link named, once the list is in: back goes to this
+  // turn's list, and a later refresh never pulls the reader back to it.
+  const landed = useRef("");
+  useEffect(() => {
+    if (!initialPath || !diff || landed.current === initialPath) return;
+    landed.current = initialPath;
+    void file(initialPath);
+  }, [initialPath, diff]);
   async function file(path: string) {
     setSelected(path);
     setPatch("");
     setBusy(true);
     try {
-      const d = await rpc("threads.diff", { thread_id: threadId, path, include_patch: true });
+      const d = await rpc("threads.diff", { thread_id: threadId, ...(turnId ? { turn_id: turnId } : {}), path, include_patch: true });
       setPatch(d.patch);
       setTruncated(!!d.patch_truncated);
     } catch (e) {
@@ -305,6 +322,11 @@ export function Changes({ threadId }: { threadId: string }) {
             )}
           </View>
         </View>
+        {!!turnId && (
+          <T variant="footnote" tone="secondary">
+            {discarded ? "Turn changes, reverted and not in the workspace" : "Turn changes"}
+          </T>
+        )}
         <ErrorBanner error={failure?.problem} onRetry={failure?.retry} />
         <View style={{ gap: space.sm }}>
           {busy && !patch ? (
@@ -335,11 +357,20 @@ export function Changes({ threadId }: { threadId: string }) {
           <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload()} />
         </View>
       )}
+      {!!turnId && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, marginEnd: -space.md }}>
+          <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+            {discarded ? "Turn changes, reverted and not in the workspace" : "Turn changes"}
+          </T>
+          <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload()} />
+        </View>
+      )}
       {busy && !diff && <Working label="Loading changes" />}
       {grouped ? (
         <GroupedChanges
           groups={grouped}
           status={status}
+          showGit={!turnId}
           busy={busy}
           onOpen={(path) => void file(path)}
           onCommit={() =>
@@ -376,7 +407,7 @@ export function Changes({ threadId }: { threadId: string }) {
           ) : (
             !busy &&
             diff && (
-              <Empty icon="checkmark.seal" title="No changes" detail="Files this thread changes appear here." />
+              <Empty icon="checkmark.seal" title="No changes" detail={turnId ? "Files this turn changed appear here." : "Files this thread changes appear here."} />
             )
           )}
           {status?.is_git && (
@@ -450,6 +481,7 @@ export function Changes({ threadId }: { threadId: string }) {
 function GroupedChanges({
   groups,
   status,
+  showGit,
   busy,
   onOpen,
   onCommit,
@@ -457,6 +489,7 @@ function GroupedChanges({
 }: {
   groups: RepoFileGroup[];
   status?: GitStatus;
+  showGit: boolean;
   busy: boolean;
   onOpen: (path: string) => void;
   onCommit: () => void;
@@ -499,6 +532,7 @@ function GroupedChanges({
       {!files && !busy && (
         <Empty icon="checkmark.seal" title="No changes" detail="Files changed in these repositories appear here." />
       )}
+      {showGit && (
       <View>
         {!!pulls.length && (
           <>
@@ -536,6 +570,7 @@ function GroupedChanges({
           )}
         </InsetGroup>
       </View>
+      )}
     </>
   );
 }

@@ -60,6 +60,8 @@ import { showToast } from "./Toast";
 import { seedComposerText, setDraft } from "../state/draft";
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../../packages/koko-client/src/types";
 import { failedToast } from "./failedToast";
+import { findFileLinkDiff } from "../features/fileLinkDiff";
+import { haptics } from "./haptics";
 
 export function openLink(url: string) {
   if (/^(https?:|mailto:)/i.test(url))
@@ -152,11 +154,36 @@ function Inline({ text: rawText, checklist }: { text: string; checklist?: boolea
                 checklist={checklist}
               />
             );
+          const linkTarget = link ? chatLink(link[2]!, fileContext?.basePath) : null;
           if (link)
             return (
               <Text
                 key={i}
                 accessibilityRole="link"
+                accessibilityHint={fileContext && linkTarget?.kind === "file" ? "Long-press for more actions" : undefined}
+                onLongPress={fileContext && linkTarget?.kind === "file" ? () => {
+                  const target = linkTarget;
+                  haptics.menu();
+                  const openFile = () => router.push({
+                    pathname: "/file",
+                    params: { threadId: fileContext.threadId, projectId: fileContext.projectId, path: target.path, scope: fileContext.scope ?? "thread", ...(target.line ? { line: String(target.line) } : {}) },
+                  });
+                  // Open diff joins the menu only when a turn changed this
+                  // file; an unchanged file keeps the plain open it has today.
+                  void findFileLinkDiff(fileContext.threadId, target.path).then((diff) => {
+                    Alert.alert(link[1]!, target.path, [
+                      ...(diff ? [{
+                        text: "Open diff",
+                        onPress: () => router.push({
+                          pathname: "/workspace",
+                          params: { threadId: fileContext.threadId, projectId: fileContext.projectId, tab: "Changes", diffTurnId: diff.turnId, diffPath: diff.path },
+                        }),
+                      }] : []),
+                      { text: "Open file", onPress: openFile },
+                      { text: "Cancel", style: "cancel" as const },
+                    ]);
+                  });
+                } : undefined}
                 onPress={() => {
                   const target = chatLink(link[2]!, fileContext?.basePath);
                   if (target.kind === "external") openLink(target.url);
