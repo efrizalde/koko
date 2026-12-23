@@ -8,7 +8,7 @@ import { haptics } from "../../ui/haptics";
 import { radius, space, useTheme } from "../../ui/theme";
 import {
   answerValues,
-  noteBesidePick,
+  noteLabel,
   pickAnswer,
   typeAnswer,
   type QuestionAnswer,
@@ -189,9 +189,7 @@ export function ApprovalCard({
                 label={
                   !question.options.length
                     ? "Your answer"
-                    : noteBesidePick(question) && answer.selected.length
-                      ? "Add a note"
-                      : "Or write an answer"
+                    : noteLabel(question, answer)
                 }
                 value={answer.custom}
                 editable={!busy}

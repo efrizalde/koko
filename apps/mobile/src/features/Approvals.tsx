@@ -94,7 +94,11 @@ export function AsyncQuestions({
       const a = keptAsync.answers.find((x) => x.id === String(i));
       // A kept draft restores both halves: the pick and its note.
       return a?.touched
-        ? { selected: a.selected, custom: a.custom }
+        ? {
+            selected: a.selected,
+            custom: a.custom,
+            explicitPick: a.selected.length > 0,
+          }
         : { selected: [], custom: "" };
     }));
   }
@@ -154,7 +158,10 @@ export function AsyncQuestions({
           // Choosing an option drops the keyboard; typing a note beside
           // the pick (selected unchanged) keeps it.
           const before = answers[Number(id)]?.selected ?? [];
-          if (JSON.stringify(answer.selected) !== JSON.stringify(before))
+          if (
+            answer.explicitPick &&
+            JSON.stringify(answer.selected) !== JSON.stringify(before)
+          )
             Keyboard.dismiss();
           setAnswers((prev) =>
             prev.map((v, i) => (String(i) === id ? answer : v)),
@@ -443,33 +450,26 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                   {
                     selected: selected[q.id] ?? [],
                     custom: custom[q.id] ?? "",
+                    // Only a touched question can hold an explicit pick;
+                    // an untouched deadline default stays unpicked, so
+                    // its label offers the written answer instead.
+                    explicitPick: !!touched[q.id],
                   },
                 ]),
               )}
               onChange={(id, answer) => {
-                // Choosing an option drops the keyboard; typing a note
-                // beside the pick (selected unchanged) keeps it.
+                // Choosing an option drops the keyboard; typing keeps it,
+                // beside an explicit pick and over an untouched deadline
+                // default alike (typing first drops that default in
+                // typeAnswer, so the note answers alone).
                 const picked =
+                  !!answer.explicitPick &&
                   JSON.stringify(answer.selected) !==
-                  JSON.stringify(selected[id] ?? []);
+                    JSON.stringify(selected[id] ?? []);
                 if (picked) Keyboard.dismiss();
-                // A deadline default the reader never picked is not an
-                // explicit choice: typing first still answers with the
-                // note alone, as before. Picking first, even the default
-                // itself, makes the note ride beside it.
-                const question = questions.find((q) => q.id === id);
-                const dropDefault =
-                  !picked &&
-                  !touched[id] &&
-                  !!question &&
-                  !question.multiple &&
-                  answer.custom !== (custom[id] ?? "");
                 touch();
                 setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
-                setSelected((s) => ({
-                  ...s,
-                  [id]: dropDefault ? [] : answer.selected,
-                }));
+                setSelected((s) => ({ ...s, [id]: answer.selected }));
                 setCustom((c) => ({ ...c, [id]: answer.custom }));
               }}
               onSubmit={submit}

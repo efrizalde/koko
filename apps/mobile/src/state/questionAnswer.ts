@@ -14,6 +14,9 @@ export interface AnswerQuestion {
 export interface QuestionAnswer {
   selected: string[];
   custom: string;
+  /** The reader picked an option themselves. A deadline default starts
+   *  selected without this, so it never reads as a pick the reader made. */
+  explicitPick?: boolean;
 }
 
 /** Whether a picked option and a written note may stand together. */
@@ -30,20 +33,39 @@ export function pickAnswer(
   return {
     selected,
     custom: question.multiple || noteBesidePick(question) ? answer.custom : "",
+    explicitPick: true,
   };
 }
 
-/** Typing: the pick stays where a note may stand beside it. */
+/** Typing: an explicit pick stays where a note may stand beside it. An
+ *  untouched deadline default is not a pick, so typing first drops it and
+ *  the note answers alone. */
 export function typeAnswer(
   question: AnswerQuestion,
   answer: QuestionAnswer,
   custom: string,
 ): QuestionAnswer {
+  const keepPick =
+    question.multiple || (noteBesidePick(question) && !!answer.explicitPick);
   return {
-    selected:
-      question.multiple || noteBesidePick(question) ? answer.selected : [],
+    selected: keepPick ? answer.selected : [],
     custom,
+    explicitPick: answer.explicitPick,
   };
+}
+
+/** The written-answer field label for one state. "Add a note" only once a
+ *  pick the note rides beside is really there: an explicit single pick, or
+ *  at least one multi pick. An untouched deadline default still offers the
+ *  written answer as the alternative it is. */
+export function noteLabel(
+  question: AnswerQuestion,
+  answer: QuestionAnswer,
+): string {
+  if (!question.custom || question.secret || !answer.selected.length)
+    return "Or write an answer";
+  if (question.multiple || answer.explicitPick) return "Add a note";
+  return "Or write an answer";
 }
 
 /** The answer values one question sends, in order. The review step shows
