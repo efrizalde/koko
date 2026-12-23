@@ -182,6 +182,13 @@ fn a_retry_notice_shows_the_attempt_and_the_wait_or_stays_plain() {
         assert_eq!(text, "retrying (rate limited)");
         assert!(data.get("retry").is_none(), "{data}");
     }
+
+    // An empty or whitespace error still names a reason, never "retrying ()".
+    for reason in ["", "  \n "] {
+        let (text, data) = retry_notice(&json!({}), reason);
+        assert_eq!(text, "retrying (provider error)");
+        assert_eq!(data["key"], "provider error");
+    }
 }
 
 #[tokio::test]

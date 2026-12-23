@@ -2096,6 +2096,7 @@ fn omp_runtime_status(status: &str) -> RuntimeTaskStatus {
 /// and the same fields ride in the notice data for the live countdown.
 /// A frame missing the attempt or the delay keeps the plain notice as it was.
 fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
+    let reason = if reason.trim().is_empty() { "provider error" } else { reason };
     let attempt = frame.get("attempt").and_then(Value::as_u64).filter(|attempt| *attempt > 0);
     let delay_ms = frame.get("delayMs").and_then(Value::as_u64);
     let (Some(attempt), Some(delay_ms)) = (attempt, delay_ms) else {
@@ -2110,7 +2111,6 @@ fn retry_notice(frame: &Value, reason: &str) -> (String, Value) {
     };
     let of = max.map(|max| format!(" of {max}")).unwrap_or_default();
     let reason_line = first_line(reason);
-    let reason_line = if reason_line.is_empty() { "provider error" } else { &reason_line };
     let mut data = crate::retry_notice_data(reason);
     let mut retry = json!({ "attempt": attempt, "retry_delay_ms": delay_ms });
     if let Some(max) = max {
