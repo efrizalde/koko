@@ -166,3 +166,40 @@ export function pushCancelledNotice(committed: boolean): { title: string; descri
         description: 'The remote may already have accepted it, so check the counts before pushing again.',
       }
 }
+
+/** How a click on a changed file edits the selection. */
+export type FileSelectionClick = 'plain' | 'toggle' | 'range'
+
+/**
+ * The next selection after a click, in the visible order of one section.
+ * Plain replaces, toggle flips one file, range takes every file between
+ * the anchor and this one. The anchor moves on plain and toggle clicks
+ * only, so repeated shift-clicks keep extending from the same file.
+ */
+export function nextFileSelection(order: string[], selected: ReadonlySet<string>, anchor: string | null, path: string, click: FileSelectionClick): { selected: Set<string>; anchor: string } {
+  if (click === 'toggle') {
+    const next = new Set(selected)
+    if (next.has(path)) next.delete(path)
+    else next.add(path)
+    return { selected: next, anchor: path }
+  }
+  if (click === 'range' && anchor && order.includes(anchor) && order.includes(path)) {
+    const [from, to] = [order.indexOf(anchor), order.indexOf(path)].sort((a, b) => a - b)
+    return { selected: new Set(order.slice(from, to + 1)), anchor }
+  }
+  return { selected: new Set([path]), anchor: path }
+}
+
+/** Drop selected paths that left the list, so a refresh never acts on a vanished file. */
+export function pruneFileSelection(selected: ReadonlySet<string>, order: string[]): Set<string> {
+  const live = new Set(order)
+  return new Set([...selected].filter(path => live.has(path)))
+}
+
+/** What discarding several files loses, with the count named first. */
+export function discardBatchWarning(files: GitFileStatus[]): string {
+  const untracked = files.filter(file => file.untracked).length
+  if (untracked === files.length) return `Delete ${files.length} untracked files? They are not in git and cannot be recovered from there.`
+  const base = `Discard ${files.length} files? Their changes are lost and the files return to HEAD.`
+  return untracked ? `${base} ${untracked} untracked ${untracked === 1 ? 'file' : 'files'} will be deleted.` : base
+}
