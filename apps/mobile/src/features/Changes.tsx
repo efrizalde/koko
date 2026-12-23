@@ -26,6 +26,7 @@ import { count } from "../state/format";
 import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
 import { Code } from "../ui/Markdown";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
+import { FileIcon } from "../ui/FileIcon";
 import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
@@ -113,6 +114,7 @@ function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; show
           {BADGE[file.status]}
         </T>
       </View>
+      <FileIcon path={file.path} size={18} color={colors.muted} />
       <View style={{ flex: 1, flexDirection: "row", alignItems: "baseline", gap: space.sm, minWidth: 0 }}>
         <T variant="label" style={{ fontWeight: "400", flexShrink: 0, maxWidth: "70%" }} numberOfLines={1} ellipsizeMode="middle">
           {name}
@@ -140,7 +142,7 @@ function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; show
       {separator && (
         <View
           pointerEvents="none"
-          style={{ position: "absolute", bottom: 0, end: 0, start: space.lg + 18 + space.md, height: 0.5, backgroundColor: colors.line }}
+          style={{ position: "absolute", bottom: 0, end: 0, start: space.lg + 18 + space.md + 18 + space.md, height: 0.5, backgroundColor: colors.line }}
         />
       )}
     </Tap>
