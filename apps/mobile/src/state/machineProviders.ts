@@ -43,17 +43,22 @@ export function useProviders(machine: ProviderMachine | undefined): ProviderStat
 }
 
 /**
- * The agents of the machine a composer sends to: an open thread's own machine, else the machine Home's next thread runs
- * on (`state/machineTarget.ts`). The model and agent pickers read this, never the paired computer's list alone.
+ * The machine a composer sends to: an open thread's own machine, else the machine Home's next thread runs
+ * on (`state/machineTarget.ts`). Undefined is the computer the phone is at while it answers. The model
+ * picker reads its agents and its accounts from this machine, never the paired computer's lists alone.
  */
-export function useComposerProviders(thread?: Thread | null): ProviderStatus[] {
+export function useComposerMachine(thread?: Thread | null): ProviderMachine | undefined {
   const { projects } = useLists();
   const draft = useDraft();
   const project = thread ? undefined : projects.find((p) => p.id === draft.projectId);
   const target = useMachineTarget(project);
   const connection = useThreadConnection(thread?.id);
-  const machine: ProviderMachine | undefined = thread ? threadProviderMachine(connection) : providerMachine(target);
-  return useProviders(machine);
+  return thread ? threadProviderMachine(connection) : providerMachine(target);
+}
+
+/** The agents of the machine a composer sends to (`useComposerMachine`). */
+export function useComposerProviders(thread?: Thread | null): ProviderStatus[] {
+  return useProviders(useComposerMachine(thread));
 }
 
 /** The agents of the machine Settings shows (`machineChoice.ts`). */

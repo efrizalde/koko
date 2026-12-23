@@ -41,12 +41,12 @@ import {
 } from "../../../../packages/koko-client/src/pickerRefusals.ts";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes.ts";
 import { accountLabel } from "../state/accountLabel";
-import { loadAccounts, useAccounts } from "../state/accounts";
+import { useMachineAccounts } from "../state/accounts";
 import { rememberArmedSwitch } from "../state/armedSwitch";
 import { setDraft, useDraft } from "../state/draft";
 import { useFavoriteModels } from "../state/favoriteModels";
 import { favoriteEntries, searchFavoriteEntries, type FavoriteEntry } from "../state/favoriteModelsModel";
-import { useComposerProviders } from "../state/machineProviders";
+import { useComposerMachine, useProviders } from "../state/machineProviders";
 import type {
   CoordinatorSwitchHarnessParams,
   PermissionMode,
@@ -141,9 +141,11 @@ export function ModelPickerPanel({
   const draft = useDraft();
   const { colors, dark } = useTheme();
   const insetFill = colors.raised;
-  const providers = useComposerProviders(thread);
+  const machine = useComposerMachine(thread);
+  const providers = useProviders(machine);
   const { settings } = useSettings();
-  const { accounts: accountSummaries } = useAccounts();
+  // Accounts from the same machine the agents come from, not the Settings pick.
+  const accountSummaries = useMachineAccounts(machine);
   const { favorites, toggleFavorite, removeFavorite } = useFavoriteModels();
   const { traits: favoriteTraits, setTrait: setFavoriteTrait } = usePickerFavoriteTraits();
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
@@ -207,10 +209,6 @@ export function ModelPickerPanel({
       .catch(() => setRefusals(NO_REFUSALS));
   }, [kind, instance, projectId, thread?.provider_session_id]);
   useEffect(refreshRefusals, [refreshRefusals]);
-  useEffect(() => {
-    void loadAccounts();
-  }, []);
-
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   const canSwitchAgent = !thread?.subagent && idle;
   const ran = !!thread?.provider_session_id;
