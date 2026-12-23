@@ -1311,7 +1311,7 @@ expression: schema_for!(Settings)
             "null"
           ],
           "format": "double"
-        ,
+        },
         "cache_write_1h_per_million": {
           "description": "One-hour cache-write price. Absent: one-hour writes price at the\ncache-write price.",
           "type": [
