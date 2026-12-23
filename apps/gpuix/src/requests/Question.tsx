@@ -12,7 +12,9 @@ import { basename } from 'node:path'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { array, normalizedResponse, questionResponse, questionsFor, record, string, type QuestionOption } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalRequest, AsyncQuestionRequest, QuestionDeadline, ThreadId, UserInputAttachment } from '../../../../packages/koko-client/src/types.ts'
-import { defaultOption, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
+import { defaultOption, questionDeadline, replyInChatMessage } from '../../../../packages/koko-client/src/requestCards.ts'
+import { draftRestoreAttachments, draftRestoreLines } from '../../../../packages/koko-client/src/questionDrafts.ts'
+import { restoreAnswersToComposer } from '../composer/store.ts'
 import { answerQuestions, respondApproval } from '../transcript/store.ts'
 import { T } from '../transcript/glyphs.ts'
 import { Button } from '../kit/Button.tsx'
@@ -42,7 +44,7 @@ import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
-import { clearQuestionDraft, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
+import { clearQuestionDraft, markQuestionDraftRestorePending, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -302,7 +304,6 @@ const HINT = { move: 100, choose: 116, toggle: 106, send: 76, back: 196, newline
 /** One step per question, then a review with several. Rows are picked with digits, ↑ ↓ or a click; Return runs the primary. */
 function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onHide?: () => void; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
   const k = useCardTokens()
-  const [attached, setAttached] = useState<Record<string, Held[]>>({})
   const [attachError, setAttachError] = useState('')
   const defaults = (q: Spec) => defaultOption(deadline?.deadline ?? null, q)
   const hasField = (q: Spec) => q.custom && !q.secret
@@ -311,6 +312,10 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   // A kept draft reopens where the user left it: their picks and typing, at the first question still open.
   const [saved] = useState(() => (draftKey ? questionDraft(draftKey) : undefined))
   const savedAnswer = (q: Spec) => saved?.answers.find((a) => a.id === q.id)
+  const [attached, setAttached] = useState<Record<string, Held[]>>(() => Object.fromEntries(specs.flatMap((q) => {
+    const kept = q.secret ? [] : savedAnswer(q)?.attachments ?? []
+    return kept.length ? [[q.id, kept.map((item) => ({ ...item, key: crypto.randomUUID() }))]] : []
+  })))
   const [selected, setSelected] = useState<Record<string, string[]>>(() => Object.fromEntries(specs.flatMap((q, i) => {
     const kept = savedAnswer(q)
     if (kept?.touched) return [[q.id, kept.selected]]
@@ -334,7 +339,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     if (!saved) return 0
     const open = specs.findIndex((q) => {
       const kept = savedAnswer(q)
-      return !kept?.touched || (!kept.selected.length && !kept.custom.trim())
+      return !kept?.touched || (!kept.selected.length && !kept.custom.trim() && !(kept.attachments?.length))
     })
     return open < 0 ? specs.length : open
   })
@@ -350,10 +355,11 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
         title: q.title,
         selected: selected[q.id] ?? [],
         custom: custom[q.id] ?? '',
+        attachments: (attached[q.id] ?? []).map(({ key: _key, ...item }) => item),
         touched: !!touched[q.id],
       })),
     })
-  }, [draftKey, threadId, selected, custom, touched])
+  }, [draftKey, threadId, selected, custom, touched, attached])
   const [cursor, setCursor] = useState(() => {
     const s = specs[step]
     if (!s) return 0
@@ -464,6 +470,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   }
   const attach = (s: Spec) => (item: UserInputAttachment) => {
     pause.touch()
+    setTouched((current) => (current[s.id] ? current : { ...current, [s.id]: true }))
     setAttached((current) => ({ ...current, [s.id]: [...(current[s.id] ?? []), { ...item, key: crypto.randomUUID() }].slice(0, MAX_ATTACHMENTS) }))
   }
   const detach = (s: Spec, key: string) => setAttached((current) => ({ ...current, [s.id]: (current[s.id] ?? []).filter((item) => item.key !== key) }))
@@ -674,6 +681,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
   const input = record(approval.input)
   const questions = questionsFor(approval)
   const [value, setValue] = useState(string(input.prefill ?? input.value))
+  const [valueTouched, setValueTouched] = useState(false)
   const [fields, setFields] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -695,9 +703,27 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     if (busy) return
     setBusy(true)
     setError('')
+    // Declining returns what was typed or attached to the composer as an unsent
+    // draft, the same words an expired question offers back. Secret answers are
+    // never in the saved draft, so they never return.
+    const declined = response === undefined ? questionDraft(approval.id) : undefined
+    const formLine = response === undefined && valueTouched && value.trim() && (approval.tool_name === 'ui_input' || approval.tool_name === 'ui_editor')
+      ? [replyInChatMessage(approval.summary || 'Question', value.trim())]
+      : []
     try {
       await respondApproval(approval.id, response === undefined ? { decision: 'deny' } : { decision: 'submit', response })
-      clearQuestionDraft(approval.id)
+      if (response === undefined) {
+        const lines = [...(declined ? draftRestoreLines(declined) : []), ...formLine]
+        const returned = declined ? draftRestoreAttachments(declined) : []
+        if (lines.length || returned.length) {
+          if (restoreAnswersToComposer(`thread:${approval.thread_id}`, lines, returned)) clearQuestionDraft(approval.id)
+          else if (declined) markQuestionDraftRestorePending(approval.id)
+          else if (formLine.length) saveQuestionDraft({
+            key: approval.id, threadId: approval.thread_id, updatedAt: Date.now(), restorePending: true,
+            answers: [{ id: 'form', title: approval.summary || 'Question', selected: [], custom: value.trim(), touched: true }],
+          })
+        } else clearQuestionDraft(approval.id)
+      } else clearQuestionDraft(approval.id)
       clearSecrets()
     } catch (e) {
       setError(sendFailed(e))
@@ -753,8 +779,8 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
       {(approval.tool_name === 'ui_input' || approval.tool_name === 'ui_editor') && (
         <div style={{ display: 'flex', flexDirection: 'column', marginTop: 10 }}>
           {approval.tool_name === 'ui_editor'
-            ? <TextArea label="Answer" testId="form-answer" value={value} onChange={setValue} minRows={6} maxRows={10} />
-            : <TextField label="Answer" testId="form-answer" value={value} onChange={setValue} onSubmit={send} />}
+            ? <TextArea label="Answer" testId="form-answer" value={value} onChange={(v) => { setValueTouched(true); setValue(v) }} minRows={6} maxRows={10} />
+            : <TextField label="Answer" testId="form-answer" value={value} onChange={(v) => { setValueTouched(true); setValue(v) }} onSubmit={send} />}
         </div>
       )}
       {elicitation && !isUrl && fieldEntries.length > 0 && (

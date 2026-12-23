@@ -32,7 +32,9 @@ import {
   permissionRequestInput,
   promptRequestInput,
   questionDeadline,
+  replyInChatMessage,
 } from "../../../../packages/koko-client/src/requestCards";
+import { draftRestoreLines } from "../../../../packages/koko-client/src/questionDrafts";
 import { pickRequestInput } from "../../../../packages/koko-client/src/pickRequest";
 import { answerKind, answerStubTitle, visualAnswerInput, ANSWER_COPY } from "../../../../packages/koko-client/src/visualAnswer";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
@@ -40,7 +42,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { approvalHeadline, toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
-import { clearQuestionDraftIfUnchanged, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
+import { clearQuestionDraftIfUnchanged, questionDraft, queueQuestionRestore, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
 import {
   agentFor,
   LoginRequestCard,
@@ -317,6 +319,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     });
   }, [approval.id, approval.thread_id, selected, custom, touched]);
   const [value, setValue] = useState(string(input.prefill ?? input.value));
+  const [valueTouched, setValueTouched] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   // Secret form fields show masked with a Show/Hide toggle; their values are
   // cleared from state once the answer is sent or declined.
@@ -334,8 +337,19 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     setBusy(true);
     setError("");
     const sentDraft = questionDraft(approval.id)?.answers;
+    // Declining returns what was typed to the composer as an unsent draft, the
+    // same words an expired question offers back. Secret answers are never in
+    // the saved draft, so they never return.
+    const declined = decision.decision === "deny" ? questionDraft(approval.id) : undefined;
+    const returned = [
+      ...(declined ? draftRestoreLines(declined) : []),
+      ...(decision.decision === "deny" && valueTouched && value.trim() && (approval.tool_name === "ui_input" || approval.tool_name === "ui_editor")
+        ? [replyInChatMessage(approval.summary || "Question", value.trim())]
+        : []),
+    ];
     try {
       await respondApproval(approval, decision);
+      if (returned.length) queueQuestionRestore(approval.thread_id, returned);
       clearQuestionDraftIfUnchanged(approval.id, sentDraft);
       setFields((current) =>
         Object.fromEntries(
@@ -465,7 +479,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
             <Field
               label="Your answer"
               value={value}
-              onChangeText={setValue}
+              onChangeText={(text) => { setValueTouched(true); setValue(text); }}
               multiline
               placeholder={string(input.placeholder)}
             />

@@ -1991,11 +1991,29 @@ export function ComposerView(input: ComposerViewProps) {
     focusEditor()
   }), [props.draftKey])
 
-  // Answers restored from expired questions: editable text after whatever is already
-  // drafted, lines already present skipped, then focus so the user can review and send.
-  useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines) => {
+  // Answers restored from questions that closed without a recorded answer: editable
+  // text after whatever is already drafted, lines already present skipped, and the
+  // card's attachments back beside it. Focus lands so the user can review and send.
+  useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines, returned) => {
     if (props.readOnly) return false
     setText((current) => mergeRestoreText(current, lines))
+    // An upload the card already made returns as the same attachment, once.
+    const taken = attachmentsNow.current.map((a) => a.label)
+    const restored = returned.flatMap((item) => {
+      if (!item.asset_id || attachmentsNow.current.some((a) => (a.asset ?? a.id) === item.asset_id)) return []
+      const media_type = uploadMediaType(item.name, '')
+      const label = nextAttachmentLabel(media_type, taken)
+      taken.push(label)
+      return [{ id: item.asset_id, asset: item.asset_id, name: item.name, media_type, size: 0, label, path: '', machine: uploadTo }]
+    })
+    if (restored.length) {
+      attachmentsNow.current = [...attachmentsNow.current, ...restored]
+      setAttachments(attachmentsNow.current)
+      void verifyAttachments(restored)
+    }
+    // A plain file returns through the picked-file path, which uploads and dedupes it.
+    const paths = returned.flatMap((item) => (!item.asset_id && item.path ? [item.path] : []))
+    if (paths.length) queueMicrotask(() => void addFilesLatest.current(paths))
     focusEditor()
     return true
   }), [props.draftKey, props.readOnly])
