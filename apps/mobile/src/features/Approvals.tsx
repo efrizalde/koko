@@ -18,7 +18,8 @@ import {
   type AsyncQuestionRequest,
 } from "../state/protocol";
 import { errorText, loadThread, rpc } from "../state/runtime";
-import { ApprovalCard, QuestionChoices } from "../components/beui/ApprovalCard";
+import { ApprovalCard, QuestionChoices, type CardAnswer } from "../components/beui/ApprovalCard";
+import { answerValues, dismissesKeyboard } from "../state/questionAnswer";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { isSecretElicitationField } from "../../../../packages/koko-client/src/elicitationSecrets";
 import { SecretRequestCard } from "./SecretRequest";
@@ -80,8 +81,8 @@ export function AsyncQuestions({
   request: AsyncQuestionRequest;
   threadId: string;
 }) {
-  const [answers, setAnswers] = useState<string[]>(
-    request.questions.map(() => ""),
+  const [answers, setAnswers] = useState<CardAnswer[]>(
+    request.questions.map(() => ({ selected: [], custom: "" })),
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -93,7 +94,14 @@ export function AsyncQuestions({
     setDraftAdopted(true);
     setAnswers(request.questions.map((_, i) => {
       const a = keptAsync.answers.find((x) => x.id === String(i));
-      return a?.touched ? a.custom || a.selected[0] || "" : "";
+      // A kept draft restores both halves: the pick and its note.
+      return a?.touched
+        ? {
+            selected: a.selected,
+            custom: a.custom,
+            explicitPick: a.selected.length > 0,
+          }
+        : { selected: [], custom: "" };
     }));
   }
   useEffect(() => {
@@ -102,9 +110,14 @@ export function AsyncQuestions({
       threadId,
       updatedAt: Date.now(),
       answers: request.questions.map((q, i) => {
-        const value = answers[i] ?? "";
-        const picked = q.options.includes(value);
-        return { id: String(i), title: q.title, selected: picked ? [value] : [], custom: picked ? "" : value, touched: value !== "" };
+        const answer = answers[i] ?? { selected: [], custom: "" };
+        return {
+          id: String(i),
+          title: q.title,
+          selected: answer.selected,
+          custom: answer.custom,
+          touched: answer.selected.length > 0 || answer.custom !== "",
+        };
       }),
     });
   }, [answers, request.id, threadId]);
@@ -115,7 +128,10 @@ export function AsyncQuestions({
       await rpc("threads.answer", {
         thread_id: threadId,
         request_id: request.id,
-        answers,
+        // One string per question, option first and note second, as desktop sends.
+        answers: answers.map((answer) =>
+          answerValues({ custom: true }, answer).join(", "),
+        ),
       });
       clearQuestionDraftIfUnchanged(`async:${request.id}`, sentDraft);
       await loadThread(threadId);
@@ -138,19 +154,12 @@ export function AsyncQuestions({
           custom: true,
         }))}
         answers={Object.fromEntries(
-          answers.map((value, i) => [
-            String(i),
-            request.questions[i]?.options.includes(value)
-              ? { selected: [value], custom: "" }
-              : { selected: [], custom: value },
-          ]),
+          answers.map((answer, i) => [String(i), answer]),
         )}
-        onChange={(id, answer) => {
-          if (answer.selected.length) Keyboard.dismiss();
+        onChange={(id, answer, source) => {
+          if (dismissesKeyboard(source)) Keyboard.dismiss();
           setAnswers((prev) =>
-            prev.map((v, i) =>
-              String(i) === id ? answer.custom || answer.selected[0] || "" : v,
-            ),
+            prev.map((v, i) => (String(i) === id ? answer : v)),
           );
         }}
         onSubmit={() => void send()}
@@ -373,12 +382,10 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
         response = questionResponse(
           approval,
           questions.map((q) =>
-            custom[q.id]?.trim()
-              ? [
-                  ...(q.multiple ? (selected[q.id] ?? []) : []),
-                  custom[q.id]!.trim(),
-                ]
-              : (selected[q.id] ?? []),
+            answerValues(q, {
+              selected: selected[q.id] ?? [],
+              custom: custom[q.id] ?? "",
+            }),
           ),
         );
       else if (elicitation) {
@@ -450,13 +457,15 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
                   {
                     selected: selected[q.id] ?? [],
                     custom: custom[q.id] ?? "",
+                    // Only a touched question can hold an explicit pick;
+                    // an untouched deadline default stays unpicked, so
+                    // its label offers the written answer instead.
+                    explicitPick: !!touched[q.id],
                   },
                 ]),
               )}
-              onChange={(id, answer) => {
-                // Choosing an option drops the keyboard; typing a custom
-                // answer (selected unchanged) keeps it.
-                if (JSON.stringify(answer.selected) !== JSON.stringify(selected[id] ?? [])) Keyboard.dismiss();
+              onChange={(id, answer, source) => {
+                if (dismissesKeyboard(source)) Keyboard.dismiss();
                 touch();
                 setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
                 setSelected((s) => ({ ...s, [id]: answer.selected }));
