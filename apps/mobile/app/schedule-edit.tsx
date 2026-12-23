@@ -337,7 +337,7 @@ function EditorForm({
         if (live) { setRuns(result.runs); setOlderRunsExist(!!result.older_runs_exist); }
       })
       .catch(() => {
-        if (live) setRuns([]);
+        if (live) { setRuns([]); setOlderRunsExist(false); }
       });
     void markScheduleSeen(schedule).catch(() => {});
     return () => {
@@ -1145,9 +1145,7 @@ function EditorForm({
               )}
             </InsetGroup>
             {runs && olderRunsExist ? (
-              <T variant="footnote" tone="muted" style={{ paddingTop: space.sm, paddingHorizontal: space.xs }}>
-                {`Showing the ${runs.length} most recent runs.`}
-              </T>
+              <SectionFooter>{`Showing the ${runs.length} most recent runs.`}</SectionFooter>
             ) : null}
           </View>
         )}

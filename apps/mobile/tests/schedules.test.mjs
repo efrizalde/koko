@@ -421,3 +421,9 @@ test("#732: a link draft is sanitized field by field and can never arm itself", 
   assert.match(screen, /linkDraft\(linkDraftRaw, initial\(\)\)/, "it opens over the blank draft");
   assert.match(screen, /useState<ScheduleDraft>\(initial\);/, "the baseline stays blank, so a link draft starts dirty and unsaved");
 });
+
+test("#1546: a failed past runs reload clears the hidden runs note", () => {
+  const screen = readFileSync(new URL("../app/schedule-edit.tsx", import.meta.url), "utf8");
+  assert.match(screen, /\.catch\(\(\) => \{\s*if \(live\) \{ setRuns\(\[\]\); setOlderRunsExist\(false\); \}/, "the empty state never keeps a stale hidden count");
+  assert.match(screen, /<SectionFooter>\{`Showing the \$\{runs\.length\} most recent runs\.`\}<\/SectionFooter>/, "the note uses the shared footer, aligned with the section header");
+});
