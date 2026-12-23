@@ -1,9 +1,11 @@
 /**
  * Evidence captures for #1623 (multi-file selection in Changes): a scratch
- * daemon with a git project holding four modified files. After mode
- * modifier-clicks the first file, shift-clicks the third, and captures the
- * selection bar plus the discard confirmation naming the count. Before
- * mode captures the same list on the base build.
+ * daemon with a git project holding four modified files, two of them
+ * staged, so the selected three are a mixed staged and unstaged set.
+ * After mode modifier-clicks the first file, shift-clicks the third, and
+ * captures the selection bar (subset counts on Stage and Unstage), the
+ * discard confirmation, a blocked-discard state and a narrow dock.
+ * Before mode captures the same list on the base build.
  *
  *   bun scripts/changes-multi-select-shots.ts --kokod <path> --out <dir> --mode after [--app-root <dir>] [--port 4423]
  */
@@ -30,7 +32,7 @@ mkdirSync(out, { recursive: true })
 
 const FILES = ['a.ts', 'b.ts', 'c.ts', 'd.ts']
 
-async function seed(data: string, seedPort: number): Promise<string> {
+async function seed(data: string, seedPort: number, blocked = false): Promise<string> {
   rmSync(data, { recursive: true, force: true })
   const project = path.join(data, 'project')
   mkdirSync(project, { recursive: true })
@@ -42,6 +44,8 @@ async function seed(data: string, seedPort: number): Promise<string> {
   git('add', '.')
   git('commit', '-qm', 'Files')
   for (const file of FILES) writeFileSync(path.join(project, file), `export const value = '${file} changed'\n`)
+  git('add', 'b.ts', 'd.ts')
+  if (blocked) writeFileSync(path.join(project, '.git', 'MERGE_HEAD'), `${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: project, encoding: 'utf8' }).trim()}\n`)
   const daemon = spawn(kokod, ['--data-dir', data, '--port', String(seedPort)], { stdio: 'inherit', env: { ...process.env, KOKO_HEADLESS: '1' } })
   const stop = () => daemon.exitCode === null && daemon.kill()
   process.on('exit', stop)
@@ -76,9 +80,9 @@ async function clickWith(f: Fixture, testId: string, modifiers: string) {
   await Bun.sleep(700)
 }
 
-async function run(variant: 'dark' | 'light') {
-  const data = path.join(out, `scratch-${mode}-${variant}`)
-  const threadId = await seed(data, port + (variant === 'light' ? 1 : 0))
+async function run(variant: 'dark' | 'light', extra: 'blocked' | 'narrow' | null = null) {
+  const data = path.join(out, `scratch-${mode}-${variant}${extra ? `-${extra}` : ''}`)
+  const threadId = await seed(data, port + (variant === 'light' ? 1 : 0) + (extra === 'blocked' ? 2 : extra === 'narrow' ? 3 : 0), extra === 'blocked')
   const f = await launch(path.join(appRoot, 'src/main.tsx'), {
     KOKO_APPEARANCE: variant,
     KOKO_DATA_DIR: data,
@@ -126,6 +130,33 @@ async function run(variant: 'dark' | 'light') {
     await clickWith(f, 'dock-change-c.ts', 'shift')
     await f.app.getByTestId('changes-selection-bar').waitFor({ timeoutMs: 15_000 })
     assert.ok((await painted(f)).includes('3 selected'), 'the bar names the selection count')
+    assert.ok((await painted(f)).includes('Stage 2'), 'Stage names its subset of the mixed selection')
+    assert.ok((await painted(f)).includes('Unstage 1'), 'Unstage names its subset of the mixed selection')
+    if (extra === 'blocked') {
+      const text = await painted(f)
+      assert.equal(text.split('A git merge is in progress').length - 1, 1, 'the blocker prints once, on the Commit row')
+      await capture(f, path.join(out, `changes-blocked-${variant}.png`))
+      console.log(`shot changes-blocked-${variant}`)
+      return
+    }
+    if (extra === 'narrow') {
+      const handle = await f.app.getByTestId('dock-resize').center()
+      await f.app.mouse.move(handle)
+      await f.app.mouse.down(handle)
+      for (let i = 1; i <= 10; i++) await f.app.mouse.move({ x: handle.x + i * 18, y: handle.y }, { pressedButton: 0 })
+      await f.app.mouse.up({ x: handle.x + 180, y: handle.y })
+      await Bun.sleep(800)
+      assert.ok((await painted(f)).includes('3 selected'), 'the bar survives a narrow dock')
+      await capture(f, path.join(out, `changes-narrow-${variant}.png`))
+      console.log(`shot changes-narrow-${variant}`)
+      return
+    }
+    await f.app.getByTestId('dock-change-d.ts').press('ctrl-space')
+    await Bun.sleep(700)
+    assert.ok((await painted(f)).includes('4 selected'), 'Ctrl+Space toggles a file into the selection')
+    await f.app.getByTestId('dock-change-d.ts').press('ctrl-space')
+    await Bun.sleep(700)
+    assert.ok((await painted(f)).includes('3 selected'), 'Ctrl+Space toggles it back out')
     await capture(f, path.join(out, `changes-selected-${variant}.png`))
     console.log(`shot changes-selected-${variant}`)
     await f.app.getByTestId('changes-discard-selected').click()
@@ -144,5 +175,6 @@ async function run(variant: 'dark' | 'light') {
 
 const variants = (process.env.SHOT_VARIANTS?.split(',') ?? ['dark', 'light']) as ('dark' | 'light')[]
 for (const variant of variants) await run(variant)
+if (mode === 'after' && !process.env.SHOT_VARIANTS) { await run('dark', 'blocked'); await run('dark', 'narrow') }
 console.log('done')
 process.exit(0)

@@ -203,3 +203,28 @@ export function discardBatchWarning(files: GitFileStatus[]): string {
   const base = `Discard ${files.length} files? Their changes are lost and the files return to HEAD.`
   return untracked ? `${base} ${untracked} untracked ${untracked === 1 ? 'file' : 'files'} will be deleted.` : base
 }
+
+/** Paths one batch verb acts on, from the selected files' statuses. A mixed staged and unstaged selection stages or unstages only its subset, so the label names that count. */
+export function selectedBatchPaths(statuses: (GitFileStatus | undefined)[], kind: 'stage' | 'unstage' | 'discard'): string[] {
+  return statuses
+    .filter((status): status is GitFileStatus => !!status && (kind === 'stage' ? !!(status.unstaged || status.untracked) : kind === 'unstage' ? !!status.staged : true))
+    .map(status => status.path)
+}
+
+/** A batch verb's label, with the acted count when it is a subset of the selection. */
+export function batchVerbLabel(verb: string, acted: number, selected: number): string {
+  return acted < selected ? `${verb} ${acted}` : verb
+}
+
+/**
+ * The selection bar's blocker line, scoped to the verbs it blocks and
+ * dropped when the Commit row above already names the same cause, so the
+ * reason prints once. A discard-only blocker names Discard, since Stage
+ * and Unstage beside it still work.
+ */
+export function selectionBlockerLine(all: string | null, discardOnly: string | null, shownAbove: string | null): string | null {
+  const reason = all ?? discardOnly
+  if (!reason) return null
+  if (shownAbove && (reason === shownAbove || (reason.startsWith('An agent run') && shownAbove.startsWith('An agent run')))) return null
+  return all ? reason : `Discard pauses. ${reason}`
+}
