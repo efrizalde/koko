@@ -1,5 +1,29 @@
 [
   {
+    "version": "0.4.2",
+    "channel": "Stable",
+    "date": "2026-12-23",
+    "summary": "Desktop scroll performance, transcript list numbers and pull request mention links, plus mobile exact model search across 4 updates.",
+    "links": [
+      {
+        "label": "Keep multi-digit list numbers on one line",
+        "url": "https://github.com/efrizalde/koko/pull/1633"
+      },
+      {
+        "label": "Render only what moved while a chat scrolls",
+        "url": "https://github.com/efrizalde/koko/pull/1634"
+      },
+      {
+        "label": "Keep bot mentions and package scopes plain in pull request text",
+        "url": "https://github.com/efrizalde/koko/pull/1635"
+      },
+      {
+        "label": "Rank exact model ID search first",
+        "url": "https://github.com/efrizalde/koko/pull/1637"
+      }
+    ]
+  },
+  {
     "version": "0.4.1",
     "channel": "Stable",
     "date": "2026-12-23",

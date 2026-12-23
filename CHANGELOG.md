@@ -1,5 +1,14 @@
 # Versions and what shipped
 
+### Stable 0.4.2 · 2026-12-23
+
+Desktop scroll performance, transcript list numbers and pull request mention links, plus mobile exact model search across 4 updates.
+
+- [[desktop] fix(transcript): keep multi-digit list numbers on one line](https://github.com/efrizalde/koko/pull/1633)
+- [[desktop] perf(scroll): render only what moved while a chat scrolls](https://github.com/efrizalde/koko/pull/1634)
+- [Keep bot mentions and package scopes plain in pull request text](https://github.com/efrizalde/koko/pull/1635)
+- [[mobile] fix(model-picker): rank exact model ID search first](https://github.com/efrizalde/koko/pull/1637)
+
 ### Stable 0.4.1 · 2026-12-23
 
 Mobile find, quote, goal and clone rows, desktop accessibility, edit menu, Properties and icon polish, plus sidebar and share fixes across 23 updates, plus the security advisory gate fix.
