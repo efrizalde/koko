@@ -56,3 +56,9 @@ test('a recall announces the redrawn line once, an unchanged line stays silent',
   expect(recalledAnnouncement(recalled, before)).toBe('$')
   expect(recalledAnnouncement({ text: '$ ls', offset: 2 }, { text: '$ ls', offset: 4 })).toBe('$ ls')
 })
+
+test('a finished command row names its exit code in the mirror', () => {
+  const vt = new VT(40, 4)
+  vt.write('$ false\r\n\x1b]133;C\x07\x1b]133;D;1\x07$ ')
+  expect(visibleTerminalLines(vt.lines(), vt.pens).map(line => line.text)).toEqual(['$ false (exit code 1)', '$'])
+})

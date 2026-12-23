@@ -203,3 +203,42 @@ test('initial terminal fit preserves replay above the cursor instead of dropping
   expect(vt.history).toHaveLength(2)
   expect(vt.screen[17]!.chars.join('')).toBe('bottom')
 })
+
+describe('shell exit marks (OSC 133)', () => {
+  const marked = (vt: VT) => vt.lines().filter(line => line.exitCode !== undefined).map(line => [line.chars.join('').trimEnd(), line.exitCode])
+  test('a finished command carries its exit code on its own line', () => {
+    const vt = new VT(40, 6)
+    vt.write('\x1b]133;D;0\x07$ true\r\n\x1b]133;C\x07\x1b]133;D;0\x07$ false\r\n\x1b]133;C\x07oops\r\n\x1b]133;D;1\x07$ ')
+    expect(marked(vt)).toEqual([['$ true', 0], ['$ false', 1]])
+  })
+  test('empty Enter and Ctrl+C at the prompt mark nothing', () => {
+    const vt = new VT(40, 6)
+    // The finish mark fires at every prompt; only a started command counts.
+    vt.write('$ \r\n\x1b]133;D;0\x07$ ^C\r\n\x1b]133;D;130\x07$ ')
+    expect(marked(vt)).toEqual([])
+  })
+  test('a wrapped command marks its first row and keeps it through reflow', () => {
+    const vt = new VT(10, 6)
+    vt.write('$ echo aaaa bbbb\r\n\x1b]133;C\x07aaaa bbbb\r\n\x1b]133;D;2\x07$ ')
+    expect(marked(vt)).toEqual([['$ echo aaa', 2]])
+    vt.resize(20, 6)
+    expect(marked(vt)).toEqual([['$ echo aaaa bbbb', 2]])
+    vt.resize(8, 6)
+    expect(marked(vt)).toEqual([['$ echo a', 2]])
+  })
+  test('marks ride scrollback, and the alternate screen cannot stamp them', () => {
+    const vt = new VT(40, 3)
+    vt.write('$ make\r\n\x1b]133;C\x07\x1b[?1049h\x1b]133;D;9\x07editor\x1b[?1049lbuilt\r\n\x1b]133;D;0\x07$ ls\r\n\x1b]133;C\x07a\r\nb\r\nc\r\n\x1b]133;D;0\x07$ ')
+    expect(marked(vt)).toEqual([['$ make', 0], ['$ ls', 0]])
+    expect(vt.history.some(line => line.exitCode === 0)).toBe(true)
+  })
+  test('scrollback without shell marks shows none, and a cleared line loses its mark', () => {
+    const vt = new VT(40, 4)
+    vt.write('$ old\r\noutput\r\n$ ')
+    expect(marked(vt)).toEqual([])
+    vt.write('true\r\n\x1b]133;C\x07\x1b]133;D;0\x07$ ')
+    expect(marked(vt)).toEqual([['$ true', 0]])
+    vt.write('\x1b[2J\x1b[H$ ')
+    expect(marked(vt)).toEqual([])
+  })
+})

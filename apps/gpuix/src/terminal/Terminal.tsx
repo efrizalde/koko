@@ -174,7 +174,7 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
 }
 
 interface RowProps {
-  line: Line; revision: number; model: VT; palette: TerminalPalette; surface: string; selectionColor: string; cursorColor: string
+  line: Line; revision: number; model: VT; palette: TerminalPalette; surface: string; selectionColor: string; cursorColor: string; successColor: string; failureColor: string
   cursor: number; cursorShape: 'block' | 'underline' | 'bar' | 'outline'; selection: [number, number] | null
   selectCell: (line: Line, column: number, begin: boolean, end: boolean, clicks: number, shift: boolean, rows?: number) => void
   reportMouse: (line: Line, column: number, event: EventPayload, kind: TerminalMouseEvent['kind'], rows?: number) => boolean
@@ -198,7 +198,7 @@ function resolveRun(pen: Pen, props: { palette: TerminalPalette; surface: string
   const underline = resolveUnderlineColor(pen, palette, model.paletteOverrides) ?? fg
   return { fg, bg, underline }
 }
-const TerminalLine = memo(function TerminalLine({ line, model, palette, surface, selectionColor, cursorColor, cursor, cursorShape, selection, selectCell, reportMouse, press }: RowProps) {
+const TerminalLine = memo(function TerminalLine({ line, model, palette, surface, selectionColor, cursorColor, successColor, failureColor, cursor, cursorShape, selection, selectCell, reportMouse, press }: RowProps) {
   const { renderer } = useGpuix(), row = useRef<PublicInstance | null>(null)
   const x0 = (x: number | undefined) => { const bounds = row.current && renderer?.getElementBounds?.(row.current.id); return bounds && x !== undefined ? x - bounds.x : undefined }
   // A row with mouse down and move captures the pointer (native `capture_pointer`): after the press, every move and the release
@@ -240,6 +240,10 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
       <text style={{ width: run.columns * CELL, flexShrink: 0, fontFamily: run.style.italic ? FONT_ITALIC : FONT, fontSize: FONT_SIZE, lineHeight: ROW, color: fg, ...(bg ? { backgroundColor: bg } : {}), fontWeight: run.style.bold ? WEIGHT_BOLD : WEIGHT, ...(!drawn && (run.style.underline || run.style.link) ? { textDecoration: 'underline' } : run.style.strike ? { textDecoration: 'line-through' } : {}), whiteSpace: 'nowrap', userSelect: 'none', pointerEvents: 'none' }}>{plain}</text>
       {overlays.map(o => <div key={o.key} style={{ position: 'absolute', left: o.x, top: o.y, width: o.w, height: o.h, backgroundColor: o.color ?? fg, opacity: o.alpha ?? 1, pointerEvents: 'none' }} />)}
     </Fragment>)}
+    {/* A finished command's exit mark sits in the left padding, clear of the
+        text grid: a check for exit 0, a cross for any other code, in the
+        theme's quiet success and failure colours. Display only, no control. */}
+    {line.exitCode !== undefined && <div testId={`terminal-exit-mark-${line.id}`} role="img" aria-label={`Exit code ${line.exitCode}`} style={{ position: 'absolute', left: -19, top: 0, width: 14, height: ROW, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}><text style={{ fontSize: 11, lineHeight: ROW, color: line.exitCode === 0 ? successColor : failureColor, userSelect: 'none' }}>{line.exitCode === 0 ? '✓' : '✕'}</text></div>}
     {selection && selection[1] > selection[0] && <div style={{ position: 'absolute', top: 0, height: ROW, left: selection[0] * CELL, width: (selection[1] - selection[0]) * CELL, backgroundColor: selectionColor, pointerEvents: 'none' }} />}
     {cursor >= 0 && cursorShape === 'bar' && <div style={{ position: 'absolute', left: cursor * CELL, top: 0, width: 1, height: ROW, backgroundColor: cursorColor, pointerEvents: 'none' }} />}
     {cursor >= 0 && cursorShape === 'outline' && <div style={{ position: 'absolute', left: cursor * CELL, top: 0, width: CELL, height: ROW, borderWidth: 1, borderColor: cursorColor, pointerEvents: 'none' }} />}
@@ -565,7 +569,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   // Unfocused, xterm.js draws `cursorInactiveStyle: 'outline'` (a 1px box inside the cell) and does not blink.
   const shape = focused ? model.cursorShape ?? 'bar' : 'outline'
   const cursorVisible = model.cursorVisible && model.cursorInitialized && exit === null && (!focused || blinkOn)
-  const renderLine = (line: Line, index: number) => <TerminalLine key={line.id} line={line} revision={line.revision} model={model} palette={palette} surface={t.surface} selectionColor={palette.selection} cursorColor={model.cursorOverride ? `rgb(${model.cursorOverride.join(',')})` : palette.cursor} selection={selectionColumns(indexedSelection, index, model.cols)} selectCell={selectCell} reportMouse={reportMouse} press={press} cursorShape={shape} cursor={cursorVisible && index === cursorLine ? Math.min(model.x, model.cols - 1) : -1} />
+  const renderLine = (line: Line, index: number) => <TerminalLine key={line.id} line={line} revision={line.revision} model={model} palette={palette} surface={t.surface} selectionColor={palette.selection} successColor={t.green} failureColor={t.red} cursorColor={model.cursorOverride ? `rgb(${model.cursorOverride.join(',')})` : palette.cursor} selection={selectionColumns(indexedSelection, index, model.cols)} selectCell={selectCell} reportMouse={reportMouse} press={press} cursorShape={shape} cursor={cursorVisible && index === cursorLine ? Math.min(model.x, model.cols - 1) : -1} />
   return <>
     <ErrorLine error={error} action="keep the terminal running" machine={machineId ? machines.find(m => m.machineId === machineId)?.name : undefined} />
     {historyOpen && <div testId="terminal-history-panel" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
