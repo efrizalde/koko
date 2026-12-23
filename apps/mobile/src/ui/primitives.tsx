@@ -199,6 +199,7 @@ export function Tap({
   onLongPress,
   label,
   hint,
+  actions,
   style,
   disabled,
   selected,
@@ -214,6 +215,8 @@ export function Tap({
   onLongPress?: (event: GestureResponderEvent) => void;
   label: string;
   hint?: string;
+  /** Extra screen reader actions beside the tap itself, like a long-press menu's items. */
+  actions?: readonly { name: string; label: string; onPress: () => void }[];
   style?: StyleProp<ViewStyle>;
   disabled?: boolean;
   selected?: boolean;
@@ -241,6 +244,10 @@ export function Tap({
       accessibilityLabel={label}
       accessibilityHint={hint}
       accessibilityState={{ disabled, selected, expanded }}
+      accessibilityActions={actions?.map(({ name, label: actionLabel }) => ({ name, label: actionLabel }))}
+      onAccessibilityAction={({ nativeEvent }) => {
+        if (!disabled) actions?.find((action) => action.name === nativeEvent.actionName)?.onPress();
+      }}
       disabled={disabled}
       onPress={onPress}
       onLongPress={onLongPress}

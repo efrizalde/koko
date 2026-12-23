@@ -1,9 +1,11 @@
-// A pull request the turn created or pushed to (`pull_request_linked`, #297 §6), read-only on the phone, in the desktop card's
-// visual language: a state tile (the glyph on its state's tint), the title and number, then one line of facts (state, the checks
-// as a short segmented bar, the review, the diff size). A tap opens it on GitHub. The pull request is read with `github.pr.detail`
+// A pull request the turn created or pushed to (`pull_request_linked`, #297 §6), in the desktop card's visual language: a state
+// tile (the glyph on its state's tint), the title and number, then one line of facts (state, the checks as a short segmented bar,
+// the review, the diff size). A tap opens it on GitHub; a long-press offers Copy link and Open in browser, known from the thread
+// before the pull request loads. The pull request is read with `github.pr.detail`
 // from the best checkout of its repository (#241): the thread's own project first, then its machine, then reachable machines,
 // then cached ones, each on its own machine until one answers. A read is kept per pull request for the app session; a failed
 // read retries once when a machine reconnects. Until a checkout answers, the card names the repository.
+import * as Clipboard from "expo-clipboard";
 import { memo, useEffect, useMemo, useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
@@ -16,10 +18,13 @@ import {
   type PrStateKind,
 } from "../../../../packages/koko-client/src/pullRequests";
 import { connectivitySignature, prCandidates, readFromCandidates, repoSlug, type PrCheckout } from "../state/prCandidatesModel";
+import { PR_REVIEW_WORDS, prCardLabel } from "../state/prLinkCardModel";
 import type { PrChecksSummary, PullRequest, PullRequestLink } from "../state/protocol";
 import { getState, rpc, useApp, useMachineView } from "../state/runtime";
 import { useLists } from "../state/useLists";
+import { ContextMenu } from "../ui/ActionMenu";
 import { Icon, T, Tap } from "../ui/primitives";
+import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
 import { prStateColor } from "./PullRequests";
 
@@ -129,20 +134,21 @@ function Checks({ summary }: { summary: PrChecksSummary | undefined }) {
 }
 
 const REVIEWS = {
-  APPROVED: { word: "Approved", icon: "checkmark.circle.fill", tone: "positive" },
-  CHANGES_REQUESTED: { word: "Changes requested", icon: "xmark.circle.fill", tone: "negative" },
-  REVIEW_REQUIRED: { word: "Needs review", icon: null, tone: "secondary" },
+  APPROVED: { icon: "checkmark.circle.fill", tone: "positive" },
+  CHANGES_REQUESTED: { icon: "xmark.circle.fill", tone: "negative" },
+  REVIEW_REQUIRED: { icon: null, tone: "secondary" },
 } as const;
 
 function Review({ decision }: { decision: string | undefined }) {
   const { colors } = useTheme();
-  const review = REVIEWS[(decision ?? "").toUpperCase() as keyof typeof REVIEWS];
+  const key = (decision ?? "").toUpperCase() as keyof typeof REVIEWS;
+  const review = REVIEWS[key];
   if (!review) return null;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: space["2xs"] + 1, flexShrink: 1 }}>
       {review.icon ? <Icon name={review.icon} size={12} color={colors[review.tone]} /> : null}
       <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-        {review.word}
+        {PR_REVIEW_WORDS[key]}
       </T>
     </View>
   );
@@ -154,59 +160,79 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
   const kind = pr ? resolvePrStateKind(pr, pr.merge_state_status) : null;
   const open = pr?.state === "OPEN";
   const title = pr?.title ?? `${link.owner}/${link.repo}`;
-  const label = [
+  const label = prCardLabel({
+    number: link.number,
     title,
-    `#${link.number}`,
-    kind ? PR_STATE_WORDS[kind] : "",
-    open && pr?.checks_summary?.total ? checksDotLabel(pr.checks_summary) : "",
-    "Open on GitHub",
-  ]
-    .filter(Boolean)
-    .join(", ");
+    stateWord: kind ? PR_STATE_WORDS[kind] : undefined,
+    checksLabel: pr?.checks_summary?.total ? checksDotLabel(pr.checks_summary) : undefined,
+    open,
+    isDraft: pr?.is_draft,
+    reviewDecision: pr?.review_decision,
+  });
+  const copyLink = () => void Clipboard.setStringAsync(link.url).then(() => showToast("Link copied"));
+  const openInBrowser = () => void Linking.openURL(link.url);
   return (
-    <Tap
-      label={label}
-      onPress={() => void Linking.openURL(link.url)}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space.sm + 2,
-        minHeight: 56,
-        paddingStart: space.sm + 2,
-        paddingEnd: space.md,
-        paddingVertical: space.sm + 2,
-        borderRadius: radius.md,
-        borderCurve: "continuous",
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: colors.line,
-        backgroundColor: colors.card,
-      }}
+    <ContextMenu
+      items={[
+        { title: "Copy link", icon: "doc.on.doc", onPress: copyLink },
+        { title: "Open in browser", icon: "arrow.up.right", onPress: openInBrowser },
+      ]}
+      title={`#${link.number} ${title}`}
+      surface={colors.card}
+      radius={radius.md}
     >
-      <StateTile kind={kind} />
-      <View style={{ flex: 1, gap: 3 }}>
-        <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.xs + 2 }}>
-          <T variant="subhead" style={{ fontWeight: "600", flexShrink: 1 }} numberOfLines={2}>
-            {title}
-          </T>
-          <T variant="footnote" tone="muted">{`#${link.number}`}</T>
-        </View>
-        {pr && kind ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm + 2, overflow: "hidden" }}>
-            <T variant="footnote" style={{ color: prStateColor(kind, colors), fontWeight: "500" }}>
-              {PR_STATE_WORDS[kind]}
-            </T>
-            {open ? <Checks summary={pr.checks_summary} /> : null}
-            {open && !pr.is_draft ? <Review decision={pr.review_decision} /> : null}
-            {pr.additions != null && pr.deletions != null ? (
-              <View style={{ flexDirection: "row", gap: space.xs }}>
-                <T variant="footnote" style={{ color: colors.positive }}>{`+${pr.additions.toLocaleString("en-US")}`}</T>
-                <T variant="footnote" style={{ color: colors.negative }}>{`−${pr.deletions.toLocaleString("en-US")}`}</T>
+      {({ onLongPress }) => (
+        <Tap
+          label={label}
+          hint="Long-press for Copy link and Open in browser"
+          actions={[
+            { name: "copyLink", label: "Copy link", onPress: copyLink },
+            { name: "openInBrowser", label: "Open in browser", onPress: openInBrowser },
+          ]}
+          onPress={openInBrowser}
+          onLongPress={onLongPress}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.sm + 2,
+            minHeight: 56,
+            paddingStart: space.sm + 2,
+            paddingEnd: space.md,
+            paddingVertical: space.sm + 2,
+            borderRadius: radius.md,
+            borderCurve: "continuous",
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: colors.line,
+            backgroundColor: colors.card,
+          }}
+        >
+          <StateTile kind={kind} />
+          <View style={{ flex: 1, gap: 3 }}>
+            <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.xs + 2 }}>
+              <T variant="subhead" style={{ fontWeight: "600", flexShrink: 1 }} numberOfLines={2}>
+                {title}
+              </T>
+              <T variant="footnote" tone="muted">{`#${link.number}`}</T>
+            </View>
+            {pr && kind ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm + 2, overflow: "hidden" }}>
+                <T variant="footnote" style={{ color: prStateColor(kind, colors), fontWeight: "500" }}>
+                  {PR_STATE_WORDS[kind]}
+                </T>
+                {open ? <Checks summary={pr.checks_summary} /> : null}
+                {open && !pr.is_draft ? <Review decision={pr.review_decision} /> : null}
+                {pr.additions != null && pr.deletions != null ? (
+                  <View style={{ flexDirection: "row", gap: space.xs }}>
+                    <T variant="footnote" style={{ color: colors.positive }}>{`+${pr.additions.toLocaleString("en-US")}`}</T>
+                    <T variant="footnote" style={{ color: colors.negative }}>{`−${pr.deletions.toLocaleString("en-US")}`}</T>
+                  </View>
+                ) : null}
               </View>
             ) : null}
           </View>
-        ) : null}
-      </View>
-      <Icon name="arrow.up.right" size={14} color={colors.muted} />
-    </Tap>
+          <Icon name="arrow.up.right" size={14} color={colors.muted} />
+        </Tap>
+      )}
+    </ContextMenu>
   );
 });
