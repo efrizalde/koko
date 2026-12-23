@@ -588,9 +588,9 @@ export function Hints({ left, right, error, actions = false }: { left: ReactNode
   )
 }
 
-/** A line of hint text with key chips between its words. */
-export function HintText({ children }: { children: string }) {
+/** A line of hint text with key chips between its words. `wrap` lets a sentence hint fold at narrow widths instead of clipping behind the actions. */
+export function HintText({ children, wrap = false }: { children: string; wrap?: boolean }) {
   const k = useCardTokens()
-  return <Label color={k.t.textTertiary} size={12} lineHeight={16}>{children}</Label>
+  return <Label color={k.t.textTertiary} size={12} lineHeight={16} style={wrap ? { flexShrink: 1, minWidth: 0 } : undefined}>{children}</Label>
 }
 export { Kbd }

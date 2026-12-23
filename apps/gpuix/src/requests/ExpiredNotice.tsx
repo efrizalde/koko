@@ -16,6 +16,7 @@ export function ExpiredAnswersNotice({ threadId, expiredKeys }: { threadId: stri
   const lines = expiredRestoreLines(drafts, keys)
   const returned = keys.flatMap((key) => (drafts[key] ? draftRestoreAttachments(drafts[key]) : []))
   if (!lines.length && !returned.length) return null
+  const pendingOnly = pendingKeys.length > 0 && !expiredKeys.length
   const forget = () => keys.forEach((key) => clearQuestionDraft(key))
   const restore = () => {
     // The composer is directly below this notice; if none shows the thread, keep the draft for when one does.
@@ -23,9 +24,9 @@ export function ExpiredAnswersNotice({ threadId, expiredKeys }: { threadId: stri
   }
   return (
     <CardShell testId="expired-answers-notice" stealFocus={false}>
-      <RequestHeader glyph={T.question} title={pendingKeys.length && !expiredKeys.length ? 'Your typed answer is saved' : keys.length > 1 ? 'Some questions expired' : 'A question expired'} />
+      <RequestHeader glyph={T.question} title={pendingOnly ? 'Your typed answer is saved' : keys.length > 1 ? 'Some questions expired' : 'A question expired'} />
       <Hints
-        left={<HintText>Your typed answers are saved. Restore them into the composer to review and send.</HintText>}
+        left={<HintText wrap>{pendingOnly ? 'Restore them into the composer to review and send.' : 'Your typed answers are saved. Restore them into the composer to review and send.'}</HintText>}
         right={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <Button variant="ghost" size="sm" testId="expired-answers-dismiss" onClick={forget}>Dismiss</Button>
