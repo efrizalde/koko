@@ -202,7 +202,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
   const tree = useTreeSlot()
   const running = !block.complete || active
-  const tone = block.isError ? destructive(t, 0.85) : muted(t)
+  const tone = block.isError && !block.resultUnknown ? destructive(t, 0.85) : muted(t)
   const toggle = canExpand ? () => setOpen(!open) : undefined
   // A harness's skill tool ("Used skill review"): the verb, then the skill as a chip that opens its page.
   const skill = !target && toolVisualKind(block.call, view.activity) === 'skill' && view.activity.detail ? view.activity.detail : null
@@ -227,12 +227,12 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
         >
           {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError ? tone : t.text } }}>{verb}</Label>}
         </div>
-        {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError} />}
-        {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError} />}
-        {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
+        {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
         {target?.kind === 'query' && (
           <>
-            <Chip text={target.query} failed={block.isError} onClick={toggle} testId={`query-chip-${block.call.id}`} />
+            <Chip text={target.query} failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`query-chip-${block.call.id}`} />
             {target.scope && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} truncate style={{ flexShrink: 1 }}>{target.scope === 'the web' ? 'on the web' : `in ${basename(target.scope)}`}</Label>}
           </>
         )}

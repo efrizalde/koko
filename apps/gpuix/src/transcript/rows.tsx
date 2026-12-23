@@ -620,7 +620,7 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
   useOpenForFind(canExpand ? (outputTarget?.generation ?? nestedTarget) : 0, open, setOpen)
   const inputTarget = useFindTarget(block.seq, 'tool_input')
   const inputMark = useFindMark(inputTarget, inputTarget?.occurrence ?? null)
-  const tone = block.isError ? destructive(t, 0.8) : muted(t)
+  const tone = block.isError && !block.resultUnknown ? destructive(t, 0.8) : muted(t)
   // Decided once on mount: only a row that just arrived plays `t-row-enter`.
   const fresh = useFresh(block.at)
   const tree = useTreeSlot()
@@ -632,7 +632,7 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         testId={`tool-row-${block.call.id}`}
         highlight={inputMark.highlight}
         markRef={inputMark.ref}
-        icon={workIcon(view.visual, block.isError)}
+        icon={workIcon(view.visual, block.isError && !block.resultUnknown)}
         iconColor={tone}
         label={view.label}
         labelColor={tone}
