@@ -68,3 +68,15 @@ test("a delay without a stated wait gains one, with its attempt", () => {
   };
   expect(retryNoticeText(block, start + 10_000, true)).toBe("Temporary network block. Retrying in 20 s (attempt 1 of 3).");
 });
+
+test("an OpenCode retry counts down to now, attempt and reason kept", () => {
+  const block: RetryNoticeBlock = {
+    text: "Retrying in 13 s (attempt 2): 429 rate limited",
+    at,
+    data: { kind: "provider_retry", key: "429 rate limited", retry: { attempt: 2, retry_delay_ms: 12_400 } },
+  };
+  expect(retryNoticeText(block, start, true)).toBe("Retrying in 13 s (attempt 2): 429 rate limited");
+  expect(retryNoticeText(block, start + 5_000, true)).toBe("Retrying in 8 s (attempt 2): 429 rate limited");
+  expect(retryNoticeText(block, start + 12_400, true)).toBe("Retrying now (attempt 2): 429 rate limited");
+  expect(retryNoticeText(block, start + 60_000, true)).toBe("Retrying now (attempt 2): 429 rate limited");
+});

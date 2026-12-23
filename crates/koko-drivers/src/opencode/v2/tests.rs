@@ -1288,3 +1288,33 @@ pub(crate) async fn verify_deny_and_cancel() {
     handle.close().await.unwrap();
     assert!(handle.respond_permission("per_v2_deny", &ApprovalDecision::AllowOnce).await.is_err());
 }
+
+#[tokio::test]
+async fn retry_and_compaction_notices_name_the_wait_and_the_trigger() {
+    let (session, mut rx) = session("http://127.0.0.1:9");
+    let at = now_ms() + 30_000;
+    for frame in [
+        event(
+            "session.retry.scheduled",
+            json!({"sessionID":"ses_root","assistantMessageID":"msg_a","attempt":2,"at":at,"error":{"type":"provider.rate-limit","message":"429 rate limited","status":429}}),
+        ),
+        event("session.compaction.ended", json!({"sessionID":"ses_root","reason":"auto"})),
+        event("session.compaction.ended", json!({"sessionID":"ses_root"})),
+        event("session.compaction.failed", json!({"sessionID":"ses_root","reason":"manual","error":{"message":"summary model refused"}})),
+    ] {
+        session.handle_event(&frame).await;
+    }
+    let mut notices = vec![];
+    while let Ok(event) = rx.try_recv() {
+        if let DriverEvent::Notice { text, data, .. } = event {
+            notices.push((text, data));
+        }
+    }
+    assert_eq!(notices.len(), 4, "{notices:?}");
+    assert!(notices[0].0.starts_with("Retrying in 30 s (attempt 2): 429 rate limited"), "{}", notices[0].0);
+    assert_eq!(notices[0].1.as_ref().unwrap()["retry"]["attempt"], 2);
+    assert_eq!(notices[1], ("Context compacted automatically".into(), Some(json!({ "trigger": "auto" }))));
+    // No reason reported: the plain notice stays, nothing is guessed.
+    assert_eq!(notices[2], ("context compacted".into(), None));
+    assert_eq!(notices[3].0, "Context compaction failed: summary model refused");
+}
