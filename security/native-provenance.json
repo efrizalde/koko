@@ -1,8 +1,8 @@
 {
   "nativeFork": {
     "repo": "https://github.com/efrizalde/gpuix.git",
-    "commit": "10cc0dde658eb8682366fd744591bf5de3c84c3d",
-    "zed": "ef86db875e3de55858fa2725b0e56fc6aaeb441d",
+    "commit": "4138fba0de96796ce64aa4e25636446e0297e373",
+    "zed": "7e21dd48f4e73d42597ed7d97802949e7bc23835",
     "upstream": "@gpuix/native@0.11.0",
     "version": "0.11.0"
   },
