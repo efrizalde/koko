@@ -1,6 +1,6 @@
 import { ConnectedEntry, connectionRouter, useMachineAccess } from "../src/ui/ConnectionGate";
 import { requiresConnection } from "../src/state/connectionGate";
-import { Stack, usePathname } from "expo-router";
+import { router, Stack, usePathname } from "expo-router";
 import { NavigationBar } from "expo-navigation-bar";
 import * as SystemUI from "expo-system-ui";
 import { Platform, useWindowDimensions, View } from "react-native";
@@ -46,6 +46,28 @@ import { pushAnimation, pushDurationMs } from "../src/ui/pushModel";
 import { ToastHost } from "../src/ui/Toast";
 import { ShareImageHost } from "../src/features/shareImage";
 import { PreviewRequests } from "../src/features/Preview";
+import { startReceivedFiles, usePendingReceivedFile } from "../src/state/receivedFile";
+
+// A file another app handed to Koko (#1675) opens its screen once;
+// the screen itself attaches or cancels, nothing sends from here.
+function ReceivedFileHost() {
+  const pending = usePendingReceivedFile();
+  const pathname = usePathname();
+  const opened = useRef("");
+  useEffect(() => {
+    startReceivedFiles();
+  }, []);
+  useEffect(() => {
+    if (!pending || opened.current === pending.uri) return;
+    if (pathname === "/received-file") {
+      opened.current = pending.uri;
+      return;
+    }
+    opened.current = pending.uri;
+    router.push("/received-file");
+  }, [pending, pathname]);
+  return null;
+}
 
 // A sheet opened from a deep link still needs a destination to dismiss to.
 export const unstable_settings = { anchor: "index" };
@@ -430,6 +452,7 @@ function Navigation() {
         />
         <Stack.Screen name="activity" options={{ animation: "fade", title: "Activity" }} />
         <Stack.Screen name="sessions" options={{ animation: "fade", title: "Resume a session" }} />
+        <Stack.Screen name="received-file" options={{ title: "Received file" }} />
         <Stack.Screen name="pair" options={{ headerShown: false }} />
         <Stack.Screen name="dev-kit" options={{ title: "Design kit" }} />
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />
@@ -441,6 +464,7 @@ function Navigation() {
       </GlassTarget.Provider>
       <PreviewRequests />
       <ShareImageHost />
+      <ReceivedFileHost />
       <AppToasts />
 
     </View>
