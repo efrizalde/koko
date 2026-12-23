@@ -94,7 +94,6 @@ export function Tools() {
     </Section>}
     {nothingMatches && <PageBlock><div testId="tools-no-matches" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 10, paddingBottom: 30 }}>
       <Label color={t.textSecondary} size={14} lineHeight={21.7}>{`No servers match “${query.trim()}”.`}</Label>
-      <Button testId="tools-clear-search" size="sm" variant="ghost" onClick={() => setQuery('')}>Clear search</Button>
     </div></PageBlock>}
     {editing && <ServerSheet key={editing === 'new' ? 'new' : editing.server.name} entry={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={saved} />}
     {adding && <ServerSheet key={`found:${adding.harness}:${adding.name}`} entry={null} found={adding} onClose={() => setAdding(null)} onSaved={saved} />}
