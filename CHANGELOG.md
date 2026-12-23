@@ -2,12 +2,14 @@
 
 ### Stable 0.4.2 · 2026-12-23
 
-Desktop scroll performance, transcript list numbers and pull request mention links, plus mobile exact model search across 4 updates.
+Desktop scroll performance, palette ranking, inline code selection, transcript list numbers and pull request mention links, plus mobile exact model search across 6 updates.
 
 - [[desktop] fix(transcript): keep multi-digit list numbers on one line](https://github.com/efrizalde/koko/pull/1633)
 - [[desktop] perf(scroll): render only what moved while a chat scrolls](https://github.com/efrizalde/koko/pull/1634)
 - [Keep bot mentions and package scopes plain in pull request text](https://github.com/efrizalde/koko/pull/1635)
+- [[desktop] fix(palette): rank title matches ahead of project-name matches](https://github.com/efrizalde/koko/pull/1636)
 - [[mobile] fix(model-picker): rank exact model ID search first](https://github.com/efrizalde/koko/pull/1637)
+- [[desktop] feat(transcript): select the whole inline code snippet on double click](https://github.com/efrizalde/koko/pull/1638)
 
 ### Stable 0.4.1 · 2026-12-23
 

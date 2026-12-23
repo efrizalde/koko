@@ -3,7 +3,7 @@
     "version": "0.4.2",
     "channel": "Stable",
     "date": "2026-12-23",
-    "summary": "Desktop scroll performance, transcript list numbers and pull request mention links, plus mobile exact model search across 4 updates.",
+    "summary": "Desktop scroll performance, palette ranking, inline code selection, transcript list numbers and pull request mention links, plus mobile exact model search across 6 updates.",
     "links": [
       {
         "label": "Keep multi-digit list numbers on one line",
@@ -18,8 +18,16 @@
         "url": "https://github.com/efrizalde/koko/pull/1635"
       },
       {
+        "label": "Rank title matches ahead of project-name matches",
+        "url": "https://github.com/efrizalde/koko/pull/1636"
+      },
+      {
         "label": "Rank exact model ID search first",
         "url": "https://github.com/efrizalde/koko/pull/1637"
+      },
+      {
+        "label": "Select the whole inline code snippet on double click",
+        "url": "https://github.com/efrizalde/koko/pull/1638"
       }
     ]
   },
