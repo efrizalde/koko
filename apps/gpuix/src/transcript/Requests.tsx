@@ -163,10 +163,11 @@ function RequestStack({ threadId, holder }: { threadId: string; holder: string |
   // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
   useEffect(() => {
     for (const id of clearIds) {
-      if (drafts[id]?.threadId === threadId) clearQuestionDraft(id)
+      // A declined draft no composer took back stays for the restore notice.
+      if (drafts[id]?.threadId === threadId && !drafts[id]?.restorePending) clearQuestionDraft(id)
     }
   }, [clearIds, drafts, threadId])
-  const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
+  const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId) || Object.values(drafts).some((draft) => draft.restorePending && draft.threadId === threadId)
   const visible = !!(request || held || waiting || activity.visible || showTray || showPlan || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed
   // A waiting visual already folds to its stub; everything else can be hidden while reading.

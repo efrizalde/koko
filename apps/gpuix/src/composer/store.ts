@@ -36,6 +36,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
 import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
+import type { QuestionDraftAttachment } from '../../../../packages/koko-client/src/questionDrafts.ts'
 import type {
   AccountSummary,
   GitBranchesResult,
@@ -889,21 +890,22 @@ export function insertChipIntoComposer(draftKey: string, part: MentionPart): boo
   return true
 }
 
-// Restored answers to expired questions land in that thread's composer as editable
-// text (`ComposerView` registers by draft key and merges without duplicating).
-const answerRestorers = new Map<string, (lines: string[]) => boolean>()
-export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[]) => boolean) {
+// Restored answers to questions that closed without a recorded answer land in that
+// thread's composer as editable text with their attachments (`ComposerView`
+// registers by draft key and merges without duplicating).
+const answerRestorers = new Map<string, (lines: string[], attachments: QuestionDraftAttachment[]) => boolean>()
+export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[], attachments: QuestionDraftAttachment[]) => boolean) {
   answerRestorers.set(draftKey, restore)
   return () => { if (answerRestorers.get(draftKey) === restore) answerRestorers.delete(draftKey) }
 }
 /** Puts `lines` into the composer showing `draftKey` (without its pane prefix): the focused pane first, then any other
  *  pane that accepts them. False when no composer took them (none shows it, or every one is read-only), so the caller
  *  keeps the saved answers instead of forgetting them. */
-export function restoreAnswersToComposer(draftKey: string, lines: string[]): boolean {
+export function restoreAnswersToComposer(draftKey: string, lines: string[], attachments: QuestionDraftAttachment[] = []): boolean {
   const keys = [...answerRestorers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const ordered = keys.includes(focused) ? [focused, ...keys.filter((key) => key !== focused)] : keys
-  return ordered.some((key) => answerRestorers.get(key)?.(lines))
+  return ordered.some((key) => answerRestorers.get(key)?.(lines, attachments))
 }
 
 /** Resume a paused queue: acknowledge the settled turn that paused it and

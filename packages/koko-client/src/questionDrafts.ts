@@ -1,11 +1,21 @@
-// Draft answers to pending questions, kept so an expired question can give the
-// user's own words back instead of losing them. A draft is saved only for
+// Draft answers to pending questions, kept so a question that closes without
+// a recorded answer (expired, declined, or dismissed) can give the user's own
+// words and attachments back instead of losing them. A draft is saved only for
 // answers the user actually touched (a card's pre-picked default is not an
-// answer), never for secret questions, and it is cleared when the question is
-// answered, declined, restored, or dismissed. Restoring formats each answer
+// answer), never for secret questions, and it is cleared once the question is
+// answered or its draft has been returned or dismissed. Restoring formats each answer
 // the way "Reply in chat" does and merges it into the composer without
 // duplicating text that is already there. Nothing here sends anything.
 import { replyInChatMessage } from "./requestCards.ts"
+
+/** A file or picture added to a question card, in the shape the card holds it. */
+export interface QuestionDraftAttachment {
+  kind: "image" | "file" | "window"
+  name: string
+  asset_id?: string | null
+  /** Absolute path, for a file. */
+  path?: string | null
+}
 
 export interface QuestionDraftAnswer {
   /** The question's id within its card. */
@@ -14,6 +24,7 @@ export interface QuestionDraftAnswer {
   title: string
   selected: string[]
   custom: string
+  attachments?: QuestionDraftAttachment[]
   /** The user picked or typed something for this question. */
   touched: boolean
 }
@@ -24,6 +35,9 @@ export interface QuestionDraft {
   threadId: string
   answers: QuestionDraftAnswer[]
   updatedAt: number
+  /** The question closed without an answer and no composer took the draft back yet,
+   *  so it stays saved for the restore notice instead of being cleared. */
+  restorePending?: boolean
 }
 
 export type QuestionDrafts = Record<string, QuestionDraft>
@@ -36,7 +50,7 @@ export function draftAnswerValues(answer: QuestionDraftAnswer): string[] {
 
 /** A draft is worth keeping only when a touched answer actually says something. */
 export function draftWorthSaving(draft: QuestionDraft): boolean {
-  return draft.answers.some((answer) => answer.touched && draftAnswerValues(answer).length > 0)
+  return draft.answers.some((answer) => answer.touched && (draftAnswerValues(answer).length > 0 || (answer.attachments?.length ?? 0) > 0))
 }
 
 /** The composer lines a draft restores, in question order; unanswered questions contribute nothing. */
@@ -44,6 +58,20 @@ export function draftRestoreLines(draft: QuestionDraft): string[] {
   return draft.answers.flatMap((answer) => {
     const values = answer.touched ? draftAnswerValues(answer) : []
     return values.length ? [replyInChatMessage(answer.title, values.join(", "))] : []
+  })
+}
+
+/** The attachments a draft returns, in question order, each file or upload once. */
+export function draftRestoreAttachments(draft: QuestionDraft): QuestionDraftAttachment[] {
+  const seen = new Set<string>()
+  return draft.answers.flatMap((answer) => {
+    if (!answer.touched) return []
+    return (answer.attachments ?? []).filter((item) => {
+      const key = item.asset_id ? `asset:${item.asset_id}` : item.path ? `path:${item.path}` : ""
+      if (!key || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
   })
 }
 
@@ -82,6 +110,11 @@ export function sameQuestionDraftAnswers(
       && answer.touched === other.touched
       && answer.selected.length === other.selected.length
       && answer.selected.every((value, at) => value === other.selected[at])
+      && (answer.attachments?.length ?? 0) === (other.attachments?.length ?? 0)
+      && (answer.attachments ?? []).every((item, at) => {
+        const held = other.attachments![at]!
+        return item.kind === held.kind && item.name === held.name && (item.asset_id ?? null) === (held.asset_id ?? null) && (item.path ?? null) === (held.path ?? null)
+      })
   })
 }
 
@@ -104,15 +137,23 @@ export function parseQuestionDrafts(raw: unknown): QuestionDrafts {
     if (!isRecord(value) || typeof value.threadId !== "string" || !Array.isArray(value.answers)) continue
     const answers: QuestionDraftAnswer[] = value.answers.flatMap((answer) => {
       if (!isRecord(answer) || typeof answer.id !== "string" || typeof answer.title !== "string") return []
+      const attachments: QuestionDraftAttachment[] = (Array.isArray(answer.attachments) ? answer.attachments : []).flatMap((item) => {
+        if (!isRecord(item) || typeof item.name !== "string" || !item.name) return []
+        if (item.kind !== "image" && item.kind !== "file" && item.kind !== "window") return []
+        const asset_id = typeof item.asset_id === "string" && item.asset_id ? item.asset_id : null
+        const path = typeof item.path === "string" && item.path ? item.path : null
+        return asset_id || path ? [{ kind: item.kind, name: item.name, asset_id, path }] : []
+      })
       return [{
         id: answer.id,
         title: answer.title,
         selected: strings(answer.selected),
         custom: typeof answer.custom === "string" ? answer.custom : "",
+        ...(attachments.length ? { attachments } : {}),
         touched: answer.touched === true,
       }]
     })
-    const draft: QuestionDraft = { key, threadId: value.threadId, answers, updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0 }
+    const draft: QuestionDraft = { key, threadId: value.threadId, answers, updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0, ...(value.restorePending === true ? { restorePending: true } : {}) }
     if (draftWorthSaving(draft)) out[key] = draft
   }
   return pruneQuestionDrafts(out)

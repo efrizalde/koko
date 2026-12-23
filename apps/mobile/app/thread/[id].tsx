@@ -35,6 +35,7 @@ import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
+import { clearQuestionRestore, usePendingQuestionRestore } from "../../src/state/questionDrafts";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
 import { useLayout } from "../../src/state/layout";
 import {
@@ -729,6 +730,13 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     const carried = draftCarry.take(id);
     if (carried) setRestoreLines([carried]);
   }, [id]);
+  // A declined question's typed answer comes back as an unsent composer draft.
+  const pendingRestore = usePendingQuestionRestore(id);
+  useEffect(() => {
+    if (!pendingRestore?.length) return;
+    setRestoreLines((current) => (current?.length ? [...current, ...pendingRestore] : pendingRestore));
+    clearQuestionRestore(id);
+  }, [id, pendingRestore]);
   const fileContext = useMemo(() => ({ threadId: id, projectId: thread?.project_id }), [id, thread?.project_id]);
   const queued = app.queue.filter((q) => q.thread_id === id);
   const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
