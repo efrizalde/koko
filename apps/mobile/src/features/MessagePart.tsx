@@ -6,6 +6,7 @@ import type { ContentPart } from "../state/protocol";
 import { assetSource, assetThumbnailSource, type RequestOwner } from "../state/machineRequests";
 import { Icon, T, Tap, styles } from "../ui/primitives";
 import { radius } from "../ui/theme";
+import { FindText } from "../ui/FindHighlight";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
 import { SystemRowLine } from "./CoordinatorCards";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
@@ -110,7 +111,12 @@ export function MessagePart({
         resizeMode="contain"
       />
     );
-  if (part.type === "text") return <T selectable={selectable}>{part.text}</T>;
+  if (part.type === "text")
+    return (
+      <T selectable={selectable}>
+        <FindText text={part.text} />
+      </T>
+    );
   if (part.type === "image") return null;
   if (part.type === "media") {
     const name = part.media.mime === "application/pdf" ? "Document.pdf" : "File";

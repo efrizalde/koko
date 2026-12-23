@@ -442,6 +442,12 @@ test("a phase timer that fires before its boundary is armed again, so the drop s
   await base.advance(4_000);
   assert.equal(hub.set.connection("mac").status, "reconnecting");
   assert.equal(hub.set.connection("mac").phase, "reconnecting");
+  // The offline timer firing early is armed again too, not spent on the phase before it.
+  const offlineTimer = scheduled.findLast((timer) => timer.ms === 11_000);
+  assert.ok(offlineTimer, "the offline timer was armed");
+  base.clearTimeout(offlineTimer.handle);
+  offlineTimer.fn();
+  assert.equal(hub.set.connection("mac").status, "reconnecting");
   await base.advance(11_000);
   assert.equal(hub.set.connection("mac").status, "offline");
   assert.equal(hub.set.connection("mac").phase, "offline");

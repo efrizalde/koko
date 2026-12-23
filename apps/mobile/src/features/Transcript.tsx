@@ -46,6 +46,7 @@ import { turnFooterText } from "../state/format";
 import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { Markdown } from "../ui/Markdown";
+import { FindText, useFindQuery } from "../ui/FindHighlight";
 import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
 import { failedToast } from "../ui/failedToast";
 import { showToast } from "../ui/Toast";
@@ -429,6 +430,9 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
 function Reasoning({ text, thinking, expanded, onToggle }: { text: string; thinking: boolean; expanded: boolean; onToggle: (open: boolean) => void }) {
   const { colors } = useTheme();
   const [all, setAll] = useState(false);
+  // A landed find result shows its match, so the line cap lifts for that row.
+  const findQuery = useFindQuery();
+  const shownAll = all || !!findQuery;
   const last = useMemo(() => text.trim().split("\n").filter(Boolean).at(-1) ?? "", [text]);
   return (
     <View style={{ gap: space.xs }}>
@@ -456,10 +460,10 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
           exiting={FadeOut.duration(120)}
           style={{ marginStart: space.xs + 2, paddingStart: space.md, borderStartWidth: StyleSheet.hairlineWidth, borderColor: colors.line, gap: space.xs }}
         >
-          <T variant="subhead" tone="secondary" style={{ lineHeight: 22 }} selectable numberOfLines={all ? undefined : 12}>
-            {text}
+          <T variant="subhead" tone="secondary" style={{ lineHeight: 22 }} selectable numberOfLines={shownAll ? undefined : 12}>
+            <FindText text={text} />
           </T>
-          {!all && text.split("\n").length > 12 && (
+          {!shownAll && text.split("\n").length > 12 && (
             <Tap label="Show all reasoning" onPress={() => setAll(true)} style={{ alignSelf: "flex-start", minHeight: 36, justifyContent: "center" }}>
               <T variant="footnote" tone="accent">
                 Show all
