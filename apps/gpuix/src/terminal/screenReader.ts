@@ -21,9 +21,10 @@ export function terminalLineText(line: Line, pens: readonly Pen[]): string {
   return line.chars.map((_, column) => readableCell(line, column, pens)).join('').replace(/\s+$/, '')
 }
 
-/** The visible rows as readable lines, trailing blank rows dropped. */
+/** The visible rows as readable lines, trailing blank rows dropped. A
+ * finished command's row names its exit code, the label for its gutter mark. */
 export function visibleTerminalLines(lines: readonly Line[], pens: readonly Pen[]): { id: number; text: string }[] {
-  const visible = lines.map(line => ({ id: line.id, text: terminalLineText(line, pens) }))
+  const visible = lines.map(line => ({ id: line.id, text: terminalLineText(line, pens) + (line.exitCode === undefined ? '' : ` (exit code ${line.exitCode})`) }))
   while (visible.length && !visible[visible.length - 1]!.text) visible.pop()
   return visible
 }
