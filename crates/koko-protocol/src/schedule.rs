@@ -499,6 +499,9 @@ pub struct SchedulesGetParams {
 pub struct ScheduleDetail {
     pub schedule: Schedule,
     pub runs: Vec<ScheduleRun>,
+    /// Older runs exist beyond `runs`, so the list is cut off at the limit.
+    #[serde(default)]
+    pub older_runs_exist: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -209,6 +209,7 @@ function EditorForm({
   const [notice, setNotice] = useState("");
   const [leaving, setLeaving] = useState(false);
   const [runs, setRuns] = useState<ScheduleRun[] | null>(null);
+  const [olderRunsExist, setOlderRunsExist] = useState(false);
   const [preview, setPreview] = useState<{ times: string[]; error?: string | null } | null>(null);
   const [staysOn, setStaysOn] = useState<Record<string, boolean>>({});
   const computerChanged = useRef(false);
@@ -333,7 +334,7 @@ function EditorForm({
     let live = true;
     void loadScheduleRuns(schedule)
       .then((result) => {
-        if (live) setRuns(result.runs);
+        if (live) { setRuns(result.runs); setOlderRunsExist(!!result.older_runs_exist); }
       })
       .catch(() => {
         if (live) setRuns([]);
@@ -1080,7 +1081,7 @@ function EditorForm({
                       showToast(`${schedule.name}: outcome unknown. It may already be running; check the runs before running it again.`);
                     }
                     const result = await loadScheduleRuns(schedule).catch(() => null);
-                    if (result) setRuns(result.runs);
+                    if (result) { setRuns(result.runs); setOlderRunsExist(!!result.older_runs_exist); }
                   })
                 }
               >
@@ -1143,6 +1144,11 @@ function EditorForm({
                 ))
               )}
             </InsetGroup>
+            {runs && olderRunsExist ? (
+              <T variant="footnote" tone="muted" style={{ paddingTop: space.sm, paddingHorizontal: space.xs }}>
+                {`Showing the ${runs.length} most recent runs.`}
+              </T>
+            ) : null}
           </View>
         )}
 
