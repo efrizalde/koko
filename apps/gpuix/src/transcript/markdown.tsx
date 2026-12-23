@@ -2,7 +2,7 @@ import { InlineDiffHeader } from './InlineDiff.tsx'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
 import { useLinkIcons } from './linkIcons.ts'
-import { actOnThreadFile } from './threadFiles.ts'
+import { absoluteThreadFile, actOnThreadFile, threadFilesAreLocal } from './threadFiles.ts'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { osLabels } from '../platform/os.ts'
 import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
@@ -42,7 +42,7 @@ import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
 import { useTasks, openTask } from '../tasks/store.ts'
-import { goPage, openThread } from '../nav/history.ts'
+import { goPage } from '../nav/history.ts'
 import type { NoteSummary, TaskItem } from '../../../../packages/koko-client/src/types.ts'
 import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
@@ -64,7 +64,7 @@ import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 import { createBoundedMemo } from './streamPerf.ts'
 import { A } from '../motion/actionGlyphs.ts'
-import { openPromptLink } from './promptLinkOpen.ts'
+import { openPromptLink, openThreadPromptLink } from './promptLinkOpen.ts'
 
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
@@ -779,7 +779,17 @@ export async function openMarkdownHref(
     const threadId = opts?.threadId ?? null
     const paneId = opts?.paneId ?? getFocusedPaneId()
     if (link.kind === 'prompt') { openPromptLink(link); return }
-    if (link.kind === 'thread') { openThread(link.threadId, link.machineId); return }
+    if (link.kind === 'thread') { openThreadPromptLink(link); return }
+    if (link.kind === 'folder') {
+      if (!threadId || !threadFilesAreLocal(threadId)) {
+        reportError('Unable to open folder', new Error('This folder is on another computer. Open the chat on that computer.'))
+        return
+      }
+      const target = absoluteThreadFile(threadId, link.path)
+      if (!target) throw Error('Open the conversation again, then retry.')
+      await openTarget(target)
+      return
+    }
     if (link.kind === 'koko') {
       if (link.target === 'note') { if (!paneId || !openTabFromPane(paneId, { kind: 'note', id: link.id })) openNote(link.id) }
       else if (!paneId || !openTabFromPane(paneId, { kind: 'task', id: link.id })) { goPage('tasks'); openTask(link.id) }

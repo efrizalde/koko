@@ -19,6 +19,7 @@ import { Segmented } from "../../ui/Segmented";
 import { showToast } from "../../ui/Toast";
 import { space } from "../../ui/theme";
 import { Section } from "./common";
+import { filterIntegrations } from "./integrationsModel";
 
 const ACTIONS: Record<IntegrationAction, string> = {
   install: "Install",
@@ -127,10 +128,8 @@ export function IntegrationsSettings({
       ? [{ title: "Sign in", icon: "person.badge.key" as const, disabled: !canLogin || busy, subtitle: canLogin ? undefined : "Open a Claude Code conversation in this project first", onPress: () => void login(item) }]
       : []),
   ];
-  const needle = query.trim().toLowerCase();
-  const items = catalog.items.filter(
-    (i) => i.kind === category && `${i.name} ${i.description ?? ""} ${i.id}`.toLowerCase().includes(needle),
-  );
+  const needle = query.trim();
+  const items = filterIntegrations(catalog.items, category, query);
   const project = lists.projects.find((p) => p.id === projectId);
   const native = provider === "claude-code" || provider === "codex";
   return (

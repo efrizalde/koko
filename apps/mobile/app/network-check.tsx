@@ -35,7 +35,7 @@ export default function NetworkCheck() {
   return (
     <>
       <Stack.Screen options={{ title: MACHINES_COPY.check, headerStyle: { backgroundColor: colors.grouped } }} />
-      <ScrollView style={{ flex: 1, backgroundColor: colors.grouped }} contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
+      <ScrollView style={{ flex: 1, backgroundColor: colors.page }} contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
         {failed ? (
           <View style={{ gap: space.md, alignItems: "flex-start" }}>
             <T variant="subhead" tone="secondary">

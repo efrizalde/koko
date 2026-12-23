@@ -31,6 +31,23 @@ const thread = {
   updated_at: at,
   last_seq: 2000,
 };
+// KOKO_FIXTURE_FEED=1 adds list-only samples for scroll, text and filter checks.
+const feedMode = process.env.KOKO_FIXTURE_FEED === "1";
+const feed = feedMode
+  ? Array.from({ length: 18 }, (_, i) => ({
+      ...thread,
+      id: i ? thread.id.slice(0, -3) + String(100 + i) : thread.id,
+      title: ["Improve the mobile composer", "Check the release build", "Keep long thread titles readable while scrolling through a busy conversation"][i % 3],
+      status: i % 3 === 1 ? "running" : "idle",
+      pinned: i === 0,
+      updated_at: new Date(Date.now() - 60000 * (i + 1)).toISOString(),
+      latest_reply_preview: [
+        "The keyboard now leaves room for the Send button. Should I run the tests?",
+        "Checking the Android bundle and image previews.",
+        "Both themes passed. Would you like a screenshot or a summary?",
+      ][i % 3],
+    }))
+  : [thread];
 const transcript = [];
 for (let i = 1; i <= 400; i++) {
   const turn_id = `turn-${i}`;
@@ -208,7 +225,7 @@ wss.on("connection", (socket) =>
         result = { projects: [project] };
         break;
       case "threads.list":
-        result = { threads: [thread], activity: [] };
+        result = { threads: feed, activity: [] };
         break;
       case "threads.get":
         result = snapshot;
@@ -227,11 +244,14 @@ wss.on("connection", (socket) =>
               kind: "codex",
               display_name: "Codex",
               available: true,
-              supported_permission_modes: ["supervised"],
+              supported_permission_modes: feedMode ? ["supervised", "accept-edits", "auto", "full-access"] : ["supervised"],
               supports_fork: false,
               supports_model_switch: false,
               instances: ["default"],
-              models: [],
+              models: feedMode ? [
+                { id: "sample", is_default: true, display_name: "Sample model", efforts: ["low", "medium", "high"] },
+                { id: "small", display_name: "Small model", efforts: ["low", "medium"] },
+              ] : [],
             },
           ],
         };

@@ -59,14 +59,14 @@ export const SETTINGS_SECTIONS = [
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
   section('omp-profiles', 'agents', 'OMP profiles', 'default profile project overrides profile name'),
   section('delegation', 'agents', 'Delegation', 'active agents per thread coordinator delegation depth rotation budget limit'),
-  section('compaction', 'agents', 'Compaction', 'compact auto-compact auto compact idle cache threshold context summarize'),
+  section('compaction', 'agents', 'Compaction', 'compact auto-compact auto compact idle cache threshold context summarize background labs auto-compact at'),
   section('questions', 'agents', 'Questions', 'ask deadline let agents answer longest wait default answer'),
   section('coordinator-defaults', 'agents', 'Coordinator defaults', 'orchestration autonomy workspace push models roles defaults'),
   section('coordinator-tools', 'agents', 'Tools the Coordinator may use', 'coordinator mcp servers tools allowed'),
   section('installed-agents', 'agents', 'Installed agents', 'harness install providers sdk binary version update agents claude codex opencode pi'),
   section('image-support', 'agents', 'Image support', 'image images vision text-only attachments model can see pictures declare support'),
   section('audio-support', 'agents', 'Audio support', 'audio recording voice note attachments model can hear declare support'),
-  section('acp-agents', 'agents', 'More agents', 'acp registry agent client protocol add agents local command api key goose gemini'),
+  section('acp-agents', 'agents', 'More agents', 'browse catalog agents you can add acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
   // Tools
@@ -101,7 +101,7 @@ export const SETTINGS_SECTIONS = [
   section('outbox', 'machines', 'Outbox', 'waiting queued messages sync pending'),
   section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),
   // Paired devices
-  section('paired-devices', 'devices', 'Paired devices', 'phone pair qr code ipad iphone android invitation devices'),
+  section('paired-devices', 'devices', 'Pair a device', 'phone pair qr code ipad iphone android invitation devices paired revoke'),
   // Background activity
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage
@@ -170,13 +170,18 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('autosave-delay', 'appearance', 'editor', 'Delay', 'autosave pause typing writes milliseconds'),
   control('diff-layout', 'appearance', 'diffs', 'Default layout', 'diff unified split side by side'),
   control('agent-notifications', 'notifications', 'agent-activity', 'Show agent notifications', 'finishes fails input alerts'),
+  control('notifications-needs-you', 'notifications', 'agent-activity', 'Only when a thread needs you', 'skip finished turns approvals questions failures quiet done'),
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
   control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
   control('skipped-shortcuts', 'keyboard', 'keyboard-shortcuts', 'Some saved shortcuts were skipped', 'keyboard shortcuts config file malformed invalid entries open config dismiss warning'),
   control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
+  control('pull-quiet-hours', 'notifications', 'pull-requests', 'Quiet hours', 'quiet hours night pause pull request notices checks reviews comments conflicts ready merged closed'),
+  control('pull-quiet-from', 'notifications', 'pull-requests', 'Quiet from', 'quiet hours start night pull request notices'),
+  control('pull-quiet-until', 'notifications', 'pull-requests', 'Quiet until', 'quiet hours end morning pull request notices'),
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
+  control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
 ]
 
 export type SettingsControlId = typeof SETTINGS_CONTROLS[number]['id']

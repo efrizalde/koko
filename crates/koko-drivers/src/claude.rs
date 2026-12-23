@@ -47,6 +47,7 @@ const HOOK_EVENTS_MIN_VERSION: (u64, u64, u64) = (2, 1, 286);
 /// honestly which client started them. The label is identification only: Koko never sets another
 /// client's label, and it is not meant to change how Anthropic meters or limits usage.
 pub(crate) const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+const TODO_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// Claude Code's auto-compact window (100k..=1M tokens), ahead of its `autoCompactWindow` setting.
 pub(crate) const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 pub(crate) const KOKO_ENTRYPOINT: &str = "koko";
@@ -76,7 +77,7 @@ struct KnownVersion {
     modified: Option<std::time::SystemTime>,
     len: u64,
     checked: std::time::Instant,
-    version: Option<String>,
+    version: String,
 }
 
 impl ClaudeDriver {
@@ -122,12 +123,23 @@ impl ClaudeDriver {
                 .filter(|k| k.modified == modified && k.len == len && k.checked.elapsed() < VERSION_TTL)
                 .map(|k| k.version.clone())
         }) {
-            return known;
+            return Some(known);
         }
         let version = version_of(bin, &["--version"]).await;
         if let Ok(mut versions) = self.versions.lock() {
-            versions
-                .insert(bin.to_path_buf(), KnownVersion { modified, len, checked: std::time::Instant::now(), version: version.clone() });
+            // A failed probe is not cached, so fixing the launcher is picked
+            // up on the next ask instead of after the TTL.
+            match &version {
+                Some(found) => {
+                    versions.insert(
+                        bin.to_path_buf(),
+                        KnownVersion { modified, len, checked: std::time::Instant::now(), version: found.clone() },
+                    );
+                }
+                None => {
+                    versions.remove(bin);
+                }
+            }
         }
         version
     }
@@ -162,39 +174,45 @@ impl AgentDriver for ClaudeDriver {
         binary: Option<&PathBuf>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String> {
+        self.one_shot_model(cwd, prompt, binary, env, None).await
+    }
+
+    async fn one_shot_model(
+        &self,
+        cwd: &std::path::Path,
+        prompt: &str,
+        binary: Option<&PathBuf>,
+        env: &std::collections::BTreeMap<String, String>,
+        requested: Option<&str>,
+    ) -> Result<String> {
         let bin = resolve(ProviderKind::ClaudeCode, binary)?;
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            crate::process_tree::output(
-                crate::binary::command(&bin)
-                    .no_window()
-                    .current_dir(cwd)
-                    .args([
-                        "-p",
-                        "--output-format",
-                        "text",
-                        "--model",
-                        "haiku",
-                        "--max-turns",
-                        "1",
-                        "--no-session-persistence",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--disallowedTools",
-                        "*",
-                        // `--disallowedTools` is variadic: without the
-                        // terminator it swallows the prompt as deny rules.
-                        "--",
-                    ])
-                    .arg(prompt)
-                    .envs(env)
-                    .env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)))
-                    .env_remove("NODE_OPTIONS")
-                    .stdin(std::process::Stdio::null()),
-            ),
-        )
-        .await
-        .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
+        let mut command = crate::binary::command(&bin).no_window();
+        command
+            .current_dir(cwd)
+            .args([
+                "-p",
+                "--output-format",
+                "text",
+                "--model",
+                requested.unwrap_or("haiku"),
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--permission-mode",
+                "dontAsk",
+                "--disallowedTools",
+                "*",
+                // `--disallowedTools` is variadic: without the
+                // terminator it swallows the prompt as deny rules.
+                "--",
+            ])
+            .arg(prompt)
+            .stdin(std::process::Stdio::null());
+        koko_protocol::process::apply_spawn_env(&mut command, env);
+        command.env(ENTRYPOINT_ENV, entrypoint(env.get(ENTRYPOINT_ENV)));
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), crate::process_tree::output(&mut command))
+            .await
+            .map_err(|_| DriverError::Protocol("claude one-shot timed out".into()))??;
         if !out.status.success() {
             return Err(DriverError::Protocol(format!(
                 "claude exited with {}: {}",
@@ -342,20 +360,20 @@ impl AgentDriver for ClaudeDriver {
         if version.as_deref().is_some_and(|v| at_least(v, HOOK_EVENTS_MIN_VERSION)) {
             cmd.arg("--include-hook-events");
         }
-        cmd.env_remove("NODE_OPTIONS");
         // stream-json makes Claude Code an `sdk-cli` session, where the
         // Artifact tools are off unless explicitly enabled. Session env may
         // still turn them off.
         cmd.env("CLAUDE_CODE_ARTIFACT", "1");
         cmd.env("CLAUDE_CODE_ARTIFACT_AUTO_OPEN", "0");
+        // Its to-do tools (`TaskCreate`, `TaskUpdate`) are off in an `sdk-cli`
+        // session too; the checklist above the composer is read from them.
+        cmd.env(TODO_TOOLS_ENV, "1");
         // Koko's auto-compact threshold. Claude reads it before its own
         // `autoCompactWindow` setting; a value in the account's env still wins.
         if let Some(tokens) = config.compaction.auto_compact_tokens {
             cmd.env(AUTO_COMPACT_WINDOW_ENV, tokens.to_string());
         }
-        for (k, v) in config.env.iter().filter(|(k, _)| k.as_str() != crate::login_lend::BORROW_ENV) {
-            cmd.env(k, v);
-        }
+        koko_protocol::process::apply_spawn_env(&mut cmd, &config.env);
         cmd.env(ENTRYPOINT_ENV, entrypoint(config.env.get(ENTRYPOINT_ENV)));
         // A resumed session's first request otherwise goes out before its MCP servers connect, and Claude
         // Code tells the agent they disconnected. A value the account or the daemon sets still wins.
@@ -834,7 +852,8 @@ pub(crate) fn contextual_command(binary: &std::path::Path, context: &ProbeContex
     if let Some(cwd) = context.cwd.as_deref() {
         command.current_dir(cwd);
     }
-    command.env_remove("NODE_OPTIONS").envs(&context.env).env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
+    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
+    command.env(ENTRYPOINT_ENV, entrypoint(context.env.get(ENTRYPOINT_ENV)));
     command
 }
 
@@ -3499,6 +3518,29 @@ impl AgentSession for SessionHandle {
 #[cfg(test)]
 mod tests {
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_probe_is_not_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("claude");
+        // The launcher prints its version either way; a marker file beside
+        // it makes it fail, so the binary itself never changes identity.
+        koko_protocol::process::write_executable(
+            &binary,
+            format!("#!/bin/sh\necho '2.1.300 (Claude Code)'\nif [ -f '{}/broken' ]; then exit 1; fi\n", root.path().display()),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("broken"), "").unwrap();
+        let driver = super::ClaudeDriver::default();
+        assert_eq!(driver.cli_version(&binary).await, None, "a failed launcher reports no version");
+        std::fs::remove_file(root.path().join("broken")).unwrap();
+        assert_eq!(
+            driver.cli_version(&binary).await.as_deref(),
+            Some("2.1.300 (Claude Code)"),
+            "the failure was not cached, so the fixed launcher is seen at once"
+        );
+    }
+
     #[test]
     fn result_usage_counts_subagents_apart_from_the_main_loop() {
         // Recorded shape: main usage counts the main loop, the cumulative
@@ -4606,7 +4648,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_enable_artifacts_unless_the_session_env_disables_them() {
+    async fn sessions_enable_artifacts_and_todos_unless_the_session_env_disables_them() {
         use crate::{AgentDriver, SessionConfig};
         for (env, expected) in [(None, "1"), (Some("0"), "0")] {
             let root = tempfile::tempdir().unwrap();
@@ -4623,7 +4665,10 @@ mod tests {
                     fork: false,
                     rewind: None,
                     binary: Some(binary),
-                    env: env.map(|value| ("CLAUDE_CODE_ARTIFACT".to_string(), value.to_string())).into_iter().collect(),
+                    env: env
+                        .into_iter()
+                        .flat_map(|value| ["CLAUDE_CODE_ARTIFACT", super::TODO_TOOLS_ENV].map(|key| (key.to_string(), value.to_string())))
+                        .collect(),
                     compaction: Default::default(),
                     additional_dirs: Vec::new(),
                 })
@@ -4640,6 +4685,7 @@ mod tests {
             let seen: serde_json::Value = serde_json::from_slice(&std::fs::read(env_path).unwrap()).unwrap();
             spawned.session.close().await.unwrap();
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT"], expected);
+            assert_eq!(seen[super::TODO_TOOLS_ENV], expected);
             assert_eq!(seen["CLAUDE_CODE_ARTIFACT_AUTO_OPEN"], "0");
             assert_eq!(seen["CLAUDE_CODE_ENTRYPOINT"], "koko");
         }
@@ -5015,9 +5061,9 @@ mod tests {
         let finished = temp.path().join("finished");
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
-            ("KOKO_TEST_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE_MARKER".to_string(), started.to_string_lossy().into_owned()),
+            ("FIXTURE_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
         // Due for refresh and holding a refresh token: no process starts, even
@@ -5040,14 +5086,14 @@ mod tests {
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
-            env.insert("KOKO_TEST_CLAUDE_USAGE".into(), mode.into());
+            env.insert("FIXTURE_CLAUDE_USAGE".into(), mode.into());
             let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
             assert_eq!(unread.reason, reason, "{mode}");
         }
 
         // A read that does run lets the process finish saving before returning:
         // the exit marker, written after the result, is already there.
-        env.insert("KOKO_TEST_CLAUDE_USAGE".into(), "limits_slow_exit".into());
+        env.insert("FIXTURE_CLAUDE_USAGE".into(), "limits_slow_exit".into());
         let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.len(), 2);
         assert!(finished.exists(), "the usage process must finish before the read returns");
@@ -5066,7 +5112,7 @@ mod tests {
         let binary = crate::test_process::binary().to_path_buf();
         let mut env = std::collections::BTreeMap::from([
             ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("KOKO_TEST_CLAUDE_USAGE".to_string(), "limits".into()),
+            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
         ]);
         for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
             env.entry(key.to_string()).or_default();

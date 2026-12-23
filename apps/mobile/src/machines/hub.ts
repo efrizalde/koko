@@ -111,6 +111,7 @@ export interface RelayPageHost {
 }
 
 export interface MachineClientDeps {
+  commandId?: () => string;
   /** The native socket (it takes the relay headers as a third argument). */
   socket?: SocketFactory;
   /** The relay member of a relay route, by machine id. */
@@ -137,6 +138,7 @@ export function createMachineClient(
   const http = routeHttp(route, relayToken);
   const allowLanCleartext = args.allowLanCleartext ?? allowLanCleartextForRoute(record, route);
   const options: ClientOptions = {
+    commandId: deps.commandId,
     ...(legacy ? {} : { expectedEnvironmentId: record.machineId }),
     ...(allowLanCleartext ? { allowLanCleartext: true } : {}),
     http,
@@ -575,6 +577,7 @@ export class MachineHub {
   private createClient(args: Parameters<MachineTransport["createClient"]>[0]) {
     if (this.options.transport?.createClient) return this.options.transport.createClient(args);
     return createMachineClient(args, {
+      commandId: this.options.operationId,
       ...(this.options.socket ? { socket: this.options.socket } : {}),
       relayPages: (viaId) => {
         const via = this.set.connection(viaId);

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { appImageName } from './linuxPackage.ts'
 import { verifyMinisign } from './minisign.ts'
 import { relaunchEnv } from '../shell/daemon.ts'
-import { verifiedDaemon, waitForIdle } from '../shell/compatibility.ts'
+import { canReuseDaemon, waitForIdle } from '../shell/compatibility.ts'
 import { applyWithDaemon, assertBundleVersion, assertSignedRelease, assertWindowsInstaller, drainBeforeUpdate, drainBlockersText, feed, manualUpdate, PLATFORM_KEY, platformKey, readFeed, readTrack, remindUntil, reminderSuppresses, removeStaleInstallers, replaceAppImage, replaceBundle, stageWindowsInstaller, windowsInstall, windowsInstallerCommand } from './update.ts'
 import { archive, fakeBundle, testKey } from './verify.feed.ts'
 
@@ -289,15 +289,16 @@ test('installing drains the local daemon first and names what still blocks it', 
   await expect(drainBeforeUpdate(offline as never)).rejects.toThrow('could not check the work running on this machine')
 })
 
-const proof = { version: '0.9.4', protocol_version: 1, verified_versions: ['0.9.3', '0.9.1'], min_daemon_version: '0.9.1', requires_coordinated_restart: false }
+const proof = { version: '0.9.4', protocol_version: 1, verified_versions: [], min_daemon_version: '0.9.4', requires_coordinated_restart: false }
 const daemon = { version: '0.9.1', protocol_version: 1 }
 
-test('only exact tested versions can share a daemon across a release', () => {
-  expect(verifiedDaemon('0.9.4', daemon, proof)).toBe(true)
-  expect(verifiedDaemon('0.9.4', { ...daemon, version: '0.9.2' }, proof)).toBe(false)
-  expect(verifiedDaemon('0.9.4', { ...daemon, protocol_version: 2 }, proof)).toBe(false)
-  for (const evidence of [null, {}, { ...proof, version: '0.9.5' }, { ...proof, requires_coordinated_restart: true }, { ...proof, verified_versions: ['bad'] }]) {
-    expect(verifiedDaemon('0.9.4', daemon, evidence)).toBe(false)
+test('a matching target protocol permits reuse even outside the release probe list', () => {
+  expect(canReuseDaemon('0.9.4', daemon, proof)).toBe(true)
+  expect(canReuseDaemon('0.9.4', daemon, { ...proof, verified_versions: ['0.9.3'] })).toBe(true)
+  expect(canReuseDaemon('0.9.4', { ...daemon, protocol_version: 2 }, proof)).toBe(false)
+  for (const evidence of [null, {}, { ...proof, version: '0.9.5' }, { ...proof, protocol_version: 2 },
+    { ...proof, requires_coordinated_restart: true }, { ...proof, requires_coordinated_restart: undefined }]) {
+    expect(canReuseDaemon('0.9.4', daemon, evidence)).toBe(false)
   }
 })
 

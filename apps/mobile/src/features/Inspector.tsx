@@ -243,7 +243,7 @@ function Inspector({ threadId }: { threadId: string }) {
               )}
               {tab.key === "files" &&
                 (project ? (
-                  <Files project={project} threadId={threadId} />
+                  <Files project={project} threadId={threadId} active={active} />
                 ) : (
                   <View style={{ padding: 16 }}>
                     {thread && !isFreeChatProject(thread.project_id) ? (

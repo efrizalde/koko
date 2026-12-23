@@ -110,6 +110,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::ACCOUNTS_SHARED_V1.to_string());
                     features.push(koko_protocol::features::SESSION_CLEAR_V1.to_string());
                     features.push(koko_protocol::features::THREAD_ASIDE_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_SUGGEST_REPLIES_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
@@ -124,6 +125,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
+                    features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features
@@ -758,6 +760,23 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
         }
+        ThreadsPrewarm::NAME => {
+            let p: ThreadsPrewarmParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some() {
+                let target = p.project_id.unwrap_or_else(free_chat_project_id);
+                require_project(&ctx.principal, target)?;
+            }
+            ok(state.orchestrator.prewarm_thread(p).await)
+        }
+        ThreadsPrewarmCancel::NAME => {
+            let p: ThreadsPrewarmCancelParams = parse(params)?;
+            if ctx.principal.allowed_projects.is_some()
+                && let Some(project_id) = state.orchestrator.prewarm_project(p.thread_id).await
+            {
+                require_project(&ctx.principal, project_id)?;
+            }
+            ok(ThreadsPrewarmCancelResult { released: state.orchestrator.cancel_prewarm(p.thread_id).await })
+        }
         ThreadsWorkspaceSkip::NAME => {
             let p: ThreadsWorkspaceSkipParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -913,6 +932,11 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
+        ThreadSuggestReplies::NAME => {
+            let p: ThreadSuggestRepliesParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.suggest_replies(state, p).await.map_err(internal)?)
         }
         ThreadAside::NAME => {
             let p: ThreadAsideParams = parse(params)?;
@@ -2360,12 +2384,12 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     "Only an agent's koko_html_publish can wait for an answer. Publish without await_answer.",
                 ));
             }
-            let event = crate::visuals::publish(&state.store, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
-                .await
-                .map_err(bad)?;
+            let event =
+                crate::visuals::publish(&state.store, &state.events, &state.paths, p.thread_id, turn, &p.html, &p.title, p.height, None)
+                    .await
+                    .map_err(bad)?;
             let EventPayload::HtmlPublished { visual } = &event.payload else { unreachable!() };
             let result = HtmlPublishResult { visual: visual.clone() };
-            let _ = state.events.send(event);
             ok(result)
         }
         HtmlPreview::NAME => {
@@ -2634,6 +2658,20 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 },
             )?)
         }
+        GitSwitchBranch::NAME => {
+            let p: GitSwitchBranchParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Switching branches works per repository and is not available here yet.",
+                ));
+            }
+            // Every thread on this machine, so a switch is refused while any
+            // of them is running in the same checkout, not just this one.
+            let threads = state.store.threads_list(None, false).map_err(internal)?;
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::switch_branch(&cwd, &p.branch, p.create, &threads).await.map_err(bad)?)
+        }
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
             let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
@@ -2719,10 +2757,15 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let result = match method {
-                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
-                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
-                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            let result = match (&p.patch, method) {
+                (Some(_), GitDiscard::NAME) => Err(anyhow::anyhow!("Discard works per file, not per hunk.")),
+                (Some(patch), GitStage::NAME | GitUnstage::NAME) if p.paths.len() == 1 => {
+                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME).await
+                }
+                (Some(_), _) => Err(anyhow::anyhow!("A hunk patch names exactly one file.")),
+                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths).await,
+                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths).await,
+                (None, _) => crate::github::discard_paths(&cwd, &p.paths).await,
             };
             ok(result.map_err(bad)?)
         }

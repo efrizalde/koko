@@ -2,7 +2,7 @@
 // minimal also drops intermediate narration. Errors show in every mode.
 import { expect, test } from 'bun:test'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import { anyVisible, memberVisible, narrationVisible, normalizeDensity, visibleMembers } from './density.ts'
+import { anyVisible, foldThoughts, memberVisible, narrationVisible, normalizeDensity, visibleMembers } from './density.ts'
 
 const tool = (id: string, complete: boolean, isError = false) => ({ kind: 'tool', id, complete, isError }) as unknown as Block
 const task = (id: string, status: string) => ({ kind: 'runtime_task', id, task: { status } }) as unknown as Block
@@ -50,4 +50,13 @@ test('a fold of pure successes has nothing to show', () => {
   expect(anyVisible([tool('a', true)], 'hide-successful')).toBe(false)
   expect(anyVisible([narration('n')], 'minimal')).toBe(false)
   expect(anyVisible([narration('n')], 'hide-all')).toBe(true)
+})
+
+test('repeated thoughts fold together, preserving failures, live thinking and the original reveal order', () => {
+  const blocks = [thought('a'), tool('b', true, true), thought('c'), tool('d', true), thought('live')]
+  const folded = foldThoughts(blocks, 'live', false)
+  expect(folded.count).toBe(2)
+  expect(folded.rows.map(b => b.id)).toEqual(['b', 'd', 'live'])
+  expect(foldThoughts(blocks, 'live', true).rows).toBe(blocks)
+  expect(foldThoughts(blocks.slice(0, 2), null, false).count).toBe(0)
 })

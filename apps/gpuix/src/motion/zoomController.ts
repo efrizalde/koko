@@ -15,6 +15,8 @@ export interface ZoomConfig {
   home?: Point
   /** Room kept clear around the fitted picture. */
   pad?: number
+  /** Batch continuous input for the next display frame, keeping every delta. */
+  scheduleFrame?: (flush: () => void) => () => void
   /** Reduce Motion: every change lands at once. */
   reduced: boolean
   /** A vector picture's range as multiples of fit; its percentage then reads 100% at fit. */
@@ -35,7 +37,7 @@ export interface ZoomSnapshot {
   dragging: boolean
   /** The picture overflows the viewport on some axis, so a drag can pan it (the grab cursor). */
   pannable: boolean
-  /** The picture's current box in the viewport, at the current zoom (a vector surface lays out at this size). */
+  /** The picture's current box in the viewport, at the current zoom (fallback layout without native paint transforms). */
   box: { x: number; y: number; width: number; height: number }
   /** The image laid out at fit inside the viewport: the stage's box. */
   stage: { x: number; y: number; width: number; height: number }
@@ -52,7 +54,7 @@ const NONE: ZoomSnapshot = { enabled: false, view: { z: 1, x: 0, y: 0 }, limits:
 export interface WheelInput { x: number; y: number; deltaX: number; deltaY: number; precise: boolean; modifiers?: { cmd?: boolean; ctrl?: boolean } }
 export interface KeyInput { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }
 
-/** A line-based wheel (a mouse) pans this many points a line. */
+/** GPUIX converts each mouse wheel line to 20 points before dispatch. */
 const LINE = 20
 /** A press that travels further than this (points) is a drag, and its release is not a click. */
 const SLOP = 4
@@ -73,7 +75,15 @@ export class ZoomController {
 
   configure(cfg: ZoomConfig) { this.cfg = cfg }
 
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  private cancelFrame?: () => void
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+      if (!this.listeners.size) this.stopFrame()
+    }
+  }
 
   private lim(): Limits | null {
     const { image, viewport, scaleFactor, home, pad, fitRange } = this.cfg
@@ -116,14 +126,29 @@ export class ZoomController {
     const now = this.current()
     if (!now) return
     const clamped = clampView(next, this.cfg.image!, this.cfg.viewport, now.lim)
+    if (clamped.x === now.view.x && clamped.y === now.view.y && clamped.z === now.view.z) return
     const fit = fitView(this.cfg.image!, this.cfg.viewport, now.lim)
     // Back at the fitted view: follow the window again.
     this.state = Math.abs(clamped.z - fit.z) < 1e-6 && Math.abs(clamped.x - fit.x) < 0.5 && Math.abs(clamped.y - fit.y) < 0.5 ? null : clamped
     this.duration = eased ? EASED : 0
-    this.changed()
+    this.changed(!eased)
   }
 
-  private changed() { this.version++; for (const listener of [...this.listeners]) listener() }
+  private stopFrame() {
+    this.cancelFrame?.()
+    this.cancelFrame = undefined
+  }
+
+  private publish = () => {
+    this.stopFrame()
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  private changed(continuous = false) {
+    this.version++
+    if (continuous && this.cfg.scheduleFrame && this.listeners.size) this.cancelFrame ??= this.cfg.scheduleFrame(this.publish)
+    else this.publish()
+  }
 
   /** A window point in viewport coordinates. */
   local(x: number, y: number): Point {
@@ -176,9 +201,11 @@ export class ZoomController {
     if (!now) return
     const at = this.local(input.x, input.y)
     this.pointer = at
-    if (input.modifiers?.cmd || input.modifiers?.ctrl) return this.zoomTo(now.view.z * wheelFactor(input.deltaY, input.precise), at, false)
-    const k = input.precise ? 1 : LINE
-    this.set(panBy(now.view, input.deltaX * k, input.deltaY * k, this.cfg.image!, this.cfg.viewport, now.lim), false)
+    if (input.modifiers?.cmd || input.modifiers?.ctrl) {
+      const delta = input.precise ? input.deltaY : input.deltaY / LINE
+      return this.zoomTo(now.view.z * wheelFactor(delta, input.precise), at, false)
+    }
+    this.set(panBy(now.view, input.deltaX, input.deltaY, this.cfg.image!, this.cfg.viewport, now.lim), false)
   }
 
   /** A trackpad pinch: `scale` is how much this event magnifies (0.1 is 10 % larger), about the pinch's centre (window point). */
@@ -195,7 +222,7 @@ export class ZoomController {
   pointerDown(x: number, y: number) {
     const now = this.current()
     this.pointer = this.local(x, y)
-    this.drag = now ? { ...this.local(x, y), view: now.view } : null
+    this.drag = now ? { ...this.pointer, view: now.view } : null
     this.dragged = false
     if (now) this.changed()
   }
@@ -207,7 +234,7 @@ export class ZoomController {
     if (!pressed) return this.pointerUp()
     const now = this.current()
     if (!now) return
-    const p = this.local(x, y)
+    const p = this.pointer
     if (Math.hypot(p.x - this.drag.x, p.y - this.drag.y) > SLOP) this.dragged = true
     this.set(panBy(this.drag.view, p.x - this.drag.x, p.y - this.drag.y, this.cfg.image!, this.cfg.viewport, now.lim), false)
   }

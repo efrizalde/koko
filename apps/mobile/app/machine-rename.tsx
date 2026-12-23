@@ -34,7 +34,7 @@ export default function MachineRename() {
     <>
       <Stack.Screen options={{ title: MACHINES_COPY.renameTitle, headerStyle: { backgroundColor: colors.grouped } }} />
       {Platform.OS === "ios" && <HeaderActions buttons={[{ title: MACHINES_COPY.renameAction, prominent: true, disabled: !ready, onPress: () => void save() }]} />}
-      <ScrollView style={{ flex: 1, backgroundColor: colors.grouped }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
+      <ScrollView style={{ flex: 1, backgroundColor: colors.page }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
         <Field
           label={MACHINES_COPY.renameField}
           placeholder={MACHINES_COPY.renamePlaceholder}

@@ -43,7 +43,7 @@ export default function Tasks() {
         model={model}
         segment={segment}
         onSegment={setSegment}
-        style={{ backgroundColor: colors.grouped }}
+        style={{ backgroundColor: colors.page }}
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{
           paddingHorizontal: gutter(width),

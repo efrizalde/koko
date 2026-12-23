@@ -118,7 +118,7 @@ export function Draft() {
     },
     [pane.id],
   )
-  const leavePickUp = useCallback(() => focusEditor.current(), [])
+  const returnToEditor = useCallback(() => focusEditor.current(), [])
   const headline = (frozen: boolean) => <Headline projects={list} projectId={projectId} name={project?.name ?? null} coordinator={coordinator} onPick={pick} frozen={frozen} />
   const pickupView = (frozen: boolean, data: { recent: Thread[]; upNext: TaskItem[] } = { recent, upNext }) => (
     <PickUp
@@ -131,14 +131,14 @@ export function Draft() {
       frozen={frozen}
       onOpen={openPickUpThread}
       onToggleTask={toggleTask}
-      onLeave={leavePickUp}
+      onLeave={returnToEditor}
       handleRef={frozen ? undefined : (handle) => { pickup.current = handle }}
     />
   )
   // Task and group pickers can span several chips. Keep their dedicated row, also in narrow panes.
   const shape = useComposerShape()
   const inline = shape !== 'legacy' && trayShown && !attached && !narrow && !compact && !machine.show && !isGroupProject(project)
-  const tray = (still: boolean) => <LandingTray inline={inline} projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
+  const tray = (still: boolean) => <LandingTray onBranchPicked={returnToEditor} inline={inline} projectId={projectId} useWorktree={useWorktree} task={attached} onRemoveTask={() => clearAttachedTask(pane.id)} still={still} remote={machine.remote && machine.chosen?.project ? { machineId: machine.chosen.machineId, project: machine.chosen.project } : undefined} />
 
   /** The send has its thread: record where everything was, in this page's coordinates, for the thread page to carry on. */
   const onLaunch = (threadId: string, snapshot: ComposerSnapshot | undefined) => {

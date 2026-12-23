@@ -59,7 +59,7 @@ export interface AppState {
    * `selected.kind === "draft"`): a project's new thread, its coordinator, or
    * a free chat when `projectId` is unset.
    */
-  draft: { projectId?: string; purpose?: 'thread' | 'coordinator' }
+  draft: { projectId?: string; purpose?: 'thread' | 'coordinator'; baseBranch?: string | undefined }
   open: ThreadState
   collapsed: Record<string, boolean>
   sidebarOpen: boolean

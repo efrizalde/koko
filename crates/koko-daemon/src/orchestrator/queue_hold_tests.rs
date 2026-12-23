@@ -76,7 +76,7 @@
             &fixture,
             &thread,
             ThreadStatus::Failed,
-            EventPayload::TurnFailed { error: "provider exploded".into(), problem: None },
+            EventPayload::TurnFailed { error: "provider exploded".into(), problem: None, usage: None, cost_usd: None },
         );
         queue_follow_up(&fixture, &thread, "after failure");
 
@@ -99,7 +99,7 @@
             &fixture,
             &thread,
             ThreadStatus::Failed,
-            EventPayload::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None },
+            EventPayload::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, usage: None, cost_usd: None },
         );
         queue_follow_up(&fixture, &thread, "after limit");
 
@@ -118,7 +118,7 @@
             &fixture,
             &thread,
             ThreadStatus::Failed,
-            EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None },
+            EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None, usage: None, cost_usd: None },
         );
         // A newer turn ran and completed; then the old limit event lands late.
         settle_turn(
@@ -139,7 +139,7 @@
             .emit(
                 thread.id,
                 Some(limited),
-                EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None },
+                EventPayload::TurnFailed { error: "weekly usage limit exceeded".into(), problem: None, usage: None, cost_usd: None },
             )
             .unwrap();
         queue_follow_up(&fixture, &thread, "newer work");
@@ -172,7 +172,7 @@
             &fixture,
             &thread,
             ThreadStatus::Failed,
-            EventPayload::TurnFailed { error: "provider exploded".into(), problem: None },
+            EventPayload::TurnFailed { error: "provider exploded".into(), problem: None, usage: None, cost_usd: None },
         );
         queue_follow_up(&fixture, &thread, "behind the manual send");
         assert_eq!(fixture.orchestrator.queue_holds(&fixture.store.queue_list(Some(thread.id)).unwrap()).unwrap().len(), 1);

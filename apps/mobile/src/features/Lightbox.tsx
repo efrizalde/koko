@@ -3,6 +3,8 @@
 // finger's velocity; scale past the limits rubber-bands and recoils (liquid-gooey weight).
 // Inside a message's attachment pager a sideways swipe at 1× pages instead; zoomed, the same
 // drag pans and never pages.
+import { ToastHost } from "../ui/Toast";
+import { DownloadButton } from "./Download";
 import { Modal, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
 import { useState } from "react";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
@@ -208,10 +210,12 @@ export function Lightbox({
       <GestureHandlerRootView style={{ flex: 1 }}>
         <View style={{ flex: 1 }} accessibilityViewIsModal>
           <LightboxImage source={source} thumbnailSource={thumbnailSource} label={label} onClose={onClose} />
-          <View style={{ position: "absolute", top: insets.top + 8, right: 16 }}>
+          <View style={{ position: "absolute", top: insets.top + 8, right: 16, flexDirection: "row" }}>
+            <DownloadButton image={source} name={label} />
             <IconButton name="xmark" label="Close image" onPress={onClose} />
           </View>
         </View>
+        <ToastHost />
       </GestureHandlerRootView>
     </Modal>
   );
