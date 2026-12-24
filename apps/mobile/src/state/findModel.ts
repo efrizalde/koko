@@ -30,8 +30,9 @@ export const findHitKey = (hit: ThreadFindHit) =>
 /**
  * Where the selected hit sits after the results refresh under it, as when
  * streaming adds matches or older history loads: the same message stays
- * selected and only its position moves. A selection that vanished falls
- * back to the first result; no selection stays no selection.
+ * selected and only its position moves. A selection that vanished clears
+ * to no selection, so the count and highlight never claim a hit the
+ * transcript did not jump to; the next step lands on the first result.
  */
 export function findPreservedIndex(
   previous: readonly ThreadFindHit[],
@@ -41,7 +42,7 @@ export function findPreservedIndex(
   if (index < 0 || !next.length) return -1;
   const selected = previous[index];
   const at = selected ? next.findIndex((hit) => findHitKey(hit) === findHitKey(selected)) : -1;
-  return at >= 0 ? at : 0;
+  return at;
 }
 
 /** The next (or previous) hit, wrapping around. `index` -1 is before the first. */

@@ -62,8 +62,9 @@ test("a refresh keeps the same message selected, only its position moves", () =>
   const earlier = hit({ seq: 2, item_id: "u0", offset: 0 });
   assert.equal(findPreservedIndex([first, second], 1, [earlier, first, second, twin]), 2);
   assert.equal(findPreservedIndex([first, second, twin], 2, [first, second, twin]), 2);
-  // The selected hit vanished: fall back to the first result.
-  assert.equal(findPreservedIndex([first, second], 1, [twin]), 0);
+  // The selected hit vanished: clear the selection, so the count reads
+  // matches again and the next step lands on the first result.
+  assert.equal(findPreservedIndex([first, second], 1, [twin]), -1);
   assert.equal(findPreservedIndex([first, second], 1, []), -1);
   // No selection yet stays no selection, however the results move.
   assert.equal(findPreservedIndex([first], -1, [earlier, first]), -1);
