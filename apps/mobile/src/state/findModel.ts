@@ -3,6 +3,7 @@
 // the honest total; these helpers label hits, step through them, and say
 // which visible row holds a hit or which fold must open first. Kept free of
 // runtime imports so it is unit-testable, like `pinsModel`.
+import type { ContentPart } from "../../../../packages/koko-client/src/types.ts";
 import type { ThreadFindHit } from "./protocol";
 import type { TurnRow } from "./turnRows";
 
@@ -119,4 +120,98 @@ export function findExpandTurnIds(rows: readonly TurnRow[], hit: ThreadFindHit):
 /** Whether a hit may sit in the skipped middle of a turn: paging fills it. */
 export function findInGap(rows: readonly TurnRow[], hit: ThreadFindHit): boolean {
   return findRowIndex(rows, hit) < 0 && rows.some((row) => row.kind === "gap" && turnMatches(row.turnId, hit));
+}
+
+/** One sent message in the jump list: a user row already loaded on the phone. */
+export interface SentEntry {
+  id: string;
+  /** Index of its transcript row, for the jump and the nearest mark. */
+  rowIndex: number;
+  at: string;
+  preview: string;
+  /** Who sent it, in plain words: You, a schedule, another thread, Koko. */
+  source: string;
+  /** The person's own message, as opposed to one sent into the thread. */
+  mine: boolean;
+}
+
+const previewOf = (parts: readonly ContentPart[]): string => {
+  const bits: string[] = [];
+  for (const part of parts) {
+    if (part.type === "text") bits.push(part.text);
+    else if (part.type === "thread_message") bits.push(part.body);
+    else if (part.type === "attachment") bits.push(part.name);
+    else if (part.type === "image" || part.type === "media") bits.push("Image");
+    else if (part.type === "file_mention") bits.push(part.path);
+    else if (part.type === "skill") bits.push(`$${part.name}`);
+  }
+  return bits.join(" ").replace(/\s+/g, " ").trim().slice(0, 160);
+};
+
+/**
+ * The sent-message jump list from the loaded rows, oldest first. Source comes
+ * from the stored parts only: a schedule row, a message from another thread,
+ * agent results, or Koko's own row. Everything else is the person's.
+ */
+export function sentEntries(rows: readonly TurnRow[]): SentEntry[] {
+  const entries: SentEntry[] = [];
+  rows.forEach((row, rowIndex) => {
+    if (row.kind !== "block" || row.block.kind !== "user") return;
+    const block = row.block;
+    const parts = block.message.parts;
+    const schedule = parts.find((p) => p.type === "system_row" && p.kind === "schedule");
+    const fromThread = parts.find((p) => p.type === "thread_message");
+    const systemRow = parts.find((p) => p.type === "system_row");
+    const agentResults = parts.some((p) => p.type === "agent_results");
+    let source = block.steered ? "You · steered" : "You";
+    let mine = true;
+    if (schedule?.type === "system_row") { source = schedule.text; mine = false; }
+    else if (fromThread?.type === "thread_message") {
+      source = fromThread.from_title ? `From ${fromThread.from_title}` : "From another thread";
+      mine = false;
+    } else if (agentResults) { source = "Agent results"; mine = false; }
+    else if (systemRow?.type === "system_row" && !parts.some((p) => p.type === "text")) {
+      source = systemRow.text; mine = false;
+    }
+    // No previewable parts means no preview line. Falling back to the
+    // source would repeat the meta row word for word under it.
+    const rawPreview = previewOf(parts);
+    const preview = rawPreview === source ? "" : rawPreview;
+    entries.push({ id: block.id, rowIndex, at: block.at, preview, source, mine });
+  });
+  return entries;
+}
+
+/** The entry nearest the reading place: the last at or above it, else the first. */
+export function nearestSentId(entries: readonly SentEntry[], topRowIndex: number): string | null {
+  let nearest: SentEntry | null = null;
+  for (const entry of entries) {
+    if (entry.rowIndex <= topRowIndex) nearest = entry;
+    else break;
+  }
+  return (nearest ?? entries[0])?.id ?? null;
+}
+
+/** Which sent messages the jump list shows. */
+export type SentFilter = "all" | "mine";
+
+/** The empty jump list line, naming the filter that came up empty. */
+export const sentEmptyLabel = (filter: SentFilter): string =>
+  filter === "mine" ? "No messages from you yet." : "No sent messages yet.";
+
+/**
+ * A row's date, as short as honesty allows: nothing for today, no year
+ * within this year, the year only when it differs. Keeps the meta row
+ * from squeezing the source label on narrow phones.
+ */
+export function findDateLabel(at: string | undefined, now: Date = new Date()): string {
+  if (!at) return "";
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return "";
+  if (date.toDateString() === now.toDateString()) return "";
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const }),
+  });
 }

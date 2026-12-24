@@ -91,3 +91,52 @@ test("a hit in the skipped middle of a turn asks for paging", () => {
   assert.equal(findInGap(gapRows, hit({ turn_id: "t9" })), true);
   assert.equal(findInGap(gapRows, hit({ turn_id: "t1" })), false);
 });
+
+test("sent entries label their source and nearest follows the reading place", async () => {
+  const { sentEntries, nearestSentId } = await import("../src/state/findModel.ts");
+  const user = (id, parts, over = {}) => ({
+    kind: "block", key: id, nested: false, thinking: false,
+    block: { kind: "user", id, turnId: id, at: "2026-12-24T00:00:00Z", seq: 1, message: { parts }, ...over },
+  });
+  const entries = sentEntries([
+    user("a", [{ type: "text", text: "  first   ask " }]),
+    { kind: "work", key: "w", turnId: "a", label: "1 step", failed: null, expanded: false },
+    user("b", [
+      { type: "system_row", kind: "schedule", text: "Nightly check" },
+      { type: "text", text: "run it" },
+    ]),
+    user("c", [{ type: "thread_message", message_id: "m", from_title: "Planner", purpose: "note", body: "from elsewhere" }]),
+    user("d", [{ type: "image", media_type: "image/png", data: "" }], { steered: true }),
+    user("e", [{ type: "agent_results", results: [] }]),
+    user("f", [{ type: "system_row", kind: "schedule", text: "Weekly digest" }]),
+    user("g", [{ type: "text", text: "You" }]),
+  ]);
+  assert.deepEqual(entries.map((e) => [e.id, e.source, e.mine, e.preview]), [
+    ["a", "You", true, "first ask"],
+    ["b", "Nightly check", false, "run it"],
+    ["c", "From Planner", false, "from elsewhere"],
+    ["d", "You · steered", true, "Image"],
+    // No previewable parts, or a preview that only repeats the source:
+    // no preview line, so the row never says the same words twice.
+    ["e", "Agent results", false, ""],
+    ["f", "Weekly digest", false, ""],
+    ["g", "You", true, ""],
+  ]);
+  assert.equal(nearestSentId(entries, 0), "a");
+  assert.equal(nearestSentId(entries, 3), "c");
+  assert.equal(nearestSentId(entries, 99), "g");
+  assert.equal(nearestSentId([], 0), null);
+});
+
+test("the empty sent list names the filter and dates stay short", async () => {
+  const { sentEmptyLabel, findDateLabel } = await import("../src/state/findModel.ts");
+  assert.equal(sentEmptyLabel("all"), "No sent messages yet.");
+  assert.equal(sentEmptyLabel("mine"), "No messages from you yet.");
+  const now = new Date(2026, 11, 24, 12);
+  assert.equal(findDateLabel(new Date(2026, 11, 24, 9).toISOString(), now), "");
+  const sameYear = findDateLabel(new Date(2026, 11, 20, 9).toISOString(), now);
+  assert.ok(sameYear.includes("20") && !sameYear.includes("2026"), sameYear);
+  assert.ok(findDateLabel(new Date(2025, 11, 20, 9).toISOString(), now).includes("2025"));
+  assert.equal(findDateLabel("not a date", now), "");
+  assert.equal(findDateLabel(undefined, now), "");
+});
