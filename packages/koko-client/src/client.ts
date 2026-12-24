@@ -742,7 +742,9 @@ export class KokoClient {
       });
       return this.resumeProbe;
     }
-    // One probe at a time: timers bursting after a stall share the probe already running.
+    // One probe at a time: timers bursting after a stall share the probe already running,
+    // and a heartbeat tick never stacks a second probe beside a resume probe.
+    if (this.resumeProbe) return this.resumeProbe;
     this.probe ??= this.runProbe().finally(() => {
       this.probe = undefined;
     });
@@ -792,17 +794,24 @@ export class KokoClient {
     (this.options.log ?? console.warn)(message);
   }
 
-  /** Heartbeat ticks on a timeout chain, so a tick that arrives far late is visible as a stall. */
+  /**
+   * Heartbeat ticks on a timeout chain, so a tick that arrives far late is visible as a stall.
+   * A far-late tick is also how a wake from sleep shows up where no foreground event reaches
+   * the client (desktop): the socket can look open while replies are dead, so it gets the
+   * short resume probe and an immediate retry on silence instead of the heartbeat bound,
+   * while any frame after the probe still proves the old socket healthy (#434).
+   */
   private scheduleHeartbeat(): void {
     const intervalMs = this.options.heartbeatMs ?? 20_000;
     this.heartbeatDueAt = this.now() + intervalMs;
     this.heartbeat = setTimeout(() => {
       const lateMs = this.now() - this.heartbeatDueAt;
-      if (lateMs > intervalMs)
+      const stalled = lateMs > intervalMs;
+      if (stalled)
         this.log(
           `koko-client: heartbeat tick arrived ${lateMs}ms late, treating the gap as a client stall and probing now`,
         );
-      void this.checkConnection();
+      void this.checkConnection(stalled ? "resume" : "heartbeat");
       if (!this.stopped && this._status === "open") this.scheduleHeartbeat();
     }, intervalMs);
   }
