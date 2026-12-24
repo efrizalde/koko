@@ -1827,6 +1827,56 @@ test("a stale mint refusal does not undo a newer grant", async () => {
   set.dispose();
 });
 
+test("a better route probe that confirms revocation ends the working connection too", async () => {
+  const { world, set, clock, creds } = setup({
+    records: [rec("a", [tailnet("https://100.64.0.1:4173")], { signingKey: "key-a" }), rec("b", [tailnet(T), advertised(A)], { signingKey: "key-b" })],
+    credentials: { a: "tok-a", b: "tok-b" },
+    localMachineId: "a",
+  });
+  world.host("https://100.64.0.1:4173", "a");
+  world.host(A, "b");
+  world.lists("a", [], []);
+  world.lists("b", [], []);
+  let mints = 0;
+  let revoked = true;
+  world.on("a", "network.client_grant", () => {
+    mints++;
+    if (revoked) throw new Error("This device was revoked. Pair it again to connect.");
+    return { token: "tok-b2", scopes: [], routes: [] };
+  });
+  world.on("a", "network.status", () => ({ enabled: true, self_machine: card("a"), members: [card("a"), card("b")] }));
+  world.on("a", "network.routes", () => ({ routes: [tailnet(T), advertised(A)] }));
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.connection("b").route.url, A, "b is up on the advertised route");
+  const onA = world.clients.filter((c) => c.machineId === "b").at(-1).client;
+  // The tailnet route answers again, but access was withdrawn: it refuses the
+  // saved token and a member confirms the revocation. The advertised route
+  // still answering does not keep the machine online or knocking.
+  const hostT = world.host(T, "b");
+  hostT.rejectToken = (token) => token !== "tok-b2";
+  await set.networkChanged();
+  assert.equal(mints, 1, "one mint attempt confirmed the revocation");
+  assert.equal(set.connection("b").status, "unpaired");
+  assert.equal(onA.closed, true, "the working connection ends with the confirmed revocation");
+  assert.equal(creds.tokens.has("b"), false, "the dead key is dropped");
+  const probesBefore = probesTo(world, T).length;
+  await clock.advance(20 * 60_000);
+  await set.networkChanged();
+  await set.refresh();
+  await set.syncMembers();
+  assert.equal(mints, 1, "background work makes no new mint attempts");
+  assert.equal(probesTo(world, T).length, probesBefore, "background work does not knock on the revoked machine");
+  assert.equal(set.connection("a").status, "online", "the other direction keeps working");
+  // Reauthorized, then the user reconnects by hand: recovery is normal.
+  revoked = false;
+  await set.retry("b");
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.connection("b").route.url, T);
+  assert.equal(creds.tokens.get("b"), "tok-b2");
+  set.dispose();
+});
+
 test("a confirmed archive updates the startup cache and stale snapshots cannot resurrect it (#909)", async () => {
   const { world, set, cache, storage } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
   world.host(T, "b");
