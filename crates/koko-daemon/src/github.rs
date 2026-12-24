@@ -448,6 +448,105 @@ fn rate_limit_wait(detail: &str) -> (String, Option<Value>) {
     ("Wait for the limit to reset, then check again.".into(), None)
 }
 
+/// One GitHub API quota pool (`core` or `graphql`) as `gh api rate_limit`
+/// reports it. That endpoint itself spends no quota.
+#[derive(Debug, Clone, Copy)]
+struct QuotaPool {
+    limit: u64,
+    remaining: u64,
+    /// Unix seconds when the pool refills.
+    reset: i64,
+}
+
+/// The last slice of a pool background reads may not spend: two percent of
+/// the limit, at least 25 and at most 250, so a manual read (a handful of
+/// calls) still works after polling has spent everything else.
+fn quota_reserve(limit: u64) -> u64 {
+    (limit / 50).clamp(25, 250)
+}
+
+/// What one detail read is charged against the cached pools. The real cost
+/// is a few core calls and a few GraphQL points; charging ten of each keeps
+/// concurrent background reads from all passing on the same stale reading.
+const BACKGROUND_READ_COST: u64 = 10;
+
+/// The pools in a `gh api rate_limit` answer, or `None` when the answer
+/// names neither pool (an older or self-hosted host): the guard then stays
+/// out of the way rather than blocking reads it cannot measure.
+fn parse_quota_pools(json: &str) -> Option<Vec<QuotaPool>> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let resources = value.get("resources")?;
+    let pools: Vec<QuotaPool> = ["core", "graphql"]
+        .into_iter()
+        .filter_map(|name| {
+            let pool = resources.get(name)?;
+            Some(QuotaPool {
+                limit: pool.get("limit")?.as_u64()?,
+                remaining: pool.get("remaining")?.as_u64()?,
+                reset: pool.get("reset")?.as_i64()?,
+            })
+        })
+        .collect();
+    (!pools.is_empty()).then_some(pools)
+}
+
+/// Charge one background read against `pools`, or refuse it when a pool is
+/// down to its reserve. The refusal reads as a rate limit naming the reset,
+/// so background polling pauses until then and nothing announces. A pool
+/// whose reset has passed is stale, never a reason to refuse.
+fn charge_background_read(pools: &mut [QuotaPool], now: i64) -> Result<()> {
+    for pool in pools.iter() {
+        if pool.reset > now && pool.remaining.saturating_sub(BACKGROUND_READ_COST) < quota_reserve(pool.limit) {
+            let reset = chrono::DateTime::from_timestamp(pool.reset, 0)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_default();
+            bail!("API rate limit exceeded for background checks. Rate limit will reset at {reset}.");
+        }
+    }
+    for pool in pools.iter_mut() {
+        pool.remaining = pool.remaining.saturating_sub(BACKGROUND_READ_COST);
+    }
+    Ok(())
+}
+
+/// How long a quota reading stands. Polling runs about once a minute, and
+/// each allowed read charges the cached pools, so a minute-old reading
+/// still bounds what background reads spend between probes.
+const QUOTA_READING_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keep a background GitHub read out of the last slice of API quota. The
+/// reading is cached per folder for a minute; a probe that fails or cannot
+/// be read lets the read through, because the read itself will surface the
+/// real failure (a missing or signed-out `gh`) in its own words.
+pub(crate) async fn background_quota_guard(cwd: &Path) -> Result<()> {
+    type Cache = std::collections::HashMap<PathBuf, (std::time::Instant, Option<Vec<QuotaPool>>)>;
+    static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let now = chrono::Utc::now().timestamp();
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        let cache = cache.get_or_insert_with(Cache::new);
+        if let Some((at, pools)) = cache.get_mut(cwd)
+            && at.elapsed() < QUOTA_READING_TTL
+        {
+            return match pools {
+                Some(pools) => charge_background_read(pools, now),
+                None => Ok(()),
+            };
+        }
+    }
+    let pools = run(cwd, "gh", &["api", "rate_limit"]).await.ok().and_then(|json| parse_quota_pools(&json));
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let cache = cache.get_or_insert_with(Cache::new);
+    // Bound the cache: folders are few, and a stale entry is worthless.
+    cache.retain(|_, (at, _)| at.elapsed() < QUOTA_READING_TTL);
+    cache.insert(cwd.to_path_buf(), (std::time::Instant::now(), pools));
+    let Some(entry) = cache.get_mut(cwd) else { return Ok(()) };
+    match &mut entry.1 {
+        Some(pools) => charge_background_read(pools, now),
+        None => Ok(()),
+    }
+}
+
 /// What a `gh` failure means and the words that say what to do next, or `None` when it is none
 /// of the cases Koko knows. A known case with no client recovery has no kind.
 pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)> {
@@ -1998,6 +2097,35 @@ mod tests {
         assert_eq!((auto.enabled_by.as_deref(), auto.merge_method.as_str()), (Some("kevin"), "squash"));
         assert_eq!(pr.labels[0].name, "bug");
         assert_eq!(pr.author_avatar_url.as_deref(), Some("https://github.com/ana.png?size=40"));
+    }
+
+    #[test]
+    fn background_reads_stay_out_of_the_last_quota_slice() {
+        let json = r#"{"resources":{"core":{"limit":5000,"remaining":120,"reset":2000000000},"graphql":{"limit":5000,"remaining":4000,"reset":2000000000},"search":{"limit":30,"remaining":30,"reset":2000000000}}}"#;
+        let mut pools = parse_quota_pools(json).unwrap();
+        assert_eq!(pools.len(), 2, "search is not a pool a detail read spends");
+        // Reserve for a 5000 limit is 100. At 120 remaining one read is
+        // charged down to 110, the next to 100, and the one after refuses:
+        // what is left belongs to a person asking.
+        assert!(charge_background_read(&mut pools, 1_900_000_000).is_ok());
+        assert!(charge_background_read(&mut pools, 1_900_000_000).is_ok());
+        let refused = charge_background_read(&mut pools, 1_900_000_000).unwrap_err().to_string();
+        assert!(refused.contains("reset at 2033-05-18T03:33:20Z"), "{refused}");
+        // The refusal reaches clients as the rate-limit problem background
+        // polling already pauses on, with the reset as its retry time.
+        let (_, problem) = friendly_problem(anyhow!("{refused}"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.subject.as_deref(), Some("gh_rate_limit"));
+        assert_eq!(problem.action.unwrap().params.unwrap()["retry_at_ms"], 2_000_000_000_000_i64);
+        // A stale reading whose reset has passed never refuses.
+        assert!(charge_background_read(&mut pools, 2_000_000_001).is_ok());
+        // An answer naming no pool cannot be measured and stays out of the way.
+        assert!(parse_quota_pools("{}").is_none());
+        assert!(parse_quota_pools("not json").is_none());
+        // The reserve is two percent, floored and capped.
+        assert_eq!(quota_reserve(5000), 100);
+        assert_eq!(quota_reserve(60), 25);
+        assert_eq!(quota_reserve(100_000), 250);
     }
 
     #[test]

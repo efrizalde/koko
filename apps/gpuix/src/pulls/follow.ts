@@ -207,8 +207,10 @@ async function check(record: FollowRecord) {
   const key = followKey(record)
   let detail: PrDetailResult
   try {
+    // Background: the daemon keeps this read out of the last slice of
+    // GitHub API quota, so a manual read still works near the limit.
     detail = await prCall(record.projectId, 'github.pr.detail', {
-      project_id: record.projectId, number: record.number, ...(record.repo ? { repo: record.repo } : {}),
+      project_id: record.projectId, number: record.number, background: true, ...(record.repo ? { repo: record.repo } : {}),
     }, record.machine)
   } catch (error) {
     const pause = githubRateLimitPauseMs(error)
