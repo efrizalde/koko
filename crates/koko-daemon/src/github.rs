@@ -19,7 +19,9 @@ use tokio::process::Command;
 pub(crate) fn spawn(cwd: &Path, program: &str, args: &[&str], stdin: std::process::Stdio) -> Result<tokio::process::Child> {
     let mut stdin = Some(stdin);
     let mut start = || {
-        let mut command = Command::new(program).no_window();
+        // Git goes through the macOS stub check; `gh` spawns as named.
+        let mut command =
+            if koko_protocol::process::tool_name(program) == "git" { koko_git::git_command()? } else { Command::new(program).no_window() };
         if matches!(koko_protocol::process::tool_name(program).as_str(), "git" | "gh") {
             scrub_git_env(&mut command);
         }
