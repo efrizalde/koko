@@ -225,8 +225,8 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
     </div>}
     {find && <div testId="file-find-bar" style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 4, paddingRight: 4, minWidth: 0 }}>
-        <Tip label={replaceOpen ? 'Hide replace' : 'Show replace'} side="bottom"><IconButton testId="file-find-replace-toggle" icon={replaceOpen ? N.chevronDown : N.chevronRight} label={replaceOpen ? 'Hide replace' : 'Show replace'} expanded={replaceOpen} onClick={() => { replaceWasOpen = !replaceOpen; setReplaceOpen(!replaceOpen) }} /></Tip>
-        <SearchField ref={findField} testId="file-find-field" label="Find in file" placeholder="Find" size="md" width={240} shell={{ flexShrink: 1, minWidth: 110 }} value={find.query} invalid={!!find.error}
+        <Tip label={replaceOpen ? 'Hide replace' : 'Show replace'} side="bottom"><IconButton testId="file-find-replace-toggle" icon={A.toggleReplace} motion="toggleReplace" color={replaceOpen ? t.link : undefined} label={replaceOpen ? 'Hide replace' : 'Show replace'} expanded={replaceOpen} onClick={() => { replaceWasOpen = !replaceOpen; setReplaceOpen(!replaceOpen) }} /></Tip>
+        <SearchField ref={findField} testId="file-find-field" label="Find in file" placeholder="Find" size="md" width={240} shell={{ flexShrink: 1, minWidth: 72 }} value={find.query} invalid={!!find.error}
           interceptKeys={['escape']}
           onFocus={() => focus(true)} onBlur={() => focus(false)}
           onChange={(query) => select(query, options, false, node.current ? caps().getInputSelection(node.current.id).start : 0)}
@@ -242,7 +242,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
         <IconButton testId="file-find-close" icon={N.x} motion="closeFind" label="Close find" onClick={closeFind} />
       </div>
       {replaceOpen && <div testId="file-replace-row" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 38, paddingRight: 4, minWidth: 0 }}>
-        <TextField ref={replaceField} testId="file-replace-field" label="Replace with" placeholder="Replace with" size="md" width={240} shell={{ flexShrink: 1, minWidth: 110 }} value={replacement}
+        <TextField ref={replaceField} testId="file-replace-field" label="Replace with" placeholder="Replace with" size="md" width={240} shell={{ flexShrink: 1, minWidth: 72 }} value={replacement}
           interceptKeys={['escape']}
           onFocus={() => focus(true)} onBlur={() => focus(false)}
           onChange={setReplacement}

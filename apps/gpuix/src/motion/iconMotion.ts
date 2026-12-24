@@ -40,7 +40,7 @@ export type IconMotion =
   'folderAdd' | 'filter' | 'newThread' | 'bell' | 'archive' | 'dismiss' |
   'edit' | 'remove' | 'bolt' | 'spark' | 'backgroundTask' | 'stopTask' |
   'agentsToggle' | 'diffDisplay' | 'addPanel' | 'collapsePanel' | 'fileActions' | 'findPrev' |
-  'findNext' | 'closeFind' | 'quoteFile' | 'commentFile' | 'removeItem' | 'addItem' |
+  'findNext' | 'closeFind' | 'toggleReplace' | 'quoteFile' | 'commentFile' | 'removeItem' | 'addItem' |
   'removeProperty' | 'addProperty' | 'refreshLinks' | 'rebuildMap' | 'showOutline' | 'collapseHeadings' |
   'expandHeadings' | 'hideOutline' | 'newNote' | 'openNotes' | 'newTask' | 'lineage' |
   'panelLineage' | 'panelSideChat' | 'panelProject' | 'panelMap' | 'panelActivity' | 'panelChanges' |
@@ -135,6 +135,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   findPrev: ARCHETYPES.nudgeUp,
   findNext: ARCHETYPES.nudgeDown,
   closeFind: ARCHETYPES.xTurn,
+  toggleReplace: ARCHETYPES.pop,
   quoteFile: ARCHETYPES.lift,
   commentFile: ARCHETYPES.lift,
   removeItem: ARCHETYPES.press,
