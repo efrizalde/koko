@@ -20,7 +20,9 @@ test('preview kinds cover Markdown, tables, SVG, HTML and RTF only', () => {
 })
 
 test('archives and office documents never open outside Koko on their own', () => {
-  for (const path of ['bundle.zip', 'src.tar.gz', 'notes.DOCX', 'book.xlsm', 'deck.pptx', 'sheet.ods']) {
+  for (const path of ['bundle.zip', 'src.tar.gz', 'notes.DOCX', 'book.xlsm', 'deck.pptx', 'sheet.ods',
+    'book.xlsb', 'template.xltm', 'letter.dotm', 'theme.potm', 'show.ppsx', 'show.PPSM',
+    'data.gz', 'data.bz2', 'data.xz', 'data.zst', 'app.jar', 'app.war', 'app.ear', 'book.epub', 'setup.dmg', 'image.iso']) {
     expect(opensOutsideOnOpen(path)).toBe(false)
   }
   for (const path of ['report.pdf', 'clip.mp4', 'photo.png', 'data.csv']) {
@@ -35,7 +37,9 @@ test('a binary file names its kind and size instead of a bare placeholder', () =
   })
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).title).toBe('Office document')
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).body).toContain('2 MB')
-  expect(binaryFileNote('blob.bin', 42)).toEqual({ title: 'Binary file', body: '42 B. Koko cannot preview this file.' })
+  expect(binaryFileNote('blob.bin', 42)).toEqual({ title: 'Binary file', body: 'Open this file in your editor to view it.' })
+  expect(binaryFileNote('book.epub', 42).title).toBe('Archive file')
+  expect(binaryFileNote('book.xlsb', 42).title).toBe('Office document')
 })
 
 test('CSV parsing keeps quoted delimiters, quotes and newlines', () => {

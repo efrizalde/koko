@@ -459,6 +459,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
   const [confirmReload, setConfirmReload] = useState(false)
+  // The held file whose outside open is in flight (a remote file downloads first).
+  const [openingOutside, setOpeningOutside] = useState<string | null>(null)
   useEffect(() => { if (!buffer?.conflict && !buffer?.gone) setConfirmReload(false) }, [buffer?.conflict, buffer?.gone])
   const editor = useRef<FileEditorHandle | null>(null)
   const wrap = useWrapLines()
@@ -635,12 +637,11 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-        <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} />
-        {threadId && <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 32, flexShrink: 0 }}>
-          <Button size="sm" variant="secondary" testId="file-open-outside" onClick={() => void actOnThreadFile(threadId, absolutePath ?? path, 'open')}>Open outside Koko</Button>
-        </div>}
-      </div> : <>
+    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
+          if (openingOutside === path) return
+          setOpeningOutside(path)
+          void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
+        }}>Open outside Koko</Button> : undefined} /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />

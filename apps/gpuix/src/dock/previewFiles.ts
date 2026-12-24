@@ -20,8 +20,8 @@ export function previewKind(path: string): PreviewKind | null {
   return null
 }
 
-const ARCHIVE_FILE = /\.(zip|tar|tgz|tar\.gz|tar\.bz2|tar\.xz|7z|rar)$/i
-const OFFICE_FILE = /\.(doc|docx|docm|odt|xls|xlsx|xlsm|ods|ppt|pptx|pptm|odp)$/i
+const ARCHIVE_FILE = /\.(zip|tar|tgz|gz|bz2|xz|zst|7z|rar|jar|war|ear|epub|dmg|iso)$/i
+const OFFICE_FILE = /\.(doc|docx|docm|dotm|odt|xls|xlsx|xlsm|xlsb|xltm|ods|ppt|pptx|pptm|potm|ppsx|ppsm|odp)$/i
 
 /**
  * Archives and office documents never open in an outside app on their own
@@ -54,7 +54,9 @@ export function binaryFileNote(path: string, size: number): { title: string; bod
   if (OFFICE_FILE.test(path)) {
     return { title: 'Office document', body: `${label}. Koko does not preview office documents yet, and no macros or scripts in this file have run.` }
   }
-  return { title: 'Binary file', body: `${label}. Koko cannot preview this file.` }
+  // Other binary files keep the copy they had before this hold: they still
+  // open outside on their own, so the pane only points at the editor.
+  return { title: 'Binary file', body: 'Open this file in your editor to view it.' }
 }
 
 /** Columns drawn at once; wider tables say so and keep the rest in Raw. */
