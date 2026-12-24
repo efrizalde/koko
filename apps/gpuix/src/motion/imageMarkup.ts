@@ -87,7 +87,7 @@ const escapeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&
 
 /** One mark in one colour at a stroke multiple, in image pixels. The preview
  *  paints each colour as its own layer; a burn stacks halo, then ink. */
-export function markShape(mark: Mark, size: { width: number; height: number }, color: string, multiple = 1): string {
+export function markShape(mark: Mark, size: { width: number; height: number }, color: string, multiple = 1, words = true): string {
   const px = (p: MarkPoint) => ({ x: p.x * size.width, y: p.y * size.height })
   const shape = (width: number) => {
     const common = `fill="none" stroke="${color}" stroke-width="${num(width)}" stroke-linecap="round" stroke-linejoin="round"`
@@ -97,14 +97,14 @@ export function markShape(mark: Mark, size: { width: number; height: number }, c
       const r = numberRadius(mark, size.width)
       if (color === '#ffffff') return `<circle cx="${num(a.x)}" cy="${num(a.y)}" r="${num(r + width)}" fill="#ffffff"/>`
       return `<circle cx="${num(a.x)}" cy="${num(a.y)}" r="${num(r)}" fill="${color}"/>`
-        + `<text x="${num(a.x)}" y="${num(a.y)}" fill="#ffffff" font-family="sans-serif" font-size="${num(r * 1.15)}" font-weight="700" text-anchor="middle" dominant-baseline="central">${escapeXml(mark.label ?? '')}</text>`
+        + (words ? `<text x="${num(a.x)}" y="${num(a.y)}" fill="#ffffff" font-family="sans-serif" font-size="${num(r * 1.15)}" font-weight="700" text-anchor="middle" dominant-baseline="central">${escapeXml(mark.label ?? '')}</text>` : '')
     }
     if (mark.kind === 'text') {
       const font = labelFont(mark, size.width)
       const chip = labelSize(mark, size.width)
       const grow = color === '#ffffff' ? width : 0
       const box = `<rect x="${num(a.x - grow)}" y="${num(a.y - grow)}" width="${num(chip.width + grow * 2)}" height="${num(chip.height + grow * 2)}" rx="${num(font * 0.35 + grow)}" fill="${color}"/>`
-      if (color === '#ffffff') return box
+      if (color === '#ffffff' || !words) return box
       return box + `<text x="${num(a.x + font * 0.45)}" y="${num(a.y + chip.height / 2)}" fill="#ffffff" font-family="sans-serif" font-size="${num(font)}" font-weight="600" dominant-baseline="central">${escapeXml(mark.label ?? '')}</text>`
     }
     if (mark.kind === 'pen') {
@@ -132,9 +132,11 @@ export function markShape(mark: Mark, size: { width: number; height: number }, c
 export const markShapes = (mark: Mark, size: { width: number; height: number }) =>
   markShape(mark, size, '#ffffff', 1.9) + markShape(mark, size, mark.color)
 
-/** One mark layer as an SVG over the picture's box (the preview paints halo and ink apart). */
+/** One mark layer as an SVG over the picture's box (the preview paints halo and ink apart).
+ *  No words here: the native svg element drops text, so the preview draws the
+ *  number and label itself; only the burned copy carries SVG text. */
 export function markLayerSvg(mark: Mark, size: { width: number; height: number }, color: string, multiple = 1): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}">${markShape(mark, size, color, multiple)}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}">${markShape(mark, size, color, multiple, false)}</svg>`
 }
 
 /** The marks alone as an SVG over the picture's box (the preview overlay). */

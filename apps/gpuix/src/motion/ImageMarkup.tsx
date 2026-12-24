@@ -15,8 +15,8 @@ import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { useGpuixRequired } from '@gpuix/react'
 import {
-  burnScale, compositeSvg, extendStroke, MARK_COLORS, MARK_WIDTHS, markAt, markBounds,
-  markedRegion, markLayerSvg, moveMark, nextNumber, pointInImage,
+  burnScale, compositeSvg, extendStroke, labelFont, labelSize, MARK_COLORS, MARK_WIDTHS, markAt, markBounds,
+  markedRegion, markLayerSvg, moveMark, nextNumber, numberRadius, pointInImage,
   type CropFrame, type Mark, type MarkKind, type MarkPoint,
 } from './imageMarkup.ts'
 import { useZoomSnapshot } from './ZoomSurface.tsx'
@@ -269,6 +269,26 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
       <svg key={`${i}-ink`} source={markLayerSvg(mark, size, mark.color)}
         style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height, color: mark.color, pointerEvents: 'none' }} />,
     ])}
+    {shown.map((mark, i) => {
+      // The words on a number or label, drawn natively over the disc or chip:
+      // the svg element drops text, so the layer above carries shapes only.
+      const anchor = mark.points[0]
+      if (!anchor || !mark.label || (mark.kind !== 'number' && mark.kind !== 'text')) return null
+      const scale = box.width / size.width
+      if (mark.kind === 'number') {
+        const r = numberRadius(mark, size.width) * scale
+        const font = r * 1.15
+        return <div key={`${i}-words`} style={{
+          position: 'absolute', left: box.x + anchor.x * box.width - r, top: box.y + anchor.y * box.height - r,
+          width: r * 2, height: r * 2, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none',
+        }}><Label color="#ffffff" size={font} lineHeight={font} weight={700}>{mark.label}</Label></div>
+      }
+      const font = labelFont(mark, size.width) * scale
+      return <div key={`${i}-words`} style={{
+        position: 'absolute', left: box.x + anchor.x * box.width + font * 0.45, top: box.y + anchor.y * box.height,
+        height: labelSize(mark, size.width).height * scale, display: 'flex', alignItems: 'center', pointerEvents: 'none',
+      }}><Label color="#ffffff" size={font} lineHeight={font} weight={600}>{mark.label}</Label></div>
+    })}
     {outlineSvg && <svg source={outlineSvg}
       style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height, pointerEvents: 'none' }} />}
     {marking && tool === 'text' && pending && <div
