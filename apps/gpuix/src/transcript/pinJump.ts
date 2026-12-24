@@ -8,7 +8,7 @@ import { usePaneId } from '../state.ts'
 import { turnHolds, type FindRowInfo } from '../find/jump.ts'
 
 /** A jump target: a pin (message id known), or a saved excerpt's message seq (#312). */
-export type JumpTarget = Pick<MessagePin, 'seq'> & Partial<Pick<MessagePin, 'message_id' | 'role'>>
+export type JumpTarget = Pick<MessagePin, 'seq'> & Partial<MessagePin>
 
 export interface PinJump {
   threadId: string
