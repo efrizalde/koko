@@ -452,7 +452,7 @@ function Navigation() {
         />
         <Stack.Screen name="activity" options={{ animation: "fade", title: "Activity" }} />
         <Stack.Screen name="sessions" options={{ animation: "fade", title: "Resume a session" }} />
-        <Stack.Screen name="received-file" options={{ title: "Received file" }} />
+        <Stack.Screen name="received-file" options={{ title: "Attach file" }} />
         <Stack.Screen name="pair" options={{ headerShown: false }} />
         <Stack.Screen name="dev-kit" options={{ title: "Design kit" }} />
         <Stack.Screen name="dev-sheet" options={{ title: "Sheet", ...sheet }} />

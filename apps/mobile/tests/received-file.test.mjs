@@ -49,7 +49,7 @@ test("refusals are plain and land before anything uploads", () => {
   );
   assert.equal(
     receivedFileRefusal({ uri: "file:///a.pdf", name: "a.pdf", mimeType: "application/pdf", size: MAX_RECEIVED_BYTES + 1 }),
-    "Choose a file smaller than 25 MB.",
+    "That file is over 25 MB.",
   );
   assert.equal(
     receivedFileRefusal({ uri: "file:///a.pdf", name: "a.pdf", mimeType: "application/pdf", size: MAX_RECEIVED_BYTES }),

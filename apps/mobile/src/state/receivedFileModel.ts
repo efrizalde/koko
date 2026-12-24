@@ -117,7 +117,7 @@ export function isSupportedReceivedFile(file: Pick<ReceivedFile, "name" | "mimeT
 export function receivedFileRefusal(file: ReceivedFile): string | null {
   if (!isSupportedReceivedFile(file)) return "Koko cannot attach this file type.";
   if (file.size !== undefined && file.size <= 0) return "That file is empty.";
-  if ((file.size ?? 0) > MAX_RECEIVED_BYTES) return "Choose a file smaller than 25 MB.";
+  if ((file.size ?? 0) > MAX_RECEIVED_BYTES) return "That file is over 25 MB.";
   return null;
 }
 

@@ -115,7 +115,7 @@ export default function ReceivedFileScreen() {
     setError("");
     try {
       // The draft's staged uploads count against the same budget a
-      // picked file checks, so a full draft refuses here by name.
+      // picked file checks, so a full draft refuses here with the budget reason.
       const queued = attachmentQueue(target.queueKey).entries();
       const admission = admitFiles(
         {
@@ -125,7 +125,7 @@ export default function ReceivedFileScreen() {
         [{ name: sized!.name, size: sized!.size }],
       );
       if (admission.refused.length) {
-        setError(`${sized!.name}: ${admission.refused[0]!.reason}`);
+        setError(admission.refused[0]!.reason);
         return;
       }
       await stageAttachment(
@@ -163,12 +163,7 @@ export default function ReceivedFileScreen() {
       go: () => router.replace({ pathname: "/thread/[id]", params: { id: thread.id } }),
     });
 
-  const detail = [
-    sized.mimeType,
-    sized.size !== undefined ? formatBytes(sized.size) : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const detail = sized.size !== undefined ? formatBytes(sized.size) : "";
 
   return (
     <ScrollView
@@ -179,6 +174,7 @@ export default function ReceivedFileScreen() {
       <InsetGroup>
         <ListRow
           title={sized.name}
+          titleLines={2}
           subtitle={detail || undefined}
           leading={<Icon name="paperclip" size={20} color={colors.secondary} />}
         />
