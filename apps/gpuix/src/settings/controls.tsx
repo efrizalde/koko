@@ -94,7 +94,7 @@ export function PageBlock({ children, enter, testId, blockRef, tabIndex, ariaLab
  * `id` makes the section a link target (`openSettings({ tab, section })`, `anchor.ts`): it lands at the top of the page
  * and its card is tinted once, briefly.
  */
-export function Section({ id, title, accessory, children }: { id?: SettingsSectionId; title: string; /** Right-aligned on the title line (a status and a button). */ accessory?: ReactNode; children: ReactNode }) {
+export function Section({ id, title, hideTitle, titleAccessory, accessory, children }: { id?: SettingsSectionId; title: string; /** Hide the visual heading text while keeping the section accessible and searchable. */ hideTitle?: boolean; /** Shown right beside the title (compact variant tabs). */ titleAccessory?: ReactNode; /** Right-aligned on the title line (a status and a button). */ accessory?: ReactNode; children: ReactNode }) {
   const t = useTheme()
   const c = useControls()
   const g = useGlass()
@@ -114,7 +114,7 @@ export function Section({ id, title, accessory, children }: { id?: SettingsSecti
   const base = id ?? title
   const segments = rows.length ? rows : [null]
   return <>
-    <PageBlock key={`${base}:title`} enter={enter} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
+    <PageBlock key={`${base}:title`} enter={enter} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 24, marginBottom: 12 }}><div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>{!hideTitle && <Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>}{titleAccessory}</div>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>{accessory}</div>}</div></PageBlock>
     {segments.map((row, i) => {
       const first = i === 0
       const last = i === segments.length - 1
@@ -134,7 +134,7 @@ export function Section({ id, title, accessory, children }: { id?: SettingsSecti
  * A section's title line on its own, for a section that isn't one card of rows (a grid of cards). It enters with the page and is
  * a link target like `Section`'s (no tint: there is no single card to light).
  */
-export function SectionHeading({ id, title, accessory }: { id?: SettingsSectionId; title: string; accessory?: ReactNode }) {
+export function SectionHeading({ id, title, titleAccessory, accessory }: { id?: SettingsSectionId; title: string; /** Shown right beside the title (compact variant tabs). */ titleAccessory?: ReactNode; accessory?: ReactNode }) {
   const t = useTheme()
   const header = useRef<PublicInstance>(null)
   const entry = useContext(SectionEnter)
@@ -143,7 +143,7 @@ export function SectionHeading({ id, title, accessory }: { id?: SettingsSectionI
   const list = useContext(SettingsList)
   const { renderer } = useGpuix()
   useEffect(() => { if (aimed && id && renderer) land(id, () => revealHeader(renderer, list, header), () => { if (header.current) renderer.focusElement?.(header.current.id) }) }, [aimed, id, renderer, list])
-  return <PageBlock enter={enterIndex >= 0 ? blockEnter(enterIndex) : undefined} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
+  return <PageBlock enter={enterIndex >= 0 ? blockEnter(enterIndex) : undefined} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 24, marginBottom: 12 }}><div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{titleAccessory}</div>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>{accessory}</div>}</div></PageBlock>
 }
 
 /** The radii just inside the 1 px border (absolute children are placed against the border box). */

@@ -147,10 +147,10 @@ export function installWindowMaterial(backing: Backing, variant: ThemeVariant) {
 }
 
 /** Keep the native window in step with the theme: called from `ThemeProvider`. */
-export function useWindowMaterial(variant: ThemeVariant, m: WindowSettings, scope: WindowScope) {
+export function useWindowMaterial(variant: ThemeVariant, m: WindowSettings, scope: WindowScope, forceOpaque = false) {
   const renderer = useGpuix()?.renderer as Renderer | undefined
   knownRenderer = renderer
-  const backing = backingFor(m, scope)
+  const backing: Backing = forceOpaque ? { mode: 'opaque', radius: 0 } : backingFor(m, scope)
   const key = `${backing.mode}:${backing.radius}:${variant}`
   useEffect(() => {
     if (key === lastKey) return

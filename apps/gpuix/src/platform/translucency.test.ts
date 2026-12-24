@@ -358,7 +358,7 @@ describe('Advanced defaults', () => {
     expect(isAdvancedDefault(glass({ contentOpacity: 80 }), 'dark')).toBe(false)
     expect(isAdvancedDefault(glass({ clearBackdrop: true }), 'dark')).toBe(false)
     expect(isAdvancedDefault(glass({ contrastBoost: 90 }), 'dark')).toBe(false)
-    expect(isAdvancedDefault(glass({ sidebarOpacity: 80 }), 'dark')).toBe(false)
+    expect(isAdvancedDefault(glass({ sidebarOpacity: 70 }), 'dark')).toBe(false)
     expect(isAdvancedDefault(glass({ blur: DEFAULT_VARIANT_MATERIAL.blur === null ? 64 : null }), 'dark')).toBe(false)
     expect(isAdvancedDefault(glass({ surfaceOpacity: 55 }), 'dark')).toBe(DEFAULT_VARIANT_MATERIAL.surfaceOpacity === null)
     expect(isAdvancedDefault(glass({ surfaceOpacity: 55 }), 'light')).toBe(false)

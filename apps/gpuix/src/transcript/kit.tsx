@@ -130,8 +130,9 @@ const LANGUAGE_ALIASES: Record<string, string> = {
 }
 /** The `LANGUAGE_KINDS` entry a fence tag uses, if any. */
 export const syntaxProfile = (language?: string) => LANGUAGE_ALIASES[(language ?? '').trim().split(/\s+/)[0]!.toLowerCase()]
-export function githubSyntax(variant: 'dark' | 'light', profile?: string) {
-  const c = GITHUB_SLOTS[variant], kinds = { ...BASE_KINDS, ...(profile ? LANGUAGE_KINDS[profile]?.kinds : undefined) }
+import type { SyntaxSlots } from '../theme/catalog.ts'
+export function githubSyntax(variant: 'dark' | 'light', profile?: string, customSlots?: SyntaxSlots | null) {
+  const c = customSlots ?? GITHUB_SLOTS[variant], kinds = { ...BASE_KINDS, ...(profile ? LANGUAGE_KINDS[profile]?.kinds : undefined) }
   return Object.fromEntries(Object.entries(kinds).map(([kind, slot]) => [kind, c[slot]])) as Record<SyntaxKind, string>
 }
 
@@ -158,7 +159,7 @@ export function markdownTheme(t: Theme, tone: 'bright' | 'muted' = 'bright', cod
     border: t.border,
     codeText: text,
     codeWash: t.codeSurface,
-    syntax: githubSyntax(t.variant),
+    syntax: githubSyntax(t.variant, undefined, t.syntaxSlots),
     // WebKit puts a disc's centre 6.2px and `1.` 3.8px from the text; discs are 5.3px; hr margin is 1.5rem.
     markdown: {...transcriptMarkdownStyle(text, t.textSecondary, t.border, t.codeSurface, TEXT.size, CODE.size),listMarkerGap:3.8,listBulletGap:11.15,listMarkerSize:5.3,ruleMargin:24,link:{color:t.v('--color-token-text-link-foreground'),underline:'hover' as const},linkIcons:kokoLinkIcons(t)},
     bg: t.codeSurface,
@@ -204,7 +205,8 @@ export function cachedCodeTheme(t: Theme, language?: string) {
   let theme = themes.get(profile)
   if (!theme) {
     const base = markdownTheme(t, 'bright', TEXT.lineHeight), plain = LANGUAGE_KINDS[profile]?.plain
-    themes.set(profile, (theme = profile ? { ...base, ...(plain ? { text: GITHUB_SLOTS[t.variant][plain], codeText: GITHUB_SLOTS[t.variant][plain] } : {}), syntax: githubSyntax(t.variant, profile) } : base))
+    const slots = t.syntaxSlots ?? GITHUB_SLOTS[t.variant]
+    themes.set(profile, (theme = profile ? { ...base, ...(plain ? { text: slots[plain], codeText: slots[plain] } : {}), syntax: githubSyntax(t.variant, profile, t.syntaxSlots) } : base))
   }
   return theme
 }

@@ -139,7 +139,7 @@ describe('window material', () => {
   const base = normalizeVariantMaterial({})
   test('the options map to VariantMaterial', () => {
     expect(materialPatch('solid', 'darwin')).toEqual({ material: 'solid' })
-    expect(materialPatch('sidebar', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 90, contentOpacity: 100, lastContentOpacity: 90, surfaceOpacity: null, blur: BLUR_MAX })
+    expect(materialPatch('sidebar', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 80, contentOpacity: 100, lastContentOpacity: 90, surfaceOpacity: null, blur: BLUR_MAX })
     expect(materialPatch('full', 'darwin')).toEqual({ material: 'translucent', sidebarOpacity: 85, contentOpacity: 85, surfaceOpacity: 60, blur: BLUR_MAX })
   })
   test('Translucent sidebar is exactly the shipped default, so picking it on a fresh install changes nothing', () => {
@@ -188,7 +188,7 @@ describe('window material', () => {
   })
   test('a value still at its default reads Default or Auto', () => {
     const d = applyMaterialPatch(base, materialPatch('sidebar', 'darwin'))
-    expect(materialSummary(d, null)).toBe('Sidebar 90% · Content 100% · Elements Default · Blur 100%')
-    expect(materialSummary({ ...d, blur: null }, null)).toBe('Sidebar 90% · Content 100% · Elements Default · Blur Auto')
+    expect(materialSummary(d, null)).toBe('Sidebar 80% · Content 100% · Elements Default · Blur 100%')
+    expect(materialSummary({ ...d, blur: null }, null)).toBe('Sidebar 80% · Content 100% · Elements Default · Blur Auto')
   })
 })
