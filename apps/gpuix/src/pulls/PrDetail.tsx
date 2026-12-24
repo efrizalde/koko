@@ -1,5 +1,5 @@
+import { Spinner } from '../kit/Spinner.tsx'
 import { Icon, glyph } from '../icons.tsx'
-import { SpinIcon } from '../kit/Spin.tsx'
 import { N } from '../nav/glyphs.ts'
 const REVIEW_ICON = glyph('message-square-quote')
 import { useEffect, useMemo, useState } from 'react'
@@ -164,7 +164,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
           }))} />
       </div>
       <div style={{ flexGrow: 1 }} />
-      {loading && <SpinIcon testId="pr-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
+      {loading && <Spinner testId="pr-detail-spinner" size={14} />}
       {pr && <IconButton icon={N.external} motion="openBrowser" label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
       <div style={{ position: 'relative', display: 'flex' }}>
         <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={A.menuPull} motion="menuPull" label="More actions" testId="pr-more-trigger" />}>

@@ -1,3 +1,6 @@
+import { PixelMark } from '../kit/PixelMark.tsx'
+import type { PixelMarkKind } from '../kit/pixelMarks.ts'
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
@@ -37,9 +40,12 @@ import { isWindowVisible } from '../native/visibility.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Icon } from '../icons.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useControls } from '../kit/controls.ts'
+import { liveMark, useHeld } from './liveMark.ts'
+import { SwapOnChange } from '../motion/kit.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
@@ -50,7 +56,6 @@ import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, Chevron, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
-import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
@@ -112,19 +117,21 @@ export function DateSeparator({ at }: { at: string }) {
   )
 }
 
-/** The orbit loader animates independently; elapsed labels update once a second. */
-function WorkingHeader({ since, lastAt, quiet, threadId }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId }) {
+/** The mark shows what the agent is doing (`liveMark`) and animates independently; elapsed labels update once a second. */
+function WorkingHeader({ since, lastAt, quiet, threadId, doing }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId; /** What the call in flight does; null while the agent thinks. */ doing: PixelMarkKind | null }) {
   const t = useTheme()
   const loop = useLoopVisibility()
   useLoaderSecond(loop.visible)
   const kind = useApp(s => s.open.thread?.provider.kind)
+  const c = useControls()
+  const mark = useHeld(doing)
   const [stopping, setStopping] = useState(false)
   // Nothing has arrived from the agent for a long time and nothing is running: say so, with a way out.
   const silence = quiet ? silenceNotice(Date.now() - lastAt, agentName(kind)) : null
   return (
     <div ref={loop.ref} testId="working-header" style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: -2 }}>
       <div style={{ display: 'flex', width: 16, justifyContent: 'center' }}>
-        <MatrixLoader alpha={0.7} />
+        <SwapOnChange kind="icon" active={mark ?? 'thinking'} style={{ width: 16, height: 16 }}>{mark ? <PixelMark kind={mark} /> : <WorkingGlyph size={16} color={c.accent} />}</SwapOnChange>
       </div>
       <Label color={muted(t)} lineHeight={TEXT.lineHeight}>
         {`Working for ${clockDuration(elapsedSince(since, Date.now()))}`}
@@ -259,6 +266,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const editable = !subagent && !send && !preparing
   const disabled = threadRunning || running
   const edit = useMemo(() => editable ? { threadId, turnId: group.turnId, disabled } : undefined, [editable, threadId, group.turnId, disabled])
+  const doing = useMemo(() => running ? liveMark(group.work) : null, [running, group.work])
   const endsInRun = useMemo(() => running && !hasLiveWork && chunkRuns(roots, tasksByToolCall).at(-1)?.kind === 'run', [running, hasLiveWork, roots, tasksByToolCall])
 
   return (
@@ -274,7 +282,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
@@ -284,7 +292,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {!hasLiveWork && !endsInRun && (
             <Rise kind="row" style={{ marginTop: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <Shimmer text={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
+                <Working mark={preparing && !waiting ? 'setup' : undefined} size={14} label={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
                 {preparing && progress?.step === 'seeding' && (
                   <div testId="workspace-seed-skip" role="button" aria-label="Skip seeding dependencies" tabIndex={0}
                     onClick={() => void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {})}

@@ -1,6 +1,7 @@
 // The strip that takes the composer's place on a thread that is moving to another machine or already moved (design
 // §7.2): "Moving to satyamas…" while the lease is held, "This thread continues on satyamas · Open" afterwards. A move
 // whose answer never came back offers "Keep here", which asks the other machine and gives the thread back.
+import { Spinner } from '../kit/Spinner.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import { useState } from 'react'
@@ -8,7 +9,6 @@ import { moveBanner } from '../../../../packages/koko-client/src/continueOn.ts'
 import { parseThreadLink } from '../../../../packages/koko-client/src/forkMachine.ts'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Icon } from '../icons.tsx'
 import { openThread } from '../nav/history.ts'
 import { callThread } from '../state.ts'
@@ -40,7 +40,7 @@ export function MoveBar({ thread, machineId }: { thread: Thread; machineId?: str
   }
   return <div testId="move-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, width: '100%', minHeight: 48, padding: 8, paddingLeft: 16, borderRadius: 19.2, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface }}>
     {banner.state === 'departing' && !banner.uncertain
-      ? <div style={{ display: 'flex', width: 14, height: 14, flexShrink: 0 }}><MatrixLoader /></div>
+      ? <Spinner size={14} label="Moving" />
       : <Icon source={banner.uncertain ? T.alert : T.check} size={14} color={muted(t)} />}
     <Label color={t.text} size={13} truncate>{banner.text}</Label>
     <div style={{ flexGrow: 1 }} />

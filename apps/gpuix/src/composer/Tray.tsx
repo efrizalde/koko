@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { Tip } from '../nav/overlay.tsx'
 // The home screen's tray docked on the composer (`LandingTray` in
 // `views/Composer.tsx`, chips in `views/trayChips.tsx`, wiring in
@@ -318,7 +319,7 @@ export function BranchTrayChip({
       )}
       {branches === null ? (
         <PickerItem id="__loading" disabled onSelect={() => {}}>
-          <Label color={t.textSecondary}>Loading branches…</Label>
+          <Working size={14} label="Loading branches" />
         </PickerItem>
       ) : branches.branches.length === 0 ? (
         <>

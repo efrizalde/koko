@@ -422,11 +422,10 @@ function Clock({ startedAt, endedAt }: { startedAt: number; endedAt: number | nu
   return <Elapsed startedAt={startedAt} endedAt={endedAt} size={12} tabular color={ink(t, 0.42)} />
 }
 function IconAction({ label, glyph, color, size = 12, onClick, busy = false, testId }: { label: string; glyph: string; color?: string; size?: number; onClick: () => void; busy?: boolean; testId: string }) {
-  const t = useTheme()
   const focus = useRowFocus()
   // Busy: the same button, disabled, with a spinner in place of its glyph.
   return busy
-    ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} color={ink(t, 0.45)} /></IconButton>
+    ? <IconButton testId={testId} label={label} icon={glyph} size="sm" disabled {...focus}><Spinner size={12} /></IconButton>
     : <IconButton testId={testId} label={label} icon={glyph} glyph={size} color={color} size="sm" onClick={onClick} {...focus} />
 }
 

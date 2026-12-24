@@ -221,7 +221,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
             backgroundColor: fileHover ? ink(t, 0.06) : ink(t, 0.03),
           }}
         >
-          {uploading ? <Spinner size={14} color={t.textSecondary} />
+          {uploading ? <Spinner size={14} />
             : hasImage && (previewImage || stored.kind === 'image') ? <SpaceLogo space={preview} size={44} previewImage={previewImage} />
             : <Icon source={N.imageUpload} size={18} color={fileHover ? t.link : t.textTertiary} style={{ pointerEvents: 'none' }} />}
         </div>

@@ -4,6 +4,7 @@
 // terminal, removing it) is in the row's ··· menu and opens under the row. The agents you can add list popular ones first,
 // each with Install; the confirmation says in plain words what Koko will do. The daemon installs at the registry's exact
 // version and never updates by itself.
+import { Working } from '../kit/Working.tsx'
 import { useState } from 'react'
 import { ACP_AGENTS_FEATURE, type AcpAgentSummary, type AcpAuthEnvVar, type AcpRegistryAgent, type TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import { describe } from '../problems/describe.ts'
@@ -360,7 +361,7 @@ function Registry({ installed, onInstalled }: { installed: AcpAgentSummary[]; on
   if (!grid || !registry.data || view) {
     return <Section id="acp-agents" title={heading} accessory={search}>
       {view && <div key="problem" style={{ padding: 18 }}><ProblemRow tone="warning" title={view.title} body={view.body} detail={view.detail} primary={{ label: 'Try again', onClick: () => registry.refresh() }} testId="acp-registry-problem" /></div>}
-      {!registry.data && !view && <Row key="loading" title="Loading agents…" />}
+      {!registry.data && !view && <Row key="loading" title="" description={<Working size={14} label="Loading agents" />} />}
       {registry.data && ordered.length === 0 && <Row key="none" title={searching ? `No agents match “${query.trim()}”` : 'No agents run on this computer yet'} />}
       {shown.map((agent) => <div key={agent.id} testId={`acp-registry-${agent.id}`} style={{ display: 'flex', flexDirection: 'column' }}>
         <Row title={agent.name} lead={<div style={{ display: 'flex', paddingRight: 4 }}><AgentTile name={agent.name} svg={icons[agent.id]} size={36} testId={`acp-registry-logo-${agent.id}`} /></div>} description={<RegistryLines agent={agent} />}>

@@ -274,7 +274,7 @@ function PendingRow({ member, compact, cancelling, onCancel }: { member: Pending
       </div>
       {!member.problem && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <Spinner size={12} color={t.textTertiary} />
+          <Spinner size={12} />
           <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress, compact)}</Label>
           <Button testId={`repositories-pending-cancel-${member.path}`} variant="ghost" size="sm" busy={cancelling} onClick={onCancel}>{GROUP_COPY.cancelClone}</Button>
         </div>

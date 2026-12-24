@@ -1,6 +1,7 @@
 // A run of consecutive reply images as one gallery strip (#173): fixed-size tiles in a wrapping row, each keeping
 // its own loading/failure state (`ThreadImage.tsx`), opening the shared viewer (`motion/ImageMorph.tsx`) with
 // prev/next navigation across the group. A lone image never reaches here — it keeps its 280 px presentation.
+import { Working } from '../kit/Working.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
@@ -169,7 +170,7 @@ function TileCard({ index, label, reason, loading = false, onRetry, onReveal }: 
       <Label color={t.text} size={12} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>
     </div>
     <div style={{ display: 'flex', flexGrow: 1, minHeight: 0, overflow: 'hidden' }}>
-      <Label color={muted(t)} size={11} lineHeight={14}>{loading ? 'Loading image…' : reason ?? ''}</Label>
+      {loading ? <Working size={11} lineHeight={14} label="Loading image" /> : <Label color={muted(t)} size={11} lineHeight={14}>{reason ?? ''}</Label>}
     </div>
     {(onRetry || onReveal) && <div style={{ display: 'flex', gap: 6 }}>
       {onRetry && <Button size="sm" testId={`gallery-tile-${index}-retry`} onClick={onRetry}>Retry</Button>}

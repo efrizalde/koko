@@ -76,10 +76,10 @@ function setTasks(status: 'running' | 'restore') {
 const SCENES: Record<string, { cadence?: string; open: (app: Launch['app'], control: (a: string, b?: object) => Promise<unknown>) => Promise<void>; transient?: { ms: number; trigger: (app: Launch['app'], i: number) => Promise<void> }; before?: () => void; after?: () => void }> = {
   'idle-home': { open: async (_, c) => { await c('idle'); await c('home') } },
   'idle-thread': { open: async (_, c) => { await c('idle'); await c('open', { thread: manifest.long3000 }) } },
-  'home-running': { cadence: 'matrix-loader', open: async (_, c) => { await c('home') } },
+  'home-running': { cadence: 'working-glyph', open: async (_, c) => { await c('home') } },
   'thread-running': { cadence: 'working-header', open: async (app, c) => { await c('open', { thread: manifest.running }); await c('turn-started'); await bounds(app, 'working-header') } },
   'tasks-running': {
-    cadence: 'task-running-glyph',
+    cadence: 'working-glyph',
     before: () => setTasks('running'), after: () => setTasks('restore'),
     open: async (app, c) => { await c('home'); await click(app, 'rail-tasks'); await click(app, 'task-filter-all'); if (await app.getByTestId('task-view-board').count()) await click(app, 'task-view-board') },
   },

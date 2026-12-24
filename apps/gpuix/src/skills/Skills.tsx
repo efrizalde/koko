@@ -1,6 +1,7 @@
 // Settings › Skills (ADE-86): your user skills on every machine. Each skill once, with the machines that have it and whether
 // their copies match ("Different on os-kdi"); Copy… opens the sheet that sends it. "Copy N missing" per machine copies every
 // skill it lacks. Nothing copies by itself. Words come from `packages/koko-client/src/skillSync.ts`.
+import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { useMemo, useState } from 'react'
 import { SKILL_HOMES, type SkillsNetworkView } from '../../../../packages/koko-client/src/types.ts'
@@ -35,7 +36,7 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const [viewing, setViewing] = useState<{ name: string; folder: string } | null>(null)
   const rows = useMemo(() => (view ? skillRows(view, query, filter) : []), [view, query, filter])
   const counts = useMemo(() => (view ? filterCounts(view) : { all: 0, different: 0, missing: 0 }), [view])
-  if (!view) return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>{loading ? 'Reading the skills on your machines…' : 'Connect to a machine to see its skills.'}</Hint>} /></Section>
+  if (!view) return <Section title="Skills"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading the skills on your machines" /> : <Hint>Connect to a machine to see its skills.</Hint>} /></Section>
   const entry = copying ? view.skills.find((skill) => skill.name === copying) ?? null : null
   const several = view.machines.length > 1
   return <>

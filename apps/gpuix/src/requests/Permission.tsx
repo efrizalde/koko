@@ -4,6 +4,7 @@
 // System Settings list does (the daemon reads both from the bundle), with the generic tile only when the icon
 // cannot be read.
 // Spec: `cards/spec.md` §6.
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import type { ApprovalRequest, PermissionRequestInput, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { permissionAppName, permissionGrantedTitle, permissionPane, permissionRecoveryLine, permissionStillOffMeta, permissionStillOffTitle, permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -152,7 +153,7 @@ export function PermissionRequestPanel({ approval, input, count, threadId }: { a
         <AppWell input={input} />
         <ChoiceRows approval={approval} title={permissionTitle(input)} choices={choices} state={state} />
         <Hints
-          left={state.ui.sending !== null ? <HintText>Opening System Settings…</HintText> : state.ui.note
+          left={state.ui.sending !== null ? <Working size={12} lineHeight={16} label="Opening System Settings" /> : state.ui.note
             ? <><Kbd keys={['↵']} /><HintText>to send your note</HintText><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back</HintText></>
             : <><Kbd keys={['↑', '↓']} /><HintText>to move</HintText><HintText>·</HintText><Kbd keys={['1']} /><HintText>–</HintText><Kbd keys={[String(choices.length)]} /><HintText>or</HintText><Kbd keys={['↵']} /><HintText>to choose</HintText>{input.needs_app_added && <><HintText>·</HintText><HintText>drag it into the list or use +</HintText></>}</>}
           right={state.ui.sending !== null || state.ui.note ? undefined : <CancelLink onClick={() => cancelTurn(threadId, false)} />}

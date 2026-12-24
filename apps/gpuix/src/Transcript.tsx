@@ -1,3 +1,5 @@
+import { ConversationLoading } from './transcript/ConversationLoading.tsx'
+import { Working } from './kit/Working.tsx'
 import { InlineDiffHeader } from './transcript/InlineDiff.tsx'
 import { patchOffsets } from './transcript/patchInfo.ts'
 import { isDiffLanguage } from './transcript/diffFence.ts'
@@ -23,7 +25,6 @@ import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client
 import { createRowDates } from './transcript/rowDates.ts'
 import { Icon } from './icons.tsx'
 import { useIconMotion } from './motion/iconMotion.ts'
-import { MatrixLoader } from './MatrixLoader.tsx'
 import { subscribe, threadSyncKey, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSyncingVisible } from './transcript/warm.ts'
 import { sideHistory } from './transcript/sideHistory.ts'
@@ -922,12 +923,12 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
 
   if (!loaded || syncing)
     return (
-      <div testId="transcript-loading" style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}>
+      <div testId="transcript-loading" style={{ display: 'flex', flexGrow: 1, justifyContent: 'center' }}>
         {/* The loader is the delayed sync state (`transcript/warm.ts`): only after 400 ms without anything to draw, then
             at least 400 ms, so a quick load never flashes it and a cached copy never shows it. */}
         {syncing && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: REDUCED_MOTION ? 0 : 0.2, ease: 'easeOut' }} style={{ display: 'flex' }}>
-            <MatrixLoader />
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: REDUCED_MOTION ? 0 : 0.2, ease: 'easeOut' }} style={{ display: 'flex', justifyContent: 'center', width: '100%' }}>
+            <ConversationLoading />
           </motion.div>
         )}
       </div>
@@ -1007,7 +1008,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
                         </div>
                       </>
                     ) : (
-                      <Label color={muted(t)}>{loadingEarlier ? 'Loading earlier messages…' : 'Scroll up for earlier messages'}</Label>
+                      loadingEarlier ? <Working size={14} color={muted(t)} label="Loading earlier messages" /> : <Label color={muted(t)}>Scroll up for earlier messages</Label>
                     )}
                   </div>
                   <QuotedFromRow />

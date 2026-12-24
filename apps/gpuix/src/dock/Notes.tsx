@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { memo, useEffect, useRef, useState } from 'react'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { isEmptyThreadNote, noteTitle } from '@/state/notesModel'
@@ -62,7 +63,7 @@ export function NotesPane({ thread }: { thread: Thread }) {
     <DockSection label="This thread">{own && !isEmptyThreadNote(own) && <Tip label="Open in Notes" side="top" size={24}><IconButton icon={ARROW_UP_RIGHT} motion="openNotes" size="sm" glyph={14} label="Open in Notes" onClick={() => openNote(own.id)} /></Tip>}</DockSection>
     <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 16 }}><ThreadNote key={thread.id} threadId={thread.id} noteId={own?.id} /></div>
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshNotes()} />
-    {!loaded ? <Section label="Loading notes…" /> : entries.length ? <TaskWindow entries={entries} testId="dock-notes-list" /> : <Section label={`Other notes for ${project ? projectName ?? 'this project' : 'Global'} appear here.`} />}
+    {!loaded ? <Working size={11} label="Loading notes" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : entries.length ? <TaskWindow entries={entries} testId="dock-notes-list" /> : <Section label={`Other notes for ${project ? projectName ?? 'this project' : 'Global'} appear here.`} />}
   </div>
 }
 const NoteRow = memo(function NoteRow({ note, historySince }: { note: NoteSummary; historySince: string | null }) {

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { PROVIDER_DISPLAY_NAME, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { useSettings, updateSettings } from '../settings/store.ts'
 import { N } from '../nav/glyphs.ts'
@@ -45,9 +46,8 @@ const GROUPS = [{ value: 'provider', label: 'Agent' }, { value: 'model', label: 
 const COLUMNS = ['Turns', 'Input', 'Output', 'Cached', 'Tokens', 'Cost']
 
 function UsageLoading({ limits = false }: { limits?: boolean }) {
-  const t = useTheme()
   return <div role="status" testId="usage-loading" style={{ ...column, gap: 18 }}>
-    <Label color={t.textSecondary} size={12}>{limits ? 'Reading account limits…' : 'Loading usage…'}</Label>
+    <Working size={12} label={limits ? 'Reading account limits' : 'Loading usage'} />
     <div style={{ ...row, gap: 28, flexWrap: 'wrap' }}>
       <div style={{ ...column, width: 288, gap: 20 }}>
         <Skeleton width={164} height={36} />

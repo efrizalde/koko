@@ -14,6 +14,7 @@
 // `ui/request-display-mode` takes it full screen (T3's rules: only from a press in the app with no input elsewhere in the
 // window for 5 s, never while the thread or Koko is asking something, one app at a time): the same live document moves into
 // the full-window view (`McpAppFullscreen.tsx`), so it keeps its state, and comes back inline when focus leaves it.
+import { Working } from '../kit/Working.tsx'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
@@ -29,7 +30,6 @@ import { Button } from '../kit/Button.tsx'
 import { sinceUserInput } from '../platform/userInput.ts'
 import { problemSentence } from '../problems/sentence.ts'
 import { useTranscriptRowLease } from './Window.tsx'
-import { Spinner } from '../kit/Spinner.tsx'
 import { ProblemState } from '../kit/Problem.tsx'
 import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { glyph, Icon } from '../icons.tsx'
@@ -388,7 +388,7 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
           <ProblemState testId="mcp-app-error" title={`Couldn’t open the ${app.server} app`} body="Reload the app to try again." primary={{ label: 'Reload', onClick: () => reloadDoc(id) }} detail={docState(id)?.error} />
         </div>}
         {!ready && !failed && <div style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-          {LIVE ? <><Spinner size={12} color={t.textTertiary} /><Label color={t.textTertiary} size={12}>Opening app…</Label></>
+          {LIVE ? <Working size={12} label="Opening app" />
             : <Label color={t.textSecondary} size={13} style={{ textAlign: 'center', maxWidth: 360 }}>Apps need Koko’s built-in web view, which isn’t available on this computer.</Label>}
         </div>}
         <div style={{ position: 'absolute', left: 0, top: 0, right: 0, height }}><VisualSlot id={id} height={height} active={active && inline && !shownAsk} /></div>

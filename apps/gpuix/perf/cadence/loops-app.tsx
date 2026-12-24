@@ -6,11 +6,11 @@ import {useEffect,useState} from 'react'
 import type {Pointer} from 'bun:ffi'
 import {each,getObjc,nsApp,sel} from '../../src/native/objc.ts'
 import {installFrameSource} from '../../src/native/frame.ts'
-const {MatrixLoader}=await import('../../src/MatrixLoader.tsx')
+const {WorkingGlyph}=await import('../../src/kit/Working.tsx')
 const {SpinIcon}=await import('../../src/kit/Spin.tsx')
 const {Skeleton}=await import('../../src/kit/Skeleton.tsx')
 const {StatusGlyph}=await import('../../src/tasks/Glyphs.tsx')
-const {Spinner}=await import('../../src/shell/Connection.tsx')
+const {Spinner}=await import('../../src/kit/Spinner.tsx')
 const {Shimmer,useStreamEffects}=await import('../../src/transcript/motion.tsx')
 const {Skeleton:VisualSkeleton}=await import('../../src/transcript/Visual.tsx')
 const {Elapsed}=await import('../../src/subagents/Elapsed.tsx')
@@ -22,7 +22,7 @@ const since=Date.now()-12000
 function Caret(){const loop=useLoopVisibility();const stream=useStreamEffects('Stable **live** formatted answer.',true,loop.visible);return <div ref={loop.ref}><BoundedMarkdown text="Stable **live** formatted answer." tone="bright" stream={stream}/></div>}
 function Contents(){
  if(scene==='none')return null
- if(scene==='matrix')return <div style={{display:'flex',gap:32}}>{(['orbit','pulse','scan','twinkle'] as const).map(variant=><MatrixLoader key={variant} variant={variant} dot={4} gap={4}/>)}</div>
+ if(scene==='matrix')return <div style={{display:'flex',gap:32}}>{[0,1,2,3].map(i=><WorkingGlyph key={i} size={28}/>)}</div>
  if(scene==='spin')return <SpinIcon source='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M14 8a6 6 0 0 0-6-6" stroke="black" fill="none"/></svg>' color={fg}/>
  if(scene==='skeleton')return <Skeleton width={300} height={32}/>
  if(scene==='shimmer')return <Shimmer text="Thinking about a smooth interface" color={light?'rgba(30,30,30,.4)':'rgba(240,240,240,.4)'}/>

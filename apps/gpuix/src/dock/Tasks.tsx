@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { memo, useRef, useState } from 'react'
 import { toastProblem } from '../problems/toast.ts'
 import { isOpenStatus, sortTasks, splitTaskBody, STATUS_LABEL } from '@/state/tasksModel'
@@ -40,7 +41,7 @@ export function TasksPane({ thread }: { thread: Thread }) {
     {own && <><Section label="This thread" /><TaskRow task={own} /><Section label={`${splitTaskBody(own.body).criteria.filter(c => c.checked).length} of ${splitTaskBody(own.body).criteria.length} done`}><Button variant="ghost" size="sm" onClick={() => open(own.id)}>Open task</Button></Section></>}
     {adding && <QuickAdd project={project} done={() => setAdding(false)} />}
     <ErrorLine error={error?.error} action={error?.action} retry={() => void refreshTasks()} />
-    {!loaded ? <Section label="Loading tasks…" /> : entries.length ? <TaskWindow entries={entries} testId="dock-tasks-list" /> : <DockEmpty icon={N.tasks} title="No open tasks" body="Tasks for this project appear here." />}
+    {!loaded ? <Working size={11} label="Loading tasks" style={{ height: 32, flexShrink: 0, paddingLeft: 14 }} /> : entries.length ? <TaskWindow entries={entries} testId="dock-tasks-list" /> : <DockEmpty icon={N.tasks} title="No open tasks" body="Tasks for this project appear here." />}
   </div>
 }
 const TaskRow = memo(function TaskRow({ task }: { task: TaskItem }) {

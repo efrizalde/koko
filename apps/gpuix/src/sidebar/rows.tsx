@@ -1,3 +1,4 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
@@ -45,7 +46,6 @@ import { childState, canStopDelegation } from '../../../../packages/koko-client/
 import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, togglePin, updateThread, wakeThread } from '../nav/actions.ts'
 import { isSnoozed, wakeLabel } from '../../../../packages/koko-client/src/snooze.ts'
 import { SnoozeMenuItems } from './snoozeMenu.tsx'
@@ -237,7 +237,7 @@ export function StatusGlyph({ status, activity, unread, pinned = false }: { stat
   // hourglass waits, octagon failed, radar watches, envelope is unread.
   const glyph =
     state === 'pending' ? <Icon source={N.statusPending} size={13} color={amberText(t)} />
-    : state === 'working' ? <MatrixLoader cycle={1600} />
+    : state === 'working' ? <WorkingGlyph />
     : state === 'failed' ? <Icon source={N.statusFailed} size={13} color={t.red} />
     : state === 'monitoring' ? <Icon source={N.statusMonitoring} size={13} color={muted(t, 0.75)} />
     : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />

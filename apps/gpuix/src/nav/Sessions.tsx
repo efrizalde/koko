@@ -1,11 +1,11 @@
 // Server-side search, debounced 180ms. ↑/↓ browse; Enter resumes the selected session.
+import { Working } from '../kit/Working.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { providerDisplayName, type MachineId, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Rise } from '../motion/kit.tsx'
 import { localClient, machineOfProjectId, useApp, useMachineView } from '../state.ts'
 import { useCurrentSpaceId } from '../spaces/current.ts'
@@ -350,10 +350,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         {(loading || visible.length === 0) && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: visible.length ? 0 : 144, paddingTop: 8, paddingBottom: 8 }}>
             {loading ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <MatrixLoader />
-                <Label color={small}>{source.loading ? 'Checking agents…' : q ? 'Searching sessions…' : 'Finding saved sessions…'}</Label>
-              </div>
+              <Working size={14} color={small} label={source.loading ? 'Checking agents' : q ? 'Searching sessions' : 'Finding saved sessions'} />
             ) : (
               <>
                 <Label color={t.text} weight={500}>
@@ -406,9 +403,7 @@ function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSess
         )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
           {opening ? (
-            <Label color={small} size={13}>
-              Opening the saved conversation…
-            </Label>
+            <Working color={small} label="Opening the saved conversation" />
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <Kbd keys={['↑']} />

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import type { GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { callThread, machineOfThreadId, useApp } from '../state.ts'
@@ -47,5 +48,5 @@ export function ReviewPane({ thread, width }: { thread: Thread; width: number })
     const view = describe(error, { action: 'load this branch', goal: 'see this branch' })
     return <div testId="dock-review" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}><ProblemState {...problemProps(view, { retry: () => refresh(n => n + 1), projectId: thread.project_id }, 'dock-review-problem')} /></div>
   }
-  return <div testId="dock-review" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center' }}>{git ? 'No pull request is linked to this branch.' : 'Loading pull request…'}</Label><Button testId="dock-review-refresh" onClick={() => refresh(n => n + 1)}>Refresh branch</Button><Button variant="ghost" onClick={() => goPage('pulls')}>Open pull requests</Button></div>
+  return <div testId="dock-review" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 20 }}>{git ? <Label color={t.textSecondary} size={12} style={{ textAlign: 'center' }}>No pull request is linked to this branch.</Label> : <Working size={12} label="Loading pull request" />}<Button testId="dock-review-refresh" onClick={() => refresh(n => n + 1)}>Refresh branch</Button><Button variant="ghost" onClick={() => goPage('pulls')}>Open pull requests</Button></div>
 }
