@@ -15,9 +15,9 @@ import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { useGpuixRequired } from '@gpuix/react'
 import {
-  burnScale, compositeSvg, extendStroke, labelFont, labelSize, MARK_COLORS, MARK_WIDTHS, markAt, markBounds,
-  markedRegion, markLayerSvg, moveMark, nextNumber, numberRadius, pointInImage,
-  type CropFrame, type Mark, type MarkKind, type MarkPoint,
+  adjustCrop, burnScale, compositeSvg, extendStroke, labelFont, labelSize, MARK_COLORS, MARK_WIDTHS, markAt, markBounds,
+  markLayerSvg, moveCrop, moveMark, nextNumber, numberRadius, pointInImage,
+  type CropCorner, type CropFrame, type Mark, type MarkKind, type MarkPoint,
 } from './imageMarkup.ts'
 import { useZoomSnapshot } from './ZoomSurface.tsx'
 import type { ZoomController } from './zoomController.ts'
@@ -27,7 +27,7 @@ type Rect = { x: number; y: number; width: number; height: number }
 interface PointerEvent { stopPropagation?: () => void; x?: number; y?: number; scale?: number; button?: number; pressedButton?: number; deltaX?: number; deltaY?: number; precise?: boolean; modifiers?: { cmd?: boolean; ctrl?: boolean } }
 
 /** The marking tools: the marks themselves, plus select for moving and deleting. */
-export type MarkupTool = MarkKind | 'select'
+export type MarkupTool = MarkKind | 'select' | 'crop'
 
 /** The picture with its marks burned in as PNG bytes, full resolution (capped
  *  for very large images). Only the marked region when `crop` is given. */
@@ -54,6 +54,7 @@ const TOOLS: { kind: MarkupTool; label: string; icon: string }[] = [
   { kind: 'arrow', label: 'Arrow', icon: toolGlyph('<path d="M5 19L19 5M10.5 5H19v8.5"/>') },
   { kind: 'number', label: 'Number', icon: toolGlyph('<circle cx="12" cy="12" r="8.5"/><path d="M10 9.5L12.2 8v8"/>') },
   { kind: 'text', label: 'Text', icon: toolGlyph('<path d="M5 5.5h14M12 5.5V19M9 19h6"/>') },
+  { kind: 'crop', label: 'Crop frame', icon: toolGlyph('<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>') },
 ]
 const UNDO = glyph('arrow-turn-backward')
 const REDO = glyph('arrow-turn-forward')
@@ -95,6 +96,8 @@ export interface MarkupToolbarProps {
   canRedo: boolean
   /** A mark is selected: the delete control shows, only then. */
   canDelete: boolean
+  /** The region Copy region copies: the adjusted frame, or the auto frame. */
+  crop: CropFrame | null
   onTool: (tool: MarkupTool) => void
   onColor: (color: string) => void
   onWidth: (width: number) => void
@@ -111,7 +114,7 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
   const renderer = useGpuixRequired()
   const [copying, setCopying] = useState(false)
   const copyRegion = async () => {
-    const crop = markedRegion(props.marks, props.size)
+    const crop = props.crop
     if (!crop || copying) return
     setCopying(true)
     try {
@@ -126,7 +129,7 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
     borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover,
   }}>
     {TOOLS.map(({ kind, label, icon }) => <ToolButton key={kind} label={label} testId={`image-markup-${kind}`}
-      selected={props.tool === kind} onClick={() => props.onTool(kind)}>
+      selected={props.tool === kind} disabled={kind === 'crop' && !props.marks.length} onClick={() => props.onTool(kind)}>
       <Icon source={icon} size={15} color={props.tool === kind ? t.text : t.iconSecondary} />
     </ToolButton>)}
     <Divider />
@@ -170,6 +173,9 @@ export interface MarkupOverlayProps {
   color: string
   width: number
   selected: number | null
+  /** The crop frame to show while the crop tool is active. */
+  crop: CropFrame | null
+  onCrop: (frame: CropFrame) => void
   onSelect: (index: number | null) => void
   onAdd: (mark: Mark) => void
   /** A finished move: the whole list, one undo step. */
@@ -184,6 +190,7 @@ const HINTS: Record<MarkupTool, string> = {
   arrow: 'Drag on the image to mark it',
   number: 'Click to place a number',
   text: 'Click to add text',
+  crop: 'Drag the frame corners to adjust the region',
 }
 
 /**
@@ -191,11 +198,12 @@ const HINTS: Record<MarkupTool, string> = {
  * layer takes the drag (wheel and pinch still zoom, scroll still pans);
  * otherwise it lets every pointer through, so the preview behaves as before.
  */
-export function MarkupOverlay({ controller, area, size, marks, marking, hidden, tool, color, width, selected, onSelect, onAdd, onReplace }: MarkupOverlayProps) {
+export function MarkupOverlay({ controller, area, size, marks, marking, hidden, tool, color, width, selected, crop, onCrop, onSelect, onAdd, onReplace }: MarkupOverlayProps) {
   const snap = useZoomSnapshot(controller)
   const [draft, setDraft] = useState<Mark | null>(null)
   const [drag, setDrag] = useState<{ index: number; from: MarkPoint; mark: Mark } | null>(null)
   const [pending, setPending] = useState<{ at: MarkPoint; value: string } | null>(null)
+  const [cropDrag, setCropDrag] = useState<{ corner: CropCorner | null; from: MarkPoint; frame: CropFrame } | null>(null)
   if (!snap.enabled) return null
   const box = snap.box
   const placed = drag ? marks.map((mark, i) => i === drag.index ? drag.mark : mark) : marks
@@ -236,7 +244,19 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
       if (e.button !== 0 || !inside(e)) return
       const point = at(e)
       if (!point) return
-      if (tool === 'select') {
+      if (tool === 'crop') {
+        if (!crop) return
+        const px = { x: point.x * size.width, y: point.y * size.height }
+        const grab = 14 * size.width / Math.max(1, box.width)
+        const corners: { corner: CropCorner; x: number; y: number }[] = [
+          { corner: 'nw', x: crop.x, y: crop.y }, { corner: 'ne', x: crop.x + crop.width, y: crop.y },
+          { corner: 'se', x: crop.x + crop.width, y: crop.y + crop.height }, { corner: 'sw', x: crop.x, y: crop.y + crop.height },
+        ]
+        const near = corners.find(c => Math.hypot(px.x - c.x, px.y - c.y) <= grab)
+        const insideFrame = px.x >= crop.x && px.x <= crop.x + crop.width && px.y >= crop.y && px.y <= crop.y + crop.height
+        if (near) setCropDrag({ corner: near.corner, from: point, frame: crop })
+        else if (insideFrame) setCropDrag({ corner: null, from: point, frame: crop })
+      } else if (tool === 'select') {
         const index = markAt(marks, point, size)
         onSelect(index >= 0 ? index : null)
         if (index >= 0) setDrag({ index, from: point, mark: marks[index]! })
@@ -252,16 +272,22 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
       if (e.pressedButton !== 0) return finish()
       const point = at(e)
       if (!point) return
-      if (drag) setDrag({ ...drag, mark: moveMark(marks[drag.index]!, point.x - drag.from.x, point.y - drag.from.y, size) })
+      if (cropDrag) {
+        const dx = (point.x - cropDrag.from.x) * size.width, dy = (point.y - cropDrag.from.y) * size.height
+        onCrop(cropDrag.corner
+          ? adjustCrop(cropDrag.frame, cropDrag.corner, { x: (cropDrag.corner === 'nw' || cropDrag.corner === 'sw' ? cropDrag.frame.x : cropDrag.frame.x + cropDrag.frame.width) + dx, y: (cropDrag.corner === 'nw' || cropDrag.corner === 'ne' ? cropDrag.frame.y : cropDrag.frame.y + cropDrag.frame.height) + dy }, size)
+          : moveCrop(cropDrag.frame, dx, dy, size))
+      }
+      else if (drag) setDrag({ ...drag, mark: moveMark(marks[drag.index]!, point.x - drag.from.x, point.y - drag.from.y, size) })
       else if (draft) setDraft(draft.kind === 'pen'
         ? { ...draft, points: extendStroke(draft.points, point) }
         : { ...draft, points: [draft.points[0]!, point] })
     } : undefined}
-    onMouseUp={marking ? finish : undefined}
-    onMouseLeave={marking ? finish : undefined}
+    onMouseUp={marking ? () => { finish(); setCropDrag(null) } : undefined}
+    onMouseLeave={marking ? () => { finish(); setCropDrag(null) } : undefined}
     style={{
       position: 'absolute', left: area.x, top: area.y, width: area.width, height: area.height,
-      overflow: 'hidden', pointerEvents: marking ? 'auto' : 'none', cursor: marking ? (tool === 'select' ? 'default' : 'crosshair') : 'default',
+      overflow: 'hidden', pointerEvents: marking ? 'auto' : 'none', cursor: marking ? (tool === 'select' || tool === 'crop' ? 'default' : 'crosshair') : 'default',
     }}>
     {shown.flatMap((mark, i) => [
       <svg key={`${i}-halo`} source={markLayerSvg(mark, size, '#ffffff', 1.9)}
@@ -289,6 +315,20 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
         height: labelSize(mark, size.width).height * scale, display: 'flex', alignItems: 'center', pointerEvents: 'none',
       }}><Label color="#ffffff" size={font} lineHeight={font} weight={600}>{mark.label}</Label></div>
     })}
+    {marking && tool === 'crop' && crop && <div testId="image-markup-crop-frame" role="img"
+      aria-label={`Crop frame at x ${crop.x}, y ${crop.y}, ${crop.width} by ${crop.height} in the full image`}
+      style={{
+        position: 'absolute', left: box.x + crop.x / size.width * box.width, top: box.y + crop.y / size.height * box.height,
+        width: crop.width / size.width * box.width, height: crop.height / size.height * box.height,
+        borderWidth: 2, borderColor: '#ffffff', pointerEvents: 'none',
+        boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: '#000000' }],
+      }}>
+      {(['nw', 'ne', 'se', 'sw'] as const).map(corner => <div key={corner} style={{
+        position: 'absolute', width: 10, height: 10, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#000000',
+        left: corner === 'nw' || corner === 'sw' ? -6 : undefined, right: corner === 'ne' || corner === 'se' ? -6 : undefined,
+        top: corner === 'nw' || corner === 'ne' ? -6 : undefined, bottom: corner === 'sw' || corner === 'se' ? -6 : undefined,
+      }} />)}
+    </div>}
     {outlineSvg && <svg source={outlineSvg}
       style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height, pointerEvents: 'none' }} />}
     {marking && tool === 'text' && pending && <div
