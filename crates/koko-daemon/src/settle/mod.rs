@@ -215,12 +215,8 @@ pub async fn sweep(state: &AppState) {
             clean_thread_worktree(&thread, &cleanup).await;
         }
     }
-    let projects: Vec<ProjectId> = settings
-        .thread_cleanup
-        .iter()
-        .filter(|(_, cleanup)| cleanup.stop_on_settle)
-        .filter_map(|(id, _)| id.parse().ok())
-        .collect();
+    let projects: Vec<ProjectId> =
+        settings.thread_cleanup.iter().filter(|(_, cleanup)| cleanup.stop_on_settle).filter_map(|(id, _)| id.parse().ok()).collect();
     let rows = match state.store.settle_candidates(&projects) {
         Ok(rows) => rows,
         Err(error) => {
@@ -530,7 +526,10 @@ mod tests {
         assert!(cleanup_due(&idle, false, &settings(SettleAfter::Never, true), None, now).is_none(), "off by default");
         assert!(cleanup_due(&idle, false, &settings(SettleAfter::TwoHours, true), None, now).is_none(), "45 minutes is under two hours");
         assert!(cleanup_due(&idle, false, &settings(SettleAfter::ThirtyMinutes, false), None, now).is_none(), "stopping is its own choice");
-        assert!(cleanup_due(&idle, true, &settings(SettleAfter::ThirtyMinutes, true), None, now).is_none(), "a busy session hasn't settled");
+        assert!(
+            cleanup_due(&idle, true, &settings(SettleAfter::ThirtyMinutes, true), None, now).is_none(),
+            "a busy session hasn't settled"
+        );
         let thirty = settings(SettleAfter::ThirtyMinutes, true);
         assert!(cleanup_due(&idle, false, &thirty, None, now).is_some());
 
