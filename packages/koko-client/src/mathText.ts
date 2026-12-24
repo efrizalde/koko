@@ -35,6 +35,19 @@ function isEscapedLabel(tex: string): boolean {
   return /^[A-Za-z][A-Za-z0-9-]*[A-Za-z]$/.test(tex) && tex.length >= 3
 }
 
+/**
+ * The TeX inside a same-line `$$...$$`, trimmed, or null when it is not a formula. Agents write
+ * `$$ x^2 $$` with spaces inside the delimiters, as `\[ x \]` already allows, so the spaces alone
+ * do not refuse it. The currency guard stays: a body that reads as a price pairing (`$$5 and $$10`,
+ * where each `$$` is really one price's `$` beside the next) is prose, as is an empty body.
+ */
+function displayDollarTex(raw: string): string | null {
+  const tex = raw.trim()
+  if (!tex) return null
+  if (/^\d[\d.,]*\s+(?:and|or|to|for|per|each)\b/i.test(tex)) return null
+  return tex
+}
+
 /** The closing `$$` on a line at or after `from`, or -1. An escaped `\$$` is TeX, not a delimiter. */
 function displayDollarClose(line: string, from: number): number {
   for (let i = line.indexOf('$$', from); i >= 0; i = line.indexOf('$$', i + 1)) {
@@ -253,13 +266,14 @@ export function splitMath(source: string): MathSegment[] {
       const closeDelim = isDollar ? '$$' : '\\]'
       const sameLine = findClose(rest, 0)
       if (sameLine >= 0) {
-        const tex = rest.slice(0, sameLine)
+        const raw = rest.slice(0, sameLine)
+        const tex = isDollar ? displayDollarTex(raw) : raw
         const afterClose = rest[sameLine + 2]
         const badBoundary = isDollar
-          ? /^\s|\s$/.test(tex) || (afterClose !== undefined && /[0-9]/.test(afterClose))
-          : isEscapedLabel(tex)
-        if (tex.trim() && !badBoundary && tex.length <= DISPLAY_TEX_LIMIT) {
-          pushMath(tex, `${openDelim}${tex}${closeDelim}`, false)
+          ? tex === null || (afterClose !== undefined && /[0-9A-Za-z]/.test(afterClose))
+          : isEscapedLabel(raw)
+        if (tex !== null && tex.trim() && !badBoundary && raw.length <= DISPLAY_TEX_LIMIT) {
+          pushMath(tex, `${openDelim}${raw}${closeDelim}`, false)
           const after = rest.slice(sameLine + 2)
           if (after.trim()) lines.splice(i + 1, 0, after)
           continue
@@ -353,8 +367,9 @@ function sameLineDisplay(line: string): { before: string; tex: string; source: s
       pos = at + 2
       continue
     }
-    const tex = line.slice(at + 2, close)
-    if (!tex.trim() || tex.length > DISPLAY_TEX_LIMIT || (kind === 'dollar' ? /^\s|\s$/.test(tex) : isEscapedLabel(tex))) {
+    const raw = line.slice(at + 2, close)
+    const tex = kind === 'dollar' ? displayDollarTex(raw) : raw
+    if (tex === null || !tex.trim() || raw.length > DISPLAY_TEX_LIMIT || (kind === 'bracket' && isEscapedLabel(raw))) {
       pos = at + 2
       continue
     }
@@ -363,7 +378,7 @@ function sameLineDisplay(line: string): { before: string; tex: string; source: s
       pos = close + 2
       continue
     }
-    const source = kind === 'dollar' ? `$$${tex}$$` : `\\[${tex}\\]`
+    const source = kind === 'dollar' ? `$$${raw}$$` : `\\[${raw}\\]`
     return { before: line.slice(0, at), tex, source, after: line.slice(close + 2) }
   }
   return null
