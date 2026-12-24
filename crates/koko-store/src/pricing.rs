@@ -1,6 +1,7 @@
 //! Offline list prices for usage without an agent-reported cost. These are estimates, not invoices.
 //! Usage is pooled across requests, so its token count cannot select a per-request context tier.
-//! Use standard short-context text rates and the shortest cache retention, without discounts.
+//! Use standard short-context text rates without discounts. Cache writes price
+//! at the short-term rate, except a recorded one-hour part at its own rate.
 
 use koko_protocol::Usage;
 
@@ -10,6 +11,9 @@ struct Rate {
     output: f64,
     cache_read: Option<f64>,
     cache_write: Option<f64>,
+    /// One-hour cache-write rate. Only Anthropic models split writes this
+    /// way, at twice the input rate; absent elsewhere, never guessed.
+    cache_write_1h: Option<f64>,
 }
 
 fn base_model(model: &str) -> &str {
@@ -183,7 +187,8 @@ fn rate(model: &str) -> Option<Rate> {
         "mistral-medium-latest" | "mistral-medium-2604" => (1.5, 7.5, Some(0.15), None),
         _ => return None,
     };
-    Some(Rate { input, output, cache_read, cache_write })
+    let cache_write_1h = base_model(model).starts_with("claude-").then_some(input * 2.0);
+    Some(Rate { input, output, cache_read, cache_write, cache_write_1h })
 }
 
 /// An estimate may cover only part of a row, e.g. output with unknown cache-write pricing.
@@ -205,11 +210,15 @@ pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
     };
     let mut dollars = None;
     let mut unpriced = false;
+    // The one-hour part prices at its own rate, the rest at the short-term
+    // rate. Capped so a subset larger than its total cannot invent tokens.
+    let one_hour = usage.cache_write_1h_tokens.min(usage.cache_write_tokens);
     for (tokens, price) in [
         (usage.input_tokens, Some(rate.input)),
         (usage.output_tokens, Some(rate.output)),
         (usage.cache_read_tokens, rate.cache_read),
-        (usage.cache_write_tokens, rate.cache_write),
+        (usage.cache_write_tokens - one_hour, rate.cache_write),
+        (one_hour, rate.cache_write_1h),
     ] {
         if tokens == 0 {
             continue;
@@ -293,6 +302,24 @@ mod tests {
     }
 
     #[test]
+    fn one_hour_cache_writes_price_above_short_term_writes() {
+        // Sonnet list rates: $3 input, $3.75 short-term write, $6 one-hour.
+        let split = Usage { cache_write_tokens: 1_000_000, cache_write_1h_tokens: 400_000, ..Usage::default() };
+        assert_eq!(
+            estimate_cost(Some("anthropic/claude-sonnet-4-6"), &split),
+            CostEstimate { cost_usd: Some(4.65), unpriced: false },
+            "600k short-term plus 400k one-hour"
+        );
+        // No one-hour part prices exactly as before.
+        let short_only = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        assert_eq!(estimate_cost(Some("anthropic/claude-sonnet-4-6"), &short_only), CostEstimate { cost_usd: Some(3.75), unpriced: false });
+        // A model with no one-hour rate leaves that part unpriced, never
+        // quietly at the short-term rate.
+        let unknown = estimate_cost(Some("openai-codex/gpt-6.2-sol"), &split);
+        assert!(unknown.unpriced && unknown.cost_usd.is_some(), "{unknown:?}");
+    }
+
+    #[test]
     fn cache_savings_need_a_priced_cache_read() {
         // 1M cache reads at $0.5 against the $5 input rate save $4.50.
         assert_eq!(cache_saved(Some("claude-opus-4-6"), &usage(0, 0, 1_000_000)), Some(4.5));
@@ -365,6 +392,22 @@ mod summary_tests {
         let costs: Vec<_> =
             rows.iter().map(|row| (row.usage.input_tokens, row.has_reported_cost.then_some(row.reported_cost_usd))).collect();
         assert_eq!(costs, [(10, Some(0.0)), (20, None), (30, Some(1.5))]);
+    }
+
+    #[test]
+    fn one_hour_writes_estimate_split_and_reported_cost_wins() {
+        let store = Store::open_in_memory().unwrap();
+        let usage = Usage { cache_write_tokens: 1_000_000, cache_write_1h_tokens: 400_000, ..Usage::default() };
+        turn(&store, ProviderKind::Pi, "anthropic/claude-sonnet-4-6", usage.clone(), None);
+        turn(&store, ProviderKind::Pi, "anthropic/claude-sonnet-4-6", usage, Some(9.0));
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let row = rows.iter().find(|r| r.key == "anthropic/claude-sonnet-4-6").unwrap();
+        // The unreported turn estimates 600k at $3.75 plus 400k at $6 per
+        // million; the reported turn keeps its $9 total untouched.
+        assert!((row.cost_usd - 13.65).abs() < 1e-9, "{}", row.cost_usd);
+        assert_eq!((row.usage.cache_write_tokens, row.usage.cache_write_1h_tokens), (2_000_000, 800_000));
+        let detail = store.usage_detail(None).unwrap();
+        assert_eq!(detail.iter().map(|r| r.usage.cache_write_1h_tokens).sum::<u64>(), 800_000);
     }
 
     #[test]

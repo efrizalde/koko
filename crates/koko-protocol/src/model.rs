@@ -2018,6 +2018,11 @@ pub struct Usage {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// The part of `cache_write_tokens` written with a one-hour cache
+    /// lifetime, which prices above short-term writes. A subset, never an
+    /// addition. Absent on usage recorded before the split was kept.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_1h_tokens: u64,
     /// Reasoning tokens, already counted inside `output_tokens`. Stored apart
     /// so the split stays visible without changing the output total.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -2047,6 +2052,7 @@ impl Usage {
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.cache_read_tokens = self.cache_read_tokens.saturating_add(other.cache_read_tokens);
         self.cache_write_tokens = self.cache_write_tokens.saturating_add(other.cache_write_tokens);
+        self.cache_write_1h_tokens = self.cache_write_1h_tokens.saturating_add(other.cache_write_1h_tokens);
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
         self.other_input_tokens = self.other_input_tokens.saturating_add(other.other_input_tokens);
         self.other_output_tokens = self.other_output_tokens.saturating_add(other.other_output_tokens);
@@ -4402,6 +4408,10 @@ pub struct ModelPrice {
     /// Cache-write price. Absent: cache writes price at the input price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_per_million: Option<f64>,
+    /// One-hour cache-write price. Absent: one-hour writes price at the
+    /// cache-write price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_per_million: Option<f64>,
 }
 
 impl ModelPrice {
@@ -4411,7 +4421,14 @@ impl ModelPrice {
         per_million(usage.input_tokens, self.input_per_million)
             + per_million(usage.output_tokens, self.output_per_million)
             + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
-            + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+            + per_million(
+                usage.cache_write_tokens.saturating_sub(usage.cache_write_1h_tokens.min(usage.cache_write_tokens)),
+                self.cache_write_per_million.unwrap_or(self.input_per_million),
+            )
+            + per_million(
+                usage.cache_write_1h_tokens.min(usage.cache_write_tokens),
+                self.cache_write_1h_per_million.unwrap_or_else(|| self.cache_write_per_million.unwrap_or(self.input_per_million)),
+            )
     }
 
     /// What cache reads saved against the full input price. Absent when

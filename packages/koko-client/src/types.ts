@@ -1054,6 +1054,8 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** The one-hour part of cache_write_tokens. A subset, never an addition. */
+  cache_write_1h_tokens?: number;
   /** Reasoning tokens, already counted inside output_tokens. */
   reasoning_tokens?: number;
   /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
@@ -4370,6 +4372,8 @@ export interface ModelPrice {
   cache_read_per_million?: number;
   /** Absent: cache writes price at the input price. */
   cache_write_per_million?: number;
+  /** Absent: one-hour writes price at the cache-write price. */
+  cache_write_1h_per_million?: number;
 }
 
 /** Count one model id's usage toward another model's totals. */

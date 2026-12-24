@@ -1099,7 +1099,12 @@ impl PiSession {
                         st.turn_usage.input_tokens += u.get("input").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.output_tokens += u.get("output").and_then(|x| x.as_u64()).unwrap_or(0);
                         st.turn_usage.cache_read_tokens += u.get("cacheRead").and_then(|x| x.as_u64()).unwrap_or(0);
-                        st.turn_usage.cache_write_tokens += u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let cache_write = u.get("cacheWrite").and_then(|x| x.as_u64()).unwrap_or(0);
+                        st.turn_usage.cache_write_tokens += cache_write;
+                        // `cacheWrite1h` is the one-hour part of `cacheWrite`,
+                        // kept apart because it prices higher. Capped so the
+                        // subset can never outgrow its total.
+                        st.turn_usage.cache_write_1h_tokens += u.get("cacheWrite1h").and_then(|x| x.as_u64()).unwrap_or(0).min(cache_write);
                         // No cost total is no reported cost, not a reported zero.
                         if let Some(cost) = u.pointer("/cost/total").and_then(|x| x.as_f64()) {
                             *st.turn_cost.get_or_insert(0.0) += cost;
@@ -3278,6 +3283,26 @@ pub(crate) mod tests {
             prompt_hold: tokio::sync::watch::channel(HoldState::default()).0,
             hold_owners: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    #[tokio::test]
+    async fn one_hour_cache_writes_are_kept_as_a_subset_of_cache_writes() {
+        let (events, _rx) = mpsc::channel(64);
+        let session = omp_session(Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap()), events, State::default());
+        for usage in [
+            json!({"input": 10, "output": 5, "cacheRead": 0, "cacheWrite": 100, "cacheWrite1h": 40}),
+            // A subset larger than its total is capped, never invented.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 10, "cacheWrite1h": 99}),
+            // No one-hour split reported: nothing added.
+            json!({"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 7}),
+        ] {
+            session.handle_frame(json!({"type": "message_end", "message": {"role": "assistant", "content": [], "usage": usage}})).await;
+        }
+        let st = session.state.lock().await;
+        assert_eq!((st.turn_usage.cache_write_tokens, st.turn_usage.cache_write_1h_tokens), (117, 50));
+        assert_eq!(st.turn_cost, None, "no cost total stays unreported");
+        drop(st);
+        session.child.close().await;
     }
 
     #[tokio::test]
