@@ -365,6 +365,7 @@ mod tests {
                 output_per_million: 15.0,
                 cache_read_per_million: Some(0.3),
                 cache_write_per_million: None,
+                cache_write_1h_per_million: None,
             }],
             model_mappings: vec![ModelMapping { from: "model-a-preview".into(), to: "model-a".into() }],
         }
@@ -665,6 +666,7 @@ mod tests {
                 output_per_million: 0.0,
                 cache_read_per_million: None,
                 cache_write_per_million: None,
+                cache_write_1h_per_million: None,
             }],
             model_mappings: Vec::new(),
         };

@@ -478,6 +478,24 @@ their trigger corner; sheets slide with the platform drawer curve.
 (new messages, live tool rows, opened folds) animate; scrolling back
 through a transcript is still. Live labels shimmer; settled ones stop.
 
+**The Loading Rule.** Desktop and phone share one set of marks, chosen
+by what is waiting. A busy control or slot shows the ring, a quarter arc
+in the accent. A wait with words shows three sparkles beside its label,
+with no trailing dots. An agent, tool, or task at work shows a sparkle
+breathing in a ring. A first load shows breathing blocks in the shape of
+what is coming; on desktop only the thread adds the ring above them. A
+refresh arrow turns into the pixel ring. Known progress is a thin accent
+line. Connecting shows the pixel logo with light running through it on
+desktop and the pixel TV on the phone. Desktop adds pixel marks where
+the drawing says something: beside "Working for", the mark is what the
+agent is doing (read, search, run, edit, web, agents), and compacting,
+setting up a worktree, and uploading each own one. A new mark needs a
+job of its own, never decoration. Marks in the conversation take the
+accent; status lists (sidebar, tasks, subagents) keep the running blue
+beside green, amber, and red. Do not add another spinner: on desktop
+the marks are `kit/Spinner`, `kit/Working`, `kit/PixelMark`,
+`kit/Skeleton`, and `kit/PixelRefresh`.
+
 **The Reduced-Motion Rule.** Under Reduce Motion, spatial motion
 (translate, scale, blur, slide) is replaced by a short opacity fade or
 nothing, on both platforms, read live from the OS setting. Mobile
@@ -616,8 +634,9 @@ sending manually, or emptying the queue clears the pause. One follow-up
 can also pause on its own, from the same revealed actions on desktop
 (a quiet Pause/Resume beside Merge, no new glyph) and the long-press
 menu on mobile: dispatch skips it, later follow-ups send in their
-relative order, and the row stays in place with one Paused label in
-place of its detail line. The summary counts it ("3 queued · 1
+relative order, and the row stays in place with its detail beside
+one Paused label, the detail giving way first when the row narrows.
+The summary counts it ("3 queued · 1
 paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
@@ -987,7 +1006,7 @@ highlight, frost classes, readability floors), not a blur filter.
   bodies opt into selection.
 - **File editor.** Save state reads at a glance and stays quiet, in
   the one slot that already carries it: the tab's close slot holds
-  the unsaved dot, a spinner while a save or an explicit reload is
+  the unsaved dot, the busy ring while a save or an explicit reload is
   in flight (closing waits), and a brief check once a save lands
   (the slot stays clickable) before it clears — no extra badge, no
   success toast, no "Saved" banner. The file header still says

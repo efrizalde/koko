@@ -120,6 +120,28 @@ test('the toolbar sits above the zoomable image, so its buttons get their clicks
   h.root.unmount()
 })
 
+// #1662 first slice: Mark up opens the tools, a drag leaves a mark, copy then
+// carries it, and Escape leaves marking before it closes the preview.
+test('marking up: tools open, a drag marks, copy carries the mark, Escape exits marking first', () => {
+  const h = harness()
+  const closed: string[] = []
+  h.render(<ImageViewer testId="viewer" src={image} label="icon.png" from={null} source={() => null} onClose={() => closed.push('closed')} />)
+  expect(h.props('image-copy')['aria-label']).toBe('Copy image')
+  h.fire('viewer-mark-up', { eventType: 'click' })
+  expect(h.props('viewer-mark-up')['aria-label']).toBe('Stop marking')
+  expect(h.id('image-markup-tools')).toBeGreaterThan(0)
+  h.fire('image-markup-rect', { eventType: 'click' })
+  h.fire('image-markup-overlay', { eventType: 'mouseDown', button: 0, x: 500, y: 350 })
+  h.fire('image-markup-overlay', { eventType: 'mouseMove', pressedButton: 0, x: 650, y: 500 })
+  h.fire('image-markup-overlay', { eventType: 'mouseUp' })
+  expect(h.props('image-copy')['aria-label']).toBe('Copy marked image')
+  expect(h.props('image-download')['aria-label']).toBe('Download marked image')
+  h.fire('viewer', { eventType: 'keyDown', key: 'escape', modifiers: {} })
+  expect(h.props('viewer-mark-up')['aria-label']).toBe('Mark up')
+  expect(closed).toEqual([])
+  h.root.unmount()
+})
+
 test('a close with the thumbnail gone shrinks and fades; Escape closes at once', () => {
   const h = harness()
   const from = { rect: { x: 40, y: 600, width: 64, height: 64 }, radius: 11, fit: 'cover' as const }

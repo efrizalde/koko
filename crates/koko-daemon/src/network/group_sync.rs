@@ -156,6 +156,9 @@ struct Failure {
     /// The person cancelled this clone: never tried again until they ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     cancelled: bool,
+    /// The person dismissed this failure: it stops showing and is not tried again until they ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dismissed: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -533,7 +536,11 @@ fn reconcile_locked(
         let due: Vec<MemberValue> = missing
             .into_iter()
             .filter(|m| {
-                local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &m.repo)).is_none_or(|f| !f.cancelled && now >= f.due())
+                local
+                    .failed
+                    .iter()
+                    .find(|f| git_transfer::same_repo(&f.repo, &m.repo))
+                    .is_none_or(|f| !f.cancelled && !f.dismissed && now >= f.due())
             })
             .collect();
         if !due.is_empty() {
@@ -981,7 +988,15 @@ async fn add_members(state: AppState, project_id: ProjectId, lineage: String, du
             Err(AddFailure { problem, passing, cancelled }) => {
                 tracing::info!(project = %project_id, member = %member.name, hint = ?problem.hint, passing, cancelled, "could not add a repository another machine added to a group");
                 failed.push((
-                    Failure { repo: member.repo, at: Utc::now(), problem: *problem, passing: 0, retry_at: None, cancelled },
+                    Failure {
+                        repo: member.repo,
+                        at: Utc::now(),
+                        problem: *problem,
+                        passing: 0,
+                        retry_at: None,
+                        cancelled,
+                        dismissed: false,
+                    },
                     passing,
                 ));
             }
@@ -1058,7 +1073,7 @@ pub fn next_retry(state: &AppState) -> Option<Duration> {
     locals
         .values()
         .flat_map(|l| &l.failed)
-        .filter(|f| !f.cancelled)
+        .filter(|f| !f.cancelled && !f.dismissed)
         .filter_map(|f| (f.due() - now).to_std().ok())
         .filter(|d| !d.is_zero())
         .min()
@@ -1078,12 +1093,9 @@ pub fn pending(state: &AppState, project_id: ProjectId) -> Vec<PendingMember> {
         if !m.present || contains(&local.base, &m.repo) || out.iter().any(|p| p.path == m.path) {
             continue;
         }
-        let problem = local
-            .failed
-            .iter()
-            .find(|f| git_transfer::same_repo(&f.repo, &m.repo))
-            .filter(|f| f.passing == 0 || f.passing >= SHOW_PASSING_AFTER)
-            .map(|f| f.problem.clone());
+        let failure = local.failed.iter().find(|f| git_transfer::same_repo(&f.repo, &m.repo));
+        let dismissed = failure.is_some_and(|f| f.dismissed);
+        let problem = failure.filter(|f| !f.dismissed && (f.passing == 0 || f.passing >= SHOW_PASSING_AFTER)).map(|f| f.problem.clone());
         let progress = state
             .network
             .group_sync
@@ -1092,7 +1104,7 @@ pub fn pending(state: &AppState, project_id: ProjectId) -> Vec<PendingMember> {
             .unwrap_or_else(|e| e.into_inner())
             .get(&(project_id, m.path.clone()))
             .and_then(|slot| slot.progress.clone());
-        out.push(PendingMember { path: m.path, name: m.name, remote_url: m.remote_url, problem, progress });
+        out.push(PendingMember { path: m.path, name: m.name, remote_url: m.remote_url, problem, progress, dismissed });
     }
     out
 }
@@ -1103,6 +1115,22 @@ pub fn cancel(state: &AppState, project_id: ProjectId, path: &str) {
     if let Some(slot) = clones.get(&(project_id, path.to_string())) {
         let _ = slot.cancel.send(true);
     }
+}
+
+/// `projects.members.dismiss`: hide one pending repository's clone failure and stop trying it by itself.
+/// The repository stays pending; `projects.members.retry` clears the dismissal and tries again.
+pub async fn dismiss(state: &AppState, project_id: ProjectId, path: &str) -> Result<(), RpcError> {
+    let _guard = state.network.group_sync.lock.lock().await;
+    let (Ok(registers), Ok(mut locals)) = (load(state), load_local(state)) else { return Ok(()) };
+    let Some(local) = locals.get_mut(&project_id).filter(|l| !l.lineage.is_empty()) else { return Ok(()) };
+    let Some(member) = members(&registers, &local.lineage).into_iter().map(|(_, m)| m).find(|m| m.present && m.path == path) else {
+        return Ok(());
+    };
+    if let Some(failure) = local.failed.iter_mut().find(|f| git_transfer::same_repo(&f.repo, &member.repo)) {
+        failure.dismissed = true;
+        save_local(state, &locals).map_err(RpcError::internal)?;
+    }
+    Ok(())
 }
 
 /// `projects.members.retry`: forget the group's failures and try now.

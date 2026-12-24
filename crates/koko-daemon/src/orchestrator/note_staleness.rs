@@ -188,7 +188,8 @@ fn check_claims(claims: &[Claim], heads: &[(RepoRef, String)]) -> Option<StaleIn
                         .and_then(|prefix| plain.strip_prefix(prefix))
                         .and_then(|r| r.strip_prefix('/'))
                         .unwrap_or(plain);
-                    let commit = git(&repo.path, &["log", "-1", "--format=%h", &range, "--", inside]).filter(|id| !id.is_empty());
+                    let commit = git(&repo.path, &["log", "--no-show-signature", "-1", "--format=%h", &range, "--", inside])
+                        .filter(|id| !id.is_empty());
                     return Some(StaleInfo { path: path.to_owned(), commit: commit.unwrap_or_else(|| head.chars().take(7).collect()) });
                 }
             }

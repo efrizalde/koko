@@ -35,7 +35,7 @@ export function ArmedSwitch({ threadId, thread, target, onCancel }: {
           {executing ? harnessSwitchProgressLabel(target) : error || (harnessSwitch ? armedHarnessSwitchLabel(thread, target) : pendingNextTurnLabel(thread, target))}
         </Label>
         {executing ? (
-          <Spinner size={12} color={t.textSecondary} label="Switching harness" testId="armed-harness-switch-progress" />
+          <Spinner size={12} label="Switching harness" testId="armed-harness-switch-progress" />
         ) : (
           <Button
             variant="ghost"

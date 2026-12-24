@@ -68,7 +68,8 @@ export function useMachineTarget(projectId: ProjectId | null | undefined, enable
     const source = logical?.instances.find((instance) => instance.project.id === projectId)
     const choices = machineChoices({ machines: rows, project: logical, sourceProject: source?.project })
     const key = machineMemoryKey(logical)
-    // Balancing inputs: which machines can run the chosen model, and how busy each one is.
+    // Which machines can run the chosen model, and how busy each one is. Eligibility counts with
+    // balancing off too, so a default known to lack an account does not strand the new thread.
     const kind = draftProvider?.kind ?? null
     const model = kind ? draftModels[kind]?.model ?? null : null
     const eligibility = new Map<MachineId, Eligibility>()
@@ -86,6 +87,7 @@ export function useMachineTarget(projectId: ProjectId | null | undefined, enable
     const resolved = resolveTarget(choices, {
       manual: manual?.[key] ?? null,
       remembered: picked?.[key] ?? null,
+      eligibility,
       ...(prefs.enabled ? { balance: { prefs, eligibility, load } } : {}),
     })
     const chosen = resolved.choice

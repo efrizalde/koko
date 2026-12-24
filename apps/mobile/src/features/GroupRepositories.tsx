@@ -56,19 +56,20 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
   const [creating, setCreating] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [cancelling, setCancelling] = useState("");
+  const [dismissing, setDismissing] = useState("");
   const [error, setError] = useState("");
   const members = project.members ?? [];
   const memberKey = members.map((member) => member.path).join("\n");
   // Repositories another machine added: cloning ones show until they land, failed ones offer Try again.
   const pending = state?.pending ?? [];
-  const adding = pending.some((member) => !member.problem);
+  const adding = pending.some((member) => !member.problem && !member.dismissed);
   const wasAdding = useRef(false);
   const load = (quiet = false) =>
     rpc("projects.members.status", { project_id: project.id })
       .then((result) => {
         setState(result);
         // A clone landed or failed since the last look: the member list itself may have changed.
-        const nowAdding = (result.pending ?? []).some((member) => !member.problem);
+        const nowAdding = (result.pending ?? []).some((member) => !member.problem && !member.dismissed);
         if (wasAdding.current && !nowAdding) void refresh();
         wasAdding.current = nowAdding;
         return result;
@@ -83,7 +84,7 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
       .then((result) => {
         if (!alive) return;
         setState(result);
-        wasAdding.current = (result.pending ?? []).some((member) => !member.problem);
+        wasAdding.current = (result.pending ?? []).some((member) => !member.problem && !member.dismissed);
       })
       .catch((e) => alive && setError(errorText(e, "load the repositories")));
     return () => {
@@ -142,6 +143,15 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
       .then(() => load())
       .catch((e) => setError(errorText(e, "cancel the clone")))
       .finally(() => setCancelling(""));
+  }
+  function dismissPending(path: string) {
+    if (dismissing) return;
+    setDismissing(path);
+    setError("");
+    void rpc("projects.members.dismiss", { project_id: project.id, path })
+      .then(() => load())
+      .catch((e) => setError(errorText(e, "dismiss the failure")))
+      .finally(() => setDismissing(""));
   }
   function toggleCopy(name: string) {
     const before = copy;
@@ -222,8 +232,10 @@ export function GroupRepositories({ project, onChanged }: { project: Project; on
             member={member}
             retrying={retrying}
             cancelling={cancelling === member.path}
+            dismissing={dismissing === member.path}
             onRetry={(copyLarge, shallow) => retryPending(copyLarge, shallow)}
             onCancel={() => cancelPending(member.path)}
+            onDismiss={() => dismissPending(member.path)}
           />
         ))}
         <ListRow
@@ -287,15 +299,42 @@ function PendingRow({
   member,
   retrying,
   cancelling,
+  dismissing,
   onRetry,
   onCancel,
+  onDismiss,
 }: {
   member: PendingMember;
   retrying: boolean;
   cancelling: boolean;
+  dismissing: boolean;
   onRetry: (copyLarge: boolean, shallow?: boolean) => void;
   onCancel: () => void;
+  onDismiss: () => void;
 }) {
+  if (member.dismissed) {
+    return (
+      <ListRow
+        title={member.name}
+        subtitle={GROUP_COPY.notAddedHere}
+        subtitleLines={1}
+        leading="shippingbox"
+        chips={
+          <View style={{ paddingTop: space.xs }}>
+            <Button
+              role="plain"
+              size="small"
+              busy={retrying}
+              label={`${GROUP_COPY.tryAgain} adding ${member.name}`}
+              onPress={() => onRetry(false)}
+            >
+              {GROUP_COPY.tryAgain}
+            </Button>
+          </View>
+        }
+      />
+    );
+  }
   if (!member.problem) {
     return (
       <ListRow
@@ -332,6 +371,9 @@ function PendingRow({
             </Button>
             <Button role="plain" size="small" busy={retrying} label={`${GROUP_COPY.shallowClone} ${member.name}`} onPress={() => onRetry(false, true)}>
               {GROUP_COPY.shallowClone}
+            </Button>
+            <Button role="plain" size="small" busy={dismissing} label={`${GROUP_COPY.dismissClone} the failure to add ${member.name}`} onPress={onDismiss}>
+              {GROUP_COPY.dismissClone}
             </Button>
           </View>
           <Details text={view.detail} />

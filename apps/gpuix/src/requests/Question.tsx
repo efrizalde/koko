@@ -236,7 +236,6 @@ function PreviewWell({ option, own, layout, expanded, onToggle, questionKey }: {
 /** Attach: an image file, a window capture or a file, the "Point for me" kinds. Uploads happen here; the card holds the result. */
 function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boolean; /** Six held already. */ full: boolean; onAdd: (item: UserInputAttachment) => void; onError: (message: string) => void; onTouch: () => void }) {
   const renderer = useGpuixRequired()
-  const k = useCardTokens()
   const [busy, setBusy] = useState(false)
   const child = useRef<ChildProcess | null>(null)
   useEffect(() => () => { child.current?.kill() }, [])
@@ -278,7 +277,7 @@ function AttachMenu({ disabled, full, onAdd, onError, onTouch }: { disabled: boo
   const button = (open: boolean) => (
     <Tip label={label} side="top" size={28} disabled={open}>
       <IconButton icon={G.paperclip} glyph={15} label={label} active={open} disabled={off} tabIndex={-1} testId="question-attach">
-        {busy ? <Spinner size={14} color={k.t.textSecondary} /> : undefined}
+        {busy ? <Spinner size={14} /> : undefined}
       </IconButton>
     </Tip>
   )

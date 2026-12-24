@@ -127,6 +127,55 @@ fn is_stall_abort(stderr: &str) -> bool {
     stderr.contains("Operation too slow")
 }
 
+/// How long to wait before the one retry of a command that tripped over a
+/// sibling worktree being registered (see
+/// [`is_worktree_registration_race`]): registration is a few small file
+/// writes, so a short pause is enough for it to finish.
+const REGISTRATION_RACE_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether a failed git command failed only because it read another
+/// worktree's registration files while that worktree was still being
+/// created: the `commondir` file exists but its content has not landed
+/// yet, or the new worktree's `HEAD` is not readable as an object yet.
+/// The match is exact, one fatal line of either shape with no other
+/// output beyond git's own `Preparing worktree` line and fetch's
+/// follow-up error, so a real failure (a hook that ran, a checkout that
+/// started, a corrupt repository) never reads as this race and is never
+/// retried. Nothing has been checked out when this fires, so retrying
+/// once after a pause cannot run a hook twice.
+fn is_worktree_registration_race(error: &str) -> bool {
+    // Errors from the checked runners read `git <args> failed: <stderr>`.
+    let stderr = error.split_once(" failed: ").map_or(error, |(_, rest)| rest);
+    let mut lines = stderr.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(mut line) = lines.next() else { return false };
+    if line.starts_with("Preparing worktree (") && line.ends_with(')') {
+        let Some(next) = lines.next() else { return false };
+        line = next;
+    }
+    if !is_registration_fatal(line) {
+        return false;
+    }
+    match lines.next() {
+        None => true,
+        // Fetch reports the aborted transfer after the fatal line.
+        Some(rest) => rest.starts_with("error: ") && rest.ends_with(" did not send all necessary objects") && lines.next().is_none(),
+    }
+}
+
+/// One fatal line of the registration race: reading a half-written
+/// `commondir`, or a half-registered worktree's `HEAD` as a bad object.
+fn is_registration_fatal(line: &str) -> bool {
+    if let Some(path) = line.strip_prefix("fatal: failed to read ").and_then(|rest| rest.strip_suffix("/commondir: Success")) {
+        let mut segments = path.rsplit(['/', '\\']);
+        let (Some(id), Some(parent)) = (segments.next(), segments.next()) else { return false };
+        return !id.is_empty() && parent == "worktrees";
+    }
+    if let Some(id) = line.strip_prefix("fatal: bad object worktrees/").and_then(|rest| rest.strip_suffix("/HEAD")) {
+        return !id.is_empty() && !id.contains(['/', '\\']);
+    }
+    false
+}
+
 /// A git command that ran past its limit and was stopped, tree and all.
 /// Typed so checkout callers can turn it into a clear, retryable failure
 /// instead of matching on message text.
@@ -519,6 +568,40 @@ pub fn simplify_path(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+/// Spellings of `path` that name the same folder: as written, and with
+/// its parent resolved, since git records a worktree under the resolved
+/// parent while a caller may hold a symlinked spelling of it. The folder
+/// itself may be gone, so only the parent can be resolved.
+fn path_spellings(path: &Path) -> Vec<String> {
+    fn normalized(path: &Path) -> String {
+        let text = simplify_path(path).to_string_lossy().replace('\\', "/");
+        let mut parts: Vec<&str> = Vec::new();
+        for part in text.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if parts.last().is_some_and(|last| *last != ".." && !last.ends_with(':')) => {
+                    parts.pop();
+                }
+                part => parts.push(part),
+            }
+        }
+        let joined = parts.join("/");
+        let joined = if text.starts_with('/') { format!("/{joined}") } else { joined };
+        #[cfg(windows)]
+        let joined = joined.to_lowercase();
+        joined
+    }
+    let mut spellings = vec![normalized(path)];
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = parent.canonicalize()
+    {
+        spellings.push(normalized(&parent.join(name)));
+    }
+    spellings.sort();
+    spellings.dedup();
+    spellings
 }
 
 /// An untracked path too large to snapshot.
@@ -951,9 +1034,19 @@ impl Repo {
     }
 
     /// Fetch every remote and prune branches deleted there. Never prompts: a
-    /// remote that needs credentials fails instead.
+    /// remote that needs credentials fails instead. A fetch that only
+    /// tripped over a sibling worktree being registered retries once
+    /// after a short pause; every other failure returns at once.
     pub async fn fetch_all(&self) -> Result<()> {
-        self.git_env(&["fetch", "--all", "--prune", "--quiet"], &[("GIT_TERMINAL_PROMPT", "0")]).await.map(|_| ())
+        let args = ["fetch", "--all", "--prune", "--quiet"];
+        match self.git_env(&args, &[("GIT_TERMINAL_PROMPT", "0")]).await {
+            Ok(_) => Ok(()),
+            Err(error) if is_worktree_registration_race(&format!("{error:#}")) => {
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+                self.git_env(&args, &[("GIT_TERMINAL_PROMPT", "0")]).await.map(|_| ())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The remote counterpart of a base branch: `(remote, branch on that
@@ -1020,9 +1113,22 @@ impl Repo {
             // The bound is the whole point: a slow remote delays creation by
             // at most this long, then the last fetched tip is used. The
             // bounded runner stops the fetch's whole tree (an ssh or
-            // credential helper included), not just git itself.
-            let _ =
-                self.output_with(&["fetch", "--quiet", "--no-tags", &remote, &refspec], &[("GIT_TERMINAL_PROMPT", "0")], Some(bound)).await;
+            // credential helper included), not just git itself. A fetch
+            // that only tripped over a sibling worktree being registered
+            // retries once inside the same bound, so a batch of thread
+            // starts still forks from the fresh tip.
+            let started = std::time::Instant::now();
+            let args = ["fetch", "--quiet", "--no-tags", &remote, &refspec];
+            let first = self.output_with(&args, &[("GIT_TERMINAL_PROMPT", "0")], Some(bound)).await;
+            if let Ok(out) = first
+                && !out.success
+                && is_worktree_registration_race(&out.stderr)
+                && let Some(remaining) = bound.checked_sub(started.elapsed() + REGISTRATION_RACE_PAUSE)
+                && !remaining.is_zero()
+            {
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+                let _ = self.output_with(&args, &[("GIT_TERMINAL_PROMPT", "0")], Some(remaining)).await;
+            }
         }
         if !fetch && self.rev_parse(&format!("refs/heads/{base}")).await.is_ok() {
             return base.to_string();
@@ -1338,7 +1444,7 @@ impl Repo {
 
     /// Paths a snapshot left out (see `snapshot`), from its commit message.
     pub async fn snapshot_skipped(&self, commit: &str) -> Result<Vec<String>> {
-        let message = self.git(&["log", "-1", "--format=%B", commit]).await?;
+        let message = self.git(&["log", "--no-show-signature", "-1", "--format=%B", commit]).await?;
         Ok(message
             .lines()
             .filter_map(|line| line.strip_prefix(SKIPPED_TRAILER))
@@ -2066,18 +2172,24 @@ impl Repo {
         env
     }
 
-    /// A worktree checkout whose first attempt gives up on a stalled
-    /// transfer (see [`STALL_LOW_SPEED_LIMIT`]) and retries once without
-    /// the low-speed limit, inside the same total `limit`: a dead socket
-    /// fails in about half a minute and the retry either finishes on a
-    /// slow-but-alive remote or surfaces git's error for creation to
-    /// show, instead of one attempt sitting on the socket until the
-    /// whole checkout timeout. `created_branch` names a branch the
-    /// attempt itself creates (`worktree add -b`): git removes the
-    /// folder when a checkout fails but leaves that branch, so it is
-    /// deleted before the retry recreates it. A stall can only happen
-    /// once checkout is running, so a pre-existing branch of that name
-    /// (which fails before any transfer) is never deleted here.
+    /// A worktree checkout with two narrow one-time retries inside the
+    /// same total `limit`. A stalled transfer (see
+    /// [`STALL_LOW_SPEED_LIMIT`]) retries once without the low-speed
+    /// limit: a dead socket fails in about half a minute and the retry
+    /// either finishes on a slow-but-alive remote or surfaces git's
+    /// error for creation to show, instead of one attempt sitting on
+    /// the socket until the whole checkout timeout. A failure that only
+    /// tripped over a sibling worktree being registered (see
+    /// [`is_worktree_registration_race`]) retries once after a short
+    /// pause, so starting several worktree threads at once does not
+    /// fail some of them. `created_branch` names a branch the attempt
+    /// itself creates (`worktree add -b`): git removes the folder when
+    /// a checkout fails but leaves that branch, so it is deleted before
+    /// a retry recreates it. A stall can only happen once checkout is
+    /// running, and the registration race only before it starts, so a
+    /// pre-existing branch of that name (which fails with its own
+    /// error) is never deleted here. Every other failure returns at
+    /// once with git's own message.
     async fn checkout_stall_retry(
         &self,
         args: &[&str],
@@ -2088,25 +2200,39 @@ impl Repo {
         let started = std::time::Instant::now();
         let limited = self.config_env(&[("http.lowSpeedLimit", STALL_LOW_SPEED_LIMIT), ("http.lowSpeedTime", STALL_LOW_SPEED_TIME)]);
         let limited: Vec<(&str, &str)> = limited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        let error = match self.checkout_env(args, limit, &limited, progress.clone()).await {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        };
-        if !is_stall_abort(&format!("{error:#}")) {
-            return Err(error);
-        }
-        if let Some((branch, expected, dir)) = created_branch {
-            // Git removed the folder when the checkout failed; the branch
-            // goes only if it is still the one this attempt created.
-            self.delete_created_branch(branch, expected, Some(dir)).await;
-        }
-        let remaining = limit.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(error);
-        }
         let unlimited = self.config_env(&[("http.lowSpeedLimit", "0"), ("http.lowSpeedTime", "0")]);
         let unlimited: Vec<(&str, &str)> = unlimited.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        self.checkout_env(args, remaining, &unlimited, progress).await
+        let mut race_retried = false;
+        let mut stall_retried = false;
+        loop {
+            // The retries share the checkout's total time budget.
+            let remaining = limit.saturating_sub(started.elapsed());
+            let env = if stall_retried { &unlimited } else { &limited };
+            let error = match self.checkout_env(args, remaining, env, progress.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            };
+            let text = format!("{error:#}");
+            if !race_retried && is_worktree_registration_race(&text) {
+                race_retried = true;
+                // Pause first: the sibling registration has to finish
+                // before the branch cleanup below can list worktrees.
+                tokio::time::sleep(REGISTRATION_RACE_PAUSE).await;
+            } else if !stall_retried && is_stall_abort(&text) {
+                stall_retried = true;
+            } else {
+                return Err(error);
+            }
+            if let Some((branch, expected, dir)) = created_branch {
+                // Git removed the folder when the checkout failed; the
+                // branch goes only if it is still the one this attempt
+                // created.
+                self.delete_created_branch(branch, expected, Some(dir)).await;
+            }
+            if limit.saturating_sub(started.elapsed()).is_zero() {
+                return Err(error);
+            }
+        }
     }
 
     /// Changed files with their porcelain codes, untracked files listed one by one.
@@ -2134,7 +2260,7 @@ impl Repo {
             return Ok(Vec::new());
         }
         let count = limit.max(1).to_string();
-        let out = self.git(&["log", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
+        let out = self.git(&["log", "--no-show-signature", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
         Ok(out
             .lines()
             .filter_map(|line| {
@@ -2159,8 +2285,18 @@ impl Repo {
         const START: &str = "\x1e";
         let count = limit.max(1).to_string();
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
-        let out =
-            self.git(&["log", "-n", &count, "-M", "--name-status", &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"), &range]).await?;
+        let out = self
+            .git(&[
+                "log",
+                "--no-show-signature",
+                "-n",
+                &count,
+                "-M",
+                "--name-status",
+                &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"),
+                &range,
+            ])
+            .await?;
         let mut entries = Vec::new();
         for block in out.split(START).filter(|block| !block.trim().is_empty()) {
             let (header, files) = block.split_once('\n').unwrap_or((block, ""));
@@ -2373,7 +2509,9 @@ impl Repo {
     /// so one hung checkout fails visibly and frees creation for the chats
     /// queued behind it instead of holding them forever. A transfer that
     /// stalls on a dead socket gives up far sooner and retries once
-    /// without the low-speed limit (see [`Repo::checkout_stall_retry`]).
+    /// without the low-speed limit, and a start that only tripped over
+    /// a sibling worktree being registered retries once after a short
+    /// pause (see [`Repo::checkout_stall_retry`]).
     pub async fn worktree_add(&self, path: &Path, branch: &str, start: Option<&str>) -> Result<()> {
         self.worktree_add_within(path, branch, start, CHECKOUT_TIMEOUT).await
     }
@@ -2480,10 +2618,52 @@ impl Repo {
         self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, Some(progress)).await
     }
 
-    /// Forget worktrees whose directory no longer exists (`git worktree prune`).
+    /// Forget the registration of the one worktree at `path` when its
+    /// folder is gone, so its branch can be reused or judged. Other
+    /// missing registrations stay: a worktree on an unplugged drive
+    /// looks deleted, and clearing an unrelated one must not forget it,
+    /// which is why this is not `git worktree prune`. The folder itself
+    /// is never deleted, not even an empty one, and a folder whose
+    /// `.git` is still there keeps its registration, as does a locked
+    /// one. No registration for `path` is already the wanted state.
     /// Bounded: it runs in checkout cleanup (see [`Repo::delete_branch`]).
-    pub async fn worktree_prune(&self) -> Result<()> {
-        self.git_checked(&["worktree", "prune"], PLUMBING_TIMEOUT).await.map(|_| ())
+    pub async fn worktree_forget_missing(&self, path: &Path) -> Result<()> {
+        let target = if path.is_absolute() { path.to_path_buf() } else { self.workdir.join(path) };
+        if target.join(".git").exists() {
+            return Ok(());
+        }
+        let common = self.git_checked(&["rev-parse", "--git-common-dir"], PLUMBING_TIMEOUT).await?.stdout;
+        let common = PathBuf::from(common.trim());
+        let common = if common.is_absolute() { common } else { self.workdir.join(common) };
+        let mut entries = match tokio::fs::read_dir(common.join("worktrees")).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error).context("read worktree registrations"),
+        };
+        let wanted = path_spellings(&target);
+        while let Some(entry) = entries.next_entry().await.context("read worktree registrations")? {
+            let registration = entry.path();
+            if registration.join("locked").exists() {
+                continue;
+            }
+            let Ok(gitdir) = tokio::fs::read_to_string(registration.join("gitdir")).await else { continue };
+            let gitdir = gitdir.trim();
+            let Some(owner) = gitdir.strip_suffix("/.git").or_else(|| gitdir.strip_suffix("\\.git")) else { continue };
+            if !path_spellings(Path::new(owner)).iter().any(|spelling| wanted.contains(spelling)) {
+                continue;
+            }
+            // The folder may have come back while we looked. Its files
+            // are never deleted here, and an intact checkout keeps its
+            // registration.
+            if target.join(".git").exists() {
+                return Ok(());
+            }
+            tokio::fs::remove_dir_all(&registration)
+                .await
+                .with_context(|| format!("forget the missing worktree at {}", target.display()))?;
+            return Ok(());
+        }
+        Ok(())
     }
 
     /// Remove a worktree. Bounded by [`CHECKOUT_TIMEOUT`]: deleting a very
@@ -3506,7 +3686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worktree_prune_forgets_a_deleted_worktree_so_its_branch_can_be_judged() {
+    async fn forgetting_a_deleted_worktree_lets_its_branch_be_judged() {
         let (dir, repo) = init_repo().await;
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         repo.git(&["add", "."]).await.unwrap();
@@ -3516,11 +3696,53 @@ mod tests {
         repo.worktree_add(&path, "koko/x", None).await.unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
-        repo.worktree_prune().await.unwrap();
+        repo.worktree_forget_missing(&path).await.unwrap();
         assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
         // The branch survives and, with no commits of its own, is an ancestor of HEAD.
         assert!(repo.is_ancestor("koko/x", "HEAD").await.unwrap());
         repo.delete_branch("koko/x", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_missing_worktree_leaves_the_other_registered() {
+        let (_dir, repo) = committed_repo().await;
+        let parent = tempfile::tempdir().unwrap();
+        let one = parent.path().join("one");
+        let two = parent.path().join("two");
+        repo.worktree_add(&one, "koko/one", None).await.unwrap();
+        repo.worktree_add(&two, "koko/two", None).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        std::fs::remove_dir_all(&two).unwrap();
+
+        repo.worktree_forget_missing(&one).await.unwrap();
+        let list = repo.git(&["worktree", "list", "--porcelain"]).await.unwrap();
+        assert!(!list.contains("koko/one"), "{list}");
+        // The other missing registration stays, so its branch stays held.
+        assert!(list.contains("koko/two"), "{list}");
+        assert!(repo.delete_branch("koko/two", true).await.is_err());
+        // Restoring the cleared one reuses its branch.
+        repo.worktree_add_existing(&one, "koko/one").await.unwrap();
+        assert_eq!(std::fs::read_to_string(one.join("a.txt")).unwrap(), "one\n");
+
+        // An empty folder where the other worktree was is not deleted,
+        // but its stale registration is forgotten, so restore can reuse
+        // the folder and the branch.
+        std::fs::create_dir(&two).unwrap();
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(two.is_dir());
+        assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        repo.worktree_add_existing(&two, "koko/two").await.unwrap();
+
+        // A folder that still exists intact is never cleared.
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        assert_eq!(std::fs::read_to_string(two.join("a.txt")).unwrap(), "one\n");
+
+        // A locked missing worktree stays registered, as with prune.
+        repo.git(&["worktree", "lock", &one.to_string_lossy()]).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        repo.worktree_forget_missing(&one).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/one"));
     }
 
     async fn committed_repo() -> (tempfile::TempDir, Repo) {
@@ -3956,7 +4178,7 @@ mod group_tests {
         // made: the same branch and folder now check out normally.
         let _ = repo.worktree_remove(&wt, true).await;
         let _ = std::fs::remove_dir_all(&wt);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(&wt).await;
         let _ = repo.delete_branch("koko/hung", true).await;
         repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
@@ -4002,6 +4224,127 @@ mod group_tests {
         let error = stalling(stall_always).worktree_add(&dir.path().join("wt2"), "koko/stall-again", None).await.unwrap_err();
         assert!(error.to_string().contains("Operation too slow"), "{error}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "the retry is capped at one");
+    }
+
+    /// Only the exact registration race reads as retryable: a half-written
+    /// sibling `commondir`, or its `HEAD` as a bad object, with no other
+    /// output. Anything else is a real failure and keeps its own error.
+    #[test]
+    fn only_the_registration_race_reads_as_retryable() {
+        // Worktree creation beside a sibling being registered.
+        assert!(is_worktree_registration_race(
+            "git worktree add --no-track -b koko/x /tmp/wt HEAD failed: Preparing worktree (new branch 'koko/x')\n\
+             fatal: failed to read .git/worktrees/wt5/commondir: Success"
+        ));
+        assert!(is_worktree_registration_race("fatal: failed to read /repo/.git/worktrees/wt5/commondir: Success"));
+        // Fetch beside the same registration, both shapes git reports.
+        assert!(is_worktree_registration_race(
+            "git fetch --all --prune --quiet failed: fatal: failed to read .git/worktrees/wt5/commondir: Success\n\
+             error: /tmp/origin.git did not send all necessary objects"
+        ));
+        assert!(is_worktree_registration_race(
+            "fatal: bad object worktrees/wt9/HEAD\nerror: https://example.invalid/repo.git did not send all necessary objects"
+        ));
+        // Genuine failures, and race words with anything else around them.
+        assert!(!is_worktree_registration_race("Preparing worktree (new branch 'koko/x')\nfatal: a branch named 'koko/x' already exists"));
+        assert!(!is_worktree_registration_race("fatal: failed to read .git/worktrees/wt5/commondir: Permission denied"));
+        assert!(!is_worktree_registration_race("fatal: failed to read .git/config: Success"));
+        assert!(!is_worktree_registration_race("fatal: bad object HEAD"));
+        assert!(!is_worktree_registration_race("fatal: bad object worktrees/wt9/index"));
+        assert!(!is_worktree_registration_race(
+            "Preparing worktree (new branch 'koko/x')\nUpdating files:  50% (1/2)\nfatal: failed to read .git/worktrees/wt5/commondir: Success"
+        ));
+        assert!(!is_worktree_registration_race(
+            "fatal: failed to read .git/worktrees/wt5/commondir: Success\nfatal: could not read from remote repository"
+        ));
+        assert!(!is_worktree_registration_race(""));
+    }
+
+    /// A sibling worktree caught mid-registration: its folder and
+    /// `gitdir` exist, its `commondir` is still empty. The returned
+    /// path is the `commondir` to complete registration with.
+    fn half_registered_sibling(dir: &Path) -> PathBuf {
+        let registration = dir.join(".git/worktrees/half");
+        std::fs::create_dir_all(&registration).unwrap();
+        std::fs::write(registration.join("gitdir"), dir.join("half/.git").to_string_lossy().as_bytes()).unwrap();
+        let commondir = registration.join("commondir");
+        std::fs::write(&commondir, "").unwrap();
+        commondir
+    }
+
+    /// Finish the sibling registration shortly, the way the sibling
+    /// creation that was mid-write would.
+    fn finish_registration_soon(commondir: PathBuf) {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = std::fs::write(&commondir, "../..\n");
+        });
+    }
+
+    /// A worktree start that trips over a sibling being registered
+    /// retries once and starts, recreating the branch the failed
+    /// attempt left behind. A genuine error still fails at once with
+    /// git's own message.
+    #[tokio::test]
+    async fn worktree_add_retries_once_past_a_registering_sibling() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        finish_registration_soon(half_registered_sibling(dir.path()));
+        let wt = dir.path().join("wt");
+        repo.worktree_add(&wt, "koko/race", None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+
+        // The same branch again is a genuine error, not the race.
+        let error = repo.worktree_add(&dir.path().join("wt2"), "koko/race", None).await.unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert!(!dir.path().join("wt2").exists());
+    }
+
+    /// Ten worktree starts at once in one repository all start.
+    #[tokio::test]
+    async fn ten_simultaneous_worktree_adds_all_start() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let mut starts = tokio::task::JoinSet::new();
+        for index in 0..10 {
+            let root = dir.path().to_path_buf();
+            starts.spawn(async move {
+                Repo::new(&root).worktree_add(&root.join(format!("wt{index}")), &format!("koko/batch-{index}"), None).await
+            });
+        }
+        while let Some(start) = starts.join_next().await {
+            start.unwrap().unwrap();
+        }
+        for index in 0..10 {
+            assert_eq!(std::fs::read_to_string(dir.path().join(format!("wt{index}/a.txt"))).unwrap(), "one\n");
+        }
+    }
+
+    /// A fetch beside a sibling being registered retries once and
+    /// completes; a fetch with a genuine error keeps that error.
+    #[tokio::test]
+    async fn fetch_retries_once_past_a_registering_sibling() {
+        let (dir, repo) = init_repo().await;
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let origin = dir.path().join("origin.git");
+        repo.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]).await.unwrap();
+        repo.git(&["remote", "add", "origin", origin.to_str().unwrap()]).await.unwrap();
+        repo.fetch_all().await.unwrap();
+
+        finish_registration_soon(half_registered_sibling(dir.path()));
+        repo.fetch_all().await.unwrap();
+
+        repo.git(&["remote", "set-url", "origin", dir.path().join("gone.git").to_str().unwrap()]).await.unwrap();
+        let error = repo.fetch_all().await.unwrap_err();
+        assert!(error.to_string().contains("gone.git"), "{error}");
     }
 
     /// The low-speed config is appended after config already in effect,

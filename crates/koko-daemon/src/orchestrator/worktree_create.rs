@@ -126,7 +126,9 @@ impl Orchestrator {
                 let _ = repo.worktree_remove(dir, true).await;
                 let _ = std::fs::remove_dir_all(dir);
             }
-            let _ = repo.worktree_prune().await;
+            if let Some(dir) = dir {
+                let _ = repo.worktree_forget_missing(dir).await;
+            }
             if let (Some(branch), Some(expected)) = (branch, expected) {
                 repo.delete_created_branch(branch, expected, dir.as_deref()).await;
             }

@@ -1,3 +1,4 @@
+import { Working } from './kit/Working.tsx'
 import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
@@ -64,7 +65,6 @@ import {
   THREAD_ASIDE_FEATURE,
 } from '../../../packages/koko-client/src/types.ts'
 import { Icon } from './icons.tsx'
-import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
 import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
@@ -3275,21 +3275,13 @@ export function SendButton({ running, stopping, sending, canSend, steering, disa
   return (
     <Tip label={label}>
       <RoundButton fill={colors.bg} motion={running ? 'stopGeneration' : 'send'} testId={running ? 'stop' : 'send'} ariaLabel={label} disabled={stopping || (running ? false : !canSend)} onClick={running ? onStop : onSubmit}>
-        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the shared-clock loader. */}
+        {/* `IconSwap` arrow ↔ spinner while sending or stopping, arrow ↔ stop square while the thread runs; the spinner is the busy ring. */}
         <SwapOnChange kind="icon" active={stopping ? 'stopping' : running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
-          {stopping || sending ? <MatrixLoader rgb={rgbOf(glyph)} alpha={1} gap={1.5} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
+          {stopping || sending ? <Spinner size={16} color={glyph} label={stopping ? 'Stopping' : 'Sending'} /> : running ? <Icon set="current" source={G.stopOutline} size={16} color={glyph} /> : <Icon set="current" name="send" size={20} color={glyph} />}
         </SwapOnChange>
       </RoundButton>
     </Tip>
   )
-}
-
-/** `#rrggbb` or `rgb(r, g, b)` as a tuple (the loader's dot colour on the ink button). */
-function rgbOf(color: string): [number, number, number] {
-  const hex = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i)
-  if (hex) return [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16)]
-  const [r = 0, g = 0, b = 0] = (color.match(/[\d.]+/g) ?? []).map(Number)
-  return [r, g, b]
 }
 
 function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, onMouseLeave, onMouseDown, onFocus, onBlur, onKeyDown, testId, ariaLabel }: {
@@ -3467,10 +3459,7 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
       ))}
       {uploading > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 4, paddingRight: 4, height: 24 }}>
-          <MatrixLoader />
-          <Label color={t.textSecondary} size={12}>
-            Uploading…
-          </Label>
+          <Working mark="upload" size={12} label="Uploading" />
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}

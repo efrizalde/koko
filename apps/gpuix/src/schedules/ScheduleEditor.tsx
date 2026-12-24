@@ -48,7 +48,7 @@ import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { localParts, timingFor } from './proposalTiming.ts'
 import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, pausedTitle, presetOf, proposalReview, repoReview, summaryParts, waitingTitle, type Preset } from './format.ts'
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, markScheduleSeen, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
-import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
+import { draftFor, draftZone, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 import { agentLabel, modelAfterAgentPick } from './templates.ts'
 
@@ -108,6 +108,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const creating = useSchedules((s) => s.creating)
   const target = creating?.target
   const timeZone = useSchedules((s) => s.timeZone)
+  const timeZones = useSchedules((s) => s.timeZones)
   const projects = useApp((s) => s.projects).filter((p) => p.id !== '00000000-0000-0000-0000-000000000000')
   const connection = useApp((s) => s.status)
   const providers = useComposer((s) => s.providers)
@@ -136,7 +137,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       permission_mode: target?.thread.permission_mode ?? settings?.default_permission_mode ?? 'supervised',
       machine: target?.holder ? { kind: 'fixed', machine_id: target.holder, name: machineHub().set.displayName(target.holder) } : { kind: 'home' },
       timing,
-      time_zone: scheduleState().timeZone,
+      time_zone: draftZone({ editing: false, keeper: target?.holder ?? '', current: scheduleState().timeZone, zones: scheduleState().timeZones }),
       thread_policy: target ? 'continue' : 'new_each',
       delivery: 'queue',
       missed: missedDefaultForKind(timing.kind),
@@ -181,6 +182,14 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     const timing = timingFor(next, draft.timing)
     patch({ timing, ...(schedule ? {} : { missed: missedDefaultForKind(timing.kind) }) })
   }
+  // A new schedule's zone follows its keeper, including a keeper that answers after the form opened.
+  // There is no zone control to override, and an existing schedule never takes this path.
+  useEffect(() => {
+    if (schedule) return
+    const keeper = target?.holder ?? homeFor(draft.machine, undefined, machinesNow())
+    const zone = draftZone({ editing: false, keeper, current: draft.time_zone, zones: timeZones })
+    if (zone !== draft.time_zone) setDraft((d) => ({ ...d, time_zone: zone }))
+  }, [schedule, target?.holder, draft.machine, draft.time_zone, timeZones, machines])
 
   // ---- the timing preview: the next three times, or why the timing isn't valid ----
   const [preview, setPreview] = useState<{ times: string[]; error?: string | null } | null>(null)
@@ -430,7 +439,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
           </CardRow>
         </> : <>
         <CardRow icon={N.laptop} label="Computer" testId="schedule-runs-on">
-          <MachinePicker value={draft.machine} projectName={projectName} onChange={(machine) => patch({ machine })} />
+          <MachinePicker value={draft.machine} projectName={projectName} onChange={(machine) => patch({ machine, time_zone: draftZone({ editing: !!schedule, keeper: homeFor(machine, undefined, machinesNow()), current: draft.time_zone, zones: timeZones }) })} />
         </CardRow>
         <CardRow icon={N.folder} label="Project" divided>
           <ProjectPickChip projectId={draft.project_id || null} projects={projects} onPick={(project_id) => patch({ project_id })} />
@@ -537,7 +546,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
           {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
-          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.clock} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
+          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
             {schedule ? 'Save changes' : 'Create schedule'}
           </Button>
         </div>

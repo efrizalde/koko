@@ -1317,6 +1317,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               threadId={id}
               machineName={connection.name}
               machineOpen={connection.open}
+              historySeq={snapshot.lastSeq}
               onJump={jumpToFindHit}
               onClose={closeFind}
               sent={sentEntries(rows)}

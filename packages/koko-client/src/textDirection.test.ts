@@ -10,6 +10,12 @@ test("prose takes the direction of most of its letters, not its first word", () 
   expect(majorityDirection("Ship it on Friday")).toBe("ltr");
 });
 
+test("a draft keeps its direction on a fresh empty line", () => {
+  expect(majorityDirection("مرحبا بالعالم\n\n")).toBe("rtl");
+  expect(majorityDirection("שלום עולם\n")).toBe("rtl");
+  expect(majorityDirection("hello world\n\n")).toBe("ltr");
+});
+
 test("code and URLs do not count toward the decision", () => {
   expect(majorityDirection("هل تريد تشغيل `npm run build --workspace=desktop` الآن")).toBe("rtl");
   expect(majorityDirection("ראה https://example.com/some/long/english/path בבקשה")).toBe("rtl");

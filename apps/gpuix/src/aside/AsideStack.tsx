@@ -1,10 +1,10 @@
 // The side-question cards above a thread's composer (`/btw`, `aside/store.ts`): the question, then the helper model's
 // answer from the transcript, a spinner while it reads, or the failure with Ask again. A card says plainly that the
 // agent never saw the question, so nobody waits on the agent to act on it.
+import { Working } from '../kit/Working.tsx'
 import { Icon } from '../icons.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Button } from '../kit/Button.tsx'
-import { Spinner } from '../kit/Spinner.tsx'
 import { describe } from '../problems/describe.ts'
 import { StackedPanel } from '../transcript/Requests.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
@@ -41,8 +41,7 @@ function AsideCard({ aside, index, ask }: { aside: Aside; index: number; ask: (q
         </div>
         {aside.state === 'asking' && (
           <div testId="aside-asking" role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 22, minHeight: 20 }}>
-            <Spinner size={12} color={t.textSecondary} label="Answering" />
-            <Label color={t.textSecondary} size={12}>Reading the transcript…</Label>
+            <Working size={12} label="Reading the transcript" />
           </div>
         )}
         {aside.state === 'answered' && (

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { actOnThreadFile } from './threadFiles.ts'
 // A Markdown image in an agent reply (`![Caption](.screenshots/shot.png)`). Native Markdown paints images as links, so
 // image lines are split out (`splitImages`) and drawn here. A local reference loads through the daemon's
@@ -177,7 +178,7 @@ export function ImageCard({ label, reason, loading = false, onRetry, onReveal, t
         <Icon source={T.eye} size={14} color={muted(t)} />
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>
       </div>
-      <Label color={muted(t)} size={12} lineHeight={16}>{loading ? 'Loading image…' : reason ?? ''}</Label>
+      {loading ? <Working size={12} lineHeight={16} label="Loading image" /> : <Label color={muted(t)} size={12} lineHeight={16}>{reason ?? ''}</Label>}
       {(onRetry || onReveal) && <div style={{ display: 'flex', gap: 8 }}>
         {onRetry && <Button size="sm" testId={`${testId}-retry`} onClick={onRetry}>Retry</Button>}
         {onReveal && <Button variant="ghost" size="sm" testId="thread-image-reveal" onClick={onReveal}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}

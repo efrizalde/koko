@@ -1,5 +1,6 @@
 // Settings → Projects (#297): what happens when a project's threads settle, and its worktrees' disk use with
 // "Clean build output". Sizes load row by row after the list, so a large worktree never holds up the page.
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import { DEFAULT_BUILD_OUTPUT_FOLDERS, type CleanupWorktree, type CleanupWorktreeCleanResult, type CleanupWorktreeUsage, type SettleAfter, type ThreadCleanupSettings } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
@@ -82,7 +83,7 @@ function Worktrees({ projectId }: { projectId: string }) {
   const list = useResource('cleanup.worktrees', { project_id: projectId })
   const worktrees = list.data?.worktrees ?? []
   if (list.error) return <Section id="project-worktrees" title="Worktrees"><Row title="Koko couldn’t list this project’s worktrees" description="Reopen this page to try again." /></Section>
-  if (!list.data) return <Section id="project-worktrees" title="Worktrees"><Row title="Reading worktrees…" /></Section>
+  if (!list.data) return <Section id="project-worktrees" title="Worktrees"><Row title="" description={<Working size={14} label="Reading worktrees" />} /></Section>
   if (worktrees.length === 0) return <Section id="project-worktrees" title="Worktrees"><Row title="No worktrees" description="Threads that use a worktree show here with the space they take." /></Section>
   return <Section id="project-worktrees" title="Worktrees">{worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}</Section>
 }

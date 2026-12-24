@@ -60,7 +60,7 @@ import { markUserInput } from './platform/userInput.ts'
 import { EASE, HOVER_FADE_ROOT, Rise } from './motion/kit.tsx'
 import { drawerSlide } from './shell/motion.ts'
 import { usePanelDurationMs } from './motion/panelDuration.ts'
-import { EXIT, Presence } from './motion/Presence.tsx'
+import { exitsInstantly, Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
 import { Sidebar } from './Sidebar.tsx'
@@ -74,7 +74,7 @@ import { startTurnAnnouncer } from './shell/turnAnnounce.ts'
 import { TurnAnnouncer } from './shell/TurnAnnouncer.tsx'
 import { startRequestProgress } from './requests/progress.ts'
 import { startFollowWatch } from './pulls/follow.ts'
-import { ConnectionShield, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
+import { ConnectionShield, useWelcome, Welcome } from './shell/Connection.tsx'
 import { MemoryBanner } from './shell/MemoryBanner.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
@@ -173,7 +173,22 @@ function Workspace() {
   const [panelMounted, setPanelMounted] = useState(panelOpen)
   if (panelOpen && !panelMounted) setPanelMounted(true)
   const panelMs = usePanelDurationMs()
-  const still = REDUCED_MOTION || instant || panelMs === 0
+  const [lastToggle, setLastToggle] = useState({ open: settingsOpen, keyboard: false, closed: false, leaving: false })
+  const instantPanel = REDUCED_MOTION || instant || panelMs === 0
+  // Capture the input method on the toggle, including the first commit. A later
+  // pointer move or keypress must not restart the exit or re-hide the chat.
+  const toggle = lastToggle.open === settingsOpen ? lastToggle : {
+    open: settingsOpen,
+    keyboard: getNav().keyboardNav,
+    closed: !settingsOpen,
+    leaving: shell && !getNav().keyboardNav && !settingsOpen && page === 'home' && !instantPanel && !exitsInstantly(SETTINGS_EXIT),
+  }
+  if (toggle !== lastToggle) setLastToggle(toggle)
+  // Settings covers both columns. Restore the sidebar at its final width and
+  // bring the composer back with it. The dock waits for the exit.
+  const returning = toggle.leaving && page === 'home'
+  const showPage = !settingsOpen && !returning
+  const still = instantPanel || settingsOpen || returning
   if (still && !panelOpen && panelMounted) setPanelMounted(false)
   // Opening mounts the panel's content before the width animates, and the slide itself starts two frames
   // after that mount: the first layout of the panel's rows can outlast the whole slide on a slow machine,
@@ -183,13 +198,14 @@ function Workspace() {
   // Instant paths (Reduce Motion, keyboard toggles, a 0 ms setting) skip the wait.
   const [slidePhase, setSlidePhase] = useState(panelOpen ? 2 : 0)
   if (!panelOpen && slidePhase !== 0) setSlidePhase(0)
+  if (panelOpen && still && slidePhase !== 2) setSlidePhase(2)
   useEffect(() => {
     if (!panelOpen || !panelMounted || slidePhase >= 2) return
     const id = setTimeout(() => setSlidePhase((phase) => phase + 1), 0)
     return () => clearTimeout(id)
   }, [panelOpen, panelMounted, slidePhase])
   const slideArmed = slidePhase >= 2
-  const animateWidth = panelOpen && panelMounted && (still || slideArmed) ? sidebarWidth : 0
+  const animateWidth = panelOpen && (still || (panelMounted && slideArmed)) ? sidebarWidth : 0
   const atTarget = animateWidth === (panelOpen ? sidebarWidth : 0)
   const edge = t.cardEdge
 
@@ -234,12 +250,12 @@ function Workspace() {
       {singleFill && <FrameFill color={fills.frame} corners />}
       {t.scope === 'window' && fills.sidebar !== 'rgba(0, 0, 0, 0)' && <FrameFill color={fills.sidebar} />}
       {shell && <>
-      <TitleBar panelOpen={panelOpen} panelSlideOpen={panelOpen && (still || slideArmed)} />
+      <TitleBar instant={still} panelOpen={panelOpen} panelSlideOpen={panelOpen && (still || slideArmed)} />
       <div style={{ display: 'flex', position: 'absolute', left: 0, right: 0, bottom: 0, top: TITLEBAR, paddingRight: INSET, paddingBottom: INSET }}>
         <NavRail />
         {/* One rounded clipping boundary owns every workspace surface, including
             split panes and the narrow-window dock overlay (kit.css:172-198). */}
-        <div testId="workspace-card" style={{ display: 'flex', flexGrow: 1, minWidth: 0, borderRadius: CARD_RADIUS, overflow: 'hidden' }}>
+        <div testId="workspace-card" style={{ position: 'relative', display: 'flex', flexGrow: 1, minWidth: 0, borderRadius: CARD_RADIUS, overflow: 'hidden' }}>
           <motion.div
             testId="sidebar-panel"
             // An explicit starting width, like the dock's: the panel's content mounts as it opens, which
@@ -272,9 +288,9 @@ function Workspace() {
                 borderColor: edge,
               }}
             >
-              {(panelOpen || panelMounted) && (
+              {!settingsOpen && (panelOpen || panelMounted) && (
                 <ErrorBoundary label="the sidebar" compact>
-                  {page === 'tasks' ? <TasksSidebar /> : page === 'schedules' ? <SchedulesSidebar /> : <Sidebar />}
+                  {page === 'tasks' ? <TasksSidebar /> : page === 'schedules' ? <SchedulesSidebar /> : <Sidebar returning={returning} />}
                 </ErrorBoundary>
               )}
             </div>
@@ -299,16 +315,34 @@ function Workspace() {
           >
             <div style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
-            <PageArea page={page} settingsOpen={settingsOpen} welcome={welcome} />
+            {!settingsOpen && (
+              <PageEnter page={page} entry={toggle.closed && !toggle.keyboard}>
+                <ErrorBoundary label="this page" key={page}>
+                  {welcome ? <Welcome kind={welcome} /> : <PageView page={page} returning={returning} />}
+                </ErrorBoundary>
+              </PageEnter>
+            )}
             <MemoryBanner />
             </div>
             {/* Settings covers the workspace, dock included, as on the desktop. */}
-            {!settingsOpen && <Dock sidebarOpen={panelOpen} />}
-            {!settingsOpen && page === 'home' && <ComputerLiveView />}
+            {showPage && <Dock sidebarOpen={panelOpen} />}
+            {showPage && page === 'home' && <ComputerLiveView />}
             <PreviewIntegration />
             </div>
           </div>
-          {panelOpen && <SidebarResizeHandle />}
+          {panelOpen && !returning && <SidebarResizeHandle />}
+          {/* Keep Settings at full width while the workspace columns change underneath. */}
+          <Presence
+            show={settingsOpen}
+            onGone={() => { if (toggle.leaving) setLastToggle({ ...toggle, leaving: false }) }}
+            enter={toggle.keyboard ? undefined : SETTINGS_ENTER()}
+            exit={toggle.keyboard ? { ...SETTINGS_EXIT, duration: 0 } : SETTINGS_EXIT}
+            style={{ position: 'absolute', left: 0.6, right: 0.6, top: 0.6, bottom: 0.6 }}
+          >
+            <ErrorBoundary label="this page" key="settings">
+              <SettingsScreen />
+            </ErrorBoundary>
+          </Presence>
         </div>
       </div>
       </>}
@@ -364,57 +398,25 @@ const SETTINGS_ENTER = (): PaintTransformProps | undefined => {
 const SETTINGS_EXIT = { to: { opacity: 0, translateX: 6 }, duration: 0.12 } as const
 
 /**
- * The page on screen. A switch from the rail or a menu rises in like `t-section-enter` (6px, 250 ms smooth-out); the first page,
- * and switches from a shortcut, appear at once. Settings is a layer over it: opened or closed by the pointer it slides in and
- * out (the workspace page rises in as it leaves); by ⌘, or Escape it appears and goes at once.
- */
-function PageArea({ page, settingsOpen, welcome }: { page: Page; settingsOpen: boolean; welcome: WelcomeKind | null }) {
-  // The latest settings toggle: was it the keyboard, and did settings just close (the workspace page then enters)?
-  const [toggle, setToggle] = useState({ open: settingsOpen, keyboard: false, closed: false })
-  if (toggle.open !== settingsOpen) setToggle({ open: settingsOpen, keyboard: getNav().keyboardNav, closed: !settingsOpen })
-  return (
-    <>
-      {!settingsOpen && (
-        <PageEnter page={page} entry={toggle.closed && !toggle.keyboard}>
-          <ErrorBoundary label="this page" key={page}>
-            {welcome ? <Welcome kind={welcome} /> : <PageView page={page} />}
-          </ErrorBoundary>
-        </PageEnter>
-      )}
-      <Presence
-        show={settingsOpen}
-        enter={toggle.keyboard ? undefined : SETTINGS_ENTER()}
-        exit={toggle.keyboard ? { ...SETTINGS_EXIT, duration: 0 } : SETTINGS_EXIT}
-        style={settingsOpen ? { flexGrow: 1, minHeight: 0 } : { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}
-      >
-        <ErrorBoundary label="this page" key="settings">
-          <SettingsScreen />
-        </ErrorBoundary>
-      </Presence>
-    </>
-  )
-}
-
-/**
  * A page switch from the rail or a menu rises in like `t-section-enter` (6px,
  * 250 ms smooth-out). The first page, and switches from a shortcut, appear at once.
  * `entry`: the page was just uncovered by closing settings with the pointer.
  */
-function PageEnter({ page, entry = false, children }: { page: string; entry?: boolean; children: ReactNode }) {
-  const [shown, setShown] = useState({ page, play: entry })
-  if (shown.page !== page) setShown({ page, play: !getNav().keyboardNav })
+function PageEnter({ page, entry, children }: { page: string; entry: boolean; children: ReactNode }) {
+  const [shown, setShown] = useState({ page, play: entry, homeEntry: entry && page === 'home' })
+  if (shown.page !== page) setShown({ page, play: !getNav().keyboardNav, homeEntry: false })
   return (
-    <Rise key={shown.page} kind="section" play={shown.play && shown.page === page} style={{ flexGrow: 1, minHeight: 0 }}>
+    <Rise key={shown.page} kind={shown.homeEntry ? 'surface' : 'section'} play={shown.play && shown.page === page} style={{ flexGrow: 1, minHeight: 0 }}>
       {children}
     </Rise>
   )
 }
 
 /** The rail destination's page. */
-function PageView({ page }: { page: Page }) {
+function PageView({ page, returning }: { page: Page; returning: boolean }) {
   switch (page) {
     case 'home':
-      return <SplitWorkspace><HomePage /></SplitWorkspace>
+      return <SplitWorkspace><SubagentPageMotion><ConversationPage returning={returning} /></SubagentPageMotion></SplitWorkspace>
     case 'notes': return <NotesPage />
     case 'tasks': return <TasksPage />
     case 'schedules': return <SchedulesPage />
@@ -427,14 +429,10 @@ function PageView({ page }: { page: Page }) {
   }
 }
 
-function HomePage() {
-  return <SubagentPageMotion><ConversationPage /></SubagentPageMotion>
-}
-
-function ConversationPage() {
+function ConversationPage({ returning }: { returning: boolean }) {
   const selectedId = useApp((s) => s.selectedId)
   if (!selectedId) return <Draft />
-  return <ThreadPage selectedId={selectedId} />
+  return <ThreadPage selectedId={selectedId} returning={returning} />
 }
 
 const ELSEWHERE: Record<Exclude<Page, 'home'> | 'settings', { icon: string; title: string }> = {

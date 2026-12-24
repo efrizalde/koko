@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { AccountsHeaderAction } from './Accounts.tsx'
 import { ProblemLine } from '../problems/Line.tsx'
 import { useEnvironment } from '../shell/environment.ts'
@@ -196,7 +197,7 @@ export function SettingsScreen() {
       </div>}
       <SettingsList.Provider value={listNode}><SectionEnter.Provider value={sectionEnter}><virtual-list key={tab === 'agents' ? 'agents-' + agentPage : tab} ref={listNode} testId="settings-content" style={{ flexGrow: 1, minHeight: 0 }}>
         {tab !== 'agents' && <div key="heading" paintTransform={pointerSwitch ? enterTransform('section') : undefined} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingTop: 26, paddingBottom: 34, paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 9, position: 'relative' }}><div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:16}}><Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>{tab === 'accounts' && <AccountsHeaderAction/>}</div>{current[2] && <Label color={t.textSecondary} size={14} lineHeight={22.4}>{current[2]}</Label>}</div></div>}
-        {!settings && <div key="loading" style={{ padding: 40 }}><Label color={t.textSecondary}>Reading settings…</Label></div>}
+        {!settings && <div key="loading" style={{ padding: 40 }}><Working size={14} label="Reading settings" /></div>}
         {settings && content}
         <div key="bottom" style={{ height: 64 }} />
       </virtual-list></SectionEnter.Provider></SettingsList.Provider>

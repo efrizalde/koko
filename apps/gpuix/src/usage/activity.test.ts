@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { ProviderKind, UsageRow } from '../../../../packages/koko-client/src/types.ts'
-import { activity, amount, cached, combine, missing, rangeStart } from './activity.ts'
+import { activity, amount, combine, inputTokens, missing, rangeStart } from './activity.ts'
 
 const now = Date.parse('2026-01-02T02:45:00Z')
 const row = (provider: ProviderKind, key: string, cost: number): UsageRow => ({
@@ -13,13 +13,14 @@ test('the same model on different providers filters without dropping part of its
   const [all] = combine(rows, '')
   expect(all.cost_usd).toBe(7)
   expect(all.cost_estimated).toBe(true)
-  expect(cached(all)).toBe(164)
-  expect(amount(all, 'tokens')).toBe(50)
+  expect(inputTokens(all)).toBe(44)
+  expect(all.usage.cache_read_tokens).toBe(160)
+  expect(amount(all, 'tokens')).toBe(54)
   expect(all.cache_saved_usd).toBeUndefined()
   const [saved] = combine([{ ...row('codex', 'shared', 2), cache_saved_usd: 1.5 }, row('omp', 'shared', 5)], '')
   expect(saved.cache_saved_usd).toBe(1.5)
   const [only] = combine(rows, 'codex')
-  expect([only.cost_usd, only.usage.input_tokens, only.usage.output_tokens, cached(only)]).toEqual([2, 20, 5, 82])
+  expect([only.cost_usd, inputTokens(only), only.usage.output_tokens, only.usage.cache_read_tokens]).toEqual([2, 22, 5, 80])
 })
 
 test('a seven day chart keeps empty days and independent provider amounts across the new year', () => {
@@ -28,7 +29,7 @@ test('a seven day chart keeps empty days and independent provider amounts across
   const { buckets } = activity(rows, '7', now, 'cost', '')
   expect(buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 3, 0, 4])
   expect([...buckets[4].parts]).toEqual([['codex', 1], ['omp', 2]])
-  expect(activity(rows, '7', now, 'tokens', 'omp').buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 25, 0, 25])
+  expect(activity(rows, '7', now, 'tokens', 'omp').buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 27, 0, 27])
   expect(activity(rows, 'all', now, 'cost', '').buckets.map(b => b.value)).toEqual([3, 4])
 })
 

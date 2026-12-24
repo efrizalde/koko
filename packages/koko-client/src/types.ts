@@ -1054,6 +1054,8 @@ export interface Usage {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  /** The one-hour part of cache_write_tokens. A subset, never an addition. */
+  cache_write_1h_tokens?: number;
   /** Reasoning tokens, already counted inside output_tokens. */
   reasoning_tokens?: number;
   /** The part of each total spent beyond the main agent loop: subagents, compaction, side requests. Subsets of the totals, never additions. */
@@ -2536,6 +2538,8 @@ export interface PendingMember {
   problem?: Problem | null;
   /** Live clone progress while it is being added, as git last reported it. */
   progress?: CloneProgress | null;
+  /** The person dismissed its clone failure: no problem shows, and it is not tried again until they ask. */
+  dismissed?: boolean;
 }
 
 /** One git progress report from a background clone. */
@@ -4370,6 +4374,8 @@ export interface ModelPrice {
   cache_read_per_million?: number;
   /** Absent: cache writes price at the input price. */
   cache_write_per_million?: number;
+  /** Absent: one-hour writes price at the cache-write price. */
+  cache_write_1h_per_million?: number;
 }
 
 /** Count one model id's usage toward another model's totals. */
@@ -4963,6 +4969,10 @@ export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 /** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
 export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
+export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
+/** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
+export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
 
 // ---- ACP agents ----
 
@@ -5241,6 +5251,10 @@ export interface RepoGitStatus extends Omit<GitStatus, "repos"> {
 
 export interface GitBranchesParams {
   project_id: ProjectId;
+  /** With `root_id`, the thread whose additional folder to list branches for (#997). Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  thread_id?: ThreadId;
+  /** One of the thread's additional folders, a Git checkout, instead of the project folder. */
+  root_id?: ProjectRootId;
   /** Group projects: the member whose branches to list. Defaults to the primary. */
   repo?: string;
   /** Fetch every remote first (prunes deleted branches; never prompts for credentials). */
@@ -5317,12 +5331,16 @@ export interface GitPathsParams {
 
 export interface GitStashCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   message?: string;
   include_untracked?: boolean;
 }
 
 export interface GitStashListParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
 }
 
 /** One stash entry, newest first in the list. */
@@ -5339,6 +5357,8 @@ export interface GitStashListResult {
 
 export interface GitStashActionParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   index: number;
 }
 
@@ -5369,6 +5389,8 @@ export const GIT_PUSH_CANCEL_FEATURE = "git.push_cancel.v1";
 /** Switch or create a branch in the thread's checkout. Needs `GIT_SWITCH_BRANCH_FEATURE`. */
 export interface GitSwitchBranchParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_GIT_ACTIONS_FEATURE`. */
+  root_id?: ProjectRootId;
   branch: string;
   create?: boolean;
 }
@@ -5413,6 +5435,8 @@ export interface PrCreateGroupResult {
 
 export interface PrCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_PULL_REQUEST_FEATURE`. */
+  root_id?: ProjectRootId;
   title?: string;
   body?: string;
   base?: string;
@@ -7624,6 +7648,7 @@ export interface Methods {
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];

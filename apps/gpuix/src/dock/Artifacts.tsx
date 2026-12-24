@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -77,7 +78,7 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 12, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={20} weight={500} style={{ flexGrow: 1 }}>Artifacts</Label><Button size="sm" variant="ghost" disabled={busy} onClick={() => setRefresh(n => n + 1)}>Refresh</Button></div>
     <ErrorLine error={error} action={failed.current === 'older' ? 'load earlier artifacts' : failed.current === 'publish' ? 'check the publishing tools' : 'load the artifacts'} retry={failed.current === 'older' ? () => void older() : failed.current === 'load' ? () => setRefresh((n) => n + 1) : undefined} projectId={thread.project_id} />{notice && <Section label={notice} />}
     {thread.provider.kind === 'claude-code' && <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 12, paddingRight: 12, paddingBottom: 16 }}><TextField testId="artifact-path" label="Artifact file path" placeholder="artifacts/dashboard.html" value={path} onChange={setPath} width="100%" /><div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}><Button size="sm" testId="artifact-preview" disabled={!path.trim()} onClick={() => setSelected({ id: 'local', seq: 0, title: path.split('/').pop() || 'Artifact', path: path.trim(), url: null, status: 'completed' })}>Preview file</Button><Button size="sm" disabled={!path.trim() || busy} onClick={() => void publish({ path: path.trim(), url: null })}>Check publishing options</Button></div></div>}
-    {entries.length ? <TaskWindow entries={entries} card testId="artifacts-list" /> : <Label color={t.textSecondary} size={12} lineHeight={19.5} style={{ paddingLeft: 12, paddingRight: 12, whiteSpace: 'normal' }}>{busy ? 'Loading artifacts…' : thread.provider.kind === 'claude-code' ? 'Preview a local file or check whether Claude has a publishing tool available.' : 'Local previews stay on your computer. Hosting requires a publishing tool available to the agent.'}</Label>}
+    {entries.length ? <TaskWindow entries={entries} card testId="artifacts-list" /> : busy ? <Working size={12} label="Loading artifacts" style={{ paddingLeft: 12, paddingRight: 12 }} /> : <Label color={t.textSecondary} size={12} lineHeight={19.5} style={{ paddingLeft: 12, paddingRight: 12, whiteSpace: 'normal' }}>{thread.provider.kind === 'claude-code' ? 'Preview a local file or check whether Claude has a publishing tool available.' : 'Local previews stay on your computer. Hosting requires a publishing tool available to the agent.'}</Label>}
     {before !== null && <div style={{ display: 'flex', paddingLeft: 12, paddingTop: 12 }}><Button size="sm" variant="ghost" disabled={busy} onClick={() => void older()}>Load earlier artifacts</Button></div>}
     {selected && <ArtifactPreview key={`${thread.id}:${selected.path}`} thread={thread} artifact={selected} close={() => setSelected(null)} />}
   </div>
@@ -153,12 +154,12 @@ export function ArtifactTab({ threadId, path, url: hosted }: { threadId: string;
     </div>
     <div ref={setHost} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
       {error ? <ProblemLine error={error} action="open the artifact" testId="artifact-problem" />
-        : !file ? <Label color={t.textSecondary} size={14}>Loading preview…</Label>
+        : !file ? <Working size={14} label="Loading preview" />
         : <>
           {source && <div testId="artifact-source-text" style={{ height, overflow: 'scroll' }}><Label color={t.text} size={12} lineHeight={16} font={FONT_CODE} style={{ whiteSpace: 'normal', width: '100%' }}>{file.content}</Label></div>}
           {markdown ? !source && <div style={{ height, overflow: 'scroll' }}><FencedMarkdown wiki threadId={threadId} style={{ userSelect: 'text' }} source={file.content} theme={cachedMarkdownTheme(t)} /></div>
             : !webHost.available ? <ArtifactInBrowser threadId={threadId} path={path} title={path.split('/').pop() || 'This artifact'} hidden={source} />
-            : url ? <ArtifactFrame id={`artifact-tab:${threadId}:${path}`} url={url} height={height} hidden={source} onFailed={setError} /> : !source && <Label color={t.textSecondary} size={14}>Loading preview…</Label>}
+            : url ? <ArtifactFrame id={`artifact-tab:${threadId}:${path}`} url={url} height={height} hidden={source} onFailed={setError} /> : !source && <Working size={14} label="Loading preview" />}
         </>}
     </div>
   </div>
@@ -208,13 +209,13 @@ function ArtifactPreview({ thread, artifact, close }: { thread: Thread; artifact
         {artifact.url && <Button size="sm" variant="ghost" onClick={() => openUrl(artifact.url!)}>Open in Claude</Button>}
       </div>
       {error ? <ProblemLine error={error} action="open the artifact" testId="artifact-problem" />
-        : !file ? <Label color={t.textSecondary} size={14}>Loading preview…</Label>
+        : !file ? <Working size={14} label="Loading preview" />
         : <>
           {/* Desktop `<pre className="text-xs whitespace-pre-wrap">`: the raw file in the mono family, wrapped. */}
           {source && <div testId="artifact-source-text" style={{ height, overflow: 'scroll' }}><Label color={t.text} size={12} lineHeight={16} font={FONT_CODE} style={{ whiteSpace: 'normal', width: '100%' }}>{file.content}</Label></div>}
           {markdown ? !source && <div style={{ height, overflow: 'scroll' }}><FencedMarkdown wiki threadId={thread.id} style={{ userSelect: 'text' }} source={file.content} theme={cachedMarkdownTheme(t)} /></div>
             : !webHost.available ? <ArtifactInBrowser threadId={thread.id} path={artifact.path!} title={artifact.title} hidden={source} />
-            : url ? <ArtifactFrame id={`artifact:${thread.id}:${artifact.path}`} url={url} height={height} hidden={source} onFailed={setError} /> : !source && <Label color={t.textSecondary} size={14}>Loading preview…</Label>}
+            : url ? <ArtifactFrame id={`artifact:${thread.id}:${artifact.path}`} url={url} height={height} hidden={source} onFailed={setError} /> : !source && <Working size={14} label="Loading preview" />}
         </>}
     </div>
   </Dialog>
