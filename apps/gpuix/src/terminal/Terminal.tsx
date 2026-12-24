@@ -257,7 +257,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const t = useTheme()
   const clientOf = () => { try { return machineId ? clientFor(machineId) : threadClientOrNull(threadId) } catch { return null } }
   const awayError = () => new OfflineError(machineId ?? '', false, offlineSentence(machineId ? machineHub().set.displayName(machineId) : 'This computer'))
-  const palette = terminalPalette(t.variant)
+  const palette = t.terminalOverride ?? terminalPalette(t.variant)
   const { renderer } = useGpuix()
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
   // Keystrokes, pastes and the program's own query replies share one ordered stream (see inputStream.ts).
@@ -265,7 +265,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   // A failed write toasts once per outage (#495), not once per keystroke; see writeNotice.ts.
   const writeNotice = useRef<WriteNotice | null>(null)
   const model = useMemo(() => new VT(info.cols, info.rows, 24_000, 6_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
-  model.colors = terminalColors(t.variant, t.surface)
+  model.colors = terminalColors(t.variant, t.surface, t.terminalOverride)
   model.blinkOption = true // the desktop terminal sets `cursorBlink: true`
   const [version, update] = useState(0)
   const [error, setError] = useState<Error | null>(null)

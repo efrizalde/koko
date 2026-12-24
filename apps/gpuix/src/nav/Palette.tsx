@@ -1,6 +1,8 @@
 import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
+import { listThemesForVariant } from '../theme/catalog.ts'
+import { selectTheme, setBackground, useThemeStudio } from '../theme/store.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { quickAdd, openTask, useTasks } from '../tasks/store.ts'
 import { toggleDock } from '../dock/store.ts'
@@ -153,6 +155,7 @@ function PaletteDialog() {
   const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
   const groupsOn = useGroupsSupported()
+  const studio = useThemeStudio()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
   // The dialog mounts per open, so the tab (and the archived cache below)
@@ -436,6 +439,12 @@ function PaletteDialog() {
           run: () => { goPage('tasks'); openTask(task.id) },
         })),
     ]
+    const activeThemeId = studio.activeThemeIds[t.variant]
+    const themeSwatch = (surface: string, accent: string) => (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 15, height: 15, borderRadius: 4, backgroundColor: surface, borderWidth: 1, borderColor: t.border }}>
+        <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accent }} />
+      </div>
+    )
     const themeItems: Item[] = [
       {
         id: 'theme',
@@ -446,6 +455,34 @@ function PaletteDialog() {
         meta: <Label color={muted(t, 0.79)} size={10}>{t.variant === 'dark' ? 'Switch to light' : 'Switch to dark'}</Label>,
         run: () => setAppearance({ theme: t.variant === 'dark' ? 'light' : 'dark' }),
       },
+      ...listThemesForVariant(t.variant, studio.customThemes).map((def): Item => ({
+        id: `theme-preset:${def.variant}:${def.id}`,
+        label: `Theme: ${def.name}`,
+        keywords: `theme color palette ${def.name} ${def.id} ${def.category}`,
+        group: 'Themes',
+        current: def.id === activeThemeId,
+        icon: themeSwatch(def.seed.surface, def.seed.accent),
+        meta: def.id === activeThemeId ? <Label color={muted(t, 0.79)} size={10}>Active</Label> : undefined,
+        run: () => selectTheme(def.variant, def.id),
+      })),
+      {
+        id: 'background-live-aurora',
+        label: 'Live background: Koko Lime Aurora',
+        keywords: 'background live animated aurora koko lime glow',
+        group: 'Themes',
+        icon: themeSwatch(t.surface, '#d8f795'),
+        run: () => setBackground(t.variant, { kind: 'live', live: { ...studio.backgrounds[t.variant].live, preset: 'lime-aurora' } }),
+      },
+      ...(studio.backgrounds[t.variant].kind !== 'none'
+        ? [{
+            id: 'background-clear',
+            label: 'Clear background',
+            keywords: 'background clear remove solid none wallpaper live',
+            group: 'Themes' as const,
+            icon: themeSwatch(t.surface, t.textTertiary),
+            run: () => setBackground(t.variant, { kind: 'none' }),
+          }]
+        : []),
     ]
     const projectItems: Item[] = projects
       .filter((p) => !isFreeChatProject(p.id) && inSpace(p.id, projects, spaceId))
@@ -537,7 +574,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId])
+  }, [archived, archivedKey, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer, machineFilter, machineOptions, machines, localMachineId, studio.versionKey])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))

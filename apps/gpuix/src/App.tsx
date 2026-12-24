@@ -81,6 +81,11 @@ import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
 import { SidebarDragLayer, SidebarResizeHandle } from './shell/ResizeHandle.tsx'
 import { ResizeCaptureLayer } from './kit/Resize.tsx'
 import { ThemeFade } from './motion/themeFade.tsx'
+import { WindowBackground } from './background/WindowBackground.tsx'
+import { effectiveWindowState } from './background/model.ts'
+import { useAccessibilityDisplay } from './platform/material.ts'
+import { useAppearance } from './settings/appearance.ts'
+import { getResolvedBackground, useThemeStudio } from './theme/store.ts'
 import { toast, Toaster } from './shell/toasts.tsx'
 import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
@@ -143,7 +148,12 @@ function Workspace() {
   useTasksFeed()
   const t = useTheme()
   const fills = useMaterial()
-  const singleFill = SINGLE_FILL && t.scope !== 'window'
+  const appearancePrefs = useAppearance()
+  useThemeStudio()
+  const a11y = useAccessibilityDisplay()
+  const bg = getResolvedBackground(t.variant)
+  const effBg = effectiveWindowState(appearancePrefs.window[t.variant], bg, a11y)
+  const singleFill = SINGLE_FILL && t.scope !== 'window' && !effBg.showWindowBackground
   const page = useNav((s) => s.page)
   const settingsOpen = useNav((s) => s.settingsOpen)
   const instant = useNav((s) => s.panelInstant || s.keyboardNav)
@@ -245,8 +255,10 @@ function Workspace() {
       onMouseDown={onAppMouseDown}
       onMouseMove={taskDragging || splitDragging || tabsDragging ? (event) => { if (taskDragging) trackTaskDrag(event); if (splitDragging) trackThreadDrag(event); if (tabsDragging) moveTabsDrag(event) } : undefined}
       onMouseUp={splitDragging || tabsDragging ? (event) => { if (splitDragging) finishSplitDrag(event); if (tabsDragging) finishTabsDrag(event) } : undefined}
-      style={{ userSelect: 'none', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: singleFill ? undefined : fills.frame, position: 'relative' }}
+      style={{ userSelect: 'none', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: effBg.showWindowBackground ? t.surface : singleFill ? undefined : fills.frame, position: 'relative' }}
     >
+      {effBg.showWindowBackground && <WindowBackground config={bg} />}
+      {effBg.showWindowBackground && <div style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none', backgroundColor: fills.frame }} />}
       {singleFill && <FrameFill color={fills.frame} corners />}
       {t.scope === 'window' && fills.sidebar !== 'rgba(0, 0, 0, 0)' && <FrameFill color={fills.sidebar} />}
       {shell && <>

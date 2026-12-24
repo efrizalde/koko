@@ -6,6 +6,7 @@
 // and the dark column serves Solid dark and glass alike. Nothing outside this file hard-codes 8/10/14 or 28/32.
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { hexToRgb, type Theme } from '../theme.ts'
+import { ensureContrast, mixHexColors, onAccentColor } from '../theme/catalog.ts'
 import { useTheme } from '../ui.tsx'
 
 /** Radius scale. `field` and `check` are named uses of `md`/`xs`; the segmented track is thumb + 2 (concentric). */
@@ -73,20 +74,23 @@ export function controlsFor(t: Theme): Controls {
   let c = cache.get(t)
   if (c) return c
   const light = t.variant === 'light'
-  const ink = (a: number) => rgba(INK[t.variant], a)
-  const acc = (a: number) => rgba(ACC[t.variant], a)
-  const accent = ACCENT[t.variant]
-  const accentFg = light ? '#0160bd' : accent
+  const inkRgb = t.isDefaultKoko ? INK[t.variant] : t.inkRgb
+  const accent = t.isDefaultKoko ? ACCENT[t.variant] : t.accentColor
+  const accRgb = t.isDefaultKoko ? ACC[t.variant] : hexToRgb(accent)
+  const ink = (a: number) => rgba(inkRgb, a)
+  const acc = (a: number) => rgba(accRgb, a)
+  const accentFg = t.isDefaultKoko ? (light ? '#0160bd' : accent) : ensureContrast(accent, t.surface, 4.5)
   // The brighter lime needs less tint behind its label, especially over raised panels.
   const selected = acc(light ? 0.11 : 0.16)
-  const onAccent = light ? '#ffffff' : KOKO_COLORS.carbon
+  const onAccent = t.isDefaultKoko ? (light ? '#ffffff' : KOKO_COLORS.carbon) : onAccentColor(accent)
+  const ghostFg = t.isDefaultKoko ? (light ? 'rgba(13, 13, 13, 0.68)' : 'rgba(252, 252, 252, 0.70)') : ink(light ? 0.68 : 0.70)
   c = {
     ink, acc,
     accent,
     accentFg,
     primary: { bg: selected, hover: acc(light ? 0.16 : 0.21), press: acc(light ? 0.2 : 0.13), fg: accentFg },
     secondary: { bg: ink(light ? 0.05 : 0.075), hover: ink(light ? 0.08 : 0.105), press: ink(light ? 0.1 : 0.06), fg: t.text },
-    ghost: { fg: light ? 'rgba(13, 13, 13, 0.68)' : 'rgba(252, 252, 252, 0.70)', hover: ink(0.06), press: ink(0.09) },
+    ghost: { fg: ghostFg, hover: ink(0.06), press: ink(0.09) },
     destructive: { bg: light ? 'rgba(224, 46, 42, 0.10)' : 'rgba(255, 92, 84, 0.18)', hover: light ? 'rgba(224, 46, 42, 0.15)' : 'rgba(255, 92, 84, 0.25)', press: light ? 'rgba(224, 46, 42, 0.15)' : 'rgba(255, 92, 84, 0.25)', fg: light ? '#c42520' : '#ff8a83' },
     danger: light ? '#c42520' : '#ff8a83',
     disabled: { bg: ink(0.035), fg: t.textTertiary },
@@ -97,18 +101,19 @@ export function controlsFor(t: Theme): Controls {
     segmented: { track: ink(light ? 0.05 : 0.06), thumb: acc(light ? 0.12 : 0.18), selFg: accentFg },
     check: { edge: ink(0.26), hoverEdge: t.textSecondary, on: accent, tick: onAccent },
     neutral: {
-      checkOn: light ? '#0d0d0d' : '#fcfcfc', checkTick: light ? '#ffffff' : '#181818',
+      checkOn: t.isDefaultKoko ? (light ? '#0d0d0d' : '#fcfcfc') : t.text,
+      checkTick: t.isDefaultKoko ? (light ? '#ffffff' : '#181818') : t.surface,
       // Light: a raised white thumb (translucent on glass, spec §4.4); dark: one ink step over the track.
       thumb: light ? (t.scope === 'window' ? 'rgba(255, 255, 255, 0.72)' : '#ffffff') : ink(0.12), selFg: t.text,
     },
-    radio: { dot: light ? '#ffffff' : '#2a2a2a' },
+    radio: { dot: t.isDefaultKoko ? (light ? '#ffffff' : '#2a2a2a') : (light ? '#ffffff' : mixHexColors(t.surface, '#ffffff', 0.1)) },
     iconButton: { activeBg: selected, activeFg: accentFg },
-    send: light ? { bg: '#35543f', fg: '#f6fcf4' } : { bg: accent, fg: '#192c1c' },
+    send: t.isDefaultKoko ? (light ? { bg: '#35543f', fg: '#f6fcf4' } : { bg: accent, fg: '#192c1c' }) : { bg: accent, fg: onAccent },
     optionSelected: acc(0.12),
     kbd: { edge: ink(0.14), fg: t.textSecondary },
     prop: { hover: ink(0.06) },
     slider: { fill: accent, track: ink(light ? 0.25 : 0.2) },
-    switch: { on: accent, onThumb: onAccent, off: light ? '#d4d4d4' : '#4a4a4a' },
+    switch: { on: accent, onThumb: onAccent, off: t.isDefaultKoko ? (light ? '#d4d4d4' : '#4a4a4a') : ink(0.22) },
   }
   cache.set(t, c)
   return c

@@ -128,36 +128,36 @@ export const THEME_SEED_CATALOG: Record<string, Partial<Record<ThemeVariant, Chr
   },
   koko: {
     dark: {
-      accent: "#6073cc",
+      accent: "#d8f795",
       contrast: 0,
       fonts: {
         code: null,
         ui: null,
       },
-      ink: "#f5f5f5",
+      ink: "#f1f0ea",
       opaqueWindows: false,
       semanticColors: {
         diffAdded: "#40c977",
         diffRemoved: "#fa423e",
         skill: "#ad7bf9",
       },
-      surface: "#0e0e0e",
+      surface: "#151515",
     },
     light: {
-      accent: "#526fff",
+      accent: "#526d28",
       contrast: 0,
       fonts: {
         code: null,
         ui: null,
       },
-      ink: "#262626",
+      ink: "#151515",
       opaqueWindows: false,
       semanticColors: {
         diffAdded: "#00a240",
         diffRemoved: "#ba2623",
         skill: "#924ff7",
       },
-      surface: "#fcfcfc",
+      surface: "#f1f0ea",
     },
   },
   dracula: {
