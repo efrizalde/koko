@@ -7257,6 +7257,36 @@ pub struct ThreadVideoResult {
 }
 method!(ThreadVideo, "threads.videos.get", Some(Scope::OrchestrationRead), ThreadVideoParams, ThreadVideoResult);
 
+/// A PDF document belonging to a thread: a workspace/project/outside file path or a stored asset/media hash.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfParams {
+    pub thread_id: ThreadId,
+    /// Workspace, project, absolute, `~/…` or `file://…` path to the PDF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Root for relative `path`: `"thread"` (default) or `"project"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// Stored asset UUID or SHA-256 media hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    /// Also mint a ticket for `GET /pdf/{ticket}/`, the self-hosted viewer page a web view loads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadPdfResult {
+    /// The file's display name.
+    pub name: String,
+    pub size: u64,
+    /// Always `application/pdf`.
+    pub mime: String,
+    /// With `open`: the ticket for `/pdf/{ticket}/` (the viewer) and `/pdf/{ticket}/media` (the bytes, by range).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+}
+method!(ThreadPdf, "threads.pdfs.get", Some(Scope::OrchestrationRead), ThreadPdfParams, ThreadPdfResult);
+
 // ---- skills ----
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -9301,6 +9331,7 @@ registry!(
     ThreadFileWrite,
     ThreadFilesResolve,
     ThreadFileOutside,
+    ThreadPdf,
     ThreadVideo,
     SkillsList,
     SkillsRead,

@@ -21,6 +21,7 @@ import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { LoadingLines } from '../dock/loading.tsx'
 import { FileViewer } from '../dock/Explorer.tsx'
 import { DiffPane } from '../dock/Diff.tsx'
+import { PdfAttachmentTab } from '../dock/PdfPreview.tsx'
 import { ReviewPane } from '../dock/Review.tsx'
 import { RecapPane } from '../recap/RecapPane.tsx'
 import { ArtifactTab } from '../dock/Artifacts.tsx'
@@ -117,6 +118,7 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'mermaid': return <MermaidTabWithKeys code={tab.code} />
     case 'svg': return <SvgTab code={tab.code} />
     case 'image': return <ImageTab threadId={threadId} source={tab.source} label={tab.label} />
+    case 'pdf': return <PdfAttachmentTab threadId={threadId} assetId={tab.assetId} name={tab.name} />
     case 'thread': return <ChildThreadTab leafId={leafId} childId={tab.id}>{children}</ChildThreadTab>
     case 'skill': return <SkillTab leafId={leafId} threadId={threadId} tab={tab} />
   }

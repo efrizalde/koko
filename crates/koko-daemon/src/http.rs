@@ -44,6 +44,10 @@ pub fn routes() -> Router<AppState> {
         .route("/preview-proxy/{ticket}/{*path}", any(crate::previews::proxy::serve))
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
+        .route("/pdf/{ticket}", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/", get(crate::thread_pdf::serve_viewer))
+        .route("/pdf/{ticket}/media", get(crate::thread_pdf::serve_media).options(crate::thread_pdf::serve_preflight))
+        .route("/pdf/{ticket}/assets/{file}", get(crate::thread_pdf::serve_asset).options(crate::thread_pdf::serve_asset_preflight))
         .route("/pair", budgeted(post(pair).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/pair/claim", budgeted(post(pair_claim).options(asset_preflight), MAX_SMALL_JSON_BYTES))
         .route("/session", post(session).options(asset_preflight))
@@ -247,7 +251,7 @@ async fn thread_snapshot_inner(state: &AppState, headers: &HeaderMap, id: Uuid, 
 }
 
 /// Whether `Accept-Encoding` lists gzip (or `*`) without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')).any(|item| {
         let mut parts = item.split(';').map(str::trim);
         let coding = parts.next().unwrap_or_default();
