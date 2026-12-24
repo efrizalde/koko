@@ -1,5 +1,41 @@
 # Versions and what shipped
 
+### Stable 0.4.4 · 2026-12-24
+
+Desktop file find and replace, project folder git actions, image markup, loading marks and usage fixes, plus mobile sent message jump list, find stability and right to left drafts across 31 updates.
+
+- [Classify protobuf C output as generated in diffs](https://github.com/efrizalde/koko/pull/1676)
+- [[desktop] fix(composer): show mention labels on queued follow-up rows](https://github.com/efrizalde/koko/pull/1677)
+- [[daemon] fix(worktree): forget only the cleared missing worktree](https://github.com/efrizalde/koko/pull/1678)
+- [fix(pulls): keep an unrestorable review draft read-only](https://github.com/efrizalde/koko/pull/1679)
+- [[usage] fix(pricing): price one-hour Pi cache writes at their own rate](https://github.com/efrizalde/koko/pull/1681)
+- [[client] fix(machines): skip a default that cannot run the model](https://github.com/efrizalde/koko/pull/1682)
+- [[daemon] fix(worktree): retry starts that trip over a registering sibling](https://github.com/efrizalde/koko/pull/1683)
+- [[desktop] fix(system-prefs): end the Linux settings monitor with the app](https://github.com/efrizalde/koko/pull/1684)
+- [[mobile] fix(schedules): never approve a proposal revision nobody reviewed](https://github.com/efrizalde/koko/pull/1685)
+- [[mobile] feat(find): keep the selected match while results refresh](https://github.com/efrizalde/koko/pull/1686)
+- [[desktop] feat(file-editor): add replace, match options, and go to line](https://github.com/efrizalde/koko/pull/1687)
+- [[mobile] feat(composer): lay Arabic and Hebrew drafts right to left](https://github.com/efrizalde/koko/pull/1688)
+- [[daemon] feat(projects): switch branches and stash in a project folder](https://github.com/efrizalde/koko/pull/1689)
+- [[desktop] feat(schedules): take a new schedule zone from its keeper](https://github.com/efrizalde/koko/pull/1690)
+- [[store] feat(search): match separate words, exact phrase first](https://github.com/efrizalde/koko/pull/1691)
+- [[daemon] feat(clone): dismiss a failed background clone](https://github.com/efrizalde/koko/pull/1692)
+- [[desktop] feat(image-preview): mark up an image and copy the marked region](https://github.com/efrizalde/koko/pull/1693)
+- [[client] fix(machines): end the working route when a probe confirms revocation](https://github.com/efrizalde/koko/pull/1695)
+- [[daemon] feat(projects): open a pull request from a project folder](https://github.com/efrizalde/koko/pull/1696)
+- [[mobile] feat(find): list sent messages to jump to](https://github.com/efrizalde/koko/pull/1697)
+- [[daemon] fix(schedules): keep a steered timer run from refusing attended permission](https://github.com/efrizalde/koko/pull/1701)
+- [[mobile] fix(reconnect): coalesce identical queued list reads](https://github.com/efrizalde/koko/pull/1702)
+- [Give Show commit history its own glyph](https://github.com/efrizalde/koko/pull/1703)
+- [[desktop] fix(transcript): give mermaid zoom actions their own glyphs](https://github.com/efrizalde/koko/pull/1704)
+- [[daemon] fix(git): keep signature checks out of parsed log reads](https://github.com/efrizalde/koko/pull/1705)
+- [[daemon] fix(settings): keep unknown settings and set unknown providers aside](https://github.com/efrizalde/koko/pull/1706)
+- [[desktop] fix(schedules): give Create schedule the add glyph](https://github.com/efrizalde/koko/pull/1707)
+- [[usage] feat(pricing): edit the one-hour cache write price](https://github.com/efrizalde/koko/pull/1708)
+- [[desktop] feat(loading): share the phone's loading marks and show what the agent is doing](https://github.com/efrizalde/koko/pull/1709)
+- [[desktop] perf(home): smooth the return from Settings on large threads](https://github.com/efrizalde/koko/pull/1710)
+- [[desktop] Fix usage totals for cache writes and gaps in the activity chart](https://github.com/efrizalde/koko/pull/1711)
+
 ### Stable 0.4.3 · 2026-12-24
 
 Desktop changes filtering and multi-select, terminal exit marks, provider limit rings and retry notices, plus mobile right to left prose, pull request card actions and composer paste across 29 updates.

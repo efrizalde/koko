@@ -1,5 +1,137 @@
 [
   {
+    "version": "0.4.4",
+    "channel": "Stable",
+    "date": "2026-12-24",
+    "summary": "Desktop file find and replace, project folder git actions, image markup, loading marks and usage fixes, plus mobile sent message jump list, find stability and right to left drafts across 31 updates.",
+    "links": [
+      {
+        "label": "Classify protobuf C output as generated in diffs",
+        "url": "https://github.com/efrizalde/koko/pull/1676"
+      },
+      {
+        "label": "Show mention labels on queued follow-up rows",
+        "url": "https://github.com/efrizalde/koko/pull/1677"
+      },
+      {
+        "label": "Forget only the cleared missing worktree",
+        "url": "https://github.com/efrizalde/koko/pull/1678"
+      },
+      {
+        "label": "Keep an unrestorable review draft read-only",
+        "url": "https://github.com/efrizalde/koko/pull/1679"
+      },
+      {
+        "label": "Price one-hour Pi cache writes at their own rate",
+        "url": "https://github.com/efrizalde/koko/pull/1681"
+      },
+      {
+        "label": "Skip a default that cannot run the model",
+        "url": "https://github.com/efrizalde/koko/pull/1682"
+      },
+      {
+        "label": "Retry starts that trip over a registering sibling",
+        "url": "https://github.com/efrizalde/koko/pull/1683"
+      },
+      {
+        "label": "End the Linux settings monitor with the app",
+        "url": "https://github.com/efrizalde/koko/pull/1684"
+      },
+      {
+        "label": "Never approve a proposal revision nobody reviewed",
+        "url": "https://github.com/efrizalde/koko/pull/1685"
+      },
+      {
+        "label": "Keep the selected match while results refresh",
+        "url": "https://github.com/efrizalde/koko/pull/1686"
+      },
+      {
+        "label": "Add replace, match options, and go to line",
+        "url": "https://github.com/efrizalde/koko/pull/1687"
+      },
+      {
+        "label": "Lay Arabic and Hebrew drafts right to left",
+        "url": "https://github.com/efrizalde/koko/pull/1688"
+      },
+      {
+        "label": "Switch branches and stash in a project folder",
+        "url": "https://github.com/efrizalde/koko/pull/1689"
+      },
+      {
+        "label": "Take a new schedule zone from its keeper",
+        "url": "https://github.com/efrizalde/koko/pull/1690"
+      },
+      {
+        "label": "Match separate words, exact phrase first",
+        "url": "https://github.com/efrizalde/koko/pull/1691"
+      },
+      {
+        "label": "Dismiss a failed background clone",
+        "url": "https://github.com/efrizalde/koko/pull/1692"
+      },
+      {
+        "label": "Mark up an image and copy the marked region",
+        "url": "https://github.com/efrizalde/koko/pull/1693"
+      },
+      {
+        "label": "End the working route when a probe confirms revocation",
+        "url": "https://github.com/efrizalde/koko/pull/1695"
+      },
+      {
+        "label": "Open a pull request from a project folder",
+        "url": "https://github.com/efrizalde/koko/pull/1696"
+      },
+      {
+        "label": "List sent messages to jump to",
+        "url": "https://github.com/efrizalde/koko/pull/1697"
+      },
+      {
+        "label": "Keep a steered timer run from refusing attended permission",
+        "url": "https://github.com/efrizalde/koko/pull/1701"
+      },
+      {
+        "label": "Coalesce identical queued list reads",
+        "url": "https://github.com/efrizalde/koko/pull/1702"
+      },
+      {
+        "label": "Give Show commit history its own glyph",
+        "url": "https://github.com/efrizalde/koko/pull/1703"
+      },
+      {
+        "label": "Give mermaid zoom actions their own glyphs",
+        "url": "https://github.com/efrizalde/koko/pull/1704"
+      },
+      {
+        "label": "Keep signature checks out of parsed log reads",
+        "url": "https://github.com/efrizalde/koko/pull/1705"
+      },
+      {
+        "label": "Keep unknown settings and set unknown providers aside",
+        "url": "https://github.com/efrizalde/koko/pull/1706"
+      },
+      {
+        "label": "Give Create schedule the add glyph",
+        "url": "https://github.com/efrizalde/koko/pull/1707"
+      },
+      {
+        "label": "Edit the one-hour cache write price",
+        "url": "https://github.com/efrizalde/koko/pull/1708"
+      },
+      {
+        "label": "Share the phone's loading marks and show what the agent is doing",
+        "url": "https://github.com/efrizalde/koko/pull/1709"
+      },
+      {
+        "label": "Smooth the return from Settings on large threads",
+        "url": "https://github.com/efrizalde/koko/pull/1710"
+      },
+      {
+        "label": "Fix usage totals for cache writes and gaps in the activity chart",
+        "url": "https://github.com/efrizalde/koko/pull/1711"
+      }
+    ]
+  },
+  {
     "version": "0.4.3",
     "channel": "Stable",
     "date": "2026-12-24",
