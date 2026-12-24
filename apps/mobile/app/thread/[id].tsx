@@ -32,6 +32,7 @@ import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsS
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
+import { SideChatBar } from "../../src/features/SideChatBar";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
@@ -1365,6 +1366,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 </QuestionSheet>
               )}
               <ChildThreadBar thread={thread} />
+              <SideChatBar thread={thread} />
               <MoveBanner thread={thread} />
               <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />

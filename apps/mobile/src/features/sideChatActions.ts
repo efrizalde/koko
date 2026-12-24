@@ -1,0 +1,89 @@
+// Starting, promoting, and closing mobile side chats (#51). One behavior for
+// the composer entry and the thread menu entry: go straight to the most
+// recently used side chat, or create one read-only (supervised) beside the
+// thread. The unconfirmed start is saved before the call, so a restart
+// before confirmation retries the same operation instead of making a second
+// empty side chat.
+import { randomUUID } from "expo-crypto";
+import { router } from "expo-router";
+import * as SecureStore from "expo-secure-store";
+import type { Thread } from "../state/protocol";
+import { rpc } from "../state/runtime";
+import {
+  mostRecentSideChat,
+  parsePendingSideChat,
+  pendingOperationId,
+  sideChatRefusal,
+  type PendingSideChat,
+} from "../state/sideChatModel";
+
+const PENDING_KEY = "koko.sideChat.pending";
+
+async function readPending(): Promise<PendingSideChat | null> {
+  return parsePendingSideChat(await SecureStore.getItemAsync(PENDING_KEY).catch(() => null));
+}
+
+/** Clear the saved start only while it still names this operation. */
+async function clearPending(operationId: string): Promise<void> {
+  const pending = await readPending();
+  if (pending?.operationId === operationId)
+    await SecureStore.deleteItemAsync(PENDING_KEY).catch(() => {});
+}
+
+export function openThread(threadId: string) {
+  router.push({ pathname: "/thread/[id]", params: { id: threadId } });
+}
+
+/**
+ * Create a side chat beside `parent` and enter it. Throws with the refusal
+ * or the daemon error; the saved start stays for the retry either way.
+ */
+export async function createSideChat(parent: Thread): Promise<void> {
+  const refusal = sideChatRefusal(parent);
+  if (refusal) throw new Error(refusal);
+  const operationId = pendingOperationId(await readPending(), parent.id, randomUUID());
+  // Save first, awaited: a newer record replaces the older whole, so no
+  // late deletion can erase it.
+  await SecureStore.setItemAsync(
+    PENDING_KEY,
+    JSON.stringify({ parentId: parent.id, operationId } satisfies PendingSideChat),
+  ).catch(() => {});
+  const result = await rpc("threads.fork", {
+    thread_id: parent.id,
+    environment: "local",
+    side_chat: true,
+    title: `Side chat · ${parent.title}`,
+    // Read-only by default: it asks before editing or running anything,
+    // whatever mode the parent runs in. Promoting is the opt-in.
+    permission_mode: "supervised",
+    operation_id: operationId,
+  });
+  await clearPending(operationId);
+  openThread(result.thread.id);
+}
+
+/** The side-question entry: most recent side chat, or a new one. */
+export async function openSideChat(parent: Thread, threads: readonly Thread[]): Promise<void> {
+  const refusal = sideChatRefusal(parent);
+  if (refusal) throw new Error(refusal);
+  const recent = mostRecentSideChat(threads, parent.id);
+  if (recent) {
+    // A saved start for this parent already landed; it is this chat.
+    const pending = await readPending();
+    if (pending?.parentId === parent.id) await clearPending(pending.operationId);
+    openThread(recent.id);
+    return;
+  }
+  await createSideChat(parent);
+}
+
+/** Promotion: a normal thread again, carrying the parent's permission mode. */
+export async function promoteSideChat(side: Thread, parent?: Thread | null): Promise<void> {
+  await rpc("threads.update", {
+    thread_id: side.id,
+    promote_side_chat: true,
+    ...(parent && parent.permission_mode !== side.permission_mode
+      ? { permission_mode: parent.permission_mode }
+      : {}),
+  });
+}

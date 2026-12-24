@@ -59,6 +59,7 @@ import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
+import { openSideChat } from "./sideChatActions";
 import { Alert } from "../ui/Alert";
 import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
@@ -810,7 +811,7 @@ export const Composer = memo(function Composer({
   // Attachments are uploaded to the machine that will own the thread: the thread's own, or the one
   // the new chat is sent to (a send queued for an offline machine uploads to the member it queues on).
   // Home's list (the same machine filter), so the draft's project is found while the paired computer is away.
-  const { projects } = useLists();
+  const { projects, threads: listedThreads } = useLists();
   const machineTarget = useMachineTarget(
     thread ? undefined : projects.find((p) => p.id === draft.projectId),
   );
@@ -1890,6 +1891,7 @@ export const Composer = memo(function Composer({
       ? [
           { name: "new", description: "Start a new thread in this project" },
           { name: "fork", description: "Fork from the last reply" },
+          { name: "side", description: "Ask a side question beside this thread" },
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },
@@ -1918,6 +1920,21 @@ export const Composer = memo(function Composer({
       : []),
   ];
   function runAction(name: string) {
+    if (name === "side") {
+      // Same entry as the thread menu: most recent side chat, or a new
+      // read-only one. The draft stays exactly as typed.
+      if (trigger) {
+        const next = replaceComposerTrigger(text, trigger);
+        setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
+        setText(next.text);
+        moveCaret(next.caret);
+      }
+      if (thread)
+        void openSideChat(thread, listedThreads).catch((e) =>
+          setError(problemFor(e, "open a side chat", { params: { thread_id: thread.id } })),
+        );
+      return;
+    }
     if (name === "fork") {
       // Menu fork checks the draft like the typed command: attachments
       // (including uploads still landing) or quotes would be stranded in
