@@ -152,3 +152,11 @@ test("leaving the screen without attaching cancels the pending file", () => {
   assert.match(screen, /usePreventRemove\(!!busy/);
   assert.match(screen, /trailing=\{busy === thread\.id \? <Busy \/> : undefined\}/);
 });
+
+test("a solo picker section keeps its gap from the file group", () => {
+  const screen = readFileSync(path.join(mobileRoot, "app", "received-file.tsx"), "utf8");
+  // No machine name means no section header, so the section itself
+  // carries the 32 group gap. With an error banner above it, the
+  // banner margin below tops up instead of stacking.
+  assert.match(screen, /section\.name\s*\?\s*undefined\s*:\s*\{ marginTop: error \? space\.xl : space\["2xl"\] \}/);
+});

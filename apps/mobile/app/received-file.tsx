@@ -182,7 +182,17 @@ export default function ReceivedFileScreen() {
       <ErrorBanner error={refusal ?? error} />
       {!refusal ? (
         sections.map((section) => (
-          <View key={section.key}>
+          // A solo section renders no header, so it carries the group
+          // gap itself. An error banner above it already leaves 8
+          // below, so the margin tops that up to the same 32.
+          <View
+            key={section.key}
+            style={
+              section.name
+                ? undefined
+                : { marginTop: error ? space.xl : space["2xl"] }
+            }
+          >
             {section.name ? (
               <SectionHeader
                 inset
