@@ -313,8 +313,10 @@ const rowStyle = (t: ReturnType<typeof useTheme>, topBorder: boolean) => ({
 function MainRow({ name, path, isGit, missing, onLocate }: { name: string; path: string; isGit: boolean; missing: boolean; onLocate?: () => void }) {
   const t = useTheme()
   return (
-    <div testId="folders-main" role="listitem" aria-label={`${name}, main folder, ${path}${missing ? ', missing on this computer' : ''}`} style={rowStyle(t, false)}>
-      <Icon source={missing ? N.alert : isGit ? N.repo : N.folder} size={16} color={missing ? t.warning : t.textSecondary} />
+    <div testId="folders-main" role="listitem" aria-label={`${name}, main folder, ${path}${missing ? ', missing on this computer' : ''}`} style={missing ? { ...rowStyle(t, false), alignItems: 'flex-start' } : rowStyle(t, false)}>
+      <div style={missing ? { paddingTop: 6 } : undefined}>
+        <Icon source={missing ? N.alert : isGit ? N.repo : N.folder} size={16} color={missing ? t.warning : t.textSecondary} />
+      </div>
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{name}</Label>
@@ -323,11 +325,13 @@ function MainRow({ name, path, isGit, missing, onLocate }: { name: string; path:
         <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{path}</Label>
         {missing && <Label color={t.warning} size={12} lineHeight={16}>{onLocate ? 'Missing on this computer. Locate its new home.' : 'Missing on this computer. Restore the folder and reopen.'}</Label>}
       </div>
-      {onLocate ? (
-        <Button testId="folders-locate-main" variant="ghost" size="sm" onClick={onLocate}>Locate…</Button>
-      ) : (
-        <Label color={t.textTertiary} size={12} lineHeight={16}>{accessLabel('read_write')}</Label>
-      )}
+      <div style={missing ? { paddingTop: 2 } : undefined}>
+        {onLocate ? (
+          <Button testId="folders-locate-main" variant="ghost" size="sm" onClick={onLocate}>Locate…</Button>
+        ) : (
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{accessLabel('read_write')}</Label>
+        )}
+      </div>
     </div>
   )
 }
