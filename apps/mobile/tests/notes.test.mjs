@@ -427,3 +427,19 @@ test("pinned card preview does not repeat an untitled note's first line", () => 
     "a search snippet shows as found",
   );
 });
+
+test("a saved message quotes the text and anchors the From link to its seq", () => {
+  assert.equal(
+    model.savedMessageMarkdown("first\n\nsecond", "Fix [parser]", "thread-1", 7),
+    "> first\n>\n> second\n\n[From Fix \\[parser\\]](koko://thread/thread-1?seq=7)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("hi", "", "thread-1"),
+    "> hi\n\n[From Untitled thread](koko://thread/thread-1)",
+  );
+  assert.equal(
+    model.savedMessageMarkdown("hi", "T", "thread-1", 0),
+    "> hi\n\n[From T](koko://thread/thread-1)",
+    "a non-positive seq anchors nothing",
+  );
+});
