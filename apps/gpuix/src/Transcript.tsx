@@ -1119,8 +1119,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
 // re-renders them and not the whole transcript.
 /** Whatever floats at the bottom (composer, the panels stacked on it, or a blocking question alone) as the app lays it out. */
 const useOverlay = () => useComposerOverlayHeight() || OVERLAY_FALLBACK
+export const useTranscriptBottomSpace = () => useOverlay() + OVERLAY_GAP
 function BottomSpace({ nodeRef, testId }: { nodeRef: (node: PublicInstance | null) => void; testId: string }) {
-  return <div ref={nodeRef} testId={testId} style={{ height: useOverlay() + OVERLAY_GAP }} />
+  return <div ref={nodeRef} testId={testId} style={{ height: useTranscriptBottomSpace() }} />
 }
 function OverlayRail({ activeStore, ...props }: Omit<ComponentProps<typeof MessageRail>, 'bottomInset' | 'active'> & { activeStore: { subscribe: (listener: () => void) => () => void; get: () => string | null } }) {
   const active = useSyncExternalStore(activeStore.subscribe, activeStore.get)

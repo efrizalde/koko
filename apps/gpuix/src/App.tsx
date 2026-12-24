@@ -93,9 +93,7 @@ import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
 import { installWindowSurface } from './platform/surface.ts'
 import { useApp } from './state.ts'
-import { onFrame } from './native/frame.ts'
-import { GUTTER, useMessageColumnWidth } from './transcript/columnWidth.ts'
-import { ink, Label, REDUCED_MOTION, useMaterial, useTheme } from './ui.tsx'
+import { Label, REDUCED_MOTION, useMaterial, useTheme } from './ui.tsx'
 import { RAIL, TITLEBAR } from './nav/TitleBar.tsx'
 import { ResizeEdges } from './nav/WindowControls.tsx'
 import { GhSetupSheet } from './pulls/PrStates.tsx'
@@ -183,11 +181,11 @@ function Workspace() {
     open: settingsOpen,
     keyboard: getNav().keyboardNav,
     closed: !settingsOpen,
-    leaving: shell && !settingsOpen && page === 'home' && !instantPanel && !exitsInstantly(SETTINGS_EXIT),
+    leaving: shell && !getNav().keyboardNav && !settingsOpen && page === 'home' && !instantPanel && !exitsInstantly(SETTINGS_EXIT),
   }
   if (toggle !== lastToggle) setLastToggle(toggle)
   // Settings covers both columns. Restore the sidebar at its final width and
-  // let its paint-only entrance run before mounting the conversation and dock.
+  // bring the composer back with it. The dock waits for the exit.
   const returning = toggle.leaving && page === 'home'
   const showPage = !settingsOpen && !returning
   const still = instantPanel || settingsOpen || returning
@@ -318,9 +316,9 @@ function Workspace() {
             <div style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
             {!settingsOpen && (
-              <PageEnter page={page} entry={toggle.closed && !toggle.keyboard} returning={returning}>
+              <PageEnter page={page} entry={toggle.closed && !toggle.keyboard}>
                 <ErrorBoundary label="this page" key={page}>
-                  {welcome ? <Welcome kind={welcome} /> : <PageView page={page} />}
+                  {welcome ? <Welcome kind={welcome} /> : <PageView page={page} returning={returning} />}
                 </ErrorBoundary>
               </PageEnter>
             )}
@@ -399,66 +397,26 @@ const SETTINGS_ENTER = (): PaintTransformProps | undefined => {
 }
 const SETTINGS_EXIT = { to: { opacity: 0, translateX: 6 }, duration: 0.12 } as const
 
-function HomePlaceholder() {
-  const t = useTheme()
-  const color = ink(t, 0.085)
-  const chat = useApp(s => !!s.selectedId)
-  return (
-    <div testId="home-placeholder" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, paddingLeft: GUTTER, paddingRight: GUTTER, paddingBottom: 16, justifyContent: 'flex-end', overflow: 'hidden' }}>
-      <div style={{ width: '100%', maxWidth: useMessageColumnWidth(), alignSelf: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {chat && <>
-          <div style={{ width: '45%', height: 38, borderRadius: 18, backgroundColor: color, alignSelf: 'flex-end', marginBottom: 20 }} />
-          {(['72%', '91%', '56%'] as const).map(width => <div key={width} style={{ width, height: 10, borderRadius: 5, backgroundColor: color }} />)}
-          <div style={{ width: '100%', height: 132, borderRadius: 12, backgroundColor: ink(t, 0.045), marginTop: 8, marginBottom: 72 }} />
-        </>}
-        <div style={{ width: '100%', height: 80, borderRadius: 16, backgroundColor: color }} />
-      </div>
-    </div>
-  )
-}
-
 /**
  * A page switch from the rail or a menu rises in like `t-section-enter` (6px,
  * 250 ms smooth-out). The first page, and switches from a shortcut, appear at once.
  * `entry`: the page was just uncovered by closing settings with the pointer.
  */
-function PageEnter({ page, entry, returning, children }: { page: string; entry: boolean; returning: boolean; children: ReactNode }) {
-  // Give the list a layout frame before starting the fade. Otherwise a slow
-  // first commit can consume the entire entrance while the chat is blank.
-  const [waiting, setWaiting] = useState(returning)
-  const loading = useApp(s => waiting && !!s.selectedId && !s.open.loaded)
-  const hold = waiting && page === 'home'
-  useEffect(() => {
-    if (!waiting || returning) return
-    if (page !== 'home') { setWaiting(false); return }
-    // Hand a prolonged load or connection failure back to the page's own
-    // sync indicator so the composer and navigation always become usable.
-    if (loading) {
-      const timer = setTimeout(() => setWaiting(false), 400)
-      return () => clearTimeout(timer)
-    }
-    const stop = onFrame(() => { stop(); setWaiting(false) })
-    return stop
-  }, [waiting, returning, loading, page])
+function PageEnter({ page, entry, children }: { page: string; entry: boolean; children: ReactNode }) {
   const [shown, setShown] = useState({ page, play: entry, homeEntry: entry && page === 'home' })
   if (shown.page !== page) setShown({ page, play: !getNav().keyboardNav, homeEntry: false })
   return (
-    <>
-      {!returning && <Rise key={shown.page} hold={hold} kind={shown.homeEntry ? 'surface' : 'section'} play={shown.play && shown.page === page} style={{ flexGrow: 1, minHeight: 0 }}>
-        {children}
-      </Rise>}
-      <Presence show={hold} exit={{ to: { opacity: 0 }, duration: 0.12 }} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, pointerEvents: 'none' }}>
-        <HomePlaceholder />
-      </Presence>
-    </>
+    <Rise key={shown.page} kind={shown.homeEntry ? 'surface' : 'section'} play={shown.play && shown.page === page} style={{ flexGrow: 1, minHeight: 0 }}>
+      {children}
+    </Rise>
   )
 }
 
 /** The rail destination's page. */
-function PageView({ page }: { page: Page }) {
+function PageView({ page, returning }: { page: Page; returning: boolean }) {
   switch (page) {
     case 'home':
-      return <SplitWorkspace><HomePage /></SplitWorkspace>
+      return <SplitWorkspace><SubagentPageMotion><ConversationPage returning={returning} /></SubagentPageMotion></SplitWorkspace>
     case 'notes': return <NotesPage />
     case 'tasks': return <TasksPage />
     case 'schedules': return <SchedulesPage />
@@ -471,14 +429,10 @@ function PageView({ page }: { page: Page }) {
   }
 }
 
-function HomePage() {
-  return <SubagentPageMotion><ConversationPage /></SubagentPageMotion>
-}
-
-function ConversationPage() {
+function ConversationPage({ returning }: { returning: boolean }) {
   const selectedId = useApp((s) => s.selectedId)
   if (!selectedId) return <Draft />
-  return <ThreadPage selectedId={selectedId} />
+  return <ThreadPage selectedId={selectedId} returning={returning} />
 }
 
 const ELSEWHERE: Record<Exclude<Page, 'home'> | 'settings', { icon: string; title: string }> = {
