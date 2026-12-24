@@ -1,7 +1,8 @@
-//! Cleaning up after a thread settles (issue #297, item 3).
+//! Cleaning up after a thread settles (issue #297, item 3; issue #1 for the manual and auto-settle hooks).
 //!
-//! A thread settles when it is archived, or when it has had no turn for longer than its project's `settle_after`
-//! (off by default). The end of a turn never settles one: agents often leave a dev server running on purpose.
+//! A thread settles when the person settles it, when the auto-settle setting moves it to Settled, when it is
+//! archived, or when it has had no turn for longer than its project's `settle_after` (off by default). The end
+//! of a turn never settles one: agents often leave a dev server running on purpose.
 //!
 //! - `cleanup.thread` lists the processes and ports a settled (or any) thread started (`procs`), and
 //!   `cleanup.thread.stop` stops them, all or one with what runs below it. With the project's `stop_on_settle` the
@@ -58,12 +59,26 @@ fn stopped_key(thread_id: ThreadId) -> String {
     format!("settle_stopped:{thread_id}")
 }
 
-/// Whether the sweep still owes this idle-settled thread its cleanup: it settled, and not at the turn time it was
-/// last cleaned up at (a new turn and a new settle owe another).
-fn idle_cleanup_due(row: &SettleRow, busy: bool, settings: &ThreadCleanupSettings, done_at: Option<&str>, now: DateTime<Utc>) -> bool {
-    settings.stop_on_settle
-        && settled_reason(row.status, row.active_at, row.waiting, busy, settings, now) == Some(SettledReason::Idle)
-        && done_at != Some(row.active_at.to_rfc3339().as_str())
+/// The cleanup the sweep still owes this settled thread, as the token to record once it is done. A thread in
+/// the Settled group (settled by hand or by auto-settle) owes it once per settle, whatever the project's idle
+/// cleanup clock says; a quiet scheduled check settling on its own owes nothing. Otherwise the idle clock
+/// decides, once per turn time. Pinned, opted-out, waiting and busy threads never owe it.
+fn cleanup_due(row: &SettleRow, busy: bool, settings: &ThreadCleanupSettings, done_at: Option<&str>, now: DateTime<Utc>) -> Option<String> {
+    if !settings.stop_on_settle || busy || row.waiting || row.pinned || row.keep_out_of_older {
+        return None;
+    }
+    if !matches!(row.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+        return None;
+    }
+    if let Some(settled_at) = row.older_at.filter(|settled_at| !row.quiet_settled && *settled_at >= row.active_at) {
+        let token = format!("settled:{}", settled_at.to_rfc3339());
+        return (done_at != Some(token.as_str())).then_some(token);
+    }
+    if settled_reason(row.status, row.active_at, row.waiting, busy, settings, now) == Some(SettledReason::Idle) {
+        let token = row.active_at.to_rfc3339();
+        return (done_at != Some(token.as_str())).then_some(token);
+    }
+    None
 }
 
 // ---- processes ----
@@ -184,8 +199,8 @@ pub async fn stop_thread(state: &AppState, thread_id: ThreadId, pids: &[u32]) ->
 
 // ---- the sweep ----
 
-/// One pass, from the maintenance sweep: clean up after threads archived since the last pass, and after threads that
-/// settled by being idle.
+/// One pass, from the maintenance sweep: clean up after threads archived since the last pass, and after threads
+/// that settled by hand, by auto-settle, or by being idle.
 pub async fn sweep(state: &AppState) {
     let settings = state.settings.get();
     for thread_id in state.orchestrator.take_settled_archives() {
@@ -203,7 +218,7 @@ pub async fn sweep(state: &AppState) {
     let projects: Vec<ProjectId> = settings
         .thread_cleanup
         .iter()
-        .filter(|(_, cleanup)| cleanup.stop_on_settle && cleanup.settle_after.duration().is_some())
+        .filter(|(_, cleanup)| cleanup.stop_on_settle)
         .filter_map(|(id, _)| id.parse().ok())
         .collect();
     let rows = match state.store.settle_candidates(&projects) {
@@ -218,7 +233,8 @@ pub async fn sweep(state: &AppState) {
         let cleanup = settings.cleanup_for(&row.project_id.to_string());
         let done_at = state.store.meta_get(&stopped_key(row.thread_id)).ok().flatten();
         // Cheap checks first; whether the session is busy only matters for a thread that is otherwise due.
-        if !idle_cleanup_due(&row, false, &cleanup, done_at.as_deref(), now) || state.orchestrator.thread_busy(row.thread_id).await {
+        let Some(token) = cleanup_due(&row, false, &cleanup, done_at.as_deref(), now) else { continue };
+        if state.orchestrator.thread_busy(row.thread_id).await {
             continue;
         }
         match stop_thread(state, row.thread_id, &[]).await {
@@ -226,7 +242,7 @@ pub async fn sweep(state: &AppState) {
                 if !result.stopped.is_empty() {
                     tracing::info!(thread_id = %row.thread_id, count = result.stopped.len(), "stopped what a settled thread started");
                 }
-                if let Err(error) = state.store.meta_set(&stopped_key(row.thread_id), &row.active_at.to_rfc3339()) {
+                if let Err(error) = state.store.meta_set(&stopped_key(row.thread_id), &token) {
                     tracing::warn!(%error, "could not record a settled thread's cleanup");
                 }
             }
@@ -511,23 +527,56 @@ mod tests {
         // A restarted daemon reads the same clock from the store.
         let store = Store::open(&path).unwrap();
         let idle = row(&store);
-        assert!(!idle_cleanup_due(&idle, false, &settings(SettleAfter::Never, true), None, now), "off by default");
-        assert!(!idle_cleanup_due(&idle, false, &settings(SettleAfter::TwoHours, true), None, now), "45 minutes is under two hours");
-        assert!(!idle_cleanup_due(&idle, false, &settings(SettleAfter::ThirtyMinutes, false), None, now), "stopping is its own choice");
-        assert!(!idle_cleanup_due(&idle, true, &settings(SettleAfter::ThirtyMinutes, true), None, now), "a busy session hasn't settled");
+        assert!(cleanup_due(&idle, false, &settings(SettleAfter::Never, true), None, now).is_none(), "off by default");
+        assert!(cleanup_due(&idle, false, &settings(SettleAfter::TwoHours, true), None, now).is_none(), "45 minutes is under two hours");
+        assert!(cleanup_due(&idle, false, &settings(SettleAfter::ThirtyMinutes, false), None, now).is_none(), "stopping is its own choice");
+        assert!(cleanup_due(&idle, true, &settings(SettleAfter::ThirtyMinutes, true), None, now).is_none(), "a busy session hasn't settled");
         let thirty = settings(SettleAfter::ThirtyMinutes, true);
-        assert!(idle_cleanup_due(&idle, false, &thirty, None, now));
+        assert!(cleanup_due(&idle, false, &thirty, None, now).is_some());
 
         // The sweep records the settle it handled; after another restart it isn't owed again.
         store.meta_set(&stopped_key(thread), &idle.active_at.to_rfc3339()).unwrap();
         drop(store);
         let store = Store::open(&path).unwrap();
         let done = store.meta_get(&stopped_key(thread)).unwrap();
-        assert!(!idle_cleanup_due(&row(&store), false, &thirty, done.as_deref(), now), "done once per settle");
+        assert!(cleanup_due(&row(&store), false, &thirty, done.as_deref(), now).is_none(), "done once per settle");
         // A newer turn starts the clock again and settles anew.
         let mut later = row(&store);
         later.active_at = now - chrono::Duration::minutes(31);
-        assert!(idle_cleanup_due(&later, false, &thirty, done.as_deref(), now));
+        assert!(cleanup_due(&later, false, &thirty, done.as_deref(), now).is_some());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settling_by_hand_owes_the_stop_hook_once_even_with_the_idle_clock_off() {
+        let dir = std::env::temp_dir().join(format!("koko-settle-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.sqlite");
+        let (project, thread) = store_with_idle_thread(&path, chrono::Duration::minutes(5));
+        let store = Store::open(&path).unwrap();
+        let now = Utc::now();
+        let stop = settings(SettleAfter::Never, true);
+        let row = |store: &Store| store.settle_candidates(&[project]).unwrap().into_iter().find(|row| row.thread_id == thread).unwrap();
+
+        assert!(cleanup_due(&row(&store), false, &stop, None, now).is_none(), "not settled yet");
+        store.thread_settle_manually(thread, now).unwrap();
+        let settled = row(&store);
+        let token = cleanup_due(&settled, false, &stop, None, now).expect("a manual settle owes the hook");
+        assert!(cleanup_due(&settled, false, &settings(SettleAfter::Never, false), None, now).is_none(), "the hook stays opt-in");
+        assert!(cleanup_due(&settled, false, &stop, Some(&token), now).is_none(), "done once per settle");
+
+        // Safeguards and a quiet check owe nothing; settling again after reopening owes it anew.
+        for blocked in [
+            SettleRow { pinned: true, ..settled.clone() },
+            SettleRow { keep_out_of_older: true, ..settled.clone() },
+            SettleRow { waiting: true, ..settled.clone() },
+            SettleRow { quiet_settled: true, ..settled.clone() },
+        ] {
+            assert!(cleanup_due(&blocked, false, &stop, None, now).is_none());
+        }
+        let again = SettleRow { older_at: Some(now + chrono::Duration::minutes(1)), ..settled };
+        assert!(cleanup_due(&again, false, &stop, Some(&token), now).is_some(), "a new settle owes another");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
