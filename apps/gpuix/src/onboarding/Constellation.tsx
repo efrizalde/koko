@@ -1,10 +1,10 @@
 // The agents constellation (SPEC §3a–c): the Koko mark in a hub and six agent tiles in two wings around it, two orbit rings, and
 // dots that light from a tile in toward the hub when that agent is ready. Calm on purpose: tiles settle to their spots, a ready
 // agent swells once, nothing bobs, ripples or sparks. Every tile is absolutely placed, so detection changes cost no layout.
+import { Spinner } from '../kit/Spinner.tsx'
 import { useEffect, useRef, useState } from 'react'
 import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PaintTranslate } from '../drag/PaintTranslate.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Swap } from '../motion/kit.tsx'
 import { pressTransform } from '../motion/press.ts'
 import { EASE } from '../motion/tokens.ts'
@@ -126,7 +126,7 @@ function Tile({ agent, x, y, hub, quick, open, onClick, loopOn }: {
             </div>
             {checking && (
               <div style={{ position: 'absolute', right: 6, bottom: 6, width: 20, height: 20, borderRadius: 10, backgroundColor: t.surface, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-                {loopOn && <MatrixLoader />}
+                {loopOn && <Spinner size={14} label="Checking" />}
               </div>
             )}
             {(state === 'ready' || working || state === 'update') && (

@@ -1877,6 +1877,7 @@ impl PendingTurnCompletion {
             output_tokens: sub(self.usage.output_tokens, self.recorded_usage.output_tokens),
             cache_read_tokens: sub(self.usage.cache_read_tokens, self.recorded_usage.cache_read_tokens),
             cache_write_tokens: sub(self.usage.cache_write_tokens, self.recorded_usage.cache_write_tokens),
+            cache_write_1h_tokens: sub(self.usage.cache_write_1h_tokens, self.recorded_usage.cache_write_1h_tokens),
             reasoning_tokens: sub(self.usage.reasoning_tokens, self.recorded_usage.reasoning_tokens),
             other_input_tokens: sub(self.usage.other_input_tokens, self.recorded_usage.other_input_tokens),
             other_output_tokens: sub(self.usage.other_output_tokens, self.recorded_usage.other_output_tokens),
@@ -3521,7 +3522,7 @@ impl Orchestrator {
             if !had_dir && dir.exists() {
                 let _ = repo.worktree_remove(&dir, true).await;
                 let _ = std::fs::remove_dir_all(&dir);
-                let _ = repo.worktree_prune().await;
+                let _ = repo.worktree_forget_missing(&dir).await;
             }
             if !had_branch && let Some(source) = &source {
                 repo.delete_created_branch(&branch, source, Some(&dir)).await;

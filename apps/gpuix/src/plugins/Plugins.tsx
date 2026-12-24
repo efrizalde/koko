@@ -1,4 +1,5 @@
 // Settings › Plugins: explicit copies of declarations; never package files or credentials.
+import { Working } from '../kit/Working.tsx'
 import { useMemo, useState } from 'react'
 import type { PluginsNetworkView } from '../../../../packages/koko-client/src/types.ts'
 import { contentsText, enabledText, pluginRows, providerName, jobText, type PluginFilter, type PluginRow } from '../../../../packages/koko-client/src/pluginSync.ts'
@@ -22,7 +23,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const [review, setReview] = useState<{ view: PluginsNetworkView; rows: PluginRow[]; target?: string } | null>(null)
   const all = useMemo(() => view ? pluginRows(view) : [], [view])
   const rows = useMemo(() => view ? pluginRows(view, query, filter) : [], [view, query, filter])
-  if (!view) return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>{loading ? 'Reading plugins on your machines…' : 'Connect to a machine to see its plugins.'}</Hint>} /></Section>
+  if (!view) return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading plugins on your machines" /> : <Hint>Connect to a machine to see its plugins.</Hint>} /></Section>
   const jobs = view.machines.flatMap(m => m.inventory?.jobs ?? []).slice(0, 12)
   return <>
     <Section id="plugins-machines" title="Machines" accessory={<Button testId="plugins-refresh" size="sm" variant="ghost" onClick={() => void refreshPlugins()}>Refresh</Button>}>

@@ -21,6 +21,8 @@ export interface IconButtonProps {
   size?: ControlSize
   /** The toggled or current state. */
   active?: boolean
+  /** Disclosure state for a toggle that shows or hides a row (`aria-expanded`). */
+  expanded?: boolean
   /** The filled square instead of the ghost. */
   secondary?: boolean
   disabled?: boolean
@@ -51,7 +53,7 @@ export interface IconButtonProps {
   ref?: Ref<PublicInstance>
 }
 
-export function IconButton({ icon, label, size = 'md', active = false, secondary = false, disabled = false, onClick, onKeyboard, glyph, color, children, onFocus, onBlur, onMouseEnter, onMouseLeave, onMouseDown, tabIndex, testId, motion, style, ref }: IconButtonProps) {
+export function IconButton({ icon, label, size = 'md', active = false, expanded, secondary = false, disabled = false, onClick, onKeyboard, glyph, color, children, onFocus, onBlur, onMouseEnter, onMouseLeave, onMouseDown, tabIndex, testId, motion, style, ref }: IconButtonProps) {
   const t = useTheme()
   const iconMotionTransform = useIconMotion()
   const c = useControls()
@@ -69,6 +71,7 @@ export function IconButton({ icon, label, size = 'md', active = false, secondary
       tabIndex={tabIndex ?? (disabled || !onClick ? -1 : 0)}
       aria-label={label}
       aria-pressed={active || undefined}
+      aria-expanded={expanded}
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
       onKeyDown={onClick ? (e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) { onKeyboard?.(); onClick() } } : undefined}

@@ -1,3 +1,4 @@
+import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { sideOwner } from '../dock/sideNavigation.ts'
 import { setAppearance } from '../settings/appearance.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
@@ -63,7 +64,6 @@ import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { clientFor, getClient, getFocusedPaneId, projectClientOrNull, useApp, useMachines } from '../state.ts'
 import { supportsProjectRoots } from '../../../../packages/koko-client/src/projectRoots.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
@@ -401,7 +401,7 @@ function PaletteDialog() {
         group: 'Threads',
         current: thread.id === selectedId,
         updated_at: thread.updated_at,
-        icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
+        icon: thread.status === 'running' ? <WorkingGlyph /> : <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
             {machineMeta((thread as { machineId?: string }).machineId)}
@@ -708,10 +708,8 @@ function PaletteDialog() {
         )}
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
-            <Label color={muted(t, 0.79)}>
-              {tab !== 'active' && !archivedLoaded
-                ? 'Loading archived threads…'
-                : machineScope.gone
+            {tab !== 'active' && !archivedLoaded ? <Working size={14} label="Loading archived threads" /> : <Label color={muted(t, 0.79)}>
+              {machineScope.gone
                   ? `No threads from ${selectedMachineName}. Show all machines to keep searching.`
                   : machineScope.offline && tab !== 'active'
                     ? `${selectedMachineName} is offline, so its archived threads cannot be searched.`
@@ -720,7 +718,7 @@ function PaletteDialog() {
                       : machineFilter
                         ? `No matches on ${selectedMachineName}. Try a thread title, or show all machines.`
                         : 'No matches. Try a thread title or a project name.'}
-            </Label>
+            </Label>}
           </div>
         ) : (
           <div testId="palette-list" role="listbox" aria-label="Palette results" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, minHeight: 0, flexShrink: 1, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useRef, useState } from 'react'
 import type { ProjectsBrowseResult } from '../../../../packages/koko-client/src/types.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
@@ -52,7 +53,7 @@ export function ProjectPicker({ close, group = false }: { close: () => void; gro
       <div style={{height:256,width:'100%',borderWidth:1,borderColor:t.border,borderRadius:RADIUS.field,padding:4}}><virtual-list testId="project-picker-folders" style={{height:246,width:'100%'}}>
         {listing?.parent && <div key="parent"><FolderRow testId="project-picker-parent" disabled={busy} onClick={() => void browse(listing.parent!)} name="Parent folder" /></div>}
         {listing?.directories.map((directory) => <div key={directory.path}><FolderRow disabled={busy} onClick={() => void browse(directory.path)} name={directory.name} /></div>)}
-        {busy && <div key="loading" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>Loading folders…</Label></div>}
+        {busy && <div key="loading" style={{ padding: 12 }}><Working size={12} label="Loading folders" /></div>}
         {!busy && listing?.directories.length === 0 && <div key="empty" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>No subfolders. Add this folder as a project, or enter another path.</Label></div>}
         {listing?.has_more && <div key="more" style={{ padding: 12 }}><Label color={t.textSecondary} size={12}>Showing the first 1,000 folders. Enter a path to open another folder.</Label></div>}
       </virtual-list></div>

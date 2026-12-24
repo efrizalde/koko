@@ -1,9 +1,9 @@
-// The harness chips under the lede (SPEC §4): mark · name · rolling count · a matrix loader while that agent's history is read,
+// The harness chips under the lede (SPEC §4): mark · name · rolling count · a busy ring while that agent's history is read,
 // then a check that draws in and the chip swells once (1 → 1.06 → 1). A failed read is a red dot and "Couldn’t read" with the error
 // in a tooltip; agents that are not installed share one quiet chip. Chips rise in 80 ms apart. The loader exists only while an
 // agent is scanning, so nothing loops once the scan is over.
+import { Spinner } from '../kit/Spinner.tsx'
 import { useRef } from 'react'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Swap } from '../motion/kit.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { EASE } from '../motion/tokens.ts'
@@ -42,7 +42,7 @@ function Chip({ chip, index, since }: { chip: ChipInfo; index: number; since: nu
         : <Roll value={chip.sessions} size={13} lineHeight={18} color={t.textSecondary} weight={500} />}
       <Swap active={chip.state} kind="icon" still blur={false} style={{ width: 14, height: 14, flexShrink: 0 }}>
         {chip.state === 'scanning'
-          ? <MatrixLoader variant="orbit" />
+          ? <Spinner size={14} label="Reading" />
           : failed
             ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.red, pointerEvents: 'none' }} />
             : <SuccessCheck size={14} color={t.green} play={drew && motion} />}

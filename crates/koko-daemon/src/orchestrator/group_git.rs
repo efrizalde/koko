@@ -937,7 +937,7 @@ impl Orchestrator {
                     tracing::warn!(tree = %tree.display(), %e, "rollback: could not remove a member worktree");
                 }
                 let _ = std::fs::remove_dir_all(tree);
-                let _ = git.worktree_prune().await;
+                let _ = git.worktree_forget_missing(tree).await;
                 // Only a branch this call created, still at its source
                 // commit, is undone; a pre-existing or moved one stays.
                 if let Some((Some(branch), Some(source))) = rollback.get(tree) {
@@ -1383,8 +1383,8 @@ impl Orchestrator {
             let commit = source.rev_parse(&format!("{}/source", super::worktrees::recovery_ref(thread.id))).await?;
             let head = source.rev_parse(&format!("{}/head", super::worktrees::recovery_ref(thread.id))).await?;
             primary.get_or_insert(commit.clone());
-            source.worktree_prune().await?;
             let tree = PathBuf::from(&member.worktree.as_ref().unwrap().path);
+            source.worktree_forget_missing(&tree).await?;
             if member.path != "." {
                 if !has_folder && !container.exists() {
                     std::fs::create_dir_all(&container)?;

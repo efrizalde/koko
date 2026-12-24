@@ -1,6 +1,7 @@
 // The second scene (SPEC §4): "Bring in your past work." Heading, a two-line lede with rolling numbers, harness chips, the
 // import-mode toolbar, the list, and the actions. All state lives in `projectsStore.ts` (the scene mounts and unmounts as the flow
 // moves; a scan keeps running and an import keeps going when it is gone). This file only draws and routes.
+import { Working } from '../kit/Working.tsx'
 import { useGpuixRequired, useWindowSize } from '@gpuix/react'
 import { useEffect, useMemo, useRef } from 'react'
 import { Button } from '../kit/Button.tsx'
@@ -45,7 +46,7 @@ function Lede({ found, agents, state }: { found: number; agents: number; state: 
           <Roll value={agents} size={LEDE} lineHeight={LEDE_LINE} color={t.text} weight={600} />
           {word(`${noun(agents, 'agent')}.`)}
         </div>
-      ) : word(state === 'looking' ? 'Looking through your agents’ chat history…' : ' ')}
+      ) : state === 'looking' ? <Working size={LEDE} lineHeight={LEDE_LINE} label="Looking through your agents’ chat history" /> : word(' ')}
     </SwapOnChange>
   )
 }

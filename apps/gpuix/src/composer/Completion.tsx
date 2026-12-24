@@ -75,6 +75,7 @@ import { useControls } from '../kit/controls.ts'
 import { attachmentQuery, inPromptOrder, removalEdit, standingTokens, type Range } from './attached.ts'
 import { getState, localClient, machineOfProjectId, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
 import { useMachineLive } from '../machines/away.ts'
+import { Working } from '../kit/Working.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
@@ -545,7 +546,7 @@ export function useCompletion({
     : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
-      ? 'Loading pull requests…'
+      ? 'Loading pull requests'
       : pullList.error
         ? 'Pull requests could not be loaded from this machine'
         : hash.query.trim()
@@ -553,10 +554,10 @@ export function useCompletion({
           : 'No pull requests in this repository'
     : mention && term !== null
       ? loading
-        ? 'Searching…'
+        ? 'Searching'
         : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
-        ? 'Loading agent skills…'
+        ? 'Loading agent skills'
         : skill
           ? 'No matching skills'
           : 'No matching commands or skills'
@@ -860,6 +861,7 @@ export function useCompletion({
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
+      loading={loading}
       projects={projects}
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
@@ -992,6 +994,7 @@ function CompletionList({
   filter,
   onFilter,
   empty,
+  loading,
   projects,
   threads,
   onHover,
@@ -1009,6 +1012,7 @@ function CompletionList({
   filter: MentionFilter
   onFilter: (filter: MentionFilter) => void
   empty: string
+  loading: boolean
   projects: { id: string; name: string }[]
   threads: Thread[]
   onHover: (i: number) => void
@@ -1042,9 +1046,7 @@ function CompletionList({
       <div edgeFade={capped && EDGE_FADE ? { bottom: 28 } : undefined} style={{ display: 'flex', flexDirection: 'column', padding: 6, overflowY: 'scroll', minHeight: 0, maxHeight: Math.min(listMax, windowHeight * 0.5) }}>
       {items.length === 0 ? (
         <div style={{ display: 'flex', paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 8 }}>
-          <Label color={muted(t, 0.6)} size={13} lineHeight={20}>
-            {empty}
-          </Label>
+          {loading ? <Working lineHeight={20} label={empty} /> : <Label color={muted(t, 0.6)} size={13} lineHeight={20}>{empty}</Label>}
         </div>
       ) : (
         <>

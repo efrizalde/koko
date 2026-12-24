@@ -39,17 +39,21 @@ export const GENERATED_FILE_NAMES: ReadonlySet<string> = new Set([
  * Generated outputs whose names follow a fixed pattern rather than one
  * exact name: the Python modules and stubs the protocol buffer compiler
  * emits (`<name>_pb2.py`, `<name>_pb2_grpc.py`, and their `.pyi` stubs),
- * and the C# files .NET tooling emits (WinForms designer files,
+ * the C files its C compiler emits (`<name>.pb-c.c`, `<name>.pb-c.h`), and
+ * the C# files .NET tooling emits (WinForms designer files,
  * source-generator output, and WPF build output). The leading separator
- * keeps hand-written lookalikes (`pb2.py`, `notes_pb2.txt`, `Designer.cs`,
- * `g.cs`) normal, and anchoring to the end of the name keeps a plain
- * `.cs` file that merely contains those letters hand-written.
+ * keeps hand-written lookalikes (`pb2.py`, `notes_pb2.txt`, `pb-c.c`,
+ * `Designer.cs`, `g.cs`) normal, and anchoring to the end of the name
+ * keeps a plain source file that merely contains those letters
+ * hand-written.
  */
 export const GENERATED_FILE_SUFFIXES: readonly string[] = [
   "_pb2.py",
   "_pb2.pyi",
   "_pb2_grpc.py",
   "_pb2_grpc.pyi",
+  ".pb-c.c",
+  ".pb-c.h",
   ".Designer.cs",
   ".g.cs",
   ".g.i.cs",

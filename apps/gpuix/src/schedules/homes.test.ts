@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Schedule } from '../../../../packages/koko-client/src/types.ts'
 import { listLine } from './format.ts'
-import { belongsToThread, homeFor, listedProject, mergeLists, moveOffer, projectOn, viewMachine, type Machines } from './homes.ts'
+import { belongsToThread, draftZone, homeFor, listedProject, mergeLists, moveOffer, projectOn, viewMachine, type Machines } from './homes.ts'
 
 const schedule = (id: string, patch: Partial<Schedule> = {}) =>
   ({ id, name: id, prompt: 'x', project_id: 'p', provider: { kind: 'claude-code', instance: 'default' }, machine: { kind: 'home' }, timing: { kind: 'daily', time: '08:00' }, time_zone: 'UTC', thread_policy: 'new_each', missed: 'skip', enabled: true, created_at: '', updated_at: '', ...patch }) as Schedule
@@ -60,6 +60,24 @@ describe('where a schedule lives', () => {
     expect(moveOffer(fixed, machines, () => false)).toBeNull()
     expect(moveOffer({ ...fixed, holder: 'fedora' }, machines, () => true)).toBeNull()
     expect(moveOffer({ ...fixed, machine: { kind: 'fixed', machine_id: 'old', name: 'old box' } }, machines, () => true)).toBeNull()
+  })
+  test('a new schedule takes the zone of the computer that will keep it', () => {
+    const zones = { '': 'Asia/Jakarta', fedora: 'Europe/Berlin' }
+    const keeper = homeFor({ kind: 'fixed', machine_id: 'fedora', name: 'fedora' }, undefined, machines)
+    expect(draftZone({ editing: false, keeper, current: 'Asia/Jakarta', zones })).toBe('Europe/Berlin')
+    // Switching Runs on back to this computer restores this computer's zone.
+    expect(draftZone({ editing: false, keeper: homeFor({ kind: 'home' }, undefined, machines), current: 'Europe/Berlin', zones })).toBe('Asia/Jakarta')
+    // A machine that does not keep its own schedules is kept here, so this computer's zone applies.
+    expect(draftZone({ editing: false, keeper: homeFor({ kind: 'fixed', machine_id: 'old', name: 'old box' }, undefined, machines), current: 'Europe/Berlin', zones })).toBe('Asia/Jakarta')
+  })
+  test('an existing schedule keeps its saved zone when Runs on changes', () => {
+    const zones = { '': 'Asia/Jakarta', fedora: 'Europe/Berlin' }
+    expect(draftZone({ editing: true, keeper: 'fedora', current: 'America/New_York', zones })).toBe('America/New_York')
+    expect(draftZone({ editing: true, keeper: '', current: 'America/New_York', zones })).toBe('America/New_York')
+  })
+  test('a keeper that has not answered leaves the zone unchanged', () => {
+    expect(draftZone({ editing: false, keeper: 'fedora', current: 'Asia/Jakarta', zones: { '': 'Asia/Jakarta' } })).toBe('Asia/Jakarta')
+    expect(draftZone({ editing: false, keeper: 'fedora', current: 'Europe/Berlin', zones: {} })).toBe('Europe/Berlin')
   })
   test('a schedule names the project with its own machine’s id', () => {
     const projects = [{ listed: 'p-mac', copies: [{ machineId: 'mac', projectId: 'p-mac' }, { machineId: 'fedora', projectId: 'p-fedora' }] }]

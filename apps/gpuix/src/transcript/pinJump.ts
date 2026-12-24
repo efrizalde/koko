@@ -22,6 +22,14 @@ export function requestPinJump(paneId: string, threadId: string, pin: MessagePin
   for (const listener of listeners) listener()
 }
 
+// A Settings round trip remounts the pane. A completed jump must not
+// override its saved scroll position, or clear a newer request.
+export function finishPinJump(paneId: string, jump: PinJump) {
+  if (jumps.get(paneId) !== jump) return
+  jumps.delete(paneId)
+  for (const listener of listeners) listener()
+}
+
 export function usePinJump(paneId?: string): PinJump | null {
   const fallback = usePaneId()
   const id = paneId ?? fallback

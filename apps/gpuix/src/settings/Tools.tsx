@@ -3,6 +3,7 @@
 // row opens its sheet: the form, who may use it, its recent calls and Remove. Last, the servers the agents' own
 // settings name; pressing one opens the same sheet prefilled and switched off. The switch and the fix stay outside
 // the press area. The wording and checks are in `toolsModel.ts`.
+import { Working } from '../kit/Working.tsx'
 import { useState, type ReactNode } from 'react'
 import type { McpGatewayFoundServer, McpGatewayServerView, McpGatewayView, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
@@ -73,7 +74,7 @@ export function Tools() {
     {(!searching || filtered.servers.length > 0 || !view || !!error) && <Section id="tools-servers" title="Servers">
       {error && <div key="problem" style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} testId="tools-problem" /></div>}
       {gateway.error && !view && <div key="load-problem" style={{ padding: 16 }}><ProblemLine error={gateway.error} action="read the MCP gateway" retry={gateway.refresh} testId="tools-load-problem" /></div>}
-      {!view && !gateway.error && <Row key="loading" title="" description="Reading the servers…" />}
+      {!view && !gateway.error && <Row key="loading" title="" description={<Working size={14} label="Reading the servers" />} />}
       {view && !servers.length && <Row key="empty" title="No servers yet" description="Add a server by the command that starts it, or by its web address." />}
       {filtered.servers.map((entry) => {
         const status = serverStatus(entry, on)
@@ -88,7 +89,7 @@ export function Tools() {
     </Section>}
     {(!searching || filtered.found.length > 0 || !found.data) && <Section id="tools-found" title="Found in your agents’ settings">
       {found.error && !found.data && <div key="found-problem" style={{ padding: 16 }}><ProblemLine error={found.error} action="read your agents’ MCP settings" retry={found.refresh} testId="tools-found-problem" /></div>}
-      {!found.data && !found.error && <Row key="found-loading" title="" description="Reading your agents’ settings…" />}
+      {!found.data && !found.error && <Row key="found-loading" title="" description={<Working size={14} label="Reading your agents’ settings" />} />}
       {found.data && !newlyFound.length && <Row key="found-empty" title="Nothing new" description="Servers named in Claude Code, Codex, OpenCode, Omp or Pi settings show up here. Koko reads those files and changes nothing in them." />}
       {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>}
@@ -201,7 +202,7 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
         {entry && <Field title="Recent calls" hint="Each call is recorded before it is sent. A call cut off by a stop is never sent again.">
           {operations.data?.operations.length
             ? operations.data.operations.map((operation) => { const { line, tone } = operationLine(operation); return <StatusLine key={operation.id} line={line} tone={tone} /> })
-            : <Label color={t.textSecondary} size={14} lineHeight={21.7}>{operations.loading ? 'Reading…' : 'No calls yet.'}</Label>}
+            : operations.loading ? <Working size={14} label="Reading calls" /> : <Label color={t.textSecondary} size={14} lineHeight={21.7}>No calls yet.</Label>}
         </Field>}
         {problem && <Label color={t.red} size={14} lineHeight={21.7}>{problem}</Label>}
         {error && <ProblemLine error={error.error} action={error.action} testId="tools-form-error" />}

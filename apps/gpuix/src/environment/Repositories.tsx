@@ -16,16 +16,16 @@ import { A } from '../motion/actionGlyphs.ts'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
-export function BranchChoices({ thread, machineId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
+export function BranchChoices({ thread, machineId, rootId, onSwitch, writable, unsupported }: Omit<Props, 'runGit'> & { rootId?: string; onSwitch: (branch: string, create: boolean) => void; unsupported?: boolean }) {
   const [branches, setBranches] = useState<BranchInfo[]>([])
   const [name, setName] = useState('')
   useEffect(() => {
     let closed = false
-    void callThread(thread.id, 'git.branches', { project_id: ownProjectId(thread), include_remote: true }, machineId).then(result => {
+    void callThread(thread.id, 'git.branches', { project_id: ownProjectId(thread), ...(rootId ? { thread_id: thread.id, root_id: rootId } : {}), include_remote: true }, machineId).then(result => {
       if (!closed) setBranches(result.branches.filter(b => !b.is_current))
     }, e => { if (!closed) toastProblem(e, { action: 'list branches' }) })
     return () => { closed = true }
-  }, [thread.id, thread.project_id, machineId])
+  }, [thread.id, thread.project_id, machineId, rootId])
   const query = name.trim()
   const matches = branches.filter(branch => branch.name.toLowerCase().includes(query.toLowerCase()))
   return <>

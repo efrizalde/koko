@@ -53,6 +53,8 @@ interface State {
   holderErrors: Record<Holder, Failure | undefined>
   /** The home machine's time zone, for new schedules. */
   timeZone: string
+  /** Each keeper's time zone from its own schedule list, only while it has answered: `''` is this computer. */
+  timeZones: Record<Holder, string>
   /** The open schedule's list key. */
   openId: string | null
   creating: NewSchedule | null
@@ -82,6 +84,7 @@ let state: State = {
   error: null,
   holderErrors: {},
   timeZone: '',
+  timeZones: {},
   openId: null,
   creating: null,
   deleting: null,
@@ -258,10 +261,11 @@ async function readList(holder: Holder, token: number): Promise<void> {
     const { schedules, again } = finishScheduleRead(holder, read, result.schedules)
     if (token !== generation) return
     lists[holder] = { schedules, offline: false }
-    if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
+    const timeZones = result.time_zone ? { ...state.timeZones, [holder]: result.time_zone } : state.timeZones
+    if (!holder) publish({ timeZone: result.time_zone, timeZones, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
     else {
       saveCache()
-      publish({ holderErrors: { ...state.holderErrors, [holder]: undefined } })
+      publish({ timeZones, holderErrors: { ...state.holderErrors, [holder]: undefined } })
     }
     // A change confirmed during this read gets one follow-up read, so fields
     // the replay does not carry (a new name, say) land without another event.
@@ -269,11 +273,14 @@ async function readList(holder: Holder, token: number): Promise<void> {
   } catch (error) {
     const { again } = finishScheduleRead(holder, read, [])
     if (token !== generation) return
-    if (!holder) publish({ loaded: true, error: failure('load the schedules', error) })
+    // No answer, no zone: a cached zone from before it went away could mislead a new schedule.
+    const timeZones = { ...state.timeZones }
+    delete timeZones[holder]
+    if (!holder) publish({ timeZone: '', timeZones, loaded: true, error: failure('load the schedules', error) })
     else {
       // Away (or a Koko without schedules): its last list stays, marked unavailable.
       if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
-      publish({ holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
+      publish({ timeZones, holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
     }
     if (again) await readList(holder, token)
   }
@@ -306,7 +313,7 @@ export function useProposalFeed(holder: Holder | null) {
         const { schedules, again } = finishScheduleRead(holder, read, Array.isArray(result.schedules) ? result.schedules : [])
         if (!live || !Array.isArray(result.schedules)) return
         lists[holder] = { schedules, offline: false }
-        publish()
+        publish(result.time_zone ? { timeZones: { ...state.timeZones, [holder]: result.time_zone } } : {})
         setReady(holder)
         if (again) readOnce()
       }).catch(() => { finishScheduleRead(holder, read, []) /* Older daemons may not support schedules. */ })
@@ -356,6 +363,9 @@ export function useSchedulesFeed(focused?: Holder) {
       saveCache()
     }
     for (const holder of members) if (!machines.find((m) => m.machineId === holder && !m.offline) && lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
+    // Away or gone machines lose their zone at once, before a new schedule can follow a stale one.
+    const timeZones = Object.fromEntries(Object.entries(state.timeZones).filter(([holder]) => !holder || (members.has(holder) && machines.some((m) => m.machineId === holder && !m.offline))))
+    if (Object.keys(timeZones).length !== Object.keys(state.timeZones).length) publish({ timeZones })
     void refreshSchedules(focused)
     return () => {
       offs.forEach((off) => off())

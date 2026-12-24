@@ -4,6 +4,7 @@
 // surface below, so there is no second picker or Open button to keep in
 // step. Pages append as the reader scrolls; search runs in the daemon
 // over the unfiltered walk, so matches keep their branch lanes.
+import { Working } from '../kit/Working.tsx'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { GitLogEntry } from '../../../../packages/koko-client/src/types.ts'
@@ -180,12 +181,12 @@ export function CommitHistory({ threadId, selected, onSelect, refreshKey, height
         </div>
       : commits.length === 0
         ? <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height }}>
-            <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{loading ? 'Loading history…' : debounced ? `No commits match “${debounced}”.` : 'No commits yet.'}</Label>
+            {loading ? <Working size={12} label="Loading history" /> : <Label color={t.textSecondary} size={12} style={{ opacity: 0.7 }}>{debounced ? `No commits match “${debounced}”.` : 'No commits yet.'}</Label>}
           </div>
         : <virtual-list {...PR_SCROLL_LAYOUT} overdraw={0} ref={listRef} testId="history-list" estimatedItemHeight={HISTORY_ROW_HEIGHT} onVisibleRange={onVisibleRange} style={{ height, width: '100%' }}>
             {commits.map((commit, index) => <HistoryRow key={commit.hash} commit={commit} index={index} width={width} selected={commit.hash === selected} onSelect={onSelect} onMove={move} />)}
             {hasMore && <div testId="history-more" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 28 }}>
-              <Label color={t.textTertiary} size={11}>{loading ? 'Loading…' : 'Scroll for older commits'}</Label>
+              {loading ? <Working size={11} label="Loading older commits" /> : <Label color={t.textTertiary} size={11}>Scroll for older commits</Label>}
             </div>}
           </virtual-list>}
     {selectedCommit && <div testId="history-detail" style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 8, paddingRight: 8 }}>

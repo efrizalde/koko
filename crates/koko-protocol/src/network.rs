@@ -161,6 +161,11 @@ pub mod features {
     /// an older daemon ignores `root_id` there and would open the pull request from the main
     /// checkout instead.
     pub const PROJECT_ROOTS_PULL_REQUEST_V1: &str = "projects.roots.pull_request.v1";
+    /// `git.branches`, `git.switch_branch` and the `git.stash_*` methods take `root_id`, so branch
+    /// switching and stashes act on one of a thread's additional Git folders (#997). Clients hide
+    /// those actions for a folder without it, because an older daemon ignores `root_id` there and
+    /// would act on the main checkout instead.
+    pub const PROJECT_ROOTS_GIT_ACTIONS_V1: &str = "projects.roots.git_actions.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].

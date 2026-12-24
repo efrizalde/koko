@@ -11,6 +11,7 @@
 // row, or a frame of it as it looks now does where the renderer cannot move it (`visualScrollFrame.ts`). "Open in a tab" and "Full screen" (ADE-80)
 // hand the same document over, so its state survives. A visual that asks (`await_answer`) draws the answer bar under it
 // instead of the caption (`VisualAnswer.tsx`).
+import { Working } from '../kit/Working.tsx'
 import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { readFile } from 'node:fs/promises'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -23,7 +24,6 @@ import { ink, Label, useTheme } from '../ui.tsx'
 import type { Theme } from '../theme.ts'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { Spinner } from '../kit/Spinner.tsx'
 import { useControls } from '../kit/controls.ts'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { T } from './glyphs.ts'
@@ -381,7 +381,7 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
         <Label color={t.textSecondary} size={12} lineHeight={16} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{visual.title}</Label>
         <div style={{ flexGrow: 1 }} />
         {!LIVE && !loading && !failed && <OpenInBrowserButton threadId={threadId} visualId={visual.id} />}
-        {loading && <><Spinner size={12} color={t.textTertiary} /><Label color={t.textTertiary} size={12} lineHeight={16}>Rendering…</Label></>}
+        {loading && <Working size={12} lineHeight={16} label="Rendering" />}
         {failed && <Label color={t.red} size={12} lineHeight={16}>Didn’t load</Label>}
         {inTab && <>
           <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.accentFg }} />
@@ -487,7 +487,7 @@ function LiveVisualTab({ threadId, visualId, owner = 'tab' }: { threadId: string
   return <div ref={setHost} testId={owner === 'modal' ? 'visual-viewer-page' : 'visual-tab'} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
     <VisualSlot id={id} height={height} active={doc.owner === owner && shown} />
     {!doc.ready && !doc.error && <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-      <Spinner size={12} color={t.textTertiary} /><Label color={t.textTertiary} size={12}>Rendering…</Label>
+      <Working size={12} label="Rendering" />
     </div>}
     {doc.error && <div testId="visual-error" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 }}>
       <Label color={t.text} weight={500} style={{ textAlign: 'center' }}>Couldn’t show this visual</Label>

@@ -127,6 +127,9 @@ const ALLOWED: Record<string, string[]> = {
   'bubble-chat': ['panelSideChat'],
   // Same action, label in one surface and motion name in another.
   'cancel-01': ['closeFind', 'Close find', 'Close', 'Stays open until you stop it'],
+  // Reset zoom is one action: Actual size in the View menu, zoomReset in
+  // the preview and diagram toolbars. Same search-focus shape everywhere.
+  'search-focus': ['actualSize', 'zoomReset'],
   'link-square-02': ['openBrowser', 'Open in browser'],
   'git-branch-plus': ['forkThread', 'Fork thread…'],
   'arrow-data-transfer-horizontal': ['handoff', 'Continue on another machine…'],
@@ -162,6 +165,11 @@ const ALLOWED: Record<string, string[]> = {
   'cancel-square': ['closePane', 'Close pane'],
   'mail-01': ['markUnread', 'Mark thread unread'],
   'time-schedule': ['schedules'],
+  // Commit keeps the git-commit mark: the Commit menu item, the Git actions
+  // trigger that opens that menu, and the pull request timeline commit dot
+  // are one action and its status mark. Any other action reusing the shape
+  // fails this audit.
+  'git-commit': ['Commit…', 'Git actions', 'Commit, push & PR', 'Commit'],
 }
 
 // Canonical verb shapes: one contour per verb family (more, close, trash,
@@ -177,7 +185,7 @@ const CANONICAL = new Set([
   'feather', 'check-list', 'add-to-list', 'git-compare', 'git-pull-request', 'git-fork', 'git-branch', 'git-branch-plus', 'tree-01',
   'rewind', 'command-line', 'computer-terminal-01', 'settings-01', 'moon-02', 'plus-sign',
   'minus-sign', 'view', 'unlink-01', 'link-01', 'bookmark-01', 'clock-01', 'laptop',
-  'activity-01', 'message-square-check', 'message-square-quote', 'git-commit', 'message-add-01', 'chat-add-01', 'arrow-right-01',
+  'activity-01', 'message-square-check', 'message-square-quote', 'message-add-01', 'chat-add-01', 'arrow-right-01',
   'zoom-in', 'zoom-out', 'maximize-01', 'sidebar-right', 'smart-phone-01', 'cable', 'hard-drive', 'inbox-unread', 'eye', 'preference-horizontal',
 ])
 

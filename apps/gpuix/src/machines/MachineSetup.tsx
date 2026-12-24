@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { useEffect } from 'react'
 import { Button } from '../kit/Button.tsx'
@@ -38,14 +39,14 @@ export function MachineSetupPanel({ state, onCheck, onRetry, onInstall, onCancel
         <Icon name="shield" size={18} color={t.iconSecondary} style={{ marginTop: 2 }} />
         <div style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}><Label color={t.textSecondary} size={13} lineHeight={20}>Connect through saved pairing or verified SSH access. Machines you switched off stay off.</Label></div>
       </div>
-      {!state.rows.length && <Label color={t.textSecondary} size={13} lineHeight={20}>{state.discovering ? 'Checking saved connections…' : 'No other saved connections found. Add a machine by SSH or pairing invitation below.'}</Label>}
+      {!state.rows.length && (state.discovering ? <Working lineHeight={20} label="Checking saved connections" /> : <Label color={t.textSecondary} size={13} lineHeight={20}>{'No other saved connections found. Add a machine by SSH or pairing invitation below.'}</Label>)}
       {state.rows.map(row => <div key={row.target.id} testId={`machine-setup-${row.target.id}`} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
         <MachineSymbol os={row.target.os} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <Label color={t.text} size={14} lineHeight={21} weight={500} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{row.target.name}</Label>
             {setupBusy(row.phase) ? <>
-              <Spinner size={14} color={t.textSecondary} />
+              <Spinner size={14} />
               <Button testId={`machine-setup-cancel-${row.target.id}`} size="sm" onClick={() => onCancel(row)}>Cancel</Button>
             </> : row.phase === 'install' ? <Button testId={`machine-setup-install-${row.target.id}`} icon={A.installMachine} motion="installMachine" size="sm" onClick={() => onInstall(row)}>Install and connect</Button>
               : row.phase === 'access' ? <Button testId={`machine-setup-access-${row.target.id}`} icon="shield" motion="accessMachine" size="sm" onClick={() => onAccess(row)}>Set up access</Button>

@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useGpuix, useWindowSize, type PublicInstance } from '@gpuix/react'
 import { ProblemLine } from '../problems/Line.tsx'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -142,7 +143,7 @@ export function NotesGallery() {
   </div>
   return <div testId="page-notes" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
     {error && <div style={{ padding: 24 }}><ProblemLine error={error.error} action={error.action} retry={() => void refreshNotes()} testId="notes-problem" /></div>}
-    {!loaded ? <Empty title="Loading notes…" /> : <div ref={listFocus} tabIndex={0} onKeyDown={(e) => keys(e.key ?? '')} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}><virtual-list ref={list} testId="notes-gallery" style={{ flexGrow: 1, minHeight: 0 }}>
+    {!loaded ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center' }}><Working size={14} label="Loading notes" /></div> : <div ref={listFocus} tabIndex={0} onKeyDown={(e) => keys(e.key ?? '')} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}><virtual-list ref={list} testId="notes-gallery" style={{ flexGrow: 1, minHeight: 0 }}>
       {rows.map((row, index) => <div key={row.key} style={{ paddingLeft: gutter, paddingRight: gutter }}>
         {row.kind === 'filters' ? filters
           : row.kind === 'notice' ? <div style={{ paddingTop: 16, paddingBottom: 12 }}><Label color={k.fg3} size={NOTES_META} lineHeight={18}>{row.label!}</Label></div>

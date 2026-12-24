@@ -1,9 +1,9 @@
 // "Hand off to another agent" (`views/Handoff.tsx`): pick an installed agent and
 // start a new thread in the same project, seeded with the conversation so far.
+import { Spinner } from '../kit/Spinner.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useState } from 'react'
 import { Icon } from '../icons.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { revealTransform, SwapOnChange } from '../motion/kit.tsx'
@@ -17,7 +17,7 @@ export function HandoffTrailing({ busy, hover }: { busy: boolean; hover: boolean
   const t = useTheme()
   return (
     <SwapOnChange kind="icon" active={busy ? 'busy' : 'idle'} style={{ width: 16, height: 16, flexShrink: 0 }}>
-      {busy ? <MatrixLoader /> : (
+      {busy ? <Spinner size={14} label="Handing off" /> : (
         <div paintTransform={revealTransform(hover)} style={{ display: 'flex' }}>
           <Icon source={N.arrowRight} size={14} color={muted(t, 1)} />
         </div>

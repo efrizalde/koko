@@ -3,6 +3,7 @@
 // every branch, latest push first, with its pull request), filtered by status and workflow (read from GitHub) and by branch
 // (as you type); the selected run, or the form that starts a workflow, beside it. Lists refresh every 10 s while a run in them is in progress, every 60 s otherwise, and not at
 // all while the window is hidden (`refreshDelay`). Every list read also feeds the finished-run notices (`watch.ts`).
+import { PixelRefresh } from '../../kit/PixelRefresh.tsx'
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
 import { useGpuix } from '@gpuix/react'
 import { Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -16,7 +17,6 @@ import { PickerChip } from '../../kit/PickerChip.tsx'
 import { ResizeHandle, useResize } from '../../kit/Resize.tsx'
 import { SearchField } from '../../kit/SearchField.tsx'
 import { Segmented } from '../../kit/Segmented.tsx'
-import { SpinIcon } from '../../kit/Spin.tsx'
 import { SwapOnChange } from '../../motion/kit.tsx'
 import { isWindowVisible, onWindowVisibility } from '../../native/visibility.ts'
 import { N } from '../../nav/glyphs.ts'
@@ -204,7 +204,7 @@ function ActionsTab() {
       <PullsHeader>
         <RepoPicker choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ACTIONS} />
         <IconButton testId="actions-dispatch-open" icon={PLAY} motion="runWorkflow" glyph={PLAY_SIZE} style={PLAY_NUDGE} label={pipeline ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
-        <IconButton testId="actions-refresh" icon={A.refreshActions} motion="refreshActions" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 16, height: 16 }}>{pending ? <SpinIcon source={N.refresh} size={16} color={t.iconSecondary} /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="actions-refresh" icon={A.refreshActions} motion="refreshActions" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <Segmented size="sm" fill aria-label="Status" testId="actions-status" value={status} options={STATUSES.map(([value, label]) => ({ value, label }))} onChange={v => { setStatus(v as Status); setLimit(PAGE) }} />

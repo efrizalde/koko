@@ -7,7 +7,7 @@ import { Tip } from '../nav/overlay.tsx'
 import { DURATION, EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { activity, amount, METRICS, missing, type Bucket, type Metric, type Period } from './activity.ts'
+import { activity, amount, inputTokens, METRICS, missing, type Bucket, type Metric, type Period } from './activity.ts'
 import { tokensText } from './activeHours.ts'
 import { column, row } from './controls.tsx'
 import { useBoxWidth } from './useBoxWidth.ts'
@@ -32,33 +32,24 @@ function ceiling(max: number, metric: Metric) {
 }
 
 /** Monotone cubic interpolation: horizontal at each extremum, no invented peaks or negative dips.
- * A missing measurement breaks the line; an empty interval is a real zero. GPUI tints one SVG mask per provider. */
+ * Plot unknown measurements at the baseline. The tooltip still distinguishes them from zero. */
 function curve(buckets: Bucket[], key: string, width: number, height: number, scale: number) {
   const dx = width / Math.max(1, buckets.length - 1)
-  const ys = buckets.map(b => {
-    const n = b.parts.get(key) ?? 0
-    return !n && b.missingProviders?.has(key) ? null : height - n * scale
-  })
+  const ys = buckets.map(b => height - (b.parts.get(key) ?? 0) * scale)
   const slope = ys.map((y, i) => {
-    if (y == null) return 0
     const l = ys[i - 1], r = ys[i + 1]
     if (l == null) return (r ?? y) - y
     if (r == null) return y - l
     const a = y - l, b = r - y
     return a * b > 0 ? 2 * a * b / (a + b) : 0
   })
-  let paths = ''
-  for (let i = 0; i < ys.length; i++) {
-    if (ys[i] == null) continue
-    const start = i
-    let line = `M${i * dx} ${ys[i]}`
-    while (ys[i + 1] != null) {
-      line += ` C${(i + 1 / 3) * dx} ${ys[i]! + slope[i] / 3} ${(i + 2 / 3) * dx} ${ys[i + 1]! - slope[i + 1] / 3} ${(i + 1) * dx} ${ys[i + 1]}`
-      i++
-    }
-    if (start === i) paths += `<circle cx="${ys.length === 1 ? width / 2 : i * dx}" cy="${ys[i]}" r="3"/>`
-    else paths += `<path d="${line} L${i * dx} ${height} H${start * dx} Z" fill-opacity="0.09"/><path d="${line}" stroke="black" stroke-width="2" fill="none"/>`
+  let line = `M0 ${ys[0]}`
+  for (let i = 0; i < ys.length - 1; i++) {
+    line += ` C${(i + 1 / 3) * dx} ${ys[i] + slope[i] / 3} ${(i + 2 / 3) * dx} ${ys[i + 1] - slope[i + 1] / 3} ${(i + 1) * dx} ${ys[i + 1]}`
   }
+  const paths = ys.length === 1
+    ? `<circle cx="${width / 2}" cy="${ys[0]}" r="3"/>`
+    : `<path d="${line} L${width} ${height} H0 Z" fill-opacity="0.09"/><path d="${line}" stroke="black" stroke-width="2" fill="none"/>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${paths}</svg>`
 }
 
@@ -123,7 +114,7 @@ export function ActivityChart({ emptyMessage, timeline, providers, period, now, 
         </div>
       })}
       {visible.length < 3 && <div style={{ ...column, gap: 8, borderTopWidth: 1, borderColor: t.border, paddingTop: 12 }}>
-        {Object.entries({ Input: total.usage.input_tokens, Output: total.usage.output_tokens, 'Cache read': total.usage.cache_read_tokens, 'Cache write': total.usage.cache_write_tokens, ...(((total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0)) > 0 ? { 'Subagents and other': (total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0) } : {}) }).map(([name, count]) =>
+        {Object.entries({ Input: inputTokens(total), Output: total.usage.output_tokens, 'Cache read': total.usage.cache_read_tokens, ...(((total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0)) > 0 ? { 'Subagents and other': (total.usage.other_input_tokens ?? 0) + (total.usage.other_output_tokens ?? 0) + (total.usage.other_cache_read_tokens ?? 0) + (total.usage.other_cache_write_tokens ?? 0) } : {}) }).map(([name, count]) =>
           <div key={name} style={{ ...row, justifyContent: 'space-between' }}>
             <Label color={t.textSecondary} size={12}>{name}</Label>
             <Label color={t.text} size={12}>{missing(total, 'tokens') ? '—' : tokens(count)}</Label>

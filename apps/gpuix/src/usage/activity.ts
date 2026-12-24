@@ -6,11 +6,11 @@ export const METRICS = [
   { value: 'cost', label: 'Cost' }, { value: 'tokens', label: 'Tokens' }, { value: 'turns', label: 'Turns' },
 ] as const
 export type Metric = typeof METRICS[number]['value']
-export const cached = (r: UsageRow) => r.usage.cache_read_tokens + r.usage.cache_write_tokens
+export const inputTokens = (r: UsageRow) => r.usage.input_tokens + r.usage.cache_write_tokens
 export function amount(r: UsageRow, metric: Metric): number {
   switch (metric) {
     case 'cost': return r.cost_usd
-    case 'tokens': return r.usage.input_tokens + r.usage.output_tokens
+    case 'tokens': return inputTokens(r) + r.usage.output_tokens
     case 'turns': return r.turns
   }
 }

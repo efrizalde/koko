@@ -5512,6 +5512,13 @@ method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogR
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitBranchesParams {
     pub project_id: ProjectId,
+    /// With `root_id`, the thread whose additional folder to list branches for (#997).
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// One of the thread's additional folders, a Git checkout, instead of the project folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Group projects: the member whose branches to list. Defaults to the primary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -5559,6 +5566,11 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitSwitchBranchParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to switch instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it; the
+    /// folder must be a read-write Git checkout without its own worktree for this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub create: bool,
@@ -5706,6 +5718,10 @@ method!(GitDiscard, "git.discard", Some(Scope::OrchestrationOperate), GitPathsPa
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to stash instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5716,6 +5732,10 @@ method!(GitStashCreate, "git.stash_create", Some(Scope::OrchestrationOperate), G
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashListParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) whose stashes to list.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
 }
 /// One stash entry, newest first in the list.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -5735,6 +5755,10 @@ method!(GitStashList, "git.stash_list", Some(Scope::OrchestrationRead), GitStash
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitStashActionParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_GIT_ACTIONS_V1`] answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     pub index: u32,
 }
 // Apply keeps the stash entry; pop applies and drops it (only when it
