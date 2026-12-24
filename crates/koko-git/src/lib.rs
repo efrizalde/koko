@@ -56,6 +56,162 @@ pub fn scrub_git_env_std(cmd: &mut std::process::Command) {
     }
 }
 
+/// A `git` command that is safe to spawn.
+///
+/// On macOS a stub `/usr/bin/git` sits on PATH even when the command line
+/// developer tools are not installed, and spawning it raises the system
+/// install prompt. So on macOS the program is resolved first: a standalone
+/// git on PATH wins, the system git runs only when a valid developer
+/// directory proves the tools are present, and otherwise this fails with
+/// `NotFound` without spawning anything, which callers already report as
+/// git unavailable. The answer is cached for 30 seconds, so installing git
+/// or the tools is picked up without a restart. Other platforms spawn bare
+/// `git` exactly as before.
+pub fn git_command() -> std::io::Result<Command> {
+    Ok(Command::new(git_program()?).no_window())
+}
+
+/// [`git_command`] for a blocking command.
+pub fn git_command_std() -> std::io::Result<std::process::Command> {
+    Ok(std::process::Command::new(git_program()?).no_window())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn git_program() -> std::io::Result<PathBuf> {
+    Ok(PathBuf::from("git"))
+}
+
+#[cfg(target_os = "macos")]
+fn git_program() -> std::io::Result<PathBuf> {
+    macos_git().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "git is not installed"))
+}
+
+/// The macOS system git shim, which is also the install-prompt stub.
+#[cfg(any(target_os = "macos", test))]
+const SYSTEM_GIT: &str = "/usr/bin/git";
+
+/// How long a macOS git resolution is reused before PATH and the developer
+/// directory are checked again.
+#[cfg(target_os = "macos")]
+const MACOS_GIT_CACHE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(target_os = "macos")]
+fn macos_git() -> Option<PathBuf> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, git)) = &*cache
+            && at.elapsed() < MACOS_GIT_CACHE
+        {
+            return git.clone();
+        }
+    }
+    let path = std::env::var_os("PATH");
+    let developer_dir = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()).map(PathBuf::from);
+    // Asking xcode-select is only needed when PATH has no standalone git and
+    // no DEVELOPER_DIR override already settles the answer.
+    let git = match resolve_macos_git(path.as_deref(), developer_dir.as_deref(), None) {
+        Some(git) => Some(git),
+        None if developer_dir.is_some() => None,
+        None => resolve_macos_git(path.as_deref(), None, selected_developer_dir().as_deref()),
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some((std::time::Instant::now(), git.clone()));
+    git
+}
+
+/// The active developer directory from `xcode-select -p`. That tool is not
+/// a developer-tools stub, so asking it never raises the install prompt;
+/// the answer still has to pass [`resolve_macos_git`]'s check, because it
+/// can name a directory that is not installed.
+#[cfg(target_os = "macos")]
+fn selected_developer_dir() -> Option<PathBuf> {
+    let out = std::process::Command::new("/usr/bin/xcode-select").arg("-p").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// Which git may run on macOS, from the pieces that decide it. The first
+/// executable `git` on PATH that is not the system shim wins, returned
+/// canonicalized so a relative PATH entry cannot drift with the command's
+/// working folder. With no standalone git, the system git runs only when
+/// the developer directory (the `DEVELOPER_DIR` override when set, else
+/// the `xcode-select` selection) really holds `usr/bin/git`; a developer
+/// directory that points nowhere means the tools are absent. `None` means
+/// spawn nothing and report git unavailable.
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_git(path: Option<&std::ffi::OsStr>, developer_dir: Option<&Path>, selected_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = path {
+        for dir in std::env::split_paths(path) {
+            // An empty PATH entry means the working folder; never run a
+            // git that happens to sit in the folder being probed.
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join("git");
+            if candidate == Path::new(SYSTEM_GIT) || !is_executable(&candidate) || links_to_system_git(&candidate) {
+                continue;
+            }
+            if let Ok(real) = candidate.canonicalize()
+                && real != Path::new(SYSTEM_GIT)
+            {
+                return Some(real);
+            }
+        }
+    }
+    let developer = developer_dir.filter(|dir| !dir.as_os_str().is_empty()).or(selected_dir)?;
+    is_executable(&developer.join("usr/bin/git")).then(|| PathBuf::from(SYSTEM_GIT))
+}
+
+/// Whether following `path`'s symbolic links passes through the system
+/// shim: a link to `/usr/bin/git` is the stub by another name, even though
+/// canonicalizing it lands wherever the shim itself points.
+#[cfg(any(target_os = "macos", test))]
+fn links_to_system_git(path: &Path) -> bool {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&current) else { return false };
+        current =
+            if target.is_absolute() { target } else { current.parent().map_or_else(|| target.clone(), |parent| parent.join(&target)) };
+        let mut normalized = PathBuf::new();
+        for part in current.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                part => normalized.push(part.as_os_str()),
+            }
+        }
+        current = normalized;
+        if current == Path::new(SYSTEM_GIT) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `path` is a file this process could execute.
+#[cfg(any(target_os = "macos", test))]
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub const AUTHOR_NAME: &str = "Koko";
 pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
 /// Keep a single diff response bounded so JSON parsing and rendering cannot
@@ -828,7 +984,7 @@ impl Repo {
     /// carries file content in the file's own encoding, which
     /// `legacy_encoding` decodes for display.
     async fn git_env_bytes(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -845,7 +1001,7 @@ impl Repo {
     /// Run a Git command where a non-zero status is meaningful output rather
     /// than a transport failure (for example `update-index --really-refresh`).
     async fn git_env_allow_nonzero(&self, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -867,7 +1023,10 @@ impl Repo {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RepoState::Missing,
             Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
         }
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = match git_command() {
+            Ok(cmd) => cmd,
+            Err(error) => return RepoState::GitUnavailable(error.kind()),
+        };
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]);
         cmd.envs(PROBE_LOCALE);
@@ -904,7 +1063,7 @@ impl Repo {
     /// Whether git ignores `path` (relative to the workdir). A tracked file is
     /// not ignored: its changes would still be committed.
     pub async fn is_ignored(&self, path: &str) -> Result<bool> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         let out = cmd
             .arg("-C")
@@ -927,7 +1086,7 @@ impl Repo {
 
     /// Whether git tracks `path` (in the index), so writing a secret to it would put the secret in commits.
     pub async fn is_tracked(&self, path: &str) -> Result<bool> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         let out = cmd
             .arg("-C")
@@ -1398,7 +1557,7 @@ impl Repo {
         if input.is_empty() {
             return Ok(());
         }
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(["update-index", "-z", "--index-info"]);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -1659,7 +1818,7 @@ impl Repo {
             return Err(BlobReadError::InvalidArg);
         }
         let spec = format!("{rev}:{path}");
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(|error| BlobReadError::Failed(error.to_string()))?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
@@ -1700,7 +1859,7 @@ impl Repo {
 
     async fn read_blob_bounded(&self, oid: &str, limit: usize) -> Result<Vec<u8>, BlobReadError> {
         use tokio::io::AsyncReadExt;
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(|error| BlobReadError::Failed(error.to_string()))?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C")
             .arg(&self.workdir)
@@ -2065,7 +2224,7 @@ impl Repo {
         timeout: Option<std::time::Duration>,
         progress: Option<CheckoutProgressCallback>,
     ) -> Result<GitOutput> {
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args(args);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -2817,6 +2976,78 @@ mod tests {
         // The ownership refusal keeps its remedy.
         let unsafe_dir = "fatal: detected dubious ownership in repository at '/work/plain'\n";
         assert!(matches!(probe_state(exited(128, unsafe_dir), here), RepoState::Unsafe(message) if message.contains("safe.directory")));
+    }
+
+    /// An executable file named `git` in `dir`, standing in for a real one.
+    fn fake_git(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let git = dir.join("git");
+        std::fs::write(&git, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git
+    }
+
+    /// A developer directory that really holds `usr/bin/git`.
+    fn fake_developer_dir(root: &Path) -> PathBuf {
+        fake_git(&root.join("usr/bin"));
+        root.to_path_buf()
+    }
+
+    #[test]
+    fn macos_git_prefers_a_standalone_git_and_never_the_stub() {
+        let root = tempfile::tempdir().unwrap();
+        let standalone = fake_git(&root.path().join("bin"));
+        let later = fake_git(&root.path().join("later"));
+        let path = std::env::join_paths([Path::new("/usr/bin"), standalone.parent().unwrap(), later.parent().unwrap()]).unwrap();
+        // The system shim comes first on PATH and still loses; the first
+        // standalone git wins, and no developer directory is needed.
+        assert_eq!(resolve_macos_git(Some(&path), None, None), Some(standalone.canonicalize().unwrap()));
+        // Only the stub on PATH, no developer tools: spawn nothing.
+        let stub_only = std::env::join_paths([Path::new("/usr/bin")]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, None), None);
+        assert_eq!(resolve_macos_git(None, None, None), None);
+        assert_eq!(resolve_macos_git(Some(std::ffi::OsStr::new("")), None, None), None);
+    }
+
+    #[test]
+    fn macos_system_git_needs_a_developer_directory_that_holds_git() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = fake_developer_dir(&root.path().join("CommandLineTools"));
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let gone = root.path().join("gone");
+        let stub_only = std::env::join_paths([Path::new("/usr/bin")]).unwrap();
+        // Tools installed: the system git runs.
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&tools)), Some(PathBuf::from(SYSTEM_GIT)));
+        // A selection that points nowhere, or at a folder without git, is
+        // tools absent, not a working git.
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&gone)), None);
+        assert_eq!(resolve_macos_git(Some(&stub_only), None, Some(&empty)), None);
+        // The DEVELOPER_DIR override settles it both ways.
+        assert_eq!(resolve_macos_git(Some(&stub_only), Some(&tools), Some(&gone)), Some(PathBuf::from(SYSTEM_GIT)));
+        assert_eq!(resolve_macos_git(Some(&stub_only), Some(&gone), Some(&tools)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_git_skips_links_to_the_stub_and_files_that_cannot_run() {
+        let root = tempfile::tempdir().unwrap();
+        let shim_dir = root.path().join("shim");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        std::os::unix::fs::symlink(SYSTEM_GIT, shim_dir.join("git")).unwrap();
+        let plain_dir = root.path().join("plain");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::write(plain_dir.join("git"), "").unwrap();
+        let standalone = fake_git(&root.path().join("bin"));
+        let path = std::env::join_paths([&shim_dir, &plain_dir, standalone.parent().unwrap()]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&path), None, None), Some(standalone.canonicalize().unwrap()));
+        // With nothing after them, neither counts as a git.
+        let path = std::env::join_paths([&shim_dir, &plain_dir]).unwrap();
+        assert_eq!(resolve_macos_git(Some(&path), None, None), None);
     }
 
     #[tokio::test]

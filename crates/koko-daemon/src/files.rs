@@ -1,7 +1,6 @@
 //! Project file listing for @mentions: `git ls-files` where there is a
 //! repository (so ignores apply), a bounded walk otherwise.
 
-use koko_protocol::process::NoWindow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -349,7 +348,7 @@ async fn list_uncached(root: &Path) -> Result<Vec<String>> {
 
 /// `git ls-files` of a repository, or `None` when `dir` is not one.
 async fn git_files(dir: &Path) -> Option<Vec<String>> {
-    let mut command = tokio::process::Command::new("git").no_window();
+    let mut command = koko_git::git_command().ok()?;
     koko_git::scrub_git_env(&mut command);
     let out = command
         .args(["-C"])

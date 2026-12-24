@@ -9,10 +9,8 @@ use std::process::Stdio;
 
 use anyhow::{Result, anyhow};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
-use crate::{LogEntry, Repo, scrub_git_env, spawn_error};
-use koko_protocol::process::NoWindow;
+use crate::{LogEntry, Repo, git_command, scrub_git_env, spawn_error};
 
 /// One history row: the commit plus where it sits in the branch graph.
 /// Lane indices are stable across pages of the same walk because the
@@ -222,7 +220,7 @@ impl Repo {
                 return Ok(HistoryPage { entries: Vec::new(), has_more: false });
             }
         }
-        let mut cmd = Command::new("git").no_window();
+        let mut cmd = git_command().map_err(spawn_error)?;
         scrub_git_env(&mut cmd);
         cmd.arg("-C").arg(&self.workdir).args([
             "log",
