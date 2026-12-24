@@ -95,8 +95,13 @@ test('failed or skipped CI blocks every archive build and the publisher', () => 
   const jobs = releaseJobs()
   for (const name of ['build-local-artifacts', 'build-global-artifacts', 'host']) {
     assert.match(jobs[name], /needs:\n(?:\s+- [\w-]+\n)*\s+- custom-release-ci\n/)
-    assert.doesNotMatch(jobs[name], /always\(\)|continue-on-error/)
+    assert.doesNotMatch(jobs[name], /continue-on-error/)
   }
+  // Global may run after a skipped desktop job on staging, but only when
+  // every archive and CI job it needs succeeded.
+  assert.doesNotMatch(jobs['build-local-artifacts'], /always\(\)/)
+  assert.doesNotMatch(jobs.host, /always\(\)/)
+  assert.match(jobs['build-global-artifacts'], /always\(\) && needs\.plan\.result == 'success' && needs\.build-local-artifacts\.result == 'success' && needs\.custom-release-ci\.result == 'success'/)
 })
 
 test('staging builds artifacts but cannot package a desktop bundle or publish', () => {
@@ -200,17 +205,28 @@ test('every required job is a job of ci.yml, with manual full runs and tested pa
   assert.match(profile('ci.junit'), /^path = "junit\.xml"$/m)
 })
 
-test('GPUIX bundles both macOS targets from dist binaries without compiling the daemon', async () => {
+test('GPUIX bundles both macOS targets, building each dist archive in the bundle job', async () => {
   const workflow = readWorkflow('desktop.yml')
   const gpuix = workflow.split('\n  gpuix:\n')[1].split('\n  gpuix-linux:')[0]
   assert.match(gpuix, /- target: aarch64-apple-darwin\n\s+os: macos-15/)
   assert.match(gpuix, /- target: x86_64-apple-darwin\n\s+os: macos-15/)
   // Linux and Windows are jobs of their own; nothing about them lives in the macOS matrix.
   assert.doesNotMatch(gpuix, /windows-2022|msvc|ubuntu|unknown-linux|bundle-gpuix-linux|continue-on-error|matrix\.beta/)
-  assert.match(gpuix, /dist-binaries\.mjs --target "\$KOKO_GPUIX_TARGET"/)
-  assert.ok(gpuix.includes('name: artifacts-build-local-${{ env.KOKO_GPUIX_TARGET }}'))
-  assert.doesNotMatch(gpuix, /cargo build/)
+  assert.match(gpuix, /dist-binaries\.mjs --target "\$KOKO_GPUIX_TARGET" --from target\/distrib/)
+  assert.match(gpuix, /dist build --tag="\$GITHUB_REF_NAME"[^\n]*--artifacts=local --target="\$KOKO_GPUIX_TARGET"/)
+  assert.ok(gpuix.includes('name: artifacts-build-local-${{ matrix.target }}'))
+  assert.match(gpuix, /shared-key: dist-\$\{\{ matrix\.target \}\}/)
+  assert.doesNotMatch(gpuix, /^\s*run: cargo build/m)
   assert.match(gpuix, /name: desktop-gpuix-\$\{\{ matrix\.target \}\}/)
+})
+
+test('public channels build Mac archives in the bundle job, staging keeps every target', () => {
+  const jobs = releaseJobs()
+  assert.match(jobs.plan, /local-matrix: \$\{\{ steps\.plan\.outputs\.local-matrix \}\}/)
+  assert.match(jobs.plan, /if \$channel == "staging" then \. else \.include \|= map\(select\(\.targets \| any\(endswith\("apple-darwin"\)\) \| not\)\)/)
+  assert.match(jobs['build-local-artifacts'], /matrix: \$\{\{ fromJson\(needs\.plan\.outputs\.local-matrix\) \}\}/)
+  assert.match(jobs['build-global-artifacts'], /needs:[\s\S]*- custom-desktop/)
+  assert.match(jobs['build-global-artifacts'], /needs\.custom-desktop\.result == 'success' \|\| needs\.custom-desktop\.result == 'skipped'/)
 })
 
 test('the release archives and desktop bundles use the same supported macOS runners', async () => {
