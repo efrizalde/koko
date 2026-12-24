@@ -65,7 +65,13 @@ async function readCursor() {
 export function startDetection(force = false) {
   if (detected && !force) return
   detected = true
-  const reads = Promise.all([loadProviders(true).catch(() => []), refreshAccounts({ probe: true }), readCursor()])
+  // Read cached/current provider status right away so ready agents capture promptly, while a full force refresh
+  // and account/Cursor probes keep updating live in the background as slow CLIs settle.
+  const fastProviders = loadProviders(false).catch(() => [])
+  void loadProviders(true).catch(() => [])
+  const slowProbes = Promise.all([refreshAccounts({ probe: true }).catch(() => {}), readCursor()])
+  const slowCap = new Promise<void>((resolve) => later(2200, resolve))
+  const reads = Promise.all([Promise.race([fastProviders, slowCap]), Promise.race([slowProbes, slowCap])])
   const floor = new Promise<void>((resolve) => later(900, resolve))
   void Promise.all([reads, floor]).then(() => {
     AGENT_ORDER.forEach((kind, i) => later(i * 190, () => agents.set((s) => ({ revealed: { ...s.revealed, [kind]: true } }))))
