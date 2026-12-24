@@ -1338,7 +1338,7 @@ impl Repo {
 
     /// Paths a snapshot left out (see `snapshot`), from its commit message.
     pub async fn snapshot_skipped(&self, commit: &str) -> Result<Vec<String>> {
-        let message = self.git(&["log", "-1", "--format=%B", commit]).await?;
+        let message = self.git(&["log", "--no-show-signature", "-1", "--format=%B", commit]).await?;
         Ok(message
             .lines()
             .filter_map(|line| line.strip_prefix(SKIPPED_TRAILER))
@@ -2134,7 +2134,7 @@ impl Repo {
             return Ok(Vec::new());
         }
         let count = limit.max(1).to_string();
-        let out = self.git(&["log", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
+        let out = self.git(&["log", "--no-show-signature", "-n", &count, "--format=%H%x1f%an%x1f%aI%x1f%s"]).await?;
         Ok(out
             .lines()
             .filter_map(|line| {
@@ -2159,8 +2159,18 @@ impl Repo {
         const START: &str = "\x1e";
         let count = limit.max(1).to_string();
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
-        let out =
-            self.git(&["log", "-n", &count, "-M", "--name-status", &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"), &range]).await?;
+        let out = self
+            .git(&[
+                "log",
+                "--no-show-signature",
+                "-n",
+                &count,
+                "-M",
+                "--name-status",
+                &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"),
+                &range,
+            ])
+            .await?;
         let mut entries = Vec::new();
         for block in out.split(START).filter(|block| !block.trim().is_empty()) {
             let (header, files) = block.split_once('\n').unwrap_or((block, ""));

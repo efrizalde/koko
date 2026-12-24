@@ -224,7 +224,12 @@ impl Repo {
         }
         let mut cmd = Command::new("git").no_window();
         scrub_git_env(&mut cmd);
-        cmd.arg("-C").arg(&self.workdir).args(["log", "--topo-order", "--format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%B"]);
+        cmd.arg("-C").arg(&self.workdir).args([
+            "log",
+            "--no-show-signature",
+            "--topo-order",
+            "--format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%D%x1f%s%x1f%B",
+        ]);
         if all_branches {
             cmd.args(["--branches", "--remotes", "--tags"]);
             if head.is_some() {
@@ -480,6 +485,68 @@ mod tests {
         assert_eq!(rewritten.entries[0].entry.subject, "main work rewritten twice");
         assert_eq!(rewritten.entries[0].lane, 0);
         assert_eq!(rewritten.entries[1].entry.hash, rewritten.entries[0].entry.parents[0]);
+    }
+
+    #[tokio::test]
+    async fn signature_display_never_leaks_into_parsed_log_reads() {
+        let (dir, repo) = fixture_repo().await;
+        write_commit(dir.path(), &repo, "a.txt", "one\n", "root work").await;
+        let root = repo.head().await.unwrap();
+        let tree = repo.git(&["rev-parse", "HEAD^{tree}"]).await.unwrap();
+        // A commit carrying a signature header, written as an object so the
+        // test needs no signing key. With signature display on, git prints
+        // the check ahead of the requested format for this commit.
+        let object = format!(
+            "tree {tree}\nparent {root}\nauthor Ada <ada@example.com> 1700000000 +0000\ncommitter Ada <ada@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fakefakefake\n -----END PGP SIGNATURE-----\n\nsigned work\n\nbody line\nKoko-Skipped: previews (123 bytes)\n"
+        );
+        let object_path = dir.path().join("signed-commit-object");
+        std::fs::write(&object_path, object).unwrap();
+        let signed = repo.git(&["hash-object", "-t", "commit", "-w", object_path.to_str().unwrap()]).await.unwrap();
+        repo.git(&["update-ref", "HEAD", &signed]).await.unwrap();
+
+        // A stand-in verifier, so the check text appears whether or not a
+        // real gpg is installed: without one, git reports the missing
+        // verifier on stderr only and this test would pass with the
+        // suppression removed.
+        let verifier = dir.path().join(if cfg!(windows) { "fake-gpg.bat" } else { "fake-gpg" });
+        let script = if cfg!(windows) {
+            "@echo gpg: fake signature check 1>&2\r\n@exit /b 1\r\n"
+        } else {
+            "#!/bin/sh\necho \"gpg: fake signature check\" >&2\nexit 1\n"
+        };
+        std::fs::write(&verifier, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&verifier, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let shown = Repo::new(dir.path()).with_env([
+            ("GIT_CONFIG_COUNT".to_string(), "2".to_string()),
+            ("GIT_CONFIG_KEY_0".to_string(), "log.showSignature".to_string()),
+            ("GIT_CONFIG_VALUE_0".to_string(), "true".to_string()),
+            ("GIT_CONFIG_KEY_1".to_string(), "gpg.program".to_string()),
+            ("GIT_CONFIG_VALUE_1".to_string(), verifier.to_string_lossy().into_owned()),
+        ]);
+        // Control: an unsuppressed read really does carry the check text,
+        // so the parsed reads below fail if the suppression goes away.
+        let control = shown.git(&["log", "-1", "--format=%H"]).await.unwrap();
+        assert!(control.contains("gpg: fake signature check"), "{control}");
+        let page = shown.history(10, 0, false, "").await.unwrap();
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[0].entry.hash, signed, "plain hash, no signature text");
+        assert!(page.entries[0].is_head);
+        assert_eq!(page.entries[0].entry.subject, "signed work");
+        assert!(!page.entries[0].entry.message.contains("gpg:"), "{}", page.entries[0].entry.message);
+        assert_eq!(page.entries[1].entry.hash, root);
+        assert!(!page.entries[1].entry.message.contains("gpg:"), "{}", page.entries[1].entry.message);
+
+        let list = shown.log(10).await.unwrap();
+        assert_eq!(list.iter().map(|entry| entry.hash.as_str()).collect::<Vec<_>>(), [signed.as_str(), root.as_str()]);
+        let range = shown.log_range(&root, "HEAD", 10).await.unwrap();
+        assert_eq!(range.len(), 1);
+        assert_eq!(range[0].entry.hash, signed);
+        assert_eq!(range[0].entry.subject, "signed work");
+        assert_eq!(shown.snapshot_skipped(&signed).await.unwrap(), ["previews"]);
     }
 
     #[tokio::test]
