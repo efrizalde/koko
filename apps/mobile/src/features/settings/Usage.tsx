@@ -240,13 +240,14 @@ function Cost() {
   );
 }
 
-/** Set one model's price (USD per million tokens). Cache prices default to the input price. */
+/** Set one model's price (USD per million tokens). Cache prices default to the input price, one-hour writes to the cache write price. */
 function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
   const { settings } = useSettings();
   const [input, setInput] = useState("");
   const [output, setOutput] = useState("");
   const [cacheRead, setCacheRead] = useState("");
   const [cacheWrite, setCacheWrite] = useState("");
+  const [cacheWrite1h, setCacheWrite1h] = useState("");
   const [error, setError] = useState("");
   const numeric = (value: string) => value.replace(/[^0-9.]/g, "");
   const parse = (value: string) => {
@@ -266,6 +267,7 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
       output_per_million: outputPrice,
       ...(parse(cacheRead) !== null ? { cache_read_per_million: parse(cacheRead)! } : {}),
       ...(parse(cacheWrite) !== null ? { cache_write_per_million: parse(cacheWrite)! } : {}),
+      ...(parse(cacheWrite1h) !== null ? { cache_write_1h_per_million: parse(cacheWrite1h)! } : {}),
     };
     updateSettings((current) => ({
       ...current,
@@ -283,6 +285,7 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
         <Field label="Output / 1M" value={output} onChangeText={(value) => setOutput(numeric(value))} keyboardType="decimal-pad" placeholder="15" />
         <Field label="Cache read / 1M (optional)" value={cacheRead} onChangeText={(value) => setCacheRead(numeric(value))} keyboardType="decimal-pad" placeholder="Input price" />
         <Field label="Cache write / 1M (optional)" value={cacheWrite} onChangeText={(value) => setCacheWrite(numeric(value))} keyboardType="decimal-pad" placeholder="Input price" />
+        <Field label="Cache write 1h / 1M (optional)" value={cacheWrite1h} onChangeText={(value) => setCacheWrite1h(numeric(value))} keyboardType="decimal-pad" placeholder="Cache write" />
         {error ? <ErrorBanner error={error} /> : null}
       </View>
       <ListRow title="Save price" onPress={save} />

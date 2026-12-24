@@ -23,6 +23,10 @@ pub(crate) struct RelayPolicyDenied;
 pub struct SettingsStore {
     path: PathBuf,
     current: Arc<RwLock<Settings>>,
+    /// Top-level entries this version does not know, kept exactly as written and put back on every
+    /// save, so a newer version's settings survive this one saving something else. They never
+    /// enter `Settings`, so they are never logged by value or shared with other machines.
+    unknown: Arc<serde_json::Map<String, Value>>,
     /// Held for each whole write, so writes never interleave and [`SettingsStore::update`] reads what it replaces.
     writer: Arc<Mutex<()>>,
     changed: tokio::sync::broadcast::Sender<Settings>,
@@ -32,15 +36,18 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn load(path: &Path) -> Result<Self> {
+        let mut unknown = serde_json::Map::new();
         let settings = match std::fs::read_to_string(path) {
             Ok(text) => {
                 // One unreadable account record (an older or hand-edited agent entry) is set aside, not allowed
                 // to refuse the whole file and push the user toward a reset that loses every account (#422).
+                // An entry under a provider name this version does not know is set aside the same way.
                 let text = set_aside_unreadable_accounts(path, text);
-                let (settings, unknown_keys) = parse_and_validate(path, &text).map_err(|diagnosis| anyhow!(diagnosis.render()))?;
-                for key in &unknown_keys {
-                    tracing::warn!(settings = %path.display(), key, "unknown setting ignored; check for a typo");
+                let (settings, entries) = parse_and_validate(path, &text).map_err(|diagnosis| anyhow!(diagnosis.render()))?;
+                for key in entries.keys() {
+                    tracing::warn!(settings = %path.display(), key, "unknown setting kept as written; check for a typo");
                 }
+                unknown = entries;
                 settings
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -54,6 +61,7 @@ impl SettingsStore {
         Ok(Self {
             path: path.to_path_buf(),
             current: Arc::new(RwLock::new(settings)),
+            unknown: Arc::new(unknown),
             writer: Arc::new(Mutex::new(())),
             changed: tokio::sync::broadcast::channel(32).0,
             stamps: Arc::new(OnceLock::new()),
@@ -157,7 +165,7 @@ impl SettingsStore {
         {
             store.meta_delete_prefix("network.list_cache.")?;
         }
-        write_atomic(&self.path, &settings)?;
+        write_atomic_with_unknown(&self.path, &settings, &self.unknown)?;
         *self.current.write().unwrap() = settings.clone();
         if let Some(store) = store {
             crate::settings_share::note_local_change(store, &before, &settings);
@@ -422,7 +430,7 @@ impl SettingsDiagnosis {
             }
         }
         for key in &self.unknown_keys {
-            out.push_str(&format!("\nWarning: unknown setting `{key}` is ignored. Check for a typo."));
+            out.push_str(&format!("\nWarning: unknown setting `{key}` is kept as written. Check for a typo."));
         }
         out
     }
@@ -448,13 +456,20 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
         Ok(text) => {
             // Mirror startup: unreadable account records are set aside there, so they do not make the file unusable.
             let (text, aside) = match split_unreadable_accounts(path, &text) {
-                Some((stripped, aside)) => {
-                    (stripped, aside.values().filter_map(|entry| entry.get("accounts")?.as_object().map(|a| a.len())).sum())
-                }
+                Some((stripped, aside)) => (
+                    stripped,
+                    aside
+                        .values()
+                        .map(|entry| {
+                            entry.get("accounts").and_then(Value::as_object).map_or(0, |a| a.len())
+                                + usize::from(entry.get("settings").is_some())
+                        })
+                        .sum(),
+                ),
                 None => (text, 0usize),
             };
             match parse_and_validate(path, &text) {
-                Ok((_, unknown_keys)) => SettingsDiagnosis {
+                Ok((_, unknown)) => SettingsDiagnosis {
                     path: path.display().to_string(),
                     status: SettingsStatus::Healthy,
                     kind: None,
@@ -465,12 +480,12 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
                         "The settings file is valid.".into()
                     } else {
                         format!(
-                            "The settings file is valid. {aside} unreadable account record(s) will be set aside at start, kept in {}.",
+                            "The settings file is valid. {aside} unreadable record(s) will be set aside at start, kept in {}.",
                             unreadable_accounts_path(path).display()
                         )
                     },
                     detail: None,
-                    unknown_keys,
+                    unknown_keys: unknown.keys().cloned().collect(),
                 },
                 Err(diagnosis) => *diagnosis,
             }
@@ -491,8 +506,9 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
 }
 
 /// Parse and validate settings text. On success returns the settings (network values normalized)
-/// and any unknown top-level keys, which are ignored for forward compatibility but worth a warning.
-fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, Vec<String>), Box<SettingsDiagnosis>> {
+/// and any unknown top-level entries, which are kept as written for forward compatibility but
+/// worth a warning, since a typo looks the same.
+fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, serde_json::Map<String, Value>), Box<SettingsDiagnosis>> {
     let rejected = |kind, field, line, column, reason, detail, unknown_keys| {
         Box::new(SettingsDiagnosis {
             path: path.display().to_string(),
@@ -514,7 +530,7 @@ fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings,
             return Err(match serde_json::from_str::<Value>(text) {
                 Err(_) => rejected(RejectionKind::Syntax, None, line, column, syntax_reason(&error), detail, Vec::new()),
                 Ok(value) => {
-                    let unknown_keys = unknown_keys(&value);
+                    let unknown_keys = unknown_entries(&value).keys().cloned().collect();
                     let field = attribute_field(&value);
                     let reason = match &field {
                         Some(field) => {
@@ -528,7 +544,7 @@ fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings,
             });
         }
     };
-    let unknown_keys = serde_json::from_str::<Value>(text).map(|value| unknown_keys(&value)).unwrap_or_default();
+    let unknown = serde_json::from_str::<Value>(text).map(|value| unknown_entries(&value)).unwrap_or_default();
     if let Err(rejected_field) = validate_settings(&mut settings) {
         return Err(rejected(
             RejectionKind::Validation,
@@ -537,10 +553,10 @@ fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings,
             None,
             format!("The setting `{}` is invalid: {}", rejected_field.field, rejected_field.message),
             None,
-            unknown_keys,
+            unknown.keys().cloned().collect(),
         ));
     }
-    Ok((settings, unknown_keys))
+    Ok((settings, unknown))
 }
 
 fn syntax_reason(error: &serde_json::Error) -> String {
@@ -611,13 +627,14 @@ fn attribute_field(value: &Value) -> Option<String> {
     None
 }
 
-/// Top-level keys the settings schema does not know. They are ignored (a newer Koko may have
-/// written them), but a typo looks exactly like that, so they are reported.
-fn unknown_keys(value: &Value) -> Vec<String> {
-    let Some(object) = value.as_object() else { return Vec::new() };
+/// Top-level entries the settings schema does not know, exactly as written. A newer Koko may have
+/// written them, so they survive saves; a typo looks exactly like that, so their keys are reported.
+/// Values are never logged or shown: an unknown entry could hold a credential.
+fn unknown_entries(value: &Value) -> serde_json::Map<String, Value> {
+    let Some(object) = value.as_object() else { return serde_json::Map::new() };
     let schema = serde_json::to_value(schemars::schema_for!(Settings)).unwrap_or_default();
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return Vec::new() };
-    object.keys().filter(|key| !properties.contains_key(*key)).cloned().collect()
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return serde_json::Map::new() };
+    object.iter().filter(|(key, _)| !properties.contains_key(*key)).map(|(key, value)| (key.clone(), value.clone())).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -672,7 +689,8 @@ pub(crate) fn unreadable_accounts_path(path: &Path) -> PathBuf {
 
 /// The settings text with every provider account record that does not read or fails its own rules
 /// (`provider_accounts::validate_account`) taken out, together with the default and project
-/// choices that point at it. What was taken out is merged into [`unreadable_accounts_path`] first,
+/// choices that point at it, and with every entry under a provider name this version does not
+/// know taken out whole. What was taken out is merged into [`unreadable_accounts_path`] first,
 /// so nothing is lost when the settings are next saved; each record is logged by provider and id
 /// only, never by value. Text that is not a JSON object, or has nothing to set aside, comes back as
 /// it was, and a record that cannot be kept aside safely is left in place for the normal diagnosis.
@@ -687,15 +705,27 @@ fn set_aside_unreadable_accounts(path: &Path, text: String) -> String {
     stripped
 }
 
-/// The settings text without its unreadable account records, and those records grouped by
-/// provider, or `None` when there is nothing to set aside. Changes nothing on disk.
+/// The settings text without its unreadable account records and unknown provider entries, and
+/// what was taken out grouped by provider, or `None` when there is nothing to set aside. An
+/// unknown provider entry is kept whole under `settings`, with its reason under `problems`.
+/// Changes nothing on disk.
 fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_json::Map<String, Value>)> {
     let mut document = serde_json::from_str::<Value>(text).ok()?;
     let providers = document.get_mut("providers").and_then(Value::as_object_mut)?;
     let mut aside = serde_json::Map::new();
-    for (kind_name, provider) in providers.iter_mut() {
-        let Ok(kind) = kind_name.parse::<koko_protocol::ProviderKind>() else { continue };
-        let Some(provider) = provider.as_object_mut() else { continue };
+    let names: Vec<String> = providers.keys().cloned().collect();
+    for kind_name in names {
+        let Ok(kind) = kind_name.parse::<koko_protocol::ProviderKind>() else {
+            // A newer version's provider, or a typo: set the whole entry aside with its reason
+            // instead of refusing the file. The value is never logged; it can hold credentials.
+            if let Some(raw) = providers.remove(&kind_name) {
+                let problem = "This version does not know this provider.";
+                tracing::warn!(settings = %path.display(), provider = %kind_name, problem, "unknown provider entry set aside; the other settings load");
+                aside.insert(kind_name, serde_json::json!({ "settings": raw, "problems": { "settings": problem } }));
+            }
+            continue;
+        };
+        let Some(provider) = providers.get_mut(&kind_name).and_then(Value::as_object_mut) else { continue };
         let Some(accounts) = provider.get_mut("accounts").and_then(Value::as_object_mut) else { continue };
         let unreadable: Vec<(String, String)> = accounts
             .iter()
@@ -739,7 +769,7 @@ fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_j
         }
         entry.insert("accounts".into(), Value::Object(records));
         entry.insert("problems".into(), Value::Object(reasons));
-        aside.insert(kind_name.clone(), Value::Object(entry));
+        aside.insert(kind_name, Value::Object(entry));
     }
     if aside.is_empty() {
         return None;
@@ -747,7 +777,8 @@ fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_j
     Some((serde_json::to_string_pretty(&document).ok()?, aside))
 }
 
-/// Merge `aside` into the file of set-aside accounts: newer records replace older ones of the same id.
+/// Merge `aside` into the file of set-aside records: newer records replace older ones of the same
+/// id, and a newer unknown provider entry replaces the older one whole.
 fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) -> Result<()> {
     let mut kept = match std::fs::read_to_string(file) {
         Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default(),
@@ -762,7 +793,7 @@ fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) 
         let into = into.as_object_mut().expect("object");
         for (key, value) in entry.as_object().cloned().unwrap_or_default() {
             match (into.get_mut(&key), value) {
-                (Some(Value::Object(existing)), Value::Object(update)) => existing.extend(update),
+                (Some(Value::Object(existing)), Value::Object(update)) if key != "settings" => existing.extend(update),
                 (_, value) => {
                     into.insert(key, value);
                 }
@@ -776,8 +807,20 @@ fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) 
 }
 
 fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
+    write_atomic_with_unknown(path, settings, &serde_json::Map::new())
+}
+
+/// Write `settings` with the unknown top-level entries put back exactly as they were read, so
+/// saving a known setting never deletes a newer version's. A known key always wins its own name.
+fn write_atomic_with_unknown(path: &Path, settings: &Settings, unknown: &serde_json::Map<String, Value>) -> Result<()> {
+    let mut document = serde_json::to_value(settings)?;
+    if let Some(object) = document.as_object_mut() {
+        for (key, value) in unknown {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
+    std::fs::write(&tmp, serde_json::to_string_pretty(&document)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -1201,6 +1244,87 @@ mod diagnosis_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A newer version's top-level setting is reported, kept exactly as written through saves of
+    /// other settings, and its value is never echoed in the diagnosis.
+    #[test]
+    fn an_unknown_top_level_key_survives_saving_another_setting() {
+        let mut json = default_json();
+        json["future_setting"] = serde_json::json!({ "nested": [1, "two", { "token": "sk-test-secret-value" }], "on": true });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Healthy, "{diagnosis:?}");
+        assert_eq!(diagnosis.unknown_keys, vec!["future_setting".to_string()]);
+        assert!(!diagnosis.render().contains("sk-test-secret-value"), "{}", diagnosis.render());
+
+        let store = SettingsStore::load(&path).unwrap();
+        let mut settings = store.get();
+        settings.notifications = !settings.notifications;
+        store.set(settings).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["future_setting"], json["future_setting"], "the unknown entry is unchanged after a save");
+
+        // And again after a reload and another save, through the client document path too.
+        let store = SettingsStore::load(&path).unwrap();
+        let base = store.get();
+        let mut client = base.clone();
+        client.generate_titles = !base.generate_titles;
+        store.replace(client, Some(&base), true).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["future_setting"], json["future_setting"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One entry under a provider name this version does not know is set aside whole with its
+    /// reason; the known providers and settings load, and a later save loses nothing.
+    #[test]
+    fn an_unknown_provider_entry_is_set_aside_and_the_rest_load() {
+        let good_dir = std::env::temp_dir().join("koko-good-agent");
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({
+            "codex": { "accounts": { "good": { "name": "Work", "directory": good_dir } }, "default_account": "good" },
+            "future-harness": {
+                "accounts": { "a1": { "name": "Later", "directory": good_dir } },
+                "model": "future-model",
+                "env": { "TOKEN": "sk-test-secret-value" }
+            },
+            "codxe": "hand-edited junk"
+        });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let aside = unreadable_accounts_path(&path);
+
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Healthy, "{diagnosis:?}");
+        assert!(diagnosis.reason.contains("2 unreadable record"), "{}", diagnosis.reason);
+        assert!(!diagnosis.render().contains("sk-test-secret-value"), "{}", diagnosis.render());
+        assert!(!aside.exists(), "the check changes nothing");
+
+        let store = SettingsStore::load(&path).unwrap();
+        let codex = store.get().providers[&koko_protocol::ProviderKind::Codex].clone();
+        assert_eq!(codex.accounts.keys().collect::<Vec<_>>(), ["good"]);
+        assert_eq!(codex.default_account.as_deref(), Some("good"));
+
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&aside).unwrap()).unwrap();
+        assert_eq!(kept["future-harness"]["settings"], json["providers"]["future-harness"]);
+        assert_eq!(kept["codxe"]["settings"], "hand-edited junk");
+        for provider in ["future-harness", "codxe"] {
+            let problem = kept[provider]["problems"]["settings"].as_str().unwrap();
+            assert!(problem.contains("does not know this provider"), "{problem}");
+            assert!(!problem.contains("sk-test"), "{problem}");
+        }
+
+        // Saving drops the unknown entries from the settings file only; the aside copy stays.
+        let mut settings = store.get();
+        settings.notifications = !settings.notifications;
+        store.set(settings).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved["providers"].get("future-harness").is_none());
+        assert!(saved["providers"].get("codxe").is_none());
+        assert!(saved["providers"]["codex"]["accounts"].get("good").is_some());
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&aside).unwrap()).unwrap();
+        assert_eq!(kept["future-harness"]["settings"], json["providers"]["future-harness"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_healthy_file_produces_no_warning() {
         let (dir, path) = temp_settings(&serde_json::to_string_pretty(&default_json()).unwrap());
@@ -1285,7 +1409,7 @@ mod diagnosis_tests {
         // The check mirrors startup and changes nothing.
         let diagnosis = diagnose_settings(&path);
         assert_eq!(diagnosis.status, SettingsStatus::Healthy, "{diagnosis:?}");
-        assert!(diagnosis.reason.contains("1 unreadable account"), "{}", diagnosis.reason);
+        assert!(diagnosis.reason.contains("1 unreadable record"), "{}", diagnosis.reason);
         assert!(!aside.exists());
 
         let store = SettingsStore::load(&path).unwrap();

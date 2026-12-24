@@ -32,8 +32,10 @@ import {
   BUSY_RETRY_WINDOW_MS,
   CallScheduler,
   busyDelay,
+  isListRead,
   isTaskRead,
   laneFor,
+  listCallKey,
   requestTimeoutFor,
   type CallBudget,
 } from "./callLanes.ts";
@@ -219,6 +221,58 @@ export interface Subscription {
   readonly lastSeq: number | undefined;
 }
 
+/**
+ * One list call still waiting for a lane slot, shared by identical callers (#434). Each caller
+ * keeps its own deadline: one expiring fails only that caller, and the shared call stays queued
+ * while any caller remains. Once it is sent it takes no new callers, so a later identical list
+ * reads fresh state instead of joining a read that started before it was asked for.
+ */
+class QueuedListCall {
+  /** The latest caller deadline: the shared call is worth sending until then. */
+  deadline: number;
+  sent = false;
+  private readonly waiters = new Set<{
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  constructor(deadline: number) {
+    this.deadline = deadline;
+  }
+
+  join(deadline: number, onTimeout: () => Error): Promise<unknown> {
+    this.deadline = Math.max(this.deadline, deadline);
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          this.waiters.delete(waiter);
+          reject(onTimeout());
+        }, Math.max(0, deadline - Date.now())),
+      };
+      this.waiters.add(waiter);
+    });
+  }
+
+  settle(value: unknown): void {
+    for (const waiter of this.waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(value);
+    }
+    this.waiters.clear();
+  }
+
+  fail(error: Error): void {
+    for (const waiter of this.waiters) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.waiters.clear();
+  }
+}
+
 /** How long a foreground resume waits for an open socket to answer (#434). */
 const RESUME_PROBE_MS = 3_000;
 /** A socket attempt younger than this may still finish, so a resume keeps it. */
@@ -262,6 +316,8 @@ export class KokoClient {
   private readonly scheduler: CallScheduler;
   /** Busy refusals waiting out their backoff, failed with the queue when the socket drops. */
   private readonly busyRetries = new Map<ReturnType<typeof setTimeout>, (error: Error) => void>();
+  /** Identical list calls still queued, by request identity, for coalescing (#434). */
+  private readonly queuedLists = new Map<string, QueuedListCall>();
 
   constructor(endpoint: Endpoint, options: ClientOptions = {}) {
     this.endpoint = endpoint;
@@ -415,15 +471,29 @@ export class KokoClient {
     let resends = 0;
     const started = Date.now();
     const deadline = started + timeoutMs;
-    const retryUntil = Math.min(deadline, started + (this.options.busyRetry?.windowMs ?? BUSY_RETRY_WINDOW_MS));
     const attempts = this.options.busyRetry?.attempts ?? BUSY_RETRY_ATTEMPTS;
-    return new Promise((resolve, reject) => {
+    // Identical list reads still queued share one call, each keeping its own deadline (#434).
+    // A reconnect burst asks for the same lists from several surfaces at once; sending each copy
+    // fills the lane the reserved task reads are meant to survive.
+    const key =
+      lane !== "control" && isListRead(method) && !isMutatingMethod(method) ? listCallKey(method, params) : undefined;
+    const queued = key ? this.queuedLists.get(key) : undefined;
+    if (queued && !queued.sent) return queued.join(deadline, () => this.unanswered(queued.sent));
+    const shared = key ? new QueuedListCall(deadline) : undefined;
+    if (key && shared) this.queuedLists.set(key, shared);
+    // The bound the shared call runs to: it grows as identical callers join while it queues.
+    const bound = () => shared?.deadline ?? deadline;
+    const run = new Promise<unknown>((resolve, reject) => {
       const attempt = (n: number) => {
         this.scheduler.admit(
           lane,
-          deadline,
+          bound,
           (release) => {
-            this.send(method, params, deadline - Date.now(), commandId).then(
+            if (shared && key) {
+              shared.sent = true;
+              if (this.queuedLists.get(key) === shared) this.queuedLists.delete(key);
+            }
+            this.send(method, params, bound() - Date.now(), commandId).then(
               (value) => {
                 release();
                 resolve(value);
@@ -434,15 +504,16 @@ export class KokoClient {
                 const delay = isBusyRefusal(error)
                   ? busyDelay(n, (error.data as { retry_after_ms?: number } | undefined)?.retry_after_ms)
                   : undefined;
+                const retryUntil = Math.min(bound(), started + (this.options.busyRetry?.windowMs ?? BUSY_RETRY_WINDOW_MS));
                 if (delay === undefined || n + 1 >= attempts || Date.now() + delay >= retryUntil) {
                   // Sent but never answered, and the call carries a command
                   // id: resending the same id after reconnect cannot run it
                   // twice, so recover the outcome instead of failing. The
                   // deadline still bounds the whole call.
-                  if (commandId && isOutcomeUnknown(error) && resends < 3 && Date.now() < deadline) {
+                  if (commandId && isOutcomeUnknown(error) && resends < 3 && Date.now() < bound()) {
                     resends++;
-                    void this.waitForOpen(deadline - Date.now()).then((open) => {
-                      if (open && !this.stopped && Date.now() < deadline) attempt(n);
+                    void this.waitForOpen(bound() - Date.now()).then((open) => {
+                      if (open && !this.stopped && Date.now() < bound()) attempt(n);
                       else reject(error);
                     });
                     return;
@@ -467,6 +538,21 @@ export class KokoClient {
       };
       attempt(0);
     });
+    if (!shared || !key) return run;
+    const forget = () => {
+      if (this.queuedLists.get(key) === shared) this.queuedLists.delete(key);
+    };
+    run.then(
+      (value) => {
+        forget();
+        shared.settle(value);
+      },
+      (error: Error) => {
+        forget();
+        shared.fail(error);
+      },
+    );
+    return shared.join(deadline, () => this.unanswered(shared.sent));
   }
 
   private canSend(method: string): boolean {

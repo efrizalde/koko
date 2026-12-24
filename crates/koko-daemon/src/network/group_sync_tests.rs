@@ -296,6 +296,31 @@ async fn a_large_copy_waits_for_the_person_and_then_goes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dismissed_clone_failure_stays_quiet_until_try_again() {
+    let Some(t) = shop("group-sync-dismiss").await else { return };
+    t.p.b.state.network.group_sync.auto_copy.store(1, Ordering::Relaxed);
+    local_repo(&t.mac.join("notes"));
+    set_members(&t.p.a, t.on_a, &["api", "web", "notes"]);
+    rounds_until(&t.p, "fedora offers to copy it", || {
+        pending(&t.p.b.state, t.on_b).iter().any(|m| m.path == "notes" && m.problem.is_some())
+    })
+    .await;
+    dismiss(&t.p.b.state, t.on_b, "notes").await.unwrap();
+    let row = pending(&t.p.b.state, t.on_b).into_iter().find(|m| m.path == "notes").unwrap();
+    assert!(row.dismissed && row.problem.is_none(), "dismissed: quiet, still listed");
+    let tried = || load_local(&t.p.b.state).unwrap()[&t.on_b].failed.iter().map(|f| f.at).collect::<Vec<_>>();
+    let first = tried();
+    for _ in 0..3 {
+        round(&t.p).await;
+        until(|| !adding(&t.p.b)).await;
+    }
+    assert_eq!(tried(), first, "a dismissed failure is not tried again by itself");
+    assert!(!t.fedora.join("notes").exists());
+    retry(&t.p.b.state, t.on_b, true, false).await.unwrap();
+    rounds_until(&t.p, "fedora's group has notes", || member_paths(&t.p.b, t.on_b).contains(&"notes".to_string())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transport_helper_url_from_another_machine_is_never_run() {
     let Some(t) = shop("group-sync-ext").await else { return };
     let evil = t.mac.join("evil");

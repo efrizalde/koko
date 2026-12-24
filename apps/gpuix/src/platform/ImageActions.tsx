@@ -42,8 +42,10 @@ function ActionButton({ label, testId, disabled, onClick, children }: { label: s
   </Tip>
 }
 
-/** Placed in the preview header, left of its close button. */
-export function ImageActions({ source, label }: { source: string; label: string }) {
+/** Placed in the preview header, left of its close button. With `marked`, copy
+ *  and download carry the preview's marks burned in (#1662); the original
+ *  file is never modified either way. */
+export function ImageActions({ source, label, marked }: { source: string; label: string; marked?: () => Promise<Uint8Array> }) {
   const t = useTheme()
   const renderer = useGpuixRequired()
   const [busy, setBusy] = useState<'copy' | 'download' | null>(null)
@@ -52,21 +54,21 @@ export function ImageActions({ source, label }: { source: string; label: string 
     if (busy) return
     setBusy(kind)
     try {
-      const data = await imageBytes(source)
+      const data = marked ? await marked() : await imageBytes(source)
       if (kind === 'copy') {
         copyImage(renderer, data)
         setCopied(true)
         setTimeout(() => setCopied(false), 1400)
-      } else await saveImageFile(renderer, data, imageDownloadName(label, data))
+      } else await saveImageFile(renderer, data, imageDownloadName(marked ? `${label.replace(/\.[a-z0-9]+$/i, '')}-marked` : label, data))
     } catch {
       toast.error(kind === 'copy' ? 'Unable to copy image' : 'Unable to download image', { description: kind === 'copy' ? 'Use Download image instead, or check clipboard permissions.' : 'Check that the image is still available, then retry.' })
     } finally { setBusy(null) }
   }
   return <div style={{ position: 'absolute', top: 10, right: 44, display: 'flex', gap: 4 }}>
-    <ActionButton label={copied ? 'Image copied' : 'Copy image'} testId="image-copy" disabled={busy !== null} onClick={() => void run('copy')}>
+    <ActionButton label={copied ? 'Image copied' : marked ? 'Copy marked image' : 'Copy image'} testId="image-copy" disabled={busy !== null} onClick={() => void run('copy')}>
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}><Icon source={copied ? N.check : ICONS.copy} size={14} color={copied ? t.green : muted(t, 1)} /></SwapOnChange>
     </ActionButton>
-    <ActionButton label="Download image" testId="image-download" disabled={busy !== null} onClick={() => void run('download')}>
+    <ActionButton label={marked ? 'Download marked image' : 'Download image'} testId="image-download" disabled={busy !== null} onClick={() => void run('download')}>
       <Icon source={DOWNLOAD} size={14} color={muted(t, 1)} />
     </ActionButton>
   </div>

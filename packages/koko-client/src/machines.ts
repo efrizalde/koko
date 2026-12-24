@@ -2448,7 +2448,18 @@ export class MachineSet {
     const current = slot.inner;
     try {
       const result = await this.findRoute(slot, gen, { before: routeId(slot.route) });
-      if (result.kind !== "open") return;
+      if (result.kind !== "open") {
+        // A probe can be the first to learn access was withdrawn: the better
+        // route refuses the saved token and a member confirms the revocation.
+        // That answer is final for the working route too. Keeping it would
+        // leave the machine online and knock again on every probe tick.
+        if (result.kind === "revoked" && gen === slot.gen && slot.inner === current && !this.disposed && this.slots.get(slot.record.machineId) === slot) {
+          slot.deauthorized = true;
+          slot.proxy.signInAttempt(false, result.error?.message);
+          this.goOffline(slot, "unpaired", result.error);
+        }
+        return;
+      }
       if (gen !== slot.gen || slot.inner !== current) {
         result.opened.inner.close("Superseded");
         return;
