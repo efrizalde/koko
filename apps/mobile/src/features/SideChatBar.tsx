@@ -81,7 +81,7 @@ export function SideChatBar({ thread }: { thread?: Thread | null }) {
       <Button
         role="plain"
         size="small"
-        icon="arrow.up.right.square.fill"
+        icon="arrow.up.right"
         label="Promote to a full thread"
         busy={busy === "promote"}
         disabled={!!busy}

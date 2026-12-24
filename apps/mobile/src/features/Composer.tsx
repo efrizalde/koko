@@ -811,7 +811,7 @@ export const Composer = memo(function Composer({
   // Attachments are uploaded to the machine that will own the thread: the thread's own, or the one
   // the new chat is sent to (a send queued for an offline machine uploads to the member it queues on).
   // Home's list (the same machine filter), so the draft's project is found while the paired computer is away.
-  const { projects, threads: listedThreads } = useLists();
+  const { projects } = useLists();
   const machineTarget = useMachineTarget(
     thread ? undefined : projects.find((p) => p.id === draft.projectId),
   );
