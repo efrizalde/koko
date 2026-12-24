@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { SelectionBar } from './SelectionBar.tsx'
 import { ProblemLine } from '../problems/Line.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -247,7 +248,7 @@ export function TasksPage() {
               <LoadFailure error={s.error.error} retry={refreshTasks} />
             ) : (
               <div style={{ padding: 32 }}>
-                <Label color={t.textSecondary}>Loading tasks…</Label>
+                <Working size={14} label="Loading tasks" />
               </div>
             )
           ) : !visible.length && !s.quick ? (

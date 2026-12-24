@@ -13,7 +13,7 @@ import type { NetworkStatus } from '../../../../packages/koko-client/src/types.t
 import { glyph, Icon } from '../icons.tsx'
 import { Dialog, muted } from '../nav/overlay.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
-import { Spinner } from '../shell/Connection.tsx'
+import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
@@ -111,7 +111,7 @@ function Hero({ step }: { step: IntroStep }) {
     for (const member of others.slice(0, 3)) rows.push(<MachineLine key={member.machine_id} glyph={machineGlyph({ machineId: member.machine_id, name: member.name })} name={member.name} note="Joined" tone="good" />)
   } else if (!net.statusFailed && net.status?.tailscale?.running) {
     rows.push(<div key="wait" testId="network-intro-waiting" style={{ display: 'flex', alignItems: 'center', gap: 10, height: 34, paddingLeft: 10, paddingRight: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18 }}><Spinner size={14} color={muted(t, 1)} /></div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18 }}><Spinner size={14} /></div>
       <Label color={muted(t, 1)} size={13} lineHeight={18}>Looking for your other machines</Label>
     </div>)
   }

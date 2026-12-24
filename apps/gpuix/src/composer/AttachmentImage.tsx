@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useState } from 'react'
 import { threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { activeEnvironment, useEnvironment } from '../shell/environment.ts'
@@ -60,6 +61,6 @@ export function AttachmentImage({ assetId, name }: { assetId: string; name: stri
     return () => abort.abort()
   }, [key, assetId, live, environment.id, machineId])
   return <div testId={`attachment-image-${assetId}`} style={{ width: 64, minHeight: 64 }}>
-    {image.key === key && image.source ? <ResponseImage source={image.source} label={name} thumbnail /> : <Label color={t.textSecondary} size={12}>{image.failed ? 'Image unavailable' : 'Loading image…'}</Label>}
+    {image.key === key && image.source ? <ResponseImage source={image.source} label={name} thumbnail /> : image.failed ? <Label color={t.textSecondary} size={12}>Image unavailable</Label> : <Working size={12} label="Loading image" />}
   </div>
 }

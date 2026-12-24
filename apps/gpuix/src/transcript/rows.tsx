@@ -1,3 +1,5 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
+import { useControls } from '../kit/controls.ts'
 import { nativeLaunchState } from '../subagents/nativeLaunch.ts'
 import { ProviderMark } from '../ui.tsx'
 import { WorkWindow } from './WorkWindow.tsx'
@@ -58,7 +60,7 @@ import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, Run
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
 import { Icon, ICONS } from '../icons.tsx'
-import { MatrixLoader, useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
 import { isRetryNotice, retryNoticeText, retryRemainingMs } from '../../../../packages/koko-client/src/retryNotice.ts'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
@@ -338,14 +340,14 @@ export const HEADER_STEM: TreeShape = { anchor: 12, below: { x: 8, from: 19 + TI
 export const GROUP_TREE = { x: 8 - 22, tickEnd: 1 - TICK_GAP } as const
 
 /** Muted label that brightens on hover, like `TONE`. */
-/** The generic approval's `IconSwap`: the matrix loader, then `<CheckIcon className="t-success" />` once answered. The check
+/** The generic approval's `IconSwap`: the working glyph, then `<CheckIcon className="t-success" />` once answered. The check
  *  plays only when the answer arrives while the row is mounted (a row first rendered answered shows it at rest). */
 function ApprovalStatus({ decided, color }: { decided: boolean; color: string }) {
   const [answeredAtMount] = useState(decided)
   return (
     <SwapOnChange kind="icon" active={decided ? 'done' : 'waiting'} style={{ flexShrink: 0 }}>
       <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <MatrixLoader />}
+        {decided ? <SuccessCheck size={16} color={color} play={!answeredAtMount} /> : <WorkingGlyph size={16} />}
       </div>
     </SwapOnChange>
   )
@@ -865,6 +867,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
   const paneId = usePaneId()
   block = usePacedAssistant(block)
   const t = useTheme()
+  const controls = useControls()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
   const hasThinking = !textOnly && block.thinking.trim().length > 0
   const hasText = block.text.trim().length > 0
@@ -904,7 +907,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
             <SwapOnChange kind="icon" active={thinkingLive ? 'live' : 'done'} style={{ flexShrink: 0 }}>
               {thinkingLive ? (
                 <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                  <MatrixLoader />
+                  <WorkingGlyph size={16} color={controls.accent} />
                 </div>
               ) : (
                 <RowIcon box={20} size={16} source={T.brain} color={muted(t)} />

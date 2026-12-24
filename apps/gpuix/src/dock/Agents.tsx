@@ -1,3 +1,4 @@
+import { WorkingGlyph } from '../kit/Working.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { pinChildThread } from '../tabs/Body.tsx'
 import { machineHub } from '../machines/index.ts'
@@ -10,7 +11,7 @@ import {
 import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 import type { RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
-import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
+import { FILL_ISLAND } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { WorktreeProblem } from '../dialogs/WorktreeCleanup.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -255,7 +256,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
             {/* The phase glyph and word cross-swap (`t-icon-swap`, `t-text-swap`) when a child finishes, fails or waits. */}
             <SwapOnChange kind="icon" active={state.phase} style={{ width: 12, height: 12, flexShrink: 0 }}>
-              {state.phase === 'working' ? <MatrixLoader /> : <Icon source={state.phase === 'done' ? N.check : state.phase === 'failed' ? N.info : N.clock} size={12} color={state.phase === 'failed' ? t.red : muted(t, 0.7)} />}
+              {state.phase === 'working' ? <WorkingGlyph size={12} /> : <Icon source={state.phase === 'done' ? N.check : state.phase === 'failed' ? N.info : N.clock} size={12} color={state.phase === 'failed' ? t.red : muted(t, 0.7)} />}
             </SwapOnChange>
             <SwapOnChange active={state.word} style={{ flexGrow: 1, minWidth: 0, justifyContent: 'flex-start' }} innerStyle={{ flexGrow: 1, minWidth: 0, justifyContent: 'flex-start' }} leavingStyle={{ right: 0 }}>
               <Label color={state.phase === 'failed' ? t.red : muted(t, 0.85)} size={11} truncate>{`${state.word} · ${role}${thread.model ? ` · ${modelLabel(thread.model)}` : ''}`}</Label>

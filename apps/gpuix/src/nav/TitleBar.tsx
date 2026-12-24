@@ -1,3 +1,4 @@
+import { Spinner } from '../kit/Spinner.tsx'
 import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, useSplitRoot, useGroup, collectThreadPanes } from '../split/store.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
@@ -39,7 +40,6 @@ import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-clie
 import { THREAD_GOAL_FEATURE, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
-import { SpinIcon } from '../kit/Spin.tsx'
 import { loadProviders } from './live.ts'
 import { useAddProject } from '../sidebar/rows.tsx'
 import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from '../shell/uiZoom.ts'
@@ -280,7 +280,7 @@ function AppMenu() {
         iconNode={
           // `IconSwap`: refresh ↔ spinner ↔ check cross-swap in the menu's icon slot.
           <SwapOnChange kind="icon" active={check.state} style={{ width: 16, height: 16 }}>
-            {check.state === 'checking' ? <SpinIcon source={N.loader} size={16} color={ink(t, 0.8)} /> : <Icon source={check.state === 'idle' ? N.refresh : N.circleCheck} size={16} color={ink(t, 0.8)} />}
+            {check.state === 'checking' ? <Spinner size={16} label="Checking" /> : <Icon source={check.state === 'idle' ? N.refresh : N.circleCheck} size={16} color={ink(t, 0.8)} />}
           </SwapOnChange>
         }
         label="Reload agents"

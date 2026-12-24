@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { sideOwner } from '../dock/sideNavigation.ts'
 // A project's archived threads, opened from the last row of its sidebar list, with search: titles and settled message
 // text (`threads.search`, bounded pages), project/date/has-changes filters, and a line saying why each hit matched.
@@ -11,7 +12,6 @@ import { problemProps } from '../problems/props.ts'
 import { ProblemState } from '../kit/Problem.tsx'
 import { isChildThread, isInboundThread } from '../../../../packages/koko-client/src/subagents.ts'
 import type { Thread, ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Button } from '../kit/Button.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -215,7 +215,7 @@ function ArchivedList({ projectId }: { projectId: string }) {
         })}
         {load.state === 'loading' && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 96 }}>
-            <MatrixLoader />
+            <Working label="Loading archived threads" />
           </div>
         )}
         {load.state === 'ready' && hits.length === 0 && (

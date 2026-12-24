@@ -1,3 +1,4 @@
+import { Working } from '../kit/Working.tsx'
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { relativeTime } from '@/lib/format'
 import { muted } from '../nav/overlay.tsx'
@@ -233,7 +234,7 @@ function NoteDialog({ threadId, summary, onClose }: { threadId: string; summary:
     <DialogHeader title={summary.title} onClose={onClose} />
     <ErrorLine error={error?.error} action={error?.action} />
     <div style={{ height: 420, overflow: 'scroll', padding: 16 }}>
-      {body !== null ? <FencedMarkdown threadId={threadId} style={{ userSelect: 'text' }} source={body} theme={cachedMarkdownTheme(t)} /> : !error && <Label color={t.textSecondary} size={12}>Loading note…</Label>}
+      {body !== null ? <FencedMarkdown threadId={threadId} style={{ userSelect: 'text' }} source={body} theme={cachedMarkdownTheme(t)} /> : !error && <Working size={12} label="Loading note" />}
     </div>
   </Dialog>
 }

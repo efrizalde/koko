@@ -1,4 +1,4 @@
-import { MatrixLoader } from '../MatrixLoader.tsx'
+import { WorkingGlyph } from '../kit/Working.tsx'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ProviderKind, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { delegateTitle, parseDelegateInput, parseDelegateResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
@@ -101,11 +101,11 @@ export function LaunchMember({ block, thread, task, delegated = false, grouped =
     const clickable = !!id || canToggle
     const activate = id ? () => openThread(id, thread?.machineId) : canToggle ? () => setOpen(v => !v) : undefined
     const row = <div testId={`launch-member-${block.id}`} role="button" aria-label={`${id ? 'Open ' : ''}${title}, ${state.word}`} aria-expanded={canToggle ? open : undefined} tabIndex={clickable ? 0 : -1} onClick={activate} onKeyDown={event => { if (clickable && (event.key === 'enter' || event.key === 'space')) activate?.() }} style={{ display: 'flex', width: '100%', alignItems: 'center', gap: 8, height: grouped ? 32 : 40, paddingLeft: 6, paddingRight: 6, borderRadius: 8, minWidth: 0, cursor: clickable ? 'pointer' : 'default', hover: clickable ? { backgroundColor: t.buttonSecondaryHover } : undefined }}>
-      {grouped ? <SwapOnChange kind="icon" active={state.phase} style={{ width: 14, height: 14, flexShrink: 0 }}>{state.phase === 'working' ? <MatrixLoader /> : <Icon source={state.phase === 'failed' ? T.alert : T.check} size={14} color={muted(t)} />}</SwapOnChange> : <ProviderMark kind={provider} size={12} />}
+      {grouped ? <SwapOnChange kind="icon" active={state.phase} style={{ width: 14, height: 14, flexShrink: 0 }}>{state.phase === 'working' ? <WorkingGlyph /> : <Icon source={state.phase === 'failed' ? T.alert : T.check} size={14} color={muted(t)} />}</SwapOnChange> : <ProviderMark kind={provider} size={12} />}
       <Label color={t.text} size={13} truncate style={{ maxWidth: '55%', flexShrink: 0 }}>{title}</Label>
       <Label color={muted(t)} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{grouped ? [typeLabel, thread?.subagent?.detail].filter(Boolean).join(' · ') : meta}</Label>
       {start?.startedAt && <Elapsed startedAt={start.startedAt} endedAt={start.endedAt} />}
-      {!grouped && state.phase === 'working' && <MatrixLoader />}
+      {!grouped && state.phase === 'working' && <WorkingGlyph />}
       {id ? <Icon source={T.chevronRight} size={14} color={muted(t)} /> : canToggle ? <Chevron open={open} size={12} color={muted(t)} /> : <Icon source={T.chevronRight} size={14} color="rgba(0, 0, 0, 0)" />}
     </div>
     if (canToggle) {

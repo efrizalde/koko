@@ -240,7 +240,7 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
             </Button>
           )}
           <div style={{ flexGrow: 1 }} />
-          {busy === 'adding' && <Spinner size={12} color={t.textTertiary} />}
+          {busy === 'adding' && <Spinner size={12} />}
         </div>
         {stale && (
           <div testId="folders-stale" role="alert" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, paddingLeft: 12, paddingRight: 4, borderRadius: RADIUS.md, borderWidth: 1, borderColor: t.borderLight }}>
@@ -411,7 +411,7 @@ function FolderBrowser({ project, already, client, locateAlias, onCancel, onAdd 
         <IconButton size="sm" icon={A.homeFolder} motion="homeFolder" label="Home folder" onClick={() => setAt(null)} />
       </div>
       <div testId="folders-browse-list" role="list" aria-label={listing ? `Folders in ${listing.path}` : 'Loading folders'} style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 4, borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, backgroundColor: c.ink(0.015), overflowY: 'scroll', height: Math.max(180, Math.min(380, window.height - 340)) }}>
-        {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} color={t.textTertiary} /></div>}
+        {!listing && !error && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 24 }}><Spinner size={14} /></div>}
         {listing?.directories.length === 0 && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ padding: 12 }}>No folders here.</Label>}
         {listing?.directories.map((dir) => {
           const taken = known.has(dir.path)

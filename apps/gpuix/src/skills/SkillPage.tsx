@@ -6,6 +6,7 @@
 // Layout: a header (glyph, name, source badges, description, quiet actions) over two panes. The rail holds the details
 // (source, folder, the rest of the front matter) and the files; the content pane shows the chosen file, Markdown as a
 // document and anything else as code. Narrow, the rail folds into one meta line and a row of file chips.
+import { Working } from '../kit/Working.tsx'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { skillSourceLabel } from '../../../../packages/koko-client/src/skillSources.ts'
@@ -267,7 +268,7 @@ function FileBar({ page, loading }: { page: SkillsReadResult; loading: boolean }
       <Label color={t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{formatBytes(page.read.size)}</Label>
       {page.read.truncated && <Badge variant="warning" testId="skill-page-truncated">{`First ${formatBytes(page.read.content.length)} shown`}</Badge>}
       <div style={{ flexGrow: 1 }} />
-      {loading && <Label color={t.textTertiary} size={12} lineHeight={16}>Opening…</Label>}
+      {loading && <Working size={12} lineHeight={16} label="Opening" />}
     </div>
   )
 }

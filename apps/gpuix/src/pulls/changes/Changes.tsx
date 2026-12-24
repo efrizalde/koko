@@ -1,6 +1,7 @@
 // The pull request's Changes tab: a file tree (or flat list) and the selected file's diff. The list fills the
 // pane; pages of files load in the background (`useFiles.ts`), and closed folders persist per pull request
 // (`model.ts`, `folders.ts`).
+import { Working } from '../../kit/Working.tsx'
 import { glyph, Icon } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
 import { Tip } from '../../nav/overlay.tsx'
@@ -127,7 +128,7 @@ export function Changes({ projectId, number, repo, review, compact = false, view
               : <FileRow key={`f:${r.key}`} index={fileIndex.get(r.key) ?? 0} row={r} hideEmptyStats={gitlab} tree={mode === 'tree'} selected={selected?.path === r.file.path} draft={review.draft.inline.some(c => c.path === r.file.path)} onSelect={select} />)}
             {!list.loaded && <div key="loading" style={{ padding: 8 }}><PrLoading label="Loading files…" rows={6} /></div>}
             {list.loaded && !rows.length && <div key="empty" style={{ padding: 8 }}><Label color={t.textSecondary} size={13}>{filtering ? 'No files match this filter.' : 'No changed files.'}</Label></div>}
-            {list.loaded && !list.done && !list.paused && !list.error && <div key="more" style={{ ...row, height: ROW_HEIGHT, paddingLeft: 8 }}><Label color={t.textTertiary} size={12} style={num()}>{`Loading more files… ${fmt(files.length)} of ${fmt(total)}`}</Label></div>}
+            {list.loaded && !list.done && !list.paused && !list.error && <div key="more" style={{ ...row, height: ROW_HEIGHT, paddingLeft: 8 }}><Working size={12} label={`Loading more files, ${fmt(files.length)} of ${fmt(total)}`} /></div>}
             {(list.paused || (list.error && files.length > 0)) && <div key="resume" style={{ ...column, gap: 6, padding: 8 }}>
               {list.error && <Label color={t.warning} size={12}>{`Could not load more files. ${list.error.message}`}</Label>}
               <Button testId="pr-files-more" size="sm" onClick={list.more}>{list.error ? 'Try again' : `Load more files (${fmt(files.length)} of ${fmt(total)})`}</Button>
