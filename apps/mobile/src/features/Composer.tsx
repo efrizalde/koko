@@ -57,6 +57,7 @@ import {
 } from "../state/attachmentMentions";
 import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
+import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { Alert } from "../ui/Alert";
 import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
@@ -593,7 +594,7 @@ function QuoteChipRow({
         </Tap>
       </View>
       {!!chip.comment && !editing && (
-        <T variant="footnote" tone="secondary" style={{ paddingStart: 23 }}>
+        <T variant="footnote" tone="secondary" style={[{ paddingStart: 23 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}>
           {chip.comment}
         </T>
       )}
@@ -609,7 +610,7 @@ function QuoteChipRow({
             onChangeText={(value) => setQuoteChipComment(draftKey, chip.id, value)}
             multiline
             autoFocus
-            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }]}
+            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }, majorityDirection(chip.comment) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
           />
           <Tap
             label="Save comment"
@@ -956,7 +957,7 @@ export const Composer = memo(function Composer({
     <Text
       key={`${fontScale}:${textScale}`}
       maxFontSizeMultiplier={maxScale("body")}
-      style={[type.body, { letterSpacing: 0 }]}
+      style={[type.body, { letterSpacing: 0 }, majorityDirection(text) === "rtl" ? { writingDirection: "rtl" as const, textAlign: "right" as const } : null]}
     >
       {segments.map((segment, index) => {
         if (segment.kind !== "token")
@@ -2862,6 +2863,13 @@ export const Composer = memo(function Composer({
                 paddingTop: space.sm,
                 paddingBottom: space.sm,
               },
+              // A mostly Arabic or Hebrew draft reads right to left, even
+              // when it opens with an English term; a fresh empty line
+              // after it keeps that side. One input carries one direction,
+              // so the draft as a whole decides, code and URLs aside.
+              majorityDirection(text) === "rtl"
+                ? { writingDirection: "rtl" as const, textAlign: "right" as const }
+                : null,
             ]}
           >
             {Platform.OS === "android" ? undefined : highlightedText}
