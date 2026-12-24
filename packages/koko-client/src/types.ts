@@ -2847,6 +2847,8 @@ export interface ThreadsCreateParams {
   model?: string;
   effort?: string;
   permission_mode?: PermissionMode;
+  /** Interaction mode the thread starts in (#111); absent is `default`. A first `message` in this call already runs in it. */
+  interaction_mode?: InteractionMode;
   use_worktree?: boolean;
   /** Branch to start from: a worktree forks from it, a local thread switches to it first. */
   base_branch?: string;

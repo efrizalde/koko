@@ -150,6 +150,7 @@ Enable the terminal command from **Settings → About**. The Mac symlink goes to
 koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
+koko new -p . --interaction plan "Plan the export change before touching code."
 koko threads
 koko send <thread-id> "Summarize the changes and their checks."
 koko ls <project-id> src

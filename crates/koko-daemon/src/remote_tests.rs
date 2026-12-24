@@ -376,6 +376,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -4788,6 +4789,7 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -4913,6 +4915,7 @@ async fn git_refuses_a_read_only_folder_for_writes_but_reads_its_status() {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -5005,6 +5008,7 @@ async fn branch_switching_and_stashes_act_on_a_shared_git_folder_not_the_main_ch
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();
@@ -5119,6 +5123,7 @@ async fn a_pull_request_for_a_folder_never_falls_back_to_the_main_checkout() {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         })
         .await
         .unwrap();

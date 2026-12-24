@@ -3032,7 +3032,7 @@ impl Orchestrator {
             last_turn_attention: None,
             archived_with: None,
             diff_layout: None,
-            interaction_mode: Default::default(),
+            interaction_mode: params.interaction_mode.unwrap_or_default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -11628,6 +11628,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11662,6 +11663,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap();
@@ -11708,6 +11710,7 @@ mod tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -11739,6 +11742,7 @@ mod tests {
             quoted_from: None,
             comparison_group_id: None,
             fresh_base: false,
+            interaction_mode: None,
         }
     }
 
