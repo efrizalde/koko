@@ -155,7 +155,10 @@ export function sentEntries(rows: readonly TurnRow[]): SentEntry[] {
     else if (systemRow?.type === "system_row" && !parts.some((p) => p.type === "text")) {
       source = systemRow.text; mine = false;
     }
-    const preview = previewOf(parts) || source;
+    // No previewable parts means no preview line. Falling back to the
+    // source would repeat the meta row word for word under it.
+    const rawPreview = previewOf(parts);
+    const preview = rawPreview === source ? "" : rawPreview;
     entries.push({ id: block.id, rowIndex, at: block.at, preview, source, mine });
   });
   return entries;

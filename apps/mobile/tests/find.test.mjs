@@ -90,16 +90,24 @@ test("sent entries label their source and nearest follows the reading place", as
     ]),
     user("c", [{ type: "thread_message", message_id: "m", from_title: "Planner", purpose: "note", body: "from elsewhere" }]),
     user("d", [{ type: "image", media_type: "image/png", data: "" }], { steered: true }),
+    user("e", [{ type: "agent_results", results: [] }]),
+    user("f", [{ type: "system_row", kind: "schedule", text: "Weekly digest" }]),
+    user("g", [{ type: "text", text: "You" }]),
   ]);
   assert.deepEqual(entries.map((e) => [e.id, e.source, e.mine, e.preview]), [
     ["a", "You", true, "first ask"],
     ["b", "Nightly check", false, "run it"],
     ["c", "From Planner", false, "from elsewhere"],
     ["d", "You · steered", true, "Image"],
+    // No previewable parts, or a preview that only repeats the source:
+    // no preview line, so the row never says the same words twice.
+    ["e", "Agent results", false, ""],
+    ["f", "Weekly digest", false, ""],
+    ["g", "You", true, ""],
   ]);
   assert.equal(nearestSentId(entries, 0), "a");
   assert.equal(nearestSentId(entries, 3), "c");
-  assert.equal(nearestSentId(entries, 99), "d");
+  assert.equal(nearestSentId(entries, 99), "g");
   assert.equal(nearestSentId([], 0), null);
 });
 

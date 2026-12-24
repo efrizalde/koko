@@ -382,13 +382,14 @@ export function FindInThread({
                   }}
                 >
                 <Tap
-                  label={`${entry.source}: ${entry.preview}${nearest ? ". Nearest your reading place" : ""}`}
+                  label={`${entry.preview ? `${entry.source}: ${entry.preview}` : entry.source}${nearest ? ". Reading here" : ""}`}
                   selected={nearest}
                   feedback="highlight"
                   onPress={() => onJumpSent(entry)}
                   style={{
                     gap: 2,
                     minHeight: 44,
+                    justifyContent: "center",
                     paddingVertical: space.sm,
                     paddingHorizontal: space.sm,
                     borderRadius: radius.sm,
@@ -410,7 +411,9 @@ export function FindInThread({
                       </T>
                     )}
                   </View>
-                  <T variant="subhead" numberOfLines={2}>{entry.preview}</T>
+                  {!!entry.preview && (
+                    <T variant="subhead" numberOfLines={2}>{entry.preview}</T>
+                  )}
                 </Tap>
                 </View>
               );
