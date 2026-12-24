@@ -1,12 +1,13 @@
-// Marking up the previewed image (#1662, first slice): a quiet toolbar under
-// the preview bar (pen, rectangle, ellipse, arrow, ink, width, undo, redo,
-// hide, copy region) and the layer that takes the drag over the picture.
-// Marks live in image coordinates (`imageMarkup.ts`), so zoom and pan keep
-// working and a copy burns them in at full resolution. The original file is
-// never modified.
+// Marking up the previewed image (#1662): a quiet toolbar under the preview
+// bar (select, pen, rectangle, ellipse, arrow, number, text, ink, width,
+// undo, redo, hide, copy region) and the layer that takes the drag over the
+// picture. Marks live in image coordinates (`imageMarkup.ts`), so zoom and
+// pan keep working and a copy burns them in at full resolution. The original
+// file is never modified.
 import { useState } from 'react'
 import { glyph, Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
+import { TextField } from '../kit/Field.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { imageBytes } from '../platform/ImageActions.tsx'
 import { copyImage, sniffImage } from '../platform/files.ts'
@@ -14,15 +15,19 @@ import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { useGpuixRequired } from '@gpuix/react'
 import {
-  burnScale, compositeSvg, extendStroke, MARK_COLORS, MARK_WIDTHS, markedRegion,
-  markLayerSvg, pointInImage, type CropFrame, type Mark, type MarkKind,
+  burnScale, compositeSvg, extendStroke, MARK_COLORS, MARK_WIDTHS, markAt, markBounds,
+  markedRegion, markLayerSvg, moveMark, nextNumber, pointInImage,
+  type CropFrame, type Mark, type MarkKind, type MarkPoint,
 } from './imageMarkup.ts'
 import { useZoomSnapshot } from './ZoomSurface.tsx'
 import type { ZoomController } from './zoomController.ts'
 
 type Size = { width: number; height: number }
 type Rect = { x: number; y: number; width: number; height: number }
-interface PointerEvent { x?: number; y?: number; scale?: number; button?: number; pressedButton?: number; deltaX?: number; deltaY?: number; precise?: boolean; modifiers?: { cmd?: boolean; ctrl?: boolean } }
+interface PointerEvent { stopPropagation?: () => void; x?: number; y?: number; scale?: number; button?: number; pressedButton?: number; deltaX?: number; deltaY?: number; precise?: boolean; modifiers?: { cmd?: boolean; ctrl?: boolean } }
+
+/** The marking tools: the marks themselves, plus select for moving and deleting. */
+export type MarkupTool = MarkKind | 'select'
 
 /** The picture with its marks burned in as PNG bytes, full resolution (capped
  *  for very large images). Only the marked region when `crop` is given. */
@@ -38,19 +43,23 @@ export async function burnedImage(src: string, size: Size, marks: Mark[], crop?:
   return rasterizeSvg(compositeSvg(dataUri, size, marks, crop), frame.width, frame.height, 'rgba(0, 0, 0, 0)', burnScale(frame.width, frame.height))
 }
 
-/** Tool glyphs: the shape each tool draws, so no two read alike at 14px. */
+/** Tool glyphs: the shape each tool makes, so no two read alike at 14px. */
 const toolGlyph = (body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`
-const TOOLS: { kind: MarkKind; label: string; icon: string }[] = [
+const TOOLS: { kind: MarkupTool; label: string; icon: string }[] = [
+  { kind: 'select', label: 'Select mark', icon: toolGlyph('<path d="M6 3.5L19 12l-7.2 1.2L9 20z"/>') },
   { kind: 'pen', label: 'Pen', icon: toolGlyph('<path d="M3 16c3-9 5 3 8-5 2-5 4-4 6 0 1.5 3 2.5 3 4 1"/>') },
   { kind: 'rect', label: 'Rectangle', icon: toolGlyph('<rect x="3.5" y="6" width="17" height="12" rx="2"/>') },
   { kind: 'ellipse', label: 'Ellipse', icon: toolGlyph('<ellipse cx="12" cy="12" rx="9" ry="6.5"/>') },
   { kind: 'arrow', label: 'Arrow', icon: toolGlyph('<path d="M5 19L19 5M10.5 5H19v8.5"/>') },
+  { kind: 'number', label: 'Number', icon: toolGlyph('<circle cx="12" cy="12" r="8.5"/><path d="M10 9.5L12.2 8v8"/>') },
+  { kind: 'text', label: 'Text', icon: toolGlyph('<path d="M5 5.5h14M12 5.5V19M9 19h6"/>') },
 ]
 const UNDO = glyph('arrow-turn-backward')
 const REDO = glyph('arrow-turn-forward')
 const EYE = glyph('eye')
 const EYE_OFF = glyph('eye-off')
+const TRASH = glyph('delete-02')
 
 function ToolButton({ label, testId, selected = false, disabled = false, onClick, children }: {
   label: string; testId: string; selected?: boolean; disabled?: boolean; onClick: () => void; children: React.ReactNode
@@ -78,22 +87,25 @@ export interface MarkupToolbarProps {
   src: string
   size: Size
   marks: Mark[]
-  tool: MarkKind
+  tool: MarkupTool
   color: string
   width: number
   hidden: boolean
   canUndo: boolean
   canRedo: boolean
-  onTool: (tool: MarkKind) => void
+  /** A mark is selected: the delete control shows, only then. */
+  canDelete: boolean
+  onTool: (tool: MarkupTool) => void
   onColor: (color: string) => void
   onWidth: (width: number) => void
   onUndo: () => void
   onRedo: () => void
   onHidden: (hidden: boolean) => void
-  onDone: () => void
+  onDelete: () => void
 }
 
-/** The marking toolbar: one pill under the preview bar, only while marking. */
+/** The marking toolbar: one pill under the preview bar, only while marking.
+ *  No Done button: the bar's Mark up toggle already stops marking. */
 export function MarkupToolbar(props: MarkupToolbarProps) {
   const t = useTheme()
   const renderer = useGpuixRequired()
@@ -138,9 +150,11 @@ export function MarkupToolbar(props: MarkupToolbarProps) {
       onClick={() => props.onHidden(!props.hidden)}>
       <Icon source={props.hidden ? EYE_OFF : EYE} size={14} color={t.iconSecondary} />
     </ToolButton>
+    {props.canDelete && <ToolButton label="Delete mark" testId="image-markup-delete" onClick={props.onDelete}>
+      <Icon source={TRASH} size={14} color={t.iconSecondary} />
+    </ToolButton>}
     {props.marks.length > 0 && <Button variant="ghost" size="sm" testId="image-markup-copy-region" busy={copying}
       onClick={() => void copyRegion()}>Copy region</Button>}
-    <Button variant="ghost" size="sm" testId="image-markup-done" onClick={props.onDone}>Done</Button>
   </div>
 }
 
@@ -152,10 +166,24 @@ export interface MarkupOverlayProps {
   marks: Mark[]
   marking: boolean
   hidden: boolean
-  tool: MarkKind
+  tool: MarkupTool
   color: string
   width: number
+  selected: number | null
+  onSelect: (index: number | null) => void
   onAdd: (mark: Mark) => void
+  /** A finished move: the whole list, one undo step. */
+  onReplace: (marks: Mark[]) => void
+}
+
+const HINTS: Record<MarkupTool, string> = {
+  select: 'Click a mark to select it',
+  pen: 'Drag on the image to mark it',
+  rect: 'Drag on the image to mark it',
+  ellipse: 'Drag on the image to mark it',
+  arrow: 'Drag on the image to mark it',
+  number: 'Click to place a number',
+  text: 'Click to add text',
 }
 
 /**
@@ -163,12 +191,15 @@ export interface MarkupOverlayProps {
  * layer takes the drag (wheel and pinch still zoom, scroll still pans);
  * otherwise it lets every pointer through, so the preview behaves as before.
  */
-export function MarkupOverlay({ controller, area, size, marks, marking, hidden, tool, color, width, onAdd }: MarkupOverlayProps) {
+export function MarkupOverlay({ controller, area, size, marks, marking, hidden, tool, color, width, selected, onSelect, onAdd, onReplace }: MarkupOverlayProps) {
   const snap = useZoomSnapshot(controller)
   const [draft, setDraft] = useState<Mark | null>(null)
+  const [drag, setDrag] = useState<{ index: number; from: MarkPoint; mark: Mark } | null>(null)
+  const [pending, setPending] = useState<{ at: MarkPoint; value: string } | null>(null)
   if (!snap.enabled) return null
   const box = snap.box
-  const shown = hidden ? [] : draft ? [...marks, draft] : marks
+  const placed = drag ? marks.map((mark, i) => i === drag.index ? drag.mark : mark) : marks
+  const shown = hidden ? [] : draft ? [...placed, draft] : placed
   if (!marking && !shown.length) return null
   const at = (e: PointerEvent) => e.x !== undefined && e.y !== undefined
     ? pointInImage({ x: e.x, y: e.y }, { x: area.x + box.x, y: area.y + box.y, width: box.width, height: box.height })
@@ -176,7 +207,26 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
   const inside = (e: PointerEvent) => e.x !== undefined && e.y !== undefined
     && e.x >= area.x + box.x && e.x <= area.x + box.x + box.width
     && e.y >= area.y + box.y && e.y <= area.y + box.y + box.height
-  const finish = () => { if (draft) { onAdd(draft); setDraft(null) } }
+  const finish = () => {
+    if (draft) { onAdd(draft); setDraft(null) }
+    if (drag) {
+      if (drag.mark !== marks[drag.index]) onReplace(placed)
+      setDrag(null)
+    }
+  }
+  const commitText = () => {
+    if (!pending) return
+    const label = pending.value.trim().slice(0, 80)
+    if (label) onAdd(moveMark({ kind: 'text', points: [pending.at], color, width, label }, 0, 0, size))
+    setPending(null)
+  }
+  const outline = selected !== null && !hidden && placed[selected] ? markBounds(placed[selected]!, size) : null
+  const outlineSvg = outline
+    ? `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="0 0 ${size.width} ${size.height}">`
+      + `<rect x="${outline.x - 6}" y="${outline.y - 6}" width="${outline.width + 12}" height="${outline.height + 12}" rx="6" fill="none" stroke="#ffffff" stroke-width="${Math.max(2, size.width / Math.max(1, box.width) * 3)}"/>`
+      + `<rect x="${outline.x - 6}" y="${outline.y - 6}" width="${outline.width + 12}" height="${outline.height + 12}" rx="6" fill="none" stroke="#000000" stroke-width="${Math.max(1, size.width / Math.max(1, box.width) * 1.5)}" stroke-dasharray="${size.width / Math.max(1, box.width) * 6} ${size.width / Math.max(1, box.width) * 4}"/>`
+      + '</svg>'
+    : null
   return <div testId="image-markup-overlay"
     onScroll={marking ? (e: PointerEvent) => {
       if (e.x !== undefined && e.y !== undefined) controller.wheel({ x: e.x, y: e.y, deltaX: e.deltaX ?? 0, deltaY: e.deltaY ?? 0, precise: e.precise !== false, modifiers: e.modifiers })
@@ -185,14 +235,25 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
     onMouseDown={marking ? (e: PointerEvent) => {
       if (e.button !== 0 || !inside(e)) return
       const point = at(e)
-      if (point) setDraft({ kind: tool, points: tool === 'pen' ? [point] : [point, point], color, width })
+      if (!point) return
+      if (tool === 'select') {
+        const index = markAt(marks, point, size)
+        onSelect(index >= 0 ? index : null)
+        if (index >= 0) setDrag({ index, from: point, mark: marks[index]! })
+      } else if (tool === 'number') {
+        onAdd(moveMark({ kind: 'number', points: [point], color, width, label: nextNumber(marks) }, 0, 0, size))
+      } else if (tool === 'text') {
+        setPending({ at: point, value: '' })
+      } else {
+        setDraft({ kind: tool, points: tool === 'pen' ? [point] : [point, point], color, width })
+      }
     } : undefined}
     onMouseMove={marking ? (e: PointerEvent) => {
-      if (!draft) return
       if (e.pressedButton !== 0) return finish()
       const point = at(e)
       if (!point) return
-      setDraft(draft.kind === 'pen'
+      if (drag) setDrag({ ...drag, mark: moveMark(marks[drag.index]!, point.x - drag.from.x, point.y - drag.from.y, size) })
+      else if (draft) setDraft(draft.kind === 'pen'
         ? { ...draft, points: extendStroke(draft.points, point) }
         : { ...draft, points: [draft.points[0]!, point] })
     } : undefined}
@@ -200,7 +261,7 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
     onMouseLeave={marking ? finish : undefined}
     style={{
       position: 'absolute', left: area.x, top: area.y, width: area.width, height: area.height,
-      overflow: 'hidden', pointerEvents: marking ? 'auto' : 'none', cursor: marking ? 'crosshair' : 'default',
+      overflow: 'hidden', pointerEvents: marking ? 'auto' : 'none', cursor: marking ? (tool === 'select' ? 'default' : 'crosshair') : 'default',
     }}>
     {shown.flatMap((mark, i) => [
       <svg key={`${i}-halo`} source={markLayerSvg(mark, size, '#ffffff', 1.9)}
@@ -208,9 +269,23 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
       <svg key={`${i}-ink`} source={markLayerSvg(mark, size, mark.color)}
         style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height, color: mark.color, pointerEvents: 'none' }} />,
     ])}
-    {marking && !marks.length && !draft && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 16, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}>
+    {outlineSvg && <svg source={outlineSvg}
+      style={{ position: 'absolute', left: box.x, top: box.y, width: box.width, height: box.height, pointerEvents: 'none' }} />}
+    {marking && tool === 'text' && pending && <div
+      onMouseDown={(e: PointerEvent) => { e.stopPropagation?.() }}
+      style={{ position: 'absolute', left: 0, right: 0, bottom: 16, display: 'flex', justifyContent: 'center', gap: 6 }}>
+      <TextField testId="image-markup-text-input" label="Label text" size="sm" autoFocus width={220}
+        placeholder="Label" value={pending.value}
+        onChange={value => setPending({ ...pending, value })}
+        onSubmit={commitText}
+        onKeyDown={(e: { key?: string; stopPropagation?: () => void }) => {
+          if (e.key === 'escape') { e.stopPropagation?.(); setPending(null) }
+        }} />
+      <Button variant="ghost" size="sm" testId="image-markup-text-add" disabled={!pending.value.trim()} onClick={commitText}>Add</Button>
+    </div>}
+    {marking && !marks.length && !draft && !pending && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 16, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}>
       <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5, borderRadius: 999, backgroundColor: 'rgba(0, 0, 0, 0.55)' }}>
-        <Label color="#ffffff" size={12}>Drag on the image to mark it</Label>
+        <Label color="#ffffff" size={12}>{HINTS[tool]}</Label>
       </div>
     </div>}
   </div>

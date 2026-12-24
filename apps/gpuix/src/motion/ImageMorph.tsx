@@ -35,8 +35,8 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { useWebOcclusion } from '../native/web-occlusion.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { useZoomController, useZoomSnapshot, ZoomHud, ZoomSurface } from './ZoomSurface.tsx'
-import { burnedImage, MarkupOverlay, MarkupToolbar } from './ImageMarkup.tsx'
-import { addMark, EMPTY_MARKS, MARK_COLORS, MARK_WIDTHS, redoMark, undoMark, type MarkHistory, type MarkKind } from './imageMarkup.ts'
+import { burnedImage, MarkupOverlay, MarkupToolbar, type MarkupTool } from './ImageMarkup.tsx'
+import { addMark, EMPTY_MARKS, MARK_COLORS, MARK_WIDTHS, redoMark, replaceMarks, undoMark, type MarkHistory } from './imageMarkup.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { Tip } from '../nav/overlay.tsx'
 import type { ZoomController } from './zoomController.ts'
@@ -207,7 +207,8 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
   const shownGalleryIndex = useRef(galleryIndex)
   // Marks (#1662): local to this preview, gone when it closes or the gallery moves.
   const [marking, setMarking] = useState(false)
-  const [tool, setTool] = useState<MarkKind>('pen')
+  const [tool, setTool] = useState<MarkupTool>('pen')
+  const [selectedMark, setSelectedMark] = useState<number | null>(null)
   const [ink, setInk] = useState<string>(MARK_COLORS[0])
   const [inkWidth, setInkWidth] = useState<number>(MARK_WIDTHS[1])
   const [history, setHistory] = useState<MarkHistory>(EMPTY_MARKS)
@@ -219,6 +220,7 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
     setMarking(false)
     setHistory(EMPTY_MARKS)
     setMarksHidden(false)
+    setSelectedMark(null)
   }, [galleryIndex, zoom])
   const clip = canClip(renderer)
   // Every picture opens whole, so the thumbnail always matches it: a pointer open morphs (Reduce Motion fades).
@@ -287,10 +289,16 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           // Escape closes the preview, zoomed or not (Quick Look's rule; ⌘0 fits). The keys it takes stop here: the window's
           // handlers and the cards around the thumbnail must not see them (an empty composer's Escape cancels the agent's turn
           // while a request is pending, and the preview hands focus back to that composer as it closes).
-          if (e.key === 'escape' && marking && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); setMarking(false) }
+          if (e.key === 'escape' && marking && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); setMarking(false); setSelectedMark(null) }
           else if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close(true) }
           // Undo and redo marks while marking; elsewhere the keys stay the window's.
-          else if (marking && e.key === 'z' && isPrimary(e.modifiers)) { e.preventDefault(); e.stopPropagation?.(); setHistory(h => e.modifiers?.shift ? redoMark(h) : undoMark(h)) }
+          else if (marking && e.key === 'z' && isPrimary(e.modifiers)) { e.preventDefault(); e.stopPropagation?.(); setSelectedMark(null); setHistory(h => e.modifiers?.shift ? redoMark(h) : undoMark(h)) }
+          // Delete the selected mark (select tool only, so a text label being typed keeps its backspace).
+          else if (marking && tool === 'select' && selectedMark !== null && (e.key === 'delete' || e.key === 'backspace')) {
+            e.preventDefault(); e.stopPropagation?.()
+            setHistory(h => replaceMarks(h, h.marks.filter((_, i) => i !== selectedMark)))
+            setSelectedMark(null)
+          }
           // Gallery navigation (#173): ←/→ move between the group's images and stop here, like the zoom keys.
           else if (gallery && (e.key === 'left' || e.key === 'right')) { e.preventDefault(); e.stopPropagation?.(); if (e.key === 'left') gallery.onPrevious(); else gallery.onNext() }
           // ⌘+ ⌘− ⌘0 zoom the picture (`ZoomController.key`).
@@ -317,7 +325,9 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
       </div>
       {size && !closing && <MarkupOverlay controller={zoom} area={area} size={size} marks={history.marks}
         marking={marking} hidden={marksHidden} tool={tool} color={ink} width={inkWidth}
-        onAdd={mark => setHistory(h => addMark(h, mark))} />}
+        selected={selectedMark} onSelect={setSelectedMark}
+        onAdd={mark => setHistory(h => addMark(h, mark))}
+        onReplace={marks => setHistory(h => replaceMarks(h, marks))} />}
       {/* After the image: the zoom room spans the whole area under the toolbar's top, so a toolbar drawn before it sat under
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
       <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: size ? (onOpenInTab ? 180 : 148) : (onOpenInTab ? 148 : 116), borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
@@ -353,10 +363,16 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
       </div>
       {marking && size && !closing && <div paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y + BAR + GAP, width: bar.width, display: 'flex', justifyContent: 'center' }}>
         <MarkupToolbar src={src} size={size} marks={history.marks} tool={tool} color={ink} width={inkWidth} hidden={marksHidden}
-          canUndo={history.marks.length > 0} canRedo={history.undone.length > 0}
-          onTool={setTool} onColor={setInk} onWidth={setInkWidth}
-          onUndo={() => setHistory(undoMark)} onRedo={() => setHistory(redoMark)}
-          onHidden={setMarksHidden} onDone={() => setMarking(false)} />
+          canUndo={history.past.length > 0} canRedo={history.future.length > 0}
+          canDelete={selectedMark !== null}
+          onTool={next => { setTool(next); if (next !== 'select') setSelectedMark(null) }} onColor={setInk} onWidth={setInkWidth}
+          onUndo={() => { setSelectedMark(null); setHistory(undoMark) }} onRedo={() => { setSelectedMark(null); setHistory(redoMark) }}
+          onHidden={setMarksHidden}
+          onDelete={() => {
+            if (selectedMark === null) return
+            setHistory(h => replaceMarks(h, h.marks.filter((_, i) => i !== selectedMark)))
+            setSelectedMark(null)
+          }} />
       </div>}
       </div>
       </div>

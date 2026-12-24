@@ -1,25 +1,29 @@
-// Marks on a previewed image (#1662, first slice): pen, rectangle, ellipse and
-// arrow strokes in image-relative coordinates, so they stay put while the
-// preview zooms and burn into a copy at the image's own resolution. The
-// original file is never touched; copy and download carry the marks.
+// Marks on a previewed image (#1662): pen, rectangle, ellipse and arrow
+// strokes, numbered markers and text labels, in image-relative coordinates,
+// so they stay put while the preview zooms and burn into a copy at the
+// image's own resolution. The original file is never touched; copy and
+// download carry the marks.
 
-export type MarkKind = 'pen' | 'rect' | 'ellipse' | 'arrow'
+export type MarkKind = 'pen' | 'rect' | 'ellipse' | 'arrow' | 'number' | 'text'
 /** A point in the image, 0 to 1 on each axis. */
 export interface MarkPoint { x: number; y: number }
 export interface Mark {
   kind: MarkKind
-  /** Pen: the stroke. Shapes and arrow: start, then end. */
+  /** Pen: the stroke. Shapes and arrow: start, then end. Number and text: the anchor. */
   points: MarkPoint[]
   color: string
   /** Stroke width as a fraction of the image width. */
   width: number
+  /** Number: its digit. Text: the words. */
+  label?: string
 }
-export interface MarkHistory { marks: Mark[]; undone: Mark[] }
+/** Snapshots, so adding, moving and deleting a mark all undo the same way. */
+export interface MarkHistory { marks: Mark[]; past: Mark[][]; future: Mark[][] }
 
 /** Ink that reads on light and dark pictures alike (a white halo sits under it). */
 export const MARK_COLORS = ['#e5484d', '#f76b15', '#30a46c', '#3e63dd'] as const
 export const MARK_WIDTHS = [0.0025, 0.005, 0.01] as const
-export const EMPTY_MARKS: MarkHistory = { marks: [], undone: [] }
+export const EMPTY_MARKS: MarkHistory = { marks: [], past: [], future: [] }
 
 export const clampPoint = (p: MarkPoint): MarkPoint => ({
   x: Math.min(1, Math.max(0, p.x)),
@@ -41,20 +45,45 @@ export function extendStroke(points: MarkPoint[], next: MarkPoint): MarkPoint[] 
 /** A finished mark worth keeping: a shape needs some size, a pen some travel. */
 export function markWorthKeeping(mark: Mark): boolean {
   if (mark.kind === 'pen') return mark.points.length > 1
+  if (mark.kind === 'number') return !!mark.points[0] && !!mark.label
+  if (mark.kind === 'text') return !!mark.points[0] && !!mark.label?.trim()
   const [a, b] = mark.points
   return !!a && !!b && (Math.abs(b.x - a.x) > 0.004 || Math.abs(b.y - a.y) > 0.004)
 }
 
+/** The next numbered marker: one past the highest still on the image, so a
+ *  number a reader already quoted never changes under them. */
+export function nextNumber(marks: Mark[]): string {
+  let highest = 0
+  for (const mark of marks) if (mark.kind === 'number') highest = Math.max(highest, Number(mark.label) || 0)
+  return String(highest + 1)
+}
+
 export const addMark = (h: MarkHistory, mark: Mark): MarkHistory =>
-  markWorthKeeping(mark) ? { marks: [...h.marks, mark], undone: [] } : h
+  markWorthKeeping(mark) ? { marks: [...h.marks, mark], past: [...h.past, h.marks], future: [] } : h
+/** A move or a delete: the whole list, one undo step. */
+export const replaceMarks = (h: MarkHistory, marks: Mark[]): MarkHistory =>
+  marks === h.marks ? h : { marks, past: [...h.past, h.marks], future: [] }
 export const undoMark = (h: MarkHistory): MarkHistory =>
-  h.marks.length ? { marks: h.marks.slice(0, -1), undone: [h.marks.at(-1)!, ...h.undone] } : h
+  h.past.length ? { marks: h.past.at(-1)!, past: h.past.slice(0, -1), future: [h.marks, ...h.future] } : h
 export const redoMark = (h: MarkHistory): MarkHistory =>
-  h.undone.length ? { marks: [...h.marks, h.undone[0]!], undone: h.undone.slice(1) } : h
+  h.future.length ? { marks: h.future[0]!, past: [...h.past, h.marks], future: h.future.slice(1) } : h
 
 const num = (n: number) => Math.round(n * 100) / 100
 /** Stroke in image pixels: never hairline-thin on a small image. */
 export const strokePx = (mark: Mark, imageWidth: number) => Math.max(2, mark.width * imageWidth)
+
+/** A numbered marker's radius in image pixels: big enough to read at a glance. */
+export const numberRadius = (mark: Mark, imageWidth: number) => Math.max(13, strokePx(mark, imageWidth) * 3)
+/** A text label's font size in image pixels, tied to the chosen width. */
+export const labelFont = (mark: Mark, imageWidth: number) => Math.max(16, strokePx(mark, imageWidth) * 4.5)
+/** A text label's chip size in image pixels (a rough measure; the chip pads it). */
+export function labelSize(mark: Mark, imageWidth: number): { width: number; height: number } {
+  const font = labelFont(mark, imageWidth)
+  return { width: Math.ceil((mark.label?.length ?? 0) * font * 0.62 + font * 0.9), height: Math.ceil(font * 1.55) }
+}
+
+const escapeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** One mark in one colour at a stroke multiple, in image pixels. The preview
  *  paints each colour as its own layer; a burn stacks halo, then ink. */
@@ -64,6 +93,20 @@ export function markShape(mark: Mark, size: { width: number; height: number }, c
     const common = `fill="none" stroke="${color}" stroke-width="${num(width)}" stroke-linecap="round" stroke-linejoin="round"`
     const [a, b] = mark.points.map(px)
     if (!a) return ''
+    if (mark.kind === 'number') {
+      const r = numberRadius(mark, size.width)
+      if (color === '#ffffff') return `<circle cx="${num(a.x)}" cy="${num(a.y)}" r="${num(r + width)}" fill="#ffffff"/>`
+      return `<circle cx="${num(a.x)}" cy="${num(a.y)}" r="${num(r)}" fill="${color}"/>`
+        + `<text x="${num(a.x)}" y="${num(a.y)}" fill="#ffffff" font-family="sans-serif" font-size="${num(r * 1.15)}" font-weight="700" text-anchor="middle" dominant-baseline="central">${escapeXml(mark.label ?? '')}</text>`
+    }
+    if (mark.kind === 'text') {
+      const font = labelFont(mark, size.width)
+      const chip = labelSize(mark, size.width)
+      const grow = color === '#ffffff' ? width : 0
+      const box = `<rect x="${num(a.x - grow)}" y="${num(a.y - grow)}" width="${num(chip.width + grow * 2)}" height="${num(chip.height + grow * 2)}" rx="${num(font * 0.35 + grow)}" fill="${color}"/>`
+      if (color === '#ffffff') return box
+      return box + `<text x="${num(a.x + font * 0.45)}" y="${num(a.y + chip.height / 2)}" fill="#ffffff" font-family="sans-serif" font-size="${num(font)}" font-weight="600" dominant-baseline="central">${escapeXml(mark.label ?? '')}</text>`
+    }
     if (mark.kind === 'pen') {
       const d = mark.points.map((p, i) => `${i ? 'L' : 'M'}${num(px(p).x)} ${num(px(p).y)}`).join('')
       return `<path d="${d}" ${common}/>`
@@ -101,23 +144,85 @@ export function marksSvg(marks: Mark[], size: { width: number; height: number })
 
 export interface CropFrame { x: number; y: number; width: number; height: number }
 
+/** A mark's box in image pixels, marker and label extents included. */
+export function markBounds(mark: Mark, size: { width: number; height: number }): CropFrame {
+  const [a] = mark.points
+  if (mark.kind === 'number' && a) {
+    const r = numberRadius(mark, size.width)
+    return { x: a.x * size.width - r, y: a.y * size.height - r, width: r * 2, height: r * 2 }
+  }
+  if (mark.kind === 'text' && a) {
+    const chip = labelSize(mark, size.width)
+    return { x: a.x * size.width, y: a.y * size.height, width: chip.width, height: chip.height }
+  }
+  let minX = 1, minY = 1, maxX = 0, maxY = 0
+  for (const p of mark.points) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x)
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y)
+  }
+  const pad = strokePx(mark, size.width)
+  return { x: minX * size.width - pad, y: minY * size.height - pad, width: (maxX - minX) * size.width + pad * 2, height: (maxY - minY) * size.height + pad * 2 }
+}
+
+const segmentDistance = (p: MarkPoint, a: MarkPoint, b: MarkPoint, size: { width: number; height: number }) => {
+  const px = p.x * size.width, py = p.y * size.height
+  const ax = a.x * size.width, ay = a.y * size.height, bx = b.x * size.width, by = b.y * size.height
+  const dx = bx - ax, dy = by - ay
+  const t = dx || dy ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy))) : 0
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+/** The topmost mark under a point, or -1. A generous grab width, in image pixels. */
+export function markAt(marks: Mark[], point: MarkPoint, size: { width: number; height: number }): number {
+  for (let i = marks.length - 1; i >= 0; i--) {
+    const mark = marks[i]!
+    const grab = Math.max(14, strokePx(mark, size.width) * 2)
+    if (mark.kind === 'number' || mark.kind === 'text') {
+      const box = markBounds(mark, size)
+      const x = point.x * size.width, y = point.y * size.height
+      if (x >= box.x - 6 && x <= box.x + box.width + 6 && y >= box.y - 6 && y <= box.y + box.height + 6) return i
+      continue
+    }
+    if (mark.kind === 'rect' || mark.kind === 'ellipse') {
+      const [a, b] = mark.points
+      if (!a || !b) continue
+      const corners = [
+        { x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y },
+      ]
+      if (corners.some((c, j) => segmentDistance(point, c, corners[(j + 1) % 4]!, size) <= grab)) return i
+      continue
+    }
+    for (let j = 1; j < mark.points.length; j++) {
+      if (segmentDistance(point, mark.points[j - 1]!, mark.points[j]!, size) <= grab) return i
+    }
+  }
+  return -1
+}
+
+/** A mark shifted by an image-relative delta, kept inside the image. */
+export function moveMark(mark: Mark, dx: number, dy: number, size: { width: number; height: number }): Mark {
+  const box = markBounds(mark, size)
+  const shiftX = Math.min(Math.max(dx, -box.x / size.width), (size.width - box.x - box.width) / size.width)
+  const shiftY = Math.min(Math.max(dy, -box.y / size.height), (size.height - box.y - box.height) / size.height)
+  return { ...mark, points: mark.points.map(p => ({ x: p.x + shiftX, y: p.y + shiftY })) }
+}
+
 /** The frame around every mark, padded a little and kept inside the image. Null with no marks. */
 export function markedRegion(marks: Mark[], size: { width: number; height: number }): CropFrame | null {
   if (!marks.length) return null
-  let minX = 1, minY = 1, maxX = 0, maxY = 0, pad = 0
+  let left = size.width, top = size.height, right = 0, bottom = 0, pad = 0
   for (const mark of marks) {
     pad = Math.max(pad, strokePx(mark, size.width) * 2)
-    for (const p of mark.points) {
-      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x)
-      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y)
-    }
+    const box = markBounds(mark, size)
+    left = Math.min(left, box.x); top = Math.min(top, box.y)
+    right = Math.max(right, box.x + box.width); bottom = Math.max(bottom, box.y + box.height)
   }
   const grow = Math.max(pad, Math.min(size.width, size.height) * 0.04)
-  const x = Math.max(0, Math.floor(minX * size.width - grow))
-  const y = Math.max(0, Math.floor(minY * size.height - grow))
-  const right = Math.min(size.width, Math.ceil(maxX * size.width + grow))
-  const bottom = Math.min(size.height, Math.ceil(maxY * size.height + grow))
-  return { x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) }
+  const x = Math.max(0, Math.floor(left - grow))
+  const y = Math.max(0, Math.floor(top - grow))
+  const far = Math.min(size.width, Math.ceil(right + grow))
+  const deep = Math.min(size.height, Math.ceil(bottom + grow))
+  return { x, y, width: Math.max(1, far - x), height: Math.max(1, deep - y) }
 }
 
 /** Where a crop sat in the full image, in plain words for a file name or note. */
