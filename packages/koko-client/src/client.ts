@@ -509,8 +509,17 @@ export class KokoClient {
                   // Sent but never answered, and the call carries a command
                   // id: resending the same id after reconnect cannot run it
                   // twice, so recover the outcome instead of failing. The
-                  // deadline still bounds the whole call.
-                  if (commandId && isOutcomeUnknown(error) && resends < 3 && Date.now() < bound()) {
+                  // deadline still bounds the whole call. A timeout on a
+                  // socket that is still open is not a reconnect: the timer
+                  // can fire just before the deadline, and waitForOpen would
+                  // return at once and repeat the call on the same socket.
+                  if (
+                    commandId &&
+                    isOutcomeUnknown(error) &&
+                    resends < 3 &&
+                    this._status !== "open" &&
+                    Date.now() < bound()
+                  ) {
                     resends++;
                     void this.waitForOpen(bound() - Date.now()).then((open) => {
                       if (open && !this.stopped && Date.now() < bound()) attempt(n);
