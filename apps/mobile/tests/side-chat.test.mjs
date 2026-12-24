@@ -65,6 +65,7 @@ test("a side chat cannot start from a helper, archived, or side thread", () => {
   assert.equal(sideChatRefusal(thread("main")), null);
   assert.match(sideChatRefusal(thread("h", { subagent: {} })), /active conversation/);
   assert.match(sideChatRefusal(thread("h", { status: "archived" })), /active conversation/);
+  assert.match(sideChatRefusal(thread("i", { read_only: true })), /active conversation/);
   assert.match(sideChatRefusal(thread("h", { inbound: {} })), /active conversation/);
   assert.match(sideChatRefusal(thread("h", { moved: {} })), /active conversation/);
   assert.match(sideChatRefusal(side("s", "main", "2026-12-25T01:00:00Z")), /bar above the composer/);

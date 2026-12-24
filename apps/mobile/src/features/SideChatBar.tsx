@@ -39,6 +39,8 @@ export function SideChatBar({ thread }: { thread?: Thread | null }) {
     }
   }
 
+  // Text only: the short labels carry the meaning, so an icon beside each
+  // word would repeat it and borrow glyphs registered to other actions.
   // No status label: the header already names the side chat and its parent,
   // and five labelled actions do not fit one line on a narrow phone or at
   // large text sizes. The row wraps instead of clipping, so every action
@@ -58,7 +60,6 @@ export function SideChatBar({ thread }: { thread?: Thread | null }) {
       <Button
         role="plain"
         size="small"
-        icon="arrow.turn.up.left"
         label="Back to the main thread"
         disabled={!!busy}
         onPress={() => router.dismissTo({ pathname: "/thread/[id]", params: { id: parentId } })}
@@ -69,7 +70,6 @@ export function SideChatBar({ thread }: { thread?: Thread | null }) {
         <Button
           role="plain"
           size="small"
-          icon="arrow.left.arrow.right"
           label={
             position >= 0
               ? `Switch side chat, ${position + 1} of ${siblings.length}`
@@ -81,49 +81,50 @@ export function SideChatBar({ thread }: { thread?: Thread | null }) {
           Switch
         </Button>
       )}
-      <Button
-        role="plain"
-        size="small"
-        icon="plus"
-        label="Start another side chat"
-        busy={busy === "new"}
-        disabled={!parent || !!busy}
-        onPress={() => parent && void run("new", () => createSideChat(parent), "start a side chat")}
-      >
-        New
-      </Button>
-      <Button
-        role="plain"
-        size="small"
-        icon="arrow.up.right"
-        label="Promote to a full thread"
-        busy={busy === "promote"}
-        disabled={!!busy}
-        onPress={() =>
-          void run("promote", async () => {
-            await promoteSideChat(thread, parent);
-            showToast("Promoted to a full thread");
-          }, "promote this side chat")
-        }
-      >
-        Promote
-      </Button>
-      <Button
-        role="destructive"
-        size="small"
-        icon="xmark"
-        label="Close this side chat"
-        busy={busy === "close"}
-        disabled={working || !!busy}
-        onPress={() =>
-          void run("close", async () => {
-            if (await archiveThread(thread.id, thread.updated_at, thread.last_seq))
-              router.dismissTo({ pathname: "/thread/[id]", params: { id: parentId } });
-          }, "close this side chat")
-        }
-      >
-        Close
-      </Button>
+      {thread.status !== "archived" && (
+        <>
+          <Button
+            role="plain"
+            size="small"
+            label="Start another side chat"
+            busy={busy === "new"}
+            disabled={!parent || !!busy}
+            onPress={() => parent && void run("new", () => createSideChat(parent), "start a side chat")}
+          >
+            New
+          </Button>
+          <Button
+            role="plain"
+            size="small"
+            label="Promote to a full thread"
+            busy={busy === "promote"}
+            disabled={!!busy}
+            onPress={() =>
+              void run("promote", async () => {
+                await promoteSideChat(thread, parent);
+                showToast("Promoted to a full thread");
+              }, "promote this side chat")
+            }
+          >
+            Promote
+          </Button>
+          <Button
+            role="destructive"
+            size="small"
+            label="Close this side chat"
+            busy={busy === "close"}
+            disabled={working || !!busy}
+            onPress={() =>
+              void run("close", async () => {
+                if (await archiveThread(thread.id, thread.updated_at, thread.last_seq))
+                  router.dismissTo({ pathname: "/thread/[id]", params: { id: parentId } });
+              }, "close this side chat")
+            }
+          >
+            Close
+          </Button>
+        </>
+      )}
     </View>
   );
 }

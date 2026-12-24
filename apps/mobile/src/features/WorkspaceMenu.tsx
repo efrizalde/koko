@@ -275,7 +275,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           ? [{
               title: "Side chat",
               subtitle: "Ask beside this thread",
-              icon: "bubble.left.and.text.bubble.right" as const,
+              icon: "bubble.left.and.bubble.right" as const,
               onPress: () =>
                 void openSideChat(thread, lists.threads).catch((e) =>
                   failedToast(e, "open a side chat", { params: { thread_id: thread.id } }),

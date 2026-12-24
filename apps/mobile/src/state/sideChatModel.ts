@@ -40,7 +40,7 @@ export function nextSideChat(threads: readonly Thread[], parentId: string, curre
 /** Why a side chat cannot start from this thread, or null when it can. */
 export function sideChatRefusal(thread: Thread): string | null {
   if (isSideChat(thread)) return "Start a new side chat from the bar above the composer.";
-  if (thread.subagent || thread.inbound || thread.moved || thread.status === "archived")
+  if (thread.subagent || thread.inbound || thread.moved || thread.read_only || thread.status === "archived")
     return "Start a side chat from an active conversation.";
   return null;
 }

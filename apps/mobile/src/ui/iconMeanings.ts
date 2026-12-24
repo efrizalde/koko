@@ -227,4 +227,5 @@ export const iconMeanings: Record<IconName, string> = {
   "book.pages": "Project brief, setup and memory",
   "calendar.badge.plus": "New schedule",
   "person.crop.circle.badge.checkmark": "Make an account the default",
+  "bubble.left.and.bubble.right": "Side chat",
 };
