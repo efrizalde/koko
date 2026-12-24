@@ -6,7 +6,9 @@ import { Working } from "../ui/Working";
 // role and snippet, and picking or stepping to a result jumps to it. The
 // count is the daemon's whole-history total; more results load by offset.
 // Closing hands the reading place back to the thread screen, which restores
-// it. The composer is never touched.
+// it. The composer is never touched. While the panel is open, new history
+// refreshes the results under the selection: the same message stays
+// selected, only its position number moves.
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, View } from "react-native";
 import {
@@ -14,6 +16,7 @@ import {
   FIND_RENDER_PAGE,
   findCountLabel,
   findHitKey,
+  findPreservedIndex,
   findRoleLabel,
   findStepIndex,
   type FindStatus,
@@ -27,6 +30,12 @@ import { radius, space, useTheme } from "../ui/theme";
 
 /** Typing settles this long before a search is sent. */
 const DEBOUNCE_MS = 250;
+
+/** Streaming settles this long before the open results refresh. */
+const REFRESH_MS = 800;
+
+/** The daemon's largest find page; a wider loaded window refreshes in pages. */
+const FIND_MAX_PAGE = 1000;
 
 const whenLabel = (hit: ThreadFindHit): string => {
   if (!hit.at) return "";
@@ -51,10 +60,13 @@ export function FindInThread({
   threadId,
   machineName,
   machineOpen,
+  historySeq,
   onJump,
   onClose,
 }: {
   threadId: string;
+  /** The thread's newest event; advancing history refreshes open results. */
+  historySeq: number;
   /** The machine the thread lives on, for the offline line. */
   machineName: string;
   machineOpen: boolean;
@@ -75,12 +87,20 @@ export function FindInThread({
   const [paging, setPaging] = useState(false);
   /** The request whose answer may still land; typing supersedes the last. */
   const request = useRef(0);
+  /** The history the shown results were searched at; null before any search. */
+  const searchedSeq = useRef<number | null>(null);
+  const historySeqRef = useRef(historySeq);
+  historySeqRef.current = historySeq;
+  /** The shown results, for a refresh that must not disturb the selection. */
+  const live = useRef({ hits, index, searched, query, paging });
+  live.current = { hits, index, searched, query, paging };
 
   useEffect(() => {
     const text = query.trim();
     setRenderCap(FIND_RENDER_PAGE);
     if (!text) {
       request.current++;
+      searchedSeq.current = null;
       setStatus("idle");
       setFailure("");
       setHits([]);
@@ -105,6 +125,7 @@ export function FindInThread({
           if (request.current !== id) return;
           setStatus("done");
           setFailure("");
+          searchedSeq.current = historySeqRef.current;
           setSearched(text);
           setHits(result.hits);
           setTotal(result.total ?? null);
@@ -123,6 +144,56 @@ export function FindInThread({
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query, threadId, machineName, machineOpen]);
+
+  // New history while find is open (a streaming reply, a tool finishing):
+  // search again quietly and keep the same message selected. The list never
+  // blanks and the transcript never scrolls for a refresh.
+  useEffect(() => {
+    const shown = live.current;
+    if (!machineOpen || !shown.searched || shown.query.trim() !== shown.searched) return;
+    if (searchedSeq.current === null || searchedSeq.current === historySeq) return;
+    const timer = setTimeout(() => {
+      if (live.current.paging) return;
+      const before = live.current;
+      const id = ++request.current;
+      void (async () => {
+        try {
+          const loadedWindow = Math.max(FIND_PAGE, before.hits.length);
+          let next: ThreadFindHit[] = [];
+          let result = await rpc("threads.find", {
+            thread_id: threadId,
+            query: before.searched,
+            limit: Math.min(FIND_MAX_PAGE, loadedWindow),
+          });
+          next = result.hits;
+          while (next.length < loadedWindow && result.truncated) {
+            result = await rpc("threads.find", {
+              thread_id: threadId,
+              query: before.searched,
+              limit: Math.min(FIND_MAX_PAGE, loadedWindow - next.length),
+              offset: next.length,
+            });
+            if (!result.hits.length) break;
+            next = [...next, ...result.hits];
+          }
+          if (request.current !== id || live.current.searched !== before.searched) return;
+          const at = findPreservedIndex(live.current.hits, live.current.index, next);
+          searchedSeq.current = historySeq;
+          setStatus("done");
+          setFailure("");
+          setHits(next);
+          setTotal(result.total ?? null);
+          setTruncated(!!result.truncated);
+          setIndex(at);
+          if (at >= 0) setRenderCap((cap) => Math.max(cap, at + 1));
+        } catch {
+          // A failed refresh keeps the results already shown; the next
+          // history change tries again.
+        }
+      })();
+    }, REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [historySeq, machineOpen, threadId, query, searched, paging]);
 
   const loadMore = async (): Promise<ThreadFindHit[]> => {
     if (paging || !truncated) return hits;
