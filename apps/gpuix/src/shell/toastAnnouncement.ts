@@ -4,6 +4,8 @@
 // toasts stay silent: their text ticks, and ticks are not announcements.
 export interface ToastAnnouncementItem {
   key: string
+  /** Shows of this card. An identical stable id re-show keeps `key`, so the count gives that announcement a fresh identity. */
+  shows: number
   title: string
   description?: string
   progress?: number
@@ -21,7 +23,7 @@ export function latestToastAnnouncement(
     const description = item.description?.trim()
     if (!title && !description) continue
     const text = !description ? title : !title ? description : /[.!?…]$/.test(title) ? `${title} ${description}` : `${title}. ${description}`
-    return { key: item.key, text }
+    return { key: `${item.key}#${item.shows}`, text }
   }
   return null
 }
