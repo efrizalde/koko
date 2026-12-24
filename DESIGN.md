@@ -1060,6 +1060,12 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Window title status.** Off by default, one switch in Settings ›
+  Notifications next to Spoken status. While on, the window title prefixes
+  the open thread's status (Working, Needs approval, Needs your input),
+  then the thread and project, ahead of "<machine> · Koko", and clears when
+  the turn ends. The row's description says the title shows in taskbars and
+  screen shares, because naming a thread there is the user's call.
 - **Generated source-control text.** Commit messages and pull request
   text are generated in the writing style chosen in Settings › General
   › Source control: repository conventions by default (inferred from
