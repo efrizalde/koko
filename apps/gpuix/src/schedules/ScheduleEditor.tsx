@@ -546,7 +546,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
           {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
-          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.clock} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
+          <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.plus} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
             {schedule ? 'Save changes' : 'Create schedule'}
           </Button>
         </div>
