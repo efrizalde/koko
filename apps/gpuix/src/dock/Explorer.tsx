@@ -1,7 +1,7 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
-import { previewKind } from './previewFiles.ts'
+import { binaryFileNote, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
@@ -564,9 +564,11 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     openInEditor(target, absolutePath, editor.current?.caretLine() ?? line ?? 1).catch((e: unknown) => toastProblem(e, { action: `open the file in ${target.name}` }))
   }, [absolutePath, line])
   useEffect(() => {
-    if (file && threadId && (file.binary || /\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(path))) void actOnThreadFile(threadId, absolutePath ?? path, 'open')
+    // Archives and office documents wait for a deliberate click (#48, previewFiles.ts).
+    if (file && threadId && opensOutsideOnOpen(path) && (file.binary || /\.(?:pdf|mp4|mov|mkv|webm|avi)$/i.test(path))) void actOnThreadFile(threadId, absolutePath ?? path, 'open')
   }, [file?.binary, threadId, path, absolutePath])
   // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
+  const binaryNote = file?.binary ? binaryFileNote(path, file.size) : null
   const canPreview = !!kind && !!file && !file.binary && !file.truncated
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
@@ -633,7 +635,12 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title="Binary file" body="Open this file in your editor to view it." /> : <>
+    {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+        <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} />
+        {threadId && <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 32, flexShrink: 0 }}>
+          <Button size="sm" variant="secondary" testId="file-open-outside" onClick={() => void actOnThreadFile(threadId, absolutePath ?? path, 'open')}>Open outside Koko</Button>
+        </div>}
+      </div> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
