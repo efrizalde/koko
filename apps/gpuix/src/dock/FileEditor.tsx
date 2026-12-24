@@ -16,6 +16,7 @@ import { TextField } from '../kit/Field.tsx'
 import { Button } from '../kit/Button.tsx'
 import { expandReplacement, findMatches, offsetOfLine, parseGoToLine, replaceAllText, type FindOptions } from './fileFind.ts'
 import { IconButton } from '../kit/IconButton.tsx'
+import { Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { codeKeyEdit, indentUnit, lineOf } from './codeEditing.ts'
 import { getBuffer, setBufferText } from './fileBuffers.ts'
@@ -213,42 +214,42 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSele
     onSelectLines({ ...lines, x: event.x ?? (bounds ? bounds.x + bounds.width / 2 : 0), y: event.y ?? (bounds ? bounds.y + 40 : 0) })
   }
   return <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    {goto && <div testId="file-goto-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 8, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <TextField ref={gotoField} testId="file-goto-field" label="Go to line" placeholder="Line" size="md" width={160} value={goto.value} invalid={!!goto.error}
+    {goto && <div testId="file-goto-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 8, paddingRight: 4, flexShrink: 0, minWidth: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <TextField ref={gotoField} testId="file-goto-field" label="Go to line" placeholder="42, +5, 50%" size="md" width={160} shell={{ flexShrink: 1, minWidth: 96 }} value={goto.value} invalid={!!goto.error}
         interceptKeys={['escape']}
         onFocus={() => focus(true)} onBlur={() => { focus(false); setGoto(null) }}
         onChange={(value) => setGoto((previous) => previous && { ...previous, value, error: null })}
         onSubmit={submitGoto}
         onKeyDown={(event) => { if (event.key === 'escape' && !composing(gotoField)) { event.preventDefault(); setGoto(null); if (node.current) renderer.focusElement?.(node.current.id) } }} />
-      <div testId="file-goto-hint" role="status" aria-live="polite" style={{ display: 'flex' }}><Label color={goto.error ? t.text : t.textSecondary} size={12}>{goto.error ?? `Line ${goto.current} of ${goto.total}`}</Label></div>
+      <div testId="file-goto-hint" role="status" aria-live="polite" style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}><Label truncate color={goto.error ? t.red : t.textSecondary} size={12}>{goto.error ?? `Line ${goto.current} of ${goto.total}`}</Label></div>
     </div>}
     {find && <div testId="file-find-bar" style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 8, paddingRight: 4 }}>
-        <SearchField ref={findField} testId="file-find-field" label="Find in file" placeholder="Find" size="md" width={240} value={find.query} invalid={!!find.error}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 4, paddingRight: 4, minWidth: 0 }}>
+        <Tip label={replaceOpen ? 'Hide replace' : 'Show replace'} side="bottom"><IconButton testId="file-find-replace-toggle" icon={replaceOpen ? N.chevronDown : N.chevronRight} label={replaceOpen ? 'Hide replace' : 'Show replace'} expanded={replaceOpen} onClick={() => { replaceWasOpen = !replaceOpen; setReplaceOpen(!replaceOpen) }} /></Tip>
+        <SearchField ref={findField} testId="file-find-field" label="Find in file" placeholder="Find" size="md" width={240} shell={{ flexShrink: 1, minWidth: 110 }} value={find.query} invalid={!!find.error}
           interceptKeys={['escape']}
           onFocus={() => focus(true)} onBlur={() => focus(false)}
           onChange={(query) => select(query, options, false, node.current ? caps().getInputSelection(node.current.id).start : 0)}
           onSubmit={(event) => { if (!composing(findField)) select(find.query, options, !!event.modifiers?.shift) }}
           onKeyDown={(event) => { if (event.key === 'escape' && !composing(findField)) { event.preventDefault(); closeFind() } }} />
-        <IconButton testId="file-find-case" icon="" label="Match case" active={options.caseSensitive} onClick={() => toggleOption('caseSensitive')}><Label color={t.text} size={11}>Aa</Label></IconButton>
-        <IconButton testId="file-find-word" icon="" label="Whole word" active={options.wholeWord} onClick={() => toggleOption('wholeWord')}><Label color={t.text} size={11}>ab</Label></IconButton>
-        <IconButton testId="file-find-regex" icon="" label="Regex" active={options.regex} onClick={() => toggleOption('regex')}><Label color={t.text} size={11}>.*</Label></IconButton>
-        <div testId="file-find-count" role="status" aria-live="polite" style={{ display: 'flex', minWidth: 72 }}><Label color={t.textSecondary} size={12}>{find.error ?? (!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results')}</Label></div>
-        <div style={{ flexGrow: 1 }} />
-        <Button size="sm" variant="ghost" testId="file-find-replace-toggle" label="Toggle replace" onClick={() => { replaceWasOpen = !replaceOpen; setReplaceOpen(!replaceOpen) }}>Replace</Button>
+        <Tip label="Match case" side="bottom"><IconButton testId="file-find-case" icon="" label="Match case" active={options.caseSensitive} onClick={() => toggleOption('caseSensitive')}><Label color={options.caseSensitive ? t.link : t.textTertiary} size={11}>Aa</Label></IconButton></Tip>
+        <Tip label="Whole word" side="bottom"><IconButton testId="file-find-word" icon="" label="Whole word" active={options.wholeWord} onClick={() => toggleOption('wholeWord')}><Label color={options.wholeWord ? t.link : t.textTertiary} size={11} style={{ textDecoration: 'underline' }}>ab</Label></IconButton></Tip>
+        <Tip label="Regex" side="bottom"><IconButton testId="file-find-regex" icon="" label="Regex" active={options.regex} onClick={() => toggleOption('regex')}><Label color={options.regex ? t.link : t.textTertiary} size={11}>.*</Label></IconButton></Tip>
+        <div testId="file-find-count" role="status" aria-live="polite" style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}><Label truncate color={find.error ? t.red : t.textSecondary} size={12}>{find.error ?? (!find.query ? '' : find.count ? `${find.index + 1} of ${find.count}${find.count >= MAX_MATCHES ? '+' : ''}` : 'No results')}</Label></div>
+        <div style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }} />
         <IconButton testId="file-find-previous" icon={A.previousMatch} motion="findPrev" label="Previous match" disabled={!find.count} onClick={() => select(find.query, options, true)} />
         <IconButton testId="file-find-next" icon={A.nextMatch} motion="findNext" label="Next match" disabled={!find.count} onClick={() => select(find.query, options, false)} />
         <IconButton testId="file-find-close" icon={N.x} motion="closeFind" label="Close find" onClick={closeFind} />
       </div>
-      {replaceOpen && <div testId="file-replace-row" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 8, paddingRight: 4 }}>
-        <TextField ref={replaceField} testId="file-replace-field" label="Replace with" placeholder="Replace" size="md" width={240} value={replacement}
+      {replaceOpen && <div testId="file-replace-row" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 38, paddingRight: 4, minWidth: 0 }}>
+        <TextField ref={replaceField} testId="file-replace-field" label="Replace with" placeholder="Replace with" size="md" width={240} shell={{ flexShrink: 1, minWidth: 110 }} value={replacement}
           interceptKeys={['escape']}
           onFocus={() => focus(true)} onBlur={() => focus(false)}
           onChange={setReplacement}
           onSubmit={() => { if (!composing(replaceField)) replaceOne() }}
           onKeyDown={(event) => { if (event.key === 'escape' && !composing(replaceField)) { event.preventDefault(); closeFind() } }} />
-        <Button size="sm" testId="file-replace-one" disabled={!find.count} onClick={replaceOne}>Replace</Button>
-        <Button size="sm" testId="file-replace-all" disabled={!find.count} onClick={replaceAll}>Replace all</Button>
+        <Button size="sm" variant="primary" testId="file-replace-one" disabled={!find.count} onClick={replaceOne}>Replace</Button>
+        <Button size="sm" variant="ghost" testId="file-replace-all" disabled={!find.count} onClick={replaceAll}>Replace all</Button>
       </div>}
     </div>}
     <CodeEditorInput
