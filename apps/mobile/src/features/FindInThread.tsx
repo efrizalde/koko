@@ -13,12 +13,15 @@ import {
   FIND_PAGE,
   FIND_RENDER_PAGE,
   findCountLabel,
+  findDateLabel,
   findHitKey,
   findRoleLabel,
   findStepIndex,
   nearestSentId,
+  sentEmptyLabel,
   type FindStatus,
   type SentEntry,
+  type SentFilter,
 } from "../state/findModel";
 import type { ThreadFindHit } from "../state/protocol";
 import { problemFor, rpc } from "../state/runtime";
@@ -30,14 +33,6 @@ import { radius, space, useTheme } from "../ui/theme";
 
 /** Typing settles this long before a search is sent. */
 const DEBOUNCE_MS = 250;
-
-const whenLabel = (hit: ThreadFindHit): string => {
-  if (!hit.at) return "";
-  const at = new Date(hit.at);
-  return Number.isNaN(at.getTime())
-    ? ""
-    : at.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-};
 
 /** The snippet with the match picked out, the way list search marks titles. */
 function Snippet({ hit, query }: { hit: ThreadFindHit; query: string }) {
@@ -90,9 +85,18 @@ export function FindInThread({
   const [index, setIndex] = useState(-1);
   const [renderCap, setRenderCap] = useState(FIND_RENDER_PAGE);
   const [paging, setPaging] = useState(false);
-  const [sentFilter, setSentFilter] = useState<"all" | "mine">("all");
+  const [sentFilter, setSentFilter] = useState<SentFilter>("all");
   const sentScroll = useRef<ScrollView>(null);
-  const sentScrolled = useRef(false);
+  // The list opens on the row nearest the reading place. That scroll is
+  // owed again after a filter switch and after returning from a search;
+  // the panel itself unmounts on close, so reopening starts owed too.
+  const sentScrollOwed = useRef(true);
+  const sentRowY = useRef(new Map<string, number>());
+  const sentOffset = useRef(0);
+  // Load earlier prepends rows above the ones on screen. Anchoring on the
+  // first shown row keeps those rows where they are while the list grows
+  // upward, instead of jumping by the prepended height.
+  const prependAnchor = useRef<{ id: string; y: number; offset: number } | null>(null);
   /** The request whose answer may still land; typing supersedes the last. */
   const request = useRef(0);
 
@@ -193,7 +197,29 @@ export function FindInThread({
     pick(findStepIndex(index, hits.length, backwards));
   };
 
+  const changeQuery = (text: string) => {
+    // Clearing the search brings the sent list back; it opens on the
+    // nearest row again, like a fresh panel.
+    if (!text.trim() && query.trim()) sentScrollOwed.current = true;
+    setQuery(text);
+  };
+
+  const changeSentFilter = (filter: SentFilter) => {
+    sentScrollOwed.current = true;
+    prependAnchor.current = null;
+    sentRowY.current.clear();
+    sentOffset.current = 0;
+    setSentFilter(filter);
+  };
+
   const shownSent = sentFilter === "mine" ? sent.filter((entry) => entry.mine) : sent;
+
+  const loadEarlier = () => {
+    const first = shownSent[0];
+    const y = first ? sentRowY.current.get(first.id) : undefined;
+    prependAnchor.current = first && y != null ? { id: first.id, y, offset: sentOffset.current } : null;
+    onLoadEarlier();
+  };
   const nearestId = nearestSentId(shownSent, topRowIndex);
   const shown = hits.slice(0, renderCap);
   const moreShown = shown.length < hits.length;
@@ -215,7 +241,7 @@ export function FindInThread({
         <View style={{ flex: 1 }}>
           <SearchField
             value={query}
-            onChangeText={setQuery}
+            onChangeText={changeQuery}
             placeholder="Find in thread"
             autoFocus
             onSubmit={() => step(false)}
@@ -261,12 +287,12 @@ export function FindInThread({
               }}
             >
               <View style={{ flexDirection: "row", gap: space.sm }}>
-                <T variant="footnote" tone="secondary" style={{ fontWeight: "600" }}>
+                <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1, minWidth: 56 }}>
                   {findRoleLabel(hit)}
                 </T>
-                {!!whenLabel(hit) && (
-                  <T variant="footnote" tone="muted">
-                    {whenLabel(hit)}
+                {!!findDateLabel(hit.at) && (
+                  <T variant="footnote" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+                    {findDateLabel(hit.at)}
                   </T>
                 )}
               </View>
@@ -302,22 +328,27 @@ export function FindInThread({
               compact
               label="Show sent messages"
               value={sentFilter}
-              onChange={setSentFilter}
+              onChange={changeSentFilter}
               options={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }]}
             />
           </View>
           <ScrollView
+            key={sentFilter}
             ref={sentScroll}
             style={{ maxHeight: 320 }}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={(event) => {
+              sentOffset.current = event.nativeEvent.contentOffset.y;
+            }}
           >
             {hasEarlier && (
               <Tap
                 label="Load earlier messages"
                 feedback="highlight"
                 disabled={loadingEarlier}
-                onPress={onLoadEarlier}
+                onPress={loadEarlier}
                 style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm }}
               >
                 {loadingEarlier ? <Working label="Loading…" /> : (
@@ -327,19 +358,26 @@ export function FindInThread({
             )}
             {shownSent.length === 0 && (
               <T variant="subhead" tone="secondary" style={{ padding: space.sm }}>
-                No sent messages yet.
+                {sentEmptyLabel(sentFilter)}
               </T>
             )}
             {shownSent.map((entry) => {
               const nearest = entry.id === nearestId;
-              const when = entry.at ? new Date(entry.at) : null;
+              const when = findDateLabel(entry.at);
               return (
                 <View
                   key={entry.id}
                   onLayout={(event) => {
-                    if (nearest && !sentScrolled.current) {
-                      sentScrolled.current = true;
-                      sentScroll.current?.scrollTo({ y: Math.max(0, event.nativeEvent.layout.y - 80), animated: false });
+                    const y = event.nativeEvent.layout.y;
+                    sentRowY.current.set(entry.id, y);
+                    const anchor = prependAnchor.current;
+                    if (anchor && anchor.id === entry.id && y !== anchor.y) {
+                      prependAnchor.current = null;
+                      sentScrollOwed.current = false;
+                      sentScroll.current?.scrollTo({ y: Math.max(0, anchor.offset + y - anchor.y), animated: false });
+                    } else if (nearest && sentScrollOwed.current) {
+                      sentScrollOwed.current = false;
+                      sentScroll.current?.scrollTo({ y: Math.max(0, y - 80), animated: false });
                     }
                   }}
                 >
@@ -358,15 +396,19 @@ export function FindInThread({
                   }}
                 >
                   <View style={{ flexDirection: "row", gap: space.sm }}>
-                    <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1 }}>
+                    <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1, minWidth: 56 }}>
                       {entry.source}
                     </T>
-                    {!!when && !Number.isNaN(when.getTime()) && (
-                      <T variant="footnote" tone="muted">
-                        {when.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                    {!!when && (
+                      <T variant="footnote" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+                        {when}
                       </T>
                     )}
-                    {nearest && <T variant="footnote" tone="accent">Reading here</T>}
+                    {nearest && (
+                      <T variant="footnote" tone="accent" numberOfLines={1} style={{ flexShrink: 0 }}>
+                        Reading here
+                      </T>
+                    )}
                   </View>
                   <T variant="subhead" numberOfLines={2}>{entry.preview}</T>
                 </Tap>

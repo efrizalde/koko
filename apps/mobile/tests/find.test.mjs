@@ -102,3 +102,16 @@ test("sent entries label their source and nearest follows the reading place", as
   assert.equal(nearestSentId(entries, 99), "d");
   assert.equal(nearestSentId([], 0), null);
 });
+
+test("the empty sent list names the filter and dates stay short", async () => {
+  const { sentEmptyLabel, findDateLabel } = await import("../src/state/findModel.ts");
+  assert.equal(sentEmptyLabel("all"), "No sent messages yet.");
+  assert.equal(sentEmptyLabel("mine"), "No messages from you yet.");
+  const now = new Date(2026, 11, 24, 12);
+  assert.equal(findDateLabel(new Date(2026, 11, 24, 9).toISOString(), now), "");
+  const sameYear = findDateLabel(new Date(2026, 11, 20, 9).toISOString(), now);
+  assert.ok(sameYear.includes("20") && !sameYear.includes("2026"), sameYear);
+  assert.ok(findDateLabel(new Date(2025, 11, 20, 9).toISOString(), now).includes("2025"));
+  assert.equal(findDateLabel("not a date", now), "");
+  assert.equal(findDateLabel(undefined, now), "");
+});

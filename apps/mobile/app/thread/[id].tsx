@@ -413,7 +413,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // Find in thread: the panel searches the whole history on the thread's own
   // machine; picking a result pages it in like a pin jump, unfolds its work
   // or agent group, and highlights its row. Closing returns to the reading
-  // place the reader left, unless they scrolled meanwhile. The composer
+  // place the reader left, unless they picked a result, tapped a sent
+  // message, or scrolled meanwhile. The composer
   // draft is separate state and stays untouched.
   const [findTopRow, setFindTopRow] = useState(0);
   const openFind = useCallback(() => {
@@ -451,6 +452,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     }
   }, []);
   const jumpToFindHit = useCallback((hit: ThreadFindHit, query: string) => {
+    // A deliberate pick stays put on close, same as a sent-message tap.
+    if (findSaved.current) findSaved.current.moved = true;
     setFindHit(hit);
     setFindQuery(query);
     const generation = ++findJumpGeneration.current;

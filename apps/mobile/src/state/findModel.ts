@@ -170,3 +170,27 @@ export function nearestSentId(entries: readonly SentEntry[], topRowIndex: number
   }
   return (nearest ?? entries[0])?.id ?? null;
 }
+
+/** Which sent messages the jump list shows. */
+export type SentFilter = "all" | "mine";
+
+/** The empty jump list line, naming the filter that came up empty. */
+export const sentEmptyLabel = (filter: SentFilter): string =>
+  filter === "mine" ? "No messages from you yet." : "No sent messages yet.";
+
+/**
+ * A row's date, as short as honesty allows: nothing for today, no year
+ * within this year, the year only when it differs. Keeps the meta row
+ * from squeezing the source label on narrow phones.
+ */
+export function findDateLabel(at: string | undefined, now: Date = new Date()): string {
+  if (!at) return "";
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return "";
+  if (date.toDateString() === now.toDateString()) return "";
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const }),
+  });
+}
