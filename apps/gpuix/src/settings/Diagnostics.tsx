@@ -9,6 +9,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { getClient } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { Row, Section } from './controls.tsx'
+import { pumpDescription, pumpNeedsRow, pumpStateLabel } from './diagnosticsModel.ts'
 import { useResource } from './resource.ts'
 
 function lastSeen(seconds: number): string {
@@ -25,9 +26,11 @@ export function DiagnosticsSection() {
   const [clearing, setClearing] = useState(false)
   const entries = resource.data?.entries ?? []
   // Only pumps with something to report earn a row: a healthy session saving
-  // normally is the absence of a problem, not a status to restate. A recovered
-  // pump keeps its row while it lives, so the forensic count stays visible.
-  const pumps = (resource.data?.pumps ?? []).filter((pump) => pump.state === 'degraded' || pump.state === 'recovering' || pump.quarantined > 0)
+  // normally is the absence of a problem, not a status to restate. Queue loss
+  // counts even while the pump stays healthy, because those updates never
+  // reached it. A recovered pump keeps its row while it lives, so the
+  // forensic counts stay visible.
+  const pumps = (resource.data?.pumps ?? []).filter(pumpNeedsRow)
   // An older daemon does not know the method; the section simply does not exist there.
   if (resource.error && !resource.data) return null
   const clear = async () => {
@@ -60,7 +63,7 @@ export function DiagnosticsSection() {
       {pumps.length > 0 && (
         <Row
           title="Agent output saving"
-          description="Some agent output could not be saved in these sessions. They keep running and Koko keeps retrying."
+          description="Some agent output was lost in these sessions. They keep running."
         />
       )}
       {pumps.map((pump) => (
@@ -68,10 +71,10 @@ export function DiagnosticsSection() {
           key={pump.thread_id}
           testId={`diagnostics-pump-${pump.thread_id}`}
           title={pump.thread_title || 'Agent session'}
-          description={`${pump.quarantined} update${pump.quarantined === 1 ? '' : 's'} could not be saved${pump.last_quarantined_at ? ` · last ${lastAt(pump.last_quarantined_at)}` : ''}`}
+          description={`${pumpDescription(pump)}${pump.last_quarantined_at ? ` · last ${lastAt(pump.last_quarantined_at)}` : ''}`}
         >
           <Label color={pump.state === 'degraded' ? t.warning : t.textSecondary} size={12}>
-            {pump.state === 'degraded' ? 'Degraded' : pump.state === 'recovering' ? 'Recovering' : pump.state === 'starting' ? 'Starting' : 'Recovered'}
+            {pumpStateLabel(pump)}
           </Label>
         </Row>
       ))}
