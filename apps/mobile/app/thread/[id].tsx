@@ -69,7 +69,8 @@ import {
   type TurnRow,
 } from "../../src/state/turnRows";
 import { useTranscriptDensity } from "../../src/state/transcriptDensity";
-import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { clearPinJump, jumpFallbackRowIndex, jumpTurnId, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { showToast } from "../../src/ui/Toast";
 import { FindInThread } from "../../src/features/FindInThread";
 import { FindHighlightProvider } from "../../src/ui/FindHighlight";
 import { findExpandTurnIds, findHitKey, findRowIndex, pendingSentEntries, sentEntries, type SentEntry } from "../../src/state/findModel";
@@ -370,9 +371,10 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       return next;
     });
   }, []);
-  // Jump to a pinned message (#282): page older history in until its row
-  // exists, unfold its turn's work if the message sits inside, then scroll
-  // it a third of the way down. Following stops, like any deliberate scroll.
+  // Jump to a pinned message (#282), or to a saved excerpt's message by seq
+  // (#312): page older history in until its row exists, unfold its turn's
+  // work if the message sits inside, then scroll it a third of the way down.
+  // Following stops, like any deliberate scroll.
   const pinJumpLive = useRef({ rows, snapshot });
   pinJumpLive.current = { rows, snapshot };
   useEffect(() => {
@@ -381,13 +383,29 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       const request = pendingPinJump();
       if (!request || request.threadId !== id) return;
       const { pin, generation } = request;
+      const triedExpand = new Set<string>();
       for (let pages = 0; pages < 400 && !cancelled; pages++) {
         if (pinRowIndex(pinJumpLive.current.rows, pin) >= 0) break;
-        if (pinNeedsExpand(pinJumpLive.current.rows, pin)) {
-          setExpandedTurns((previous) => new Set(previous).add(pin.turn_id));
+        // Opening a saved link can land here before the thread loads: wait
+        // for its first page instead of dropping the jump.
+        if (!pinJumpLive.current.snapshot.loaded) {
           await new Promise((resolve) => setTimeout(resolve, 60));
           continue;
         }
+        const turnId = pin.message_id
+          ? pinNeedsExpand(pinJumpLive.current.rows, pin)
+            ? pin.turn_id
+            : undefined
+          : jumpTurnId(pinJumpLive.current.snapshot.blocks, pin);
+        if (turnId && !triedExpand.has(turnId)) {
+          triedExpand.add(turnId);
+          setExpandedTurns((previous) => new Set(previous).add(turnId));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        // The excerpt block is loaded but its row stays hidden: land on its
+        // turn below instead of paging the rest of the history in.
+        if (!pin.message_id && turnId) break;
         if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
         const before = pinJumpLive.current.snapshot.blocks.length;
         await loadEarlier(id).catch(() => undefined);
@@ -395,9 +413,18 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
         if (pinJumpLive.current.snapshot.blocks.length === before) break;
       }
       if (cancelled) return;
-      const index = pinRowIndex(pinJumpLive.current.rows, pin);
+      let index = pinRowIndex(pinJumpLive.current.rows, pin);
+      if (index < 0 && !pin.message_id)
+        index = jumpFallbackRowIndex(pinJumpLive.current.rows, pinJumpLive.current.snapshot.blocks, pin);
       clearPinJump(generation);
-      if (index < 0) return;
+      if (index < 0) {
+        // Paged to the start and still absent: the source is gone (deleted or
+        // rewound away). Say so instead of leaving a dead click (#312). Only
+        // once that is proven, never while history is still unloaded.
+        if (!pin.message_id && pinJumpLive.current.snapshot.loaded && pinJumpLive.current.snapshot.nextBeforeSeq === null)
+          showToast("Source gone. That message is no longer in this thread.");
+        return;
+      }
       userScrolled.current = true;
       setFollowing(false);
       requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
