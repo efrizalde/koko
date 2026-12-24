@@ -101,7 +101,7 @@ function migrateV2(value: unknown): VariantMaterial {
     sidebarOpacity: old.opacity,
     contentOpacity: old.sidebarOnly ? 100 : old.opacity,
     // Only a saved opacity is worth restoring: the fallback one is the sidebar's default, not the content's.
-    lastContentOpacity: typeof v.opacity === 'number' && old.opacity < 100 ? old.opacity : DEFAULT_VARIANT_MATERIAL.lastContentOpacity,
+    lastContentOpacity: typeof v.opacity !== 'number' ? DEFAULT_VARIANT_MATERIAL.lastContentOpacity : old.opacity < 100 ? old.opacity : 90,
     blur: old.blur,
   })
 }
