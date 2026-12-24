@@ -140,3 +140,22 @@ test("the empty sent list names the filter and dates stay short", async () => {
   assert.equal(findDateLabel("not a date", now), "");
   assert.equal(findDateLabel(undefined, now), "");
 });
+
+test("queued and held sends join the list after loaded messages", async () => {
+  const { pendingSentEntries } = await import("../src/state/findModel.ts");
+  const entries = pendingSentEntries(
+    [
+      { id: "q1", thread_id: "t", message: { parts: [{ type: "text", text: "later ask" }] } },
+      { id: "q2", thread_id: "t", paused: true, message: { parts: [{ type: "text", text: "held back" }] } },
+      { id: "q3", thread_id: "t", message: { parts: [{ type: "thread_message", message_id: "m", from_title: "Planner", purpose: "note", body: "queued note" }] } },
+    ],
+    [{ id: "h1", body: "  review   this ", created_at: "2026-12-24T00:00:00Z" }],
+    () => "Planner",
+  );
+  assert.deepEqual(entries.map((e) => [e.id, e.source, e.mine, e.preview, e.pending]), [
+    ["queued:q1", "You · queued", true, "later ask", "queued"],
+    ["queued:q2", "You · queued · paused", true, "held back", "queued"],
+    ["queued:q3", "From Planner · queued", false, "queued note", "queued"],
+    ["held:h1", "Planner · waiting for you", false, "review this", "held"],
+  ]);
+});
