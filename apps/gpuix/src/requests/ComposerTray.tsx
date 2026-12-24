@@ -413,9 +413,10 @@ function Title({ children, mono = false, keep = false, testId }: { children: str
   const t = useTheme()
   return <div testId={testId} style={{ display: 'flex', flexShrink: keep ? 0 : 1, minWidth: 0, ...(keep ? { maxWidth: '70%' } : {}) }}><Label color={ink(t, mono ? 0.8 : 0.88)} size={mono ? 12 : 13} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{children}</Label></div>
 }
-function Meta({ children, color, shrink = false }: { children: string; color?: string; shrink?: boolean }) {
+/** `cap` bounds a shrinkable meta too, so a long detail cannot squeeze the title out of a narrow row. */
+function Meta({ children, color, shrink = false, cap }: { children: string; color?: string; shrink?: boolean; cap?: string }) {
   const t = useTheme()
-  return <div style={{ display: 'flex', flexShrink: shrink ? 1 : 0, minWidth: 0, maxWidth: shrink ? undefined : '45%' }}><Label color={color ?? ink(t, 0.42)} size={13} lineHeight={18} truncate>{children}</Label></div>
+  return <div style={{ display: 'flex', flexShrink: shrink ? 1 : 0, minWidth: 0, maxWidth: cap ?? (shrink ? undefined : '45%') }}><Label color={color ?? ink(t, 0.42)} size={13} lineHeight={18} truncate>{children}</Label></div>
 }
 function Clock({ startedAt, endedAt }: { startedAt: number; endedAt: number | null }) {
   const t = useTheme()
@@ -560,12 +561,16 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       trailing={preview.imageCount > 0 && !preview.imagesOnly ? <ImageCount count={preview.imageCount} thumb={thumb} /> : undefined}
       actions={actions}
     >
-      <Title testId="queued-preview">{preview.text}</Title>
+      <Title testId="queued-preview" keep={preview.kind === 'update'}>{preview.text}</Title>
+      {/* Truncation order in a narrow row: pause state holds its place first, then a prompt's
+          mention labels, then the words. Beside state the labels shrink under a lower cap, and
+          an update row's detail (agent titles, an inbound body) always gives way. */}
+      {preview.detail && (preview.kind === 'prompt' && !item.paused && !item.blocked_reason
+        ? <Meta>{preview.detail}</Meta>
+        : <Meta shrink cap={item.paused || item.blocked_reason ? '30%' : undefined}>{preview.detail}</Meta>)}
       {item.paused
-        ? <Meta shrink color={t.warning}>Paused</Meta>
-        : item.blocked_reason
-          ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
-          : preview.detail && <Meta shrink>{preview.detail}</Meta>}
+        ? <Meta color={t.warning}>Paused</Meta>
+        : item.blocked_reason && <Meta color={t.warning}>{item.blocked_reason}</Meta>}
     </Row>
     {confirming && confirmOrder && (
       <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>

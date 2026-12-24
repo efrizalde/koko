@@ -634,8 +634,9 @@ sending manually, or emptying the queue clears the pause. One follow-up
 can also pause on its own, from the same revealed actions on desktop
 (a quiet Pause/Resume beside Merge, no new glyph) and the long-press
 menu on mobile: dispatch skips it, later follow-ups send in their
-relative order, and the row stays in place with one Paused label in
-place of its detail line. The summary counts it ("3 queued · 1
+relative order, and the row stays in place with its detail beside
+one Paused label, the detail giving way first when the row narrows.
+The summary counts it ("3 queued · 1
 paused", or "3 queued · paused" when nothing can dispatch) instead of
 looking idle, and no banner repeats it. Resuming the whole queue never
 unpauses a row paused on its own; editing, moving, or merging never
