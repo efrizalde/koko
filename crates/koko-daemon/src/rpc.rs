@@ -123,6 +123,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
@@ -2813,7 +2814,9 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A folder pull request commits, pushes and opens from that folder alone (#997):
+            // narrowing the thread first makes the generated text read the folder's diff too.
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if !t.members.is_empty() {
                 return Err(RpcError::invalid_params(
                     "This chat spans several repositories. Use Create pull requests (github.pr.create_group).",

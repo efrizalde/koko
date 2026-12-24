@@ -5844,6 +5844,10 @@ pub struct PrChecksSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCreateParams {
     pub thread_id: ThreadId,
+    /// One of the thread's additional folders (#997) to act on instead of its main checkout.
+    /// Daemons listing [`crate::network::features::PROJECT_ROOTS_PULL_REQUEST_V1`] answer it; the folder must be a Git checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<ProjectRootId>,
     /// Omit either to generate from the thread's diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,

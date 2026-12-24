@@ -1585,6 +1585,9 @@ enum PrCmd {
     /// Create a pull request from a thread's branch (commits and pushes first).
     Create {
         thread: String,
+        /// One of the thread's additional Git folders (alias or id) instead of its main checkout.
+        #[arg(long)]
+        folder: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -3298,7 +3301,8 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Git { thread, folder } => {
             let thread_id = thread.parse()?;
-            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let root_id =
+                folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_GIT_V1).await?;
             let r = client.call::<GitStatusMethod>(GitStatusParams { thread_id, root_id }).await?;
             println!("{}", serde_json::to_string_pretty(&r)?);
         }
@@ -3312,7 +3316,8 @@ pub async fn run() -> Result<()> {
         }
         Cmd::Commit { thread, message, folder } => {
             let thread_id = thread.parse()?;
-            let root_id = folders::thread_folder(&client, thread_id, folder.as_deref()).await?;
+            let root_id =
+                folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_GIT_V1).await?;
             let r = client.call::<GitCommit>(GitCommitParams { thread_id, message, include_unstaged: None, root_id }).await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
@@ -3490,10 +3495,13 @@ pub async fn run() -> Result<()> {
                 };
                 client.call::<PrAction>(serde_json::from_str(&source)?).await?;
             }
-            PrCmd::Create { thread, title, body, base, draft } => {
-                let r = client
-                    .call::<PrCreate>(PrCreateParams { thread_id: thread.parse()?, title, body, base, draft, commit_first: true })
-                    .await?;
+            PrCmd::Create { thread, folder, title, body, base, draft } => {
+                let thread_id: ThreadId = thread.parse()?;
+                let root_id =
+                    folders::thread_folder(&client, thread_id, folder.as_deref(), koko_protocol::features::PROJECT_ROOTS_PULL_REQUEST_V1)
+                        .await?;
+                let r =
+                    client.call::<PrCreate>(PrCreateParams { thread_id, root_id, title, body, base, draft, commit_first: true }).await?;
                 println!("#{}  {}\n{}", r.number, r.title, r.url);
             }
             PrCmd::List { project, state } => {

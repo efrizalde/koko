@@ -156,6 +156,11 @@ pub mod features {
     /// record points at the folder's new home (#997). Clients hide Locate without it, because an
     /// older daemon ignores the new path and keeps the missing one.
     pub const PROJECT_ROOTS_LOCATE_V1: &str = "projects.roots.locate.v1";
+    /// `github.pr.create` takes `root_id`, so a pull request opens from one of a thread's
+    /// additional Git folders (#997). Clients hide that action for a folder without it, because
+    /// an older daemon ignores `root_id` there and would open the pull request from the main
+    /// checkout instead.
+    pub const PROJECT_ROOTS_PULL_REQUEST_V1: &str = "projects.roots.pull_request.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].

@@ -249,10 +249,11 @@ pub fn create_roots(project: &Project, folders: &[String], none: bool) -> Result
         .map(Some)
 }
 
-/// The `root_id` of a thread's folder for `koko git --folder` and `koko commit --folder`.
-pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>) -> Result<Option<ProjectRootId>> {
+/// The `root_id` of a thread's folder for `koko git --folder`, `koko commit --folder` and
+/// `koko pr create --folder`, each gated on the feature that makes the daemon honor it.
+pub async fn thread_folder(client: &Client, thread_id: ThreadId, key: Option<&str>, feature: &str) -> Result<Option<ProjectRootId>> {
     let Some(key) = key else { return Ok(None) };
-    require_feature(client, features::PROJECT_ROOTS_GIT_V1).await?;
+    require_feature(client, feature).await?;
     let thread = client.call::<ThreadsGet>(ThreadsGetParams { thread_id, transcript_limit: Some(0), ..Default::default() }).await?.thread;
     Ok(Some(find(&thread.roots, key)?.root_id))
 }
