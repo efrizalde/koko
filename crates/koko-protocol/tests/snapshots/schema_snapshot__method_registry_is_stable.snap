@@ -69,6 +69,7 @@ expression: names
 - projects.update
 - projects.members.retry
 - projects.members.cancel
+- projects.members.dismiss
 - projects.remove
 - projects.scan_repos
 - projects.members.status

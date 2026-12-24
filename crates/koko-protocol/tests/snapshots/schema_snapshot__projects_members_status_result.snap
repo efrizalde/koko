@@ -167,6 +167,11 @@ expression: schema_for!(ProjectsMembersStatusResult)
               "type": "null"
             }
           ]
+        },
+        "dismissed": {
+          "description": "The person dismissed its clone failure: no problem shows, and it is not tried again until they ask.",
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
