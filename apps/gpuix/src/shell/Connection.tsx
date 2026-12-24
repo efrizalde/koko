@@ -2,11 +2,12 @@ import { Stars, Working } from '../kit/Working.tsx'
 import { Button } from '../kit/Button.tsx'
 import { PixelLogo } from '../kit/PixelMark.tsx'
 import { useEnvironment } from './environment.ts'
-import { shieldState, type ShieldState } from './shield.ts'
+import { shieldPriority, shieldState, type ShieldState } from './shield.ts'
 // Connection chrome (`App.tsx` `ConnectionShield` and `Welcome` in the desktop):
 //
 // - the shield over the whole window while the daemon connection is lost: every
-//   click is stopped (pages, menus, dialogs and settings all read the daemon),
+//   click is stopped (pages, menus, dialogs and settings all read the daemon;
+//   What's new and the crash report do not, and stay usable over it),
 //   and a centred card says "Reconnecting to {env}" over the sparkles, or the
 //   error with a Reconnect button once the transport has given up;
 // - the Welcome screen while the first connection is made ("Connecting to
@@ -18,7 +19,9 @@ import { shieldState, type ShieldState } from './shield.ts'
 // paint (no layout or render per frame). Under Reduce Motion they only fade.
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useDialog } from '../dialogs/store.ts'
 import { restartLive } from '../nav/live.ts'
+import { useWhatsNew } from '../platform/whatsNew.ts'
 import { describe } from '../problems/describe.ts'
 import { EASE } from '../motion/kit.tsx'
 import { usePresence, useReturnFocus, WindowSized } from '../kit/AlertDialog.tsx'
@@ -57,8 +60,6 @@ export async function reconnect() {
 const REVEAL_DELAY = 0.3
 const FADE_IN = 0.2
 const FADE_OUT = 0.15
-/** Above every other window layer (the thread switcher is 8). */
-const SHIELD_PRIORITY = 9
 const swallow = () => {}
 /** No backing of its own: the scrim paints its true alpha over the window (as toasts and the zoom pill do). */
 const CLEAR = { blur: 0 }
@@ -77,18 +78,22 @@ export function ConnectionShield({ paused = false }: { paused?: boolean }) {
   // What the shield said last, so it can finish leaving with its own words.
   const [card, setCard] = useState(state.card)
   if (block && state.card !== card) setCard(state.card)
-  useReturnFocus(block && !!card)
+  const dialog = useDialog()?.kind
+  const localDialog = !!useWhatsNew() || dialog === 'crash' || dialog === 'report'
+  // A reconnect while a local dialog is open must not pull focus out of it.
+  useReturnFocus((block && !!card) || localDialog)
   if (!presence.mounted) return null
   // The stock native gives an anchored layer an opaque backing, so a card-less click guard there would black out the Welcome screen.
   if (!card && !PATCHED_NATIVE) return null
-  return <WindowSized>{(size) => <ShieldLayers size={size} card={card} phase={presence.phase} gen={presence.gen} done={presence.done} />}</WindowSized>
+  return <WindowSized>{(size) => <ShieldLayers size={size} card={card} localDialog={localDialog} phase={presence.phase} gen={presence.gen} done={presence.done} />}</WindowSized>
 }
 /** The former top banner's name, for the labs that still mount it. */
 export const ConnectionBanner = ConnectionShield
 
-function ShieldLayers({ size, card, phase, gen, done }: {
+function ShieldLayers({ size, card, localDialog, phase, gen, done }: {
   size: { width: number; height: number }
   card: ShieldState['card']
+  localDialog: boolean
   phase: 'enter' | 'exit'
   gen: number
   done: (event: { motionGeneration?: number }) => void
@@ -116,14 +121,22 @@ function ShieldLayers({ size, card, phase, gen, done }: {
   // Native web views (previews, pages) draw above the window, so they are dimmed and stopped under the scrim as well:
   // input only while there is no card, and not once the shield is leaving.
   const occludeRef = useWebOcclusionRef(0, phase === 'enter', card ? (t.variant === 'dark' ? 0.45 : 0.25) : 0, !card)
+  const priority = shieldPriority(card, localDialog)
+  // A local dialog keeps the keyboard. The card is keyed on this, so it takes focus once the dialog closes: a tick
+  // later, after the dialog has given focus back to the frozen page.
+  const [cardFocus, setCardFocus] = useState(!localDialog)
+  useEffect(() => {
+    const timer = setTimeout(() => setCardFocus(!localDialog), 0)
+    return () => clearTimeout(timer)
+  }, [localDialog])
   const stripWidth = Math.max(0, size.width - leading - trailing)
   return (
     <>
       {/* The title bar: it still drags the window, and the window's own buttons stay free. */}
-      <anchored backdrop={CLEAR} position={{ x: leading, y: 0 }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+      <anchored backdrop={CLEAR} position={{ x: leading, y: 0 }} fit="snap" snapMargin={0} deferred occlude priority={priority}>
         <div windowDrag onMouseDown={swallow} onClick={swallow} paintTransform={fade(false)} style={{ width: stripWidth, height: TITLEBAR, backgroundColor: tint, ...exiting }} />
       </anchored>
-      <anchored backdrop={CLEAR} position={{ x: 0, y: TITLEBAR }} fit="snap" snapMargin={0} deferred occlude priority={SHIELD_PRIORITY}>
+      <anchored backdrop={CLEAR} position={{ x: 0, y: TITLEBAR }} fit="snap" snapMargin={0} deferred occlude priority={priority}>
         <div
           ref={occludeRef}
           testId="connection-shield"
@@ -133,7 +146,7 @@ function ShieldLayers({ size, card, phase, gen, done }: {
           {...(PATCHED_NATIVE ? { onMotionComplete: (event: { motionGeneration?: number }) => { if (phase === 'exit' && event.motionGeneration === gen) done(event) } } : {})}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: size.width, height: Math.max(0, size.height - TITLEBAR), paddingBottom: TITLEBAR, backgroundColor: tint, ...exiting }}
         >
-          {card && <div paintTransform={fade(true)} style={{ display: 'flex' }}><ShieldCard card={card} width={Math.min(400, size.width - 32)} /></div>}
+          {card && <div paintTransform={fade(true)} style={{ display: 'flex' }}><ShieldCard key={cardFocus ? 'top' : 'under'} card={card} focus={cardFocus} width={Math.min(400, size.width - 32)} /></div>}
         </div>
       </anchored>
     </>
@@ -141,7 +154,7 @@ function ShieldLayers({ size, card, phase, gen, done }: {
 }
 
 /** The card in the middle of the frozen window: the logo and sparkles while reconnecting, the reason and Reconnect once it gave up. */
-function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: number }) {
+function ShieldCard({ card, focus, width }: { card: 'reconnecting' | 'failed'; focus: boolean; width: number }) {
   const { name: NAME, local } = useEnvironment()
   const t = useTheme()
   const g = useGlass()
@@ -157,7 +170,7 @@ function ShieldCard({ card, width }: { card: 'reconnecting' | 'failed'; width: n
       testId="connection-banner"
       role="status"
       tabIndex={0}
-      autoFocus
+      autoFocus={focus}
       backdrop={frostBackdrop(g, 'menus', 16)}
       style={{
         display: 'flex',
