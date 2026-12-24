@@ -7305,13 +7305,20 @@ impl Orchestrator {
 
     pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
-        if group_git::is_group(&thread) {
+        self.diff_in(&thread, source, include_patch, path).await
+    }
+
+    /// [`Self::diff`] in a thread already narrowed to one of its folders (#997): the
+    /// folder's checkout is `thread.cwd`, so a commit source reads that folder.
+    pub async fn diff_in(&self, thread: &Thread, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
+        let thread_id = thread.id;
+        if group_git::is_group(thread) {
             let turn_id = match &source {
                 DiffSource::Thread => None,
                 DiffSource::Turn { turn_id } => Some(*turn_id),
                 _ => return Err(anyhow!("this diff source is not available for group threads yet")),
             };
-            return group_git::group_diff(&self.inner.store, &thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
+            return group_git::group_diff(&self.inner.store, thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
                 .await;
         }
         let repo = Repo::new(&thread.cwd);
@@ -7380,6 +7387,11 @@ impl Orchestrator {
     /// over a streamed walk, so a large repository never loads whole.
     pub async fn git_log(&self, params: GitLogParams) -> Result<GitLogResult> {
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        self.git_log_in(&params, &thread).await
+    }
+
+    /// [`Self::git_log`] in a thread already narrowed to one of its folders (#997).
+    pub async fn git_log_in(&self, params: &GitLogParams, thread: &Thread) -> Result<GitLogResult> {
         let repo = Repo::new(&thread.cwd);
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));

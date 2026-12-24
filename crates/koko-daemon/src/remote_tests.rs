@@ -4734,6 +4734,7 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
     let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
     assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_V1));
     assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_ACTIONS_V1));
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_GIT_HISTORY_V1));
     let git = |repo: &std::path::Path, args: &[&str]| {
         let output = std::process::Command::new("git")
             .arg("-C")
@@ -4830,6 +4831,49 @@ async fn a_worktree_chat_gets_its_own_worktree_of_each_git_folder_and_git_acts_o
         .unwrap();
     assert_eq!(git(&api, &["rev-parse", &branch]), committed.commit);
     assert_eq!(git(&api, &["log", "-1", "--format=%s", "main"]), "initial");
+
+    // Commit history reads the folder's own worktree, and its commit diff
+    // comes from that folder, never from the main checkout.
+    let history = client
+        .call::<GitLog>(GitLogParams {
+            thread_id: thread.id,
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+            root_id: Some(api_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(history.commits[0].subject, "Add routes");
+    assert_eq!(history.branch.as_deref(), Some(branch.as_str()));
+    let main_history = client
+        .call::<GitLog>(GitLogParams { thread_id: thread.id, limit: None, offset: None, all_branches: false, query: None, root_id: None })
+        .await
+        .unwrap();
+    assert!(main_history.commits.iter().all(|commit| commit.subject != "Add routes"));
+    let folder_diff = client
+        .call::<ThreadsDiff>(ThreadsDiffParams {
+            thread_id: thread.id,
+            turn_id: None,
+            source: Some(DiffSource::Commit { commit: committed.commit.clone() }),
+            include_patch: false,
+            path: None,
+            root_id: Some(api_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(folder_diff.files.len(), 1);
+    assert_eq!(folder_diff.files[0].path, "routes.rs");
+    let plain_history =
+        client.call_raw(GitLog::NAME, json!({ "thread_id": thread.id, "root_id": notes_id })).await.unwrap_err().to_string();
+    assert!(plain_history.contains("not a Git repository"), "{plain_history}");
+    let wrong_source = client
+        .call_raw(ThreadsDiff::NAME, json!({ "thread_id": thread.id, "root_id": api_id, "source": { "kind": "uncommitted" } }))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(wrong_source.contains("commit source only"), "{wrong_source}");
 
     // Stashes act on the folder's worktree; switching its branch is refused, it stays with the chat.
     std::fs::write(std::path::Path::new(&tree.path).join("routes.rs"), "fn routes() { /* v2 */ }\n").unwrap();
