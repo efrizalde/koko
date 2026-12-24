@@ -72,7 +72,7 @@ import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { FindInThread } from "../../src/features/FindInThread";
 import { FindHighlightProvider } from "../../src/ui/FindHighlight";
-import { findExpandTurnIds, findHitKey, findRowIndex, sentEntries, type SentEntry } from "../../src/state/findModel";
+import { findExpandTurnIds, findHitKey, findRowIndex, pendingSentEntries, sentEntries, type SentEntry } from "../../src/state/findModel";
 import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
@@ -429,6 +429,18 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     setFollowing(false);
     requestAnimationFrame(() => list.current?.scrollToIndex({ index: entry.rowIndex, animated: false, viewPosition: 0.33 }));
   }, []);
+  const jumpToPending = useCallback((entry: SentEntry) => {
+    // Queued rows open the queue sheet; held rows land on the held bubbles
+    // at the transcript end. Either way closing find stays where this went.
+    if (findSaved.current) findSaved.current.moved = true;
+    if (entry.pending === "queued") {
+      router.push({ pathname: "/queued", params: { threadId: id } });
+      return;
+    }
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToEnd({ animated: false }));
+  }, [id]);
   const closeFind = useCallback(() => {
     findJumpGeneration.current++;
     setFindOpen(false);
@@ -1321,11 +1333,13 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               onJump={jumpToFindHit}
               onClose={closeFind}
               sent={sentEntries(rows)}
+              pending={pendingSentEntries(queued, held, senderName)}
               topRowIndex={findTopRow}
               hasEarlier={snapshot.nextBeforeSeq !== null}
               loadingEarlier={snapshot.loadingEarlier}
               onLoadEarlier={() => void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })))}
               onJumpSent={jumpToSent}
+              onJumpPending={jumpToPending}
             />
           </View>
         )}

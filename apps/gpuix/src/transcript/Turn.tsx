@@ -182,7 +182,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         : null
   // A long live turn can start before the loaded page, so its user message (and
   // with it `running`) is missing; the thread's status still says it is live.
-  const running = !failed && isLast && (group.running || (threadRunning && !group.end))
+  // Older daemons could save late output without a second turn end.
+  // Keep that report readable without claiming the idle agent is working.
+  const lateReport = group.continuation && !group.end && !threadRunning
+  const running = !failed && isLast && !lateReport && (group.running || (threadRunning && !group.end))
   const tasksByToolCall = useMemo(() => tasksOf(group.work), [group.work])
   const hierarchy = useMemo(() => buildWorkHierarchy(group.work), [group.work])
   // A context refresh lands in the turn it followed but is its own row below the turn (`Transcript.tsx`), not part of its work;
@@ -212,6 +215,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     const disclosureBlocks: Block[] = []
     for (const block of roots) {
       if (
+        block.kind === 'user' ||
+        (lateReport && block.kind === 'assistant') ||
         (block.kind === 'tool' && isAgentLaunchBlock(block, tasksByToolCall.get(block.call.id))) ||
         (block.kind === 'runtime_task' && block.task.kind === 'agent') ||
         isOrchestrationBlock(block) ||
@@ -224,7 +229,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       else if (block.kind !== 'visual') disclosureBlocks.push(block)
     }
     return { agentBlocks, disclosureBlocks }
-  }, [roots, tasksByToolCall, group.answer])
+  }, [roots, tasksByToolCall, group.answer, lateReport])
   const [expanded, setExpanded] = useRowState(`work:${group.key}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
   const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)

@@ -399,7 +399,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       previousDayKey = dayKey
       const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
       // A resumed segment can lack an end marker after a newer turn takes over.
-      const running = isLast && (turn.running || (threadRunning && !turn.end))
+      const running = isLast && !turn.end && (threadRunning || (turn.running && !turn.continuation))
       // A distant turn occupies one keyed slot until overdraw reaches it.
       // Keep event lines and explicit jump/restore destinations addressable
       // even when the reader has never scrolled through the intervening turns.

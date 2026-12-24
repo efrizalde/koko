@@ -27,7 +27,6 @@ use koko_protocol::methods::{
     CleanupThreadStopResult, CleanupWorktree, CleanupWorktreeCleanResult, CleanupWorktreeUsage, CleanupWorktreesResult, ProcessAttribution,
     SettledReason, StopSkipped, ThreadCleanup, ThreadProcess,
 };
-use koko_protocol::process::NoWindow;
 use koko_protocol::{PermissionMode, Project, ProjectId, ProviderKind, Thread, ThreadCleanupSettings, ThreadId, ThreadStatus};
 use koko_store::SettleRow;
 
@@ -264,7 +263,7 @@ async fn clean_thread_worktree(thread: &Thread, cleanup: &ThreadCleanupSettings)
 
 /// `git worktree list` of one repository: each linked worktree's path and branch. The main checkout is left out.
 fn linked_worktrees(repo: &Path) -> Vec<(PathBuf, Option<String>)> {
-    let mut command = std::process::Command::new("git").no_window();
+    let Ok(mut command) = koko_git::git_command_std() else { return Vec::new() };
     koko_git::scrub_git_env_std(&mut command);
     let Ok(output) = command.arg("-C").arg(repo).args(["worktree", "list", "--porcelain", "-z"]).output() else {
         return Vec::new();
