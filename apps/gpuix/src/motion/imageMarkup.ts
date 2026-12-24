@@ -227,6 +227,33 @@ export function markedRegion(marks: Mark[], size: { width: number; height: numbe
   return { x, y, width: Math.max(1, far - x), height: Math.max(1, deep - y) }
 }
 
+export type CropCorner = 'nw' | 'ne' | 'se' | 'sw'
+
+/** The smallest crop worth copying, in image pixels. */
+const MIN_CROP = 16
+
+/** A crop frame with one corner dragged to a point in image pixels. The frame
+ *  stays inside the image and never shrinks below a usable size, so the
+ *  opposite corner stays put. */
+export function adjustCrop(frame: CropFrame, corner: CropCorner, at: { x: number; y: number }, size: { width: number; height: number }): CropFrame {
+  const minW = Math.min(MIN_CROP, size.width), minH = Math.min(MIN_CROP, size.height)
+  let left = frame.x, top = frame.y, right = frame.x + frame.width, bottom = frame.y + frame.height
+  if (corner === 'nw' || corner === 'sw') left = Math.min(Math.max(0, Math.round(at.x)), right - minW)
+  if (corner === 'ne' || corner === 'se') right = Math.max(Math.min(size.width, Math.round(at.x)), left + minW)
+  if (corner === 'nw' || corner === 'ne') top = Math.min(Math.max(0, Math.round(at.y)), bottom - minH)
+  if (corner === 'sw' || corner === 'se') bottom = Math.max(Math.min(size.height, Math.round(at.y)), top + minH)
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/** A crop frame shifted by image pixels, kept inside the image. */
+export function moveCrop(frame: CropFrame, dx: number, dy: number, size: { width: number; height: number }): CropFrame {
+  return {
+    ...frame,
+    x: Math.min(Math.max(0, Math.round(frame.x + dx)), Math.max(0, size.width - frame.width)),
+    y: Math.min(Math.max(0, Math.round(frame.y + dy)), Math.max(0, size.height - frame.height)),
+  }
+}
+
 /** Where a crop sat in the full image, in plain words for a file name or note. */
 export const regionNote = (crop: CropFrame, size: { width: number; height: number }) =>
   `x${crop.x}-y${crop.y}-of-${size.width}x${size.height}`
