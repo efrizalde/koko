@@ -1,5 +1,18 @@
 # Versions and what shipped
 
+### Stable 0.4.5 · 2026-12-24
+
+Onboarding redesign, edit line counts, saved image opening and dialog fixes on desktop, plus mobile jump list queued sends and faster reconnect probing across 8 updates.
+
+- [Preserve Claude steered turns after tool diagnostics](https://github.com/efrizalde/koko/pull/1719)
+- [Show edit line counts across providers](https://github.com/efrizalde/koko/pull/1720)
+- [Redesign onboarding setup flow](https://github.com/efrizalde/koko/pull/1721)
+- [Keep local dialogs usable over the reconnect shield](https://github.com/efrizalde/koko/pull/1722)
+- [Never spawn the macOS developer-tools git stub](https://github.com/efrizalde/koko/pull/1723)
+- [Open saved images when clicking Read filenames](https://github.com/efrizalde/koko/pull/1724)
+- [List queued and held sends in the mobile jump list](https://github.com/efrizalde/koko/pull/1725)
+- [Probe at once when a first response never arrives](https://github.com/efrizalde/koko/pull/1726)
+
 ### Stable 0.4.4 · 2026-12-24
 
 Desktop file find and replace, project folder git actions, image markup, loading marks and usage fixes, plus mobile sent message jump list, find stability and right to left drafts across 31 updates.
