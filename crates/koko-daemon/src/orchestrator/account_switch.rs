@@ -185,6 +185,13 @@ fn refused_wait_continuations(events: &[ThreadEvent]) -> usize {
         }
         count += 1;
         rest = before;
+        // A snooze deferral or a restart re-emits the same wait, so
+        // consecutive wait rows are one wait, not a break in the chain.
+        while let Some((again, before)) = rest.split_last()
+            && matches!(again.payload, EventPayload::AccountWait { .. })
+        {
+            rest = before;
+        }
     }
 }
 
