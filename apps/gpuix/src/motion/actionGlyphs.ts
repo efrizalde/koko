@@ -153,8 +153,9 @@ export const A = {
   threadMoreActions: glyph('more'),
   moveFollowUpDown: glyph('arrow-down-01'),
   nextMatch: glyph('chevron-down'),
-  // Show or hide the replace row: stacked rows, not the next match chevron.
-  toggleReplace: glyph('list-chevrons-down-up'),
+  // Show or hide the replace row: opposing repeat arrows name replace, and
+  // keep a contour apart from menu lines, unfold, and the match chevrons.
+  toggleReplace: glyph('refresh-cw'),
   pullFastForward: glyph('download-02'),
   deleteScript: glyph('trash'),
   deleteSchedule: glyph('trash'),
