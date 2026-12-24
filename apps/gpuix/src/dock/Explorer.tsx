@@ -571,7 +571,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
   showPreviewRef.current = showPreview
-  // ⌘S saves, ⌘F finds, ⌘G / ⇧⌘G step through matches, ⌘⇧O opens the file in the default editor.
+  // ⌘S saves, ⌘F finds, ⌘G / ⇧⌘G step through matches, ⌘⇧L goes to a line, ⌘⇧O opens the file in the default editor.
   const keys = useContext(DocumentKeys)
   useEffect(() => {
     if (!keys) return
@@ -581,6 +581,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       if (event.key === 's' && !m?.shift) { save(); return true }
       if (event.key === 'f' && !m?.shift && editable && !showPreviewRef.current) { editor.current?.find(); return true }
       if (event.key === 'g') return editor.current?.findNext(!!m?.shift) ?? false
+      if (event.key === 'l' && m?.shift && editable && !showPreviewRef.current) { editor.current?.goToLine(); return true }
       if (event.key === 'o' && m?.shift) { openIn(defaultEditor()); return true }
       return false
     }
