@@ -123,6 +123,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::PROJECT_ROOTS_FILES_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_GIT_V1.to_string());
                     features.push(koko_protocol::features::PROJECT_ROOTS_LOCATE_V1.to_string());
+                    features.push(koko_protocol::features::PROJECT_ROOTS_GIT_ACTIONS_V1.to_string());
                     features.push(koko_protocol::features::TERMINALS_ACTIVITY_V1.to_string());
                     features.push(koko_protocol::features::GIT_PUSH_CANCEL_V1.to_string());
                     features.push(koko_protocol::features::GIT_SWITCH_BRANCH_V1.to_string());
@@ -2650,6 +2651,16 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitBranches::NAME => {
             let p: GitBranchesParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
+            if let Some(root_id) = p.root_id {
+                // One of a thread's additional folders (#997): its own branches, and no remembered
+                // base, which belongs to starting chats in the project folder.
+                let thread_id = p.thread_id.ok_or_else(|| RpcError::invalid_params("Listing a folder's branches needs its thread."))?;
+                let t = git_scope(state, require_thread_project(state, &ctx.principal, thread_id)?, Some(root_id), false)?;
+                if t.project_id != p.project_id {
+                    return Err(RpcError::not_found("folder"));
+                }
+                return ok(crate::github::branches(std::path::Path::new(&t.cwd), p.fetch, p.include_remote).await.map_err(bad)?);
+            }
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             state.orchestrator.refresh_project_git(project.id).await.map_err(internal)?;
             ok(state.orchestrator.branches_with_remembered(&project, p.repo.as_deref(), p.fetch, p.include_remote).await.map_err(
@@ -2660,7 +2671,10 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitSwitchBranch::NAME => {
             let p: GitSwitchBranchParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
+            if p.root_id.is_some() && t.worktree.is_some() {
+                return Err(RpcError::invalid_params("This folder has its own worktree for this chat, so its branch stays with the chat."));
+            }
             if !t.members.is_empty() {
                 return Err(RpcError::invalid_params(
                     "This chat spans several repositories. Switching branches works per repository and is not available here yet.",
@@ -2771,7 +2785,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStashCreate::NAME => {
             let p: GitStashCreateParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Stashing pauses until it finishes."));
             }
@@ -2785,7 +2799,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStashList::NAME => {
             let p: GitStashListParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, false)?;
             if !t.members.is_empty() {
                 return ok(GitStashListResult { stashes: Vec::new() });
             }
@@ -2794,7 +2808,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         GitStashApply::NAME | GitStashPop::NAME | GitStashDrop::NAME => {
             let p: GitStashActionParams = parse(params)?;
-            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let t = git_scope(state, require_thread_project(state, &ctx.principal, p.thread_id)?, p.root_id, true)?;
             if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 return Err(RpcError::invalid_params("An agent run is in progress. Stash actions pause until it finishes."));
             }
