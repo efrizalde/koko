@@ -1421,7 +1421,10 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
             bail!("That change cannot be staged by hunk. Stage the whole file instead.");
         }
     }
-    if !hunk_header_names(old_header, "a/", path) || !hunk_header_names(new_header, "b/", path) || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
+    if !hunk_header_names(old_header, "a/", path)
+        || !hunk_header_names(new_header, "b/", path)
+        || (old_header == Some("/dev/null") && new_header == Some("/dev/null"))
+    {
         bail!("That hunk does not name {path}. Refresh the changes and try again.");
     }
     let Some((mut old_left, mut new_left)) = counts else {
