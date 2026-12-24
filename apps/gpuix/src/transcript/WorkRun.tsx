@@ -8,7 +8,8 @@
 // the first block's, so a growing run never remounts. No height reveal: GPUIX has no analytic row heights.
 import { memo, useMemo, useRef, useState } from 'react'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
-import { toolLineCounts, toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolTarget, toolVisualKind, type ToolTarget } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolLineCounts } from '../../../../packages/koko-client/src/toolDiff.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -192,7 +193,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
-  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call) : null, [block.call, block.isError, view.activity.kind])
+  const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call, block.output) : null, [block.call, block.output, block.isError, view.activity.kind])
   const children = ctx.childrenByParent.get(block.call.id) ?? []
   const canExpand = children.length > 0 || view.hasOutput
   const outputTarget = useFindTarget(block.seq, 'tool_output')

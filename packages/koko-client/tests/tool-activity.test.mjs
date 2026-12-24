@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 
 import { diffRuns } from "../src/diffFence.ts"
-import { toolDiff } from "../src/toolDiff.ts"
-import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
+import { toolDiff, toolLineCounts } from "../src/toolDiff.ts"
+import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
 
@@ -545,10 +545,55 @@ test("tool targets name the files, command or query a chip shows", () => {
 
 test("line counts of an edit skip the lines both sides share", () => {
   assert.deepEqual(toolLineCounts(call("Edit", { file_path: "a", old_string: "a\nb\nc", new_string: "a\nB\nc\nd" })), { additions: 2, deletions: 1 })
+  assert.deepEqual(toolLineCounts(call("Edit", { input: { arguments: { file_path: "a", old_string: "old", new_string: "new\nline" } } })), { additions: 2, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("MultiEdit", { file_path: "a", edits: [{ old_string: "x", new_string: "y" }, { old_string: "", new_string: "z\nw" }] })), { additions: 3, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("Write", { file_path: "a", content: "one\ntwo\n" })), { additions: 2, deletions: 0 })
   assert.deepEqual(toolLineCounts(call("apply_patch", { changes: [{ path: "a", diff: "--- a\n+++ a\n@@\n-old\n+new\n+more\n ctx" }] })), { additions: 2, deletions: 1 })
   assert.equal(toolLineCounts(call("Read", { file_path: "a" })), null)
+})
+
+test("Grok's search_replace is an edit, not a search", () => {
+  const edit = call("search_replace", { title: "Edit a", raw: { file_path: "src/a.ts", old_string: "x", new_string: "y" } })
+  assert.deepEqual(toolLine(edit, true), { verb: "Edited", detail: "src/a.ts", mono: true, kind: "edit" })
+})
+
+test("every provider's edits count, from the result's diff or else the input", () => {
+  const counts = (name, input, output) => {
+    const found = toolLineCounts(call(name, input), output)
+    return found && `+${found.additions} -${found.deletions}`
+  }
+  const text = [{ type: "text", text: "updated" }]
+  const claude = { file_path: "a", old_string: "x", new_string: "y", replace_all: true }
+  const patchText = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** Add File: b\n+p\n+q\n*** End Patch"
+  for (const [label, expected, name, input, output] of [
+    ["Claude: a replace-all counts every match", "+2 -2", "Edit", claude, { structured: { structuredPatch: [{ lines: ["-x", "+y"] }, { lines: [" k", "-x", "+y"] }] } }],
+    ["Claude: a replace-all without a result is unknown", null, "Edit", claude, "updated"],
+    ["Claude: overwriting a file", "+1 -1", "Write", { file_path: "a", content: "a\nb\nc" }, { structured: { structuredPatch: [{ lines: [" a", "-x", "+b", " c"] }] } }],
+    ["Codex: an update, a new and a deleted file", "+3 -3", "apply_patch", { changes: [
+      { path: "a", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-x\n+y" },
+      { path: "b", kind: { type: "add" }, diff: "- item\nplain\n" },
+      { path: "c", kind: { type: "delete" }, diff: "gone\n+ too\n" },
+    ] }, null],
+    ["OpenCode: result metadata", "+1 -2", "edit", { filePath: "a", oldString: "x", newString: "y" }, { metadata: { diff: "@@\n-x\n-x\n+y" } }],
+    ["OpenCode: patch text over several files", "+3 -1", "apply_patch", { patchText }, null],
+    ["Pi", "+2 -1", "edit", { path: "a", edits: [{ oldText: "x", newText: "y" }, { oldText: "k", newText: "k\nz" }] }, { content: text }],
+    ["OMP: result diff", "+1 -1", "edit", { input: "[a#1A2B]\nPUT 3.=9:\n+y" }, { content: text, details: { diff: " 2|k\n-3|x\n+3|y" } }],
+    ["OMP: line ranges when the result has no diff", "+4 -5", "edit", { input: "*** Begin Patch\n[a#1A2B]\nPUT 3.=5:\n+y\n+- z\nPUT >8:\n+n\nPUT <2:\n+\nCUT 11.=12\n*** End Patch" }, text],
+    ["OMP: a whole block has no known size", null, "edit", { input: "[a#1A2B]\nPUT 3*:\n+y" }, text],
+    ["OMP: anchored lines are unknown until the result", null, "edit", { input: "@@:a\nk\ny" }, null],
+    ["Antigravity", "+2 -1", "Edit", { file_path: "a", raw: { Path: "a", Target: "x\n", Replacement: "y\nz\n" } }, "updated"],
+    ["Antigravity: several edits", "+2 -2", "Edit", { file_path: "a", raw: { Edits: [{ Target: "x", Replacement: "y" }, { Target: "p", Replacement: "q" }] } }, "updated"],
+    ["Antigravity: a replaced span reported whole", "+1 -0", "Edit", { file_path: "a", raw: {} }, { diff: "-a\n-b\n+a\n+n\n+b" }],
+    ["Antigravity: a new file", "+2 -0", "Write", { file_path: "a", raw: { Path: "a", Content: "x\ny\n" } }, "created"],
+    ["Cursor ACP: file snapshots", "+2 -1", "edit", { title: "Edit", raw: null }, { diffs: [{ path: "a", old: "k\nx\nm\nz", new: "k\ny\nm\nn\nz" }] }],
+    ["Cursor SDK: result diff", "+1 -1", "edit", { path: "a" }, { status: "success", value: { diffString: "--- a\n+++ a\n@@ -1 +1 @@\n-x\n+y" } }],
+    ["Cursor SDK: a new file", "+2 -0", "write", { path: "a", fileText: "x\ny" }, { status: "success", value: { linesCreated: 2 } }],
+    ["Grok", "+2 -1", "search_replace", { title: "Edit a", raw: { file_path: "a", old_string: "x", new_string: "y\nz" } }, null],
+    ["a nested copy of the same edit counts once", "+2 -1", "edit", { old_string: "x", new_string: "y\nz", raw: { old_string: "x", new_string: "y\nz" } }, null],
+    ["a truncated result falls back to the input", "+1 -1", "Edit", { file_path: "a", old_string: "x", new_string: "y" }, { truncated: true, diff: "-x" }],
+    ["changed lines that look like file headers", "+1 -1", "edit", {}, { diff: "@@ -1 +1 @@\n--- note\n+++ note 2" }],
+  ])
+    assert.equal(counts(name, input, output), expected, label)
 })
 
 test("an ACP request's locations name its files", () => {
