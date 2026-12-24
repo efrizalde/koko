@@ -427,7 +427,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
             <MenuItem id="stashes" label={`Stashes${stashes.length ? ` (${stashes.length})` : ''}`} description={stashes.length ? undefined : 'No stashes'} disabled={!stashes.length} onSelect={() => { setShowingStashes(true); setStashing(false); setCommitting(false) }} /></>}
             <MenuItem id="pull" icon={A.pullFastForward} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
             {!git.remote_url && <MenuItem id="publish" icon={A.publishRepository} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
-            {git.remote_url && (!folder || threadClientOrNull(threadId, machineId)?.info?.features?.includes(PROJECT_ROOTS_PULL_REQUEST_FEATURE)) && <>
+            {git.remote_url && (!folder || !pr) && (!folder || threadClientOrNull(threadId, machineId)?.info?.features?.includes(PROJECT_ROOTS_PULL_REQUEST_FEATURE)) && <>
               <MenuSeparator />
               {!folder && <MenuItem id="list" label="Show PRs and issues" icon={N.pullRequest} onSelect={() => dock('links')} />}
               {!pr && <MenuItem id="create" label="Create pull request" disabled={!canWrite} onSelect={() => void run('pr')} />}
