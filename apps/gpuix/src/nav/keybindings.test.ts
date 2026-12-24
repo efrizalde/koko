@@ -54,10 +54,11 @@ test('built-in collisions are named, free chords are not', () => {
 test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('mod+z')!)).toBe('Undo')
   expect(builtinCollision(parseChord('mod+shift+z')!)).toBe('Snooze thread')
-  expect(builtinCollision(parseChord('f2')!)).toBe('Rename thread')
-  expect(builtinCollision(parseChord('f6')!)).toBe('Next area')
-  expect(builtinCollision(parseChord('shift+f6')!)).toBe('Previous area')
-  expect(chordOwners(parseChord('f6')!).builtins).toEqual(['Next area'])
+  expect(builtinCollision(parseChord('f2')!)).toBeNull()
+  expect(builtinCollision(parseChord('f6')!)).toBeNull()
+  expect(chordOwners(parseChord('f6')!).commands.map((owner) => owner.command.id)).toEqual(['next-area'])
+  expect(chordOwners(parseChord('shift+f6')!).commands.map((owner) => owner.command.id)).toEqual(['previous-area'])
+  expect(chordOwners(parseChord('f2')!).commands.map((owner) => owner.command.id)).toEqual(['rename-thread'])
   const restore = setKeyPlatform('darwin')
   try {
     expect(builtinCollision(parseChord('ctrl+tab')!)).toBe('Next tab')
