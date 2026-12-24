@@ -13,7 +13,9 @@
 //! limit. A limited thread whose own reset time is known also waits for it and continues on its
 //! own account; the wait is kept in `account_wait:<thread>` so it survives a restart, and
 //! `threads.interrupt`, a new message or a switch cancels it. `threads.account_wait.continue` (Continue now)
-//! continues on the same account before the reset.
+//! continues on the same account before the reset. A continuation the provider refuses again
+//! with no later reset (its clock can lag the reset) retries a bounded number of times with
+//! growing gaps, then gives up into the paused state; a manual snooze that ends later wins.
 use super::*;
 use anyhow::ensure;
 use chrono::DateTime;
@@ -31,6 +33,10 @@ const WEEKLY_NEAR_PERCENT: f64 = 90.0;
 const WAIT_MARGIN_SECONDS: i64 = 60;
 const FIVE_HOURS: u64 = 300;
 const WEEK: u64 = 10080;
+/// Gaps before each retry of a reset continuation the provider refused again
+/// with no later reset time. The chain length comes from the events, so no
+/// retry count is persisted.
+const RETRY_GAPS_MINUTES: [i64; 3] = [3, 6, 12];
 
 #[derive(Default)]
 pub(super) struct SwitchState {
@@ -151,6 +157,35 @@ pub(super) fn own_reset(limits: &[UsageLimit], now: i64) -> Option<i64> {
         return None;
     }
     blocking.iter().filter_map(|limit| limit.resets_at).max().map(|ready| ready + WAIT_MARGIN_SECONDS)
+}
+
+/// How many wait continuations in a row the provider refused: the events end
+/// in a failure, and each step back is a wait that fired, its continuation
+/// turn, and the failure before it. A manual send, a switch, or a completed
+/// turn breaks the chain, so only a reset continuation counts.
+fn refused_wait_continuations(events: &[ThreadEvent]) -> usize {
+    let mut count = 0;
+    let mut rest = events;
+    loop {
+        let Some((failed, before)) = rest.split_last() else { return count };
+        if !matches!(failed.payload, EventPayload::TurnFailed { .. }) {
+            return count;
+        }
+        let Some((started, before)) = before.split_last() else { return count };
+        if !matches!(started.payload, EventPayload::TurnStarted { .. }) {
+            return count;
+        }
+        let Some((ended, before)) = before.split_last() else { return count };
+        if !matches!(ended.payload, EventPayload::AccountWaitEnded { cancelled: false, .. }) {
+            return count;
+        }
+        let Some((waiting, before)) = before.split_last() else { return count };
+        if !matches!(waiting.payload, EventPayload::AccountWait { .. }) {
+            return count;
+        }
+        count += 1;
+        rest = before;
+    }
 }
 
 impl Orchestrator {
@@ -446,7 +481,7 @@ impl Orchestrator {
         }
     }
 
-    async fn schedule_wait(&self, thread: &Thread, account: ProviderInstance, until: DateTime<Utc>) -> Result<()> {
+    async fn schedule_wait(&self, thread: &Thread, account: ProviderInstance, until: DateTime<Utc>, text: String) -> Result<()> {
         let wait = PendingWait { until, account: account.clone(), message_id: Uuid::now_v7() };
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
@@ -455,13 +490,45 @@ impl Orchestrator {
             }
             self.inner.store.meta_set(&Self::wait_key(thread.id), &serde_json::to_string(&wait)?)?;
         }
-        let text = format!("{} is out of limit. This thread continues on it when the limit resets.", self.account_label(&account));
         self.emit(thread.id, None, EventPayload::AccountWait { until, account: Some(account), text })?;
         self.arm_wait(thread.id, wait);
         Ok(())
     }
 
     async fn resume_wait(&self, thread_id: ThreadId) -> Result<()> {
+        // A manual snooze that ends later than the wait wins: the timer
+        // re-arms for the snooze end instead of continuing into it. An
+        // indefinite snooze ends the wait; the thread stays paused.
+        if let Some(wait) = self.pending_wait(thread_id)?
+            && let Some(thread) = self.inner.store.thread_get(thread_id)?
+        {
+            if thread.snoozed_indefinitely {
+                self.cancel_account_wait(thread_id, "Stopped waiting: this thread is snoozed.")?;
+                return Ok(());
+            }
+            if let Some(snoozed_until) = thread.snoozed_until.filter(|until| *until > Utc::now() && *until > wait.until) {
+                let deferred = PendingWait { until: snoozed_until, ..wait.clone() };
+                {
+                    let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+                    if self.pending_wait(thread_id)?.as_ref() != Some(&wait) {
+                        return Ok(());
+                    }
+                    self.inner.store.meta_set(&Self::wait_key(thread_id), &serde_json::to_string(&deferred)?)?;
+                }
+                let text = format!(
+                    "Snoozed. This thread continues on {} at {} UTC.",
+                    self.account_label(&deferred.account),
+                    snoozed_until.format("%Y-%m-%d %H:%M")
+                );
+                self.emit(
+                    thread_id,
+                    None,
+                    EventPayload::AccountWait { until: snoozed_until, account: Some(deferred.account.clone()), text },
+                )?;
+                self.arm_wait(thread_id, deferred);
+                return Ok(());
+            }
+        }
         let Some(wait) = self.take_wait(thread_id)? else { return Ok(()) };
         let text = format!("Limit reset. Continuing on {}.", self.account_label(&wait.account));
         self.resume_taken_wait(thread_id, wait, text).await
@@ -589,8 +656,30 @@ impl Orchestrator {
             if let Some(ready) = own.and_then(|own| own_reset(&own.limits, Utc::now().timestamp()))
                 && let Some(until) = DateTime::from_timestamp(ready, 0)
             {
-                self.schedule_wait(&thread, thread.provider.clone(), until).await?;
+                let text =
+                    format!("{} is out of limit. This thread continues on it when the limit resets.", self.account_label(&thread.provider));
+                self.schedule_wait(&thread, thread.provider.clone(), until, text).await?;
                 return Ok(());
+            }
+            // A reset continuation refused again with no later reset time
+            // (or the expired window repeated) retries a bounded number of
+            // times with growing gaps, in case the provider clock lags the
+            // reset. The same wait banner shows the retry time and offers
+            // Continue now and Cancel. A manual snooze that ends later
+            // wins; an indefinite snooze leaves the thread paused.
+            let refused = refused_wait_continuations(&self.inner.store.limit_recovery_events(thread_id)?);
+            if let Some(gap) = refused.checked_sub(1).and_then(|index| RETRY_GAPS_MINUTES.get(index)) {
+                let fresh = self.inner.store.thread_get(thread_id)?.unwrap_or_else(|| thread.clone());
+                if !fresh.snoozed_indefinitely {
+                    let until = (Utc::now() + chrono::Duration::minutes(*gap)).max(fresh.snoozed_until.unwrap_or_default());
+                    let text = format!(
+                        "{} is still out of limit. Retrying at {} UTC.",
+                        self.account_label(&thread.provider),
+                        until.format("%Y-%m-%d %H:%M")
+                    );
+                    self.schedule_wait(&thread, thread.provider.clone(), until, text).await?;
+                    return Ok(());
+                }
             }
             // Quota with no known reset: there is no recovery wait to
             // hold the receipt behind, so it is delivered now.

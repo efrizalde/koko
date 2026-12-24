@@ -2200,6 +2200,23 @@ impl Store {
         })
     }
 
+    /// The newest events that show whether a limit wait's continuation was
+    /// refused again, in order. Bounded in SQL so counting a retry chain
+    /// never decodes the rest of the conversation.
+    pub fn limit_recovery_events(&self, thread_id: ThreadId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM (
+                     SELECT seq,thread_id,turn_id,at,payload FROM events
+                     WHERE thread_id=?1
+                       AND kind IN ('account_wait','account_wait_ended','turn_started','turn_failed','turn_completed')
+                     ORDER BY seq DESC LIMIT 64
+                 ) ORDER BY seq",
+            )?;
+            Ok(statement.query_map([thread_id.to_string()], row_to_event)?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn events_for_thread_recent(&self, thread_id: ThreadId, limit: u32) -> Result<Vec<ThreadEvent>> {
         self.with(|c| {
             let mut st = c.prepare("SELECT seq,thread_id,turn_id,at,payload FROM (SELECT seq,thread_id,turn_id,at,payload FROM events WHERE thread_id=?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq")?;
