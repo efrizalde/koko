@@ -423,7 +423,8 @@ export type RootProblemKind =
   | "too_many"
   | "alias_taken"
   | "alias_invalid"
-  | "unknown_root";
+  | "unknown_root"
+  | "project_cycle";
 
 /** Most additional folders a project may have (64 roots with the main folder). */
 export const PROJECT_ROOTS_MAX = 63;
@@ -4969,6 +4970,8 @@ export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 /** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
 export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** Preview and apply refuse an existing project whose folders already reach this one. Hide that picker without it. */
+export const PROJECT_ROOTS_EXISTING_PROJECT_FEATURE = "projects.roots.existing_project.v1";
 /** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
 export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
 /** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
