@@ -143,7 +143,7 @@ export const A = {
   previousMatch: glyph('chevron-up'),
   pushCommits: glyph('cloud-upload'),
   reorderSections: glyph('drag-drop-vertical'),
-  showCommitHistory: glyph('git-commit'),
+  showCommitHistory: glyph('git-graph'),
   customizeThreadDetails: glyph('layout-panel-top'),
   scheduleMoreOptions: glyph('more'),
   createRepository: glyph('plus-sign'),
