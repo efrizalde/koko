@@ -1848,6 +1848,50 @@ mod schedule_tests {
     }
 
     #[tokio::test]
+    async fn a_timer_run_steered_into_a_running_turn_does_not_refuse_its_permission() {
+        let t = Scheduled::new();
+        let mut draft = t.draft(
+            ScheduleTiming::EveryHours { hours: 1, from: Utc::now() },
+            ScheduleThreadPolicy::Continue,
+            ScheduleMissed::RunOnce,
+        );
+        draft.delivery = ScheduleDelivery::SteerOrStart;
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        // A person is attending this turn: Run now started it and it is still running.
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        let thread_id = first.thread_id.unwrap();
+        let agent = t.agent(0).await;
+        for _ in 0..200 {
+            if t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The timer fires and its prompt steers into that same turn instead of starting its own.
+        t.fire_at(schedule.id, Utc::now()).await;
+        let steered = eventually(|| async {
+            t.runs(schedule.id)
+                .into_iter()
+                .find(|run| run.id != first.id && run.outcome == ScheduleRunOutcome::Started && !run.queued)
+        })
+        .await;
+        assert_eq!(steered.thread_id, Some(thread_id), "{steered:?}");
+        assert_eq!(t.turns_started(thread_id), 1, "the timer run joined the running turn");
+        // Nobody is connected, but the turn is attended, so its permission request still waits
+        // instead of being refused as an unattended block and stopping the turn.
+        t.ask_permission(&agent, "steered").await;
+        let card = eventually(|| async { t.fixture.store.approvals_pending(Some(thread_id)).unwrap().into_iter().next() }).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(t.fixture.store.approvals_pending(Some(thread_id)).unwrap().len(), 1, "the request still waits");
+        t.fixture.orchestrator.respond_approval(card.id, ApprovalDecision::AllowOnce).await.unwrap();
+        t.finish_turn().await;
+        let ended = eventually(|| async { t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some()) }).await;
+        assert_eq!(ended.outcome, ScheduleRunOutcome::Started, "{ended:?}");
+        let stored = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(stored.enabled && stored.paused_reason.is_none(), "{stored:?}");
+    }
+
+    #[tokio::test]
     async fn a_schedule_needs_a_prompt_or_a_script() {
         let t = Scheduled::new();
         let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);

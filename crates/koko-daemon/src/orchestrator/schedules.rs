@@ -104,7 +104,8 @@
 //! clears the count. The run result carrying its reason, the count, and the pause commit in one
 //! transaction, so a restart between counting and recording cannot lose the notice or the pause, and a
 //! stale writer cannot overwrite a committed result. Pausing never deletes the schedule or its
-//! history. Run now is attended and waits as an ordinary chat does. A run on another machine carries `unattended` only to a machine listing
+//! history. Run now is attended and waits as an ordinary chat does, and a timer run steered into a
+//! turn someone else started does not make that turn unattended. A run on another machine carries `unattended` only to a machine listing
 //! `schedules.permission_block.v1`, and its block comes home in the reported failure.
 //!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
@@ -2542,11 +2543,17 @@ impl Orchestrator {
                 current = parent;
             }
         }
-        // The marker was missed (a run a restart recovered): the run row itself says how it fired.
-        let value = self.inner.store.meta_get(&format!("{RUN_TURN_PREFIX}{}", approval.turn_id)).ok().flatten()?;
-        let run_id: ScheduleRunId = value.parse().ok()?;
-        let run = self.inner.store.schedule_run_get(run_id).ok().flatten()?;
-        if run.trigger == ScheduleRunTrigger::Manual {
+        // The in-memory map was missed (a run a restart recovered): only a turn the run itself
+        // started carries this marker. A timer run steered into a turn someone else is attending
+        // is also followed under that turn, and it must not make the turn unattended.
+        let marked = self
+            .inner
+            .store
+            .meta_get(&format!("{UNATTENDED_TURN_PREFIX}{}", approval.turn_id))
+            .ok()
+            .flatten()
+            .is_some_and(|value| !value.is_empty());
+        if !marked {
             return None;
         }
         self.inner
@@ -2675,6 +2682,9 @@ impl Orchestrator {
                 .and_then(|run_id| store.schedule_run_get(run_id).ok().flatten())
                 .is_some_and(|run| run.trigger != ScheduleRunTrigger::Manual);
             if own_turn && (marked || by_trigger) {
+                // Persisted for the turn, so a restart still knows this turn is unattended while
+                // a steered run in someone else's turn never marks that turn.
+                store.meta_set(&format!("{UNATTENDED_TURN_PREFIX}{turn_id}"), "1")?;
                 self.inner
                     .schedules
                     .unattended_threads
@@ -2708,6 +2718,7 @@ impl Orchestrator {
             }
         }
         let failure = blocked.map(Some).unwrap_or(failure);
+        store.meta_delete_prefix(&format!("{UNATTENDED_TURN_PREFIX}{turn_id}"))?;
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
         let Some(saved) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
@@ -3014,6 +3025,9 @@ fn turn_has_reply(events: &[ThreadEvent]) -> bool {
 }
 /// `meta` key of a timer-fired run's message (#460), until its turn starts.
 const UNATTENDED_MESSAGE_PREFIX: &str = "schedule_unattended_message:";
+/// `meta` key of a turn a timer-fired run itself started (#460), until the turn ends. A run
+/// steered into a turn someone else started never sets it.
+const UNATTENDED_TURN_PREFIX: &str = "schedule_unattended_turn:";
 /// `meta` key of a schedule's blocked runs in a row (#460).
 const PERMISSION_BLOCKS_PREFIX: &str = "schedule_permission_blocks:";
 /// Every blocked run's reason starts this way (#460), so the home machine recognizes a block reported
