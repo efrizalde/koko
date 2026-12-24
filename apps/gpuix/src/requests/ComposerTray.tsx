@@ -562,7 +562,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       trailing={preview.imageCount > 0 && !preview.imagesOnly ? <ImageCount count={preview.imageCount} thumb={thumb} /> : undefined}
       actions={actions}
     >
-      <Title testId="queued-preview">{preview.text}</Title>
+      <Title testId="queued-preview" keep={preview.kind === 'update'}>{preview.text}</Title>
       {/* Truncation order in a narrow row: pause state holds its place first, then a prompt's
           mention labels, then the words. Beside state the labels shrink under a lower cap, and
           an update row's detail (agent titles, an inbound body) always gives way. */}
