@@ -19,7 +19,7 @@ import { useWebOcclusionRef } from './native/web-occlusion.ts'
 // bottom" button while away from the tail. Rows live in `transcript/`.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
+import { createTurnGrouper, type Block, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
 import { createRowDates } from './transcript/rowDates.ts'
 import { Icon } from './icons.tsx'
 import { useIconMotion } from './motion/iconMotion.ts'
@@ -56,8 +56,8 @@ import { useMathEnabled } from './transcript/mathSetting.ts'
 import { GUTTER, STANDARD_COLUMN, messageRailFits, useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { takeNotificationOpen, useOpenAtLastMessage } from './transcript/openAtLast.ts'
 import { openAnchor } from '../../../packages/koko-client/src/historyPaging.ts'
-import { MessageRail, type RailItem } from './transcript/rail.tsx'
-import { createTranscriptNavigation } from './shared/lib/transcriptNavigation.ts'
+import { MessageRail } from './transcript/rail.tsx'
+import { createTranscriptNavigation, type TranscriptNavigationItem } from './shared/lib/transcriptNavigation.ts'
 import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
@@ -80,8 +80,9 @@ import { FindBar } from './find/FindBar.tsx'
 import { setFindReadingPosition, useFind } from './find/store.ts'
 import { findWash, useFindMark, useFindTarget, type FindHighlight } from './find/mark.ts'
 import { matchesBefore, nthMatch } from './find/model.ts'
-import type { FindRowInfo } from './find/jump.ts'
+import { turnHolds, type FindRowInfo } from './find/jump.ts'
 import { useFindJump } from './find/useFindJump.ts'
+import { usePinJump, turnHoldsPin } from './transcript/pinJump.ts'
 import { usePinJumpLanding } from './transcript/usePinJump.ts'
 import { listScrollTop } from './native/listScroll.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
@@ -98,6 +99,15 @@ const OVERLAY_GAP = 64
 const OVERLAY_FALLBACK = 128
 /** Older pages loaded in a row while the reader stays at the top (`loadFromTop`). */
 const TOP_CHAIN = 8
+// Only immutable projections can outlive a pane. Row nodes close over its
+// controls, selection and expansion state and stay in the local row cache.
+let dateCache: { zone: string; dates: ReturnType<typeof createRowDates> } | undefined
+const projections = new WeakMap<Block[], {
+  turns: TurnGroup[]
+  navigationItems: TranscriptNavigationItem[]
+}>()
+const TURN_BATCH = 32
+const sparse = process.env.KOKO_SPARSE_LIST !== '0' && process.env.KOKO_GPUIX_NATIVE !== 'npm' && process.env.KOKO_TRANSCRIPT_WINDOW !== '0'
 const turnKey = (group: TurnGroup, index: number) => group.key || group.turnId || group.user?.id || `turn-${index}`
 /** An optimistic send (`composer/pending.ts`) renders as turn `pending:<message id>`; the daemon's turn for that message
  * keeps the pending row's key, so the row stays mounted (no remount, jump or replayed entrance) when the real id arrives. */
@@ -170,7 +180,15 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const [filesStateRev, setFilesStateRev] = useState(0)
   const [aligning, setAligning] = useState(false)
   const groupTurns = useMemo(() => createTurnGrouper(), [threadId])
-  const turns = useMemo(() => groupTurns(blocks), [blocks, groupTurns])
+  const buildNavigation = useMemo(() => createTranscriptNavigation(), [threadId])
+  const { turns, navigationItems } = useMemo(() => {
+    const cached = projections.get(blocks)
+    if (cached) return cached
+    const turns = groupTurns(blocks)
+    const projection = { turns, navigationItems: buildNavigation(turns as never) }
+    projections.set(blocks, projection)
+    return projection
+  }, [blocks, groupTurns, buildNavigation])
   // "Where you left off" (`transcript/leftOff.ts`): read once as the thread opens, so the line stays put for the visit,
   // while the stored mark follows the newest turn on screen.
   const leftOffMark = useMemo(() => (threadId && !sideFork ? leftOffTurn(threadId) : null), [threadId, sideFork])
@@ -202,7 +220,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     if (node && anchor) renderer.scrollToItem?.(node.id, anchor[0]!, anchor[1]!)
   }, [renderer])
   const turnNodes = useRef<TurnNodes>(new Map())
-  const [jump, setJump] = useState<{id:string;index:number;generation:number} | null>(null)
+  const [jump, setJump] = useState<{ id: string } | null>(null)
   // The virtual list reports no element bounds (its rect is always null), so the
   // viewport size comes from the surface around it, which fills the same box.
   const [surfaceNode, setSurfaceNode] = useState<PublicInstance | null>(null)
@@ -237,7 +255,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     const target = key === 'home' ? 0 : key === 'end' ? last : Math.max(0, Math.min(last, at + step))
     renderer.scrollToItem?.(node.id, target)
   }
-  const [atTail, setAtTail] = useState(true)
+  const saved = useMemo(() => scrollAnchors.get(`${pane.id}:${threadId}`), [pane.id, threadId])
+  const [atTail, setAtTail] = useState(saved?.tail ?? true)
   const tailRef = useRef(true)
   tailRef.current = atTail
   const [overflow, setOverflow] = useState(false)
@@ -269,11 +288,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     })] : [])
     return () => stops.forEach(stop => stop())
   }, [renderer, surfaceNode, topNode, bottomNode, threadId, loaded, hasTurns, hasEarlier])
-  // One rail mark per user prompt, with the desktop's preview text (`lib/transcriptNavigation.ts`).
-  const buildNavigation = useMemo(() => createTranscriptNavigation(), [threadId])
-  const navigationItems = useMemo(() => buildNavigation(turns as never), [buildNavigation, turns])
-  const railItems = useMemo<RailItem[]>(() => navigationItems.map(item => ({ id: item.id, label: item.label, description: item.description })), [navigationItems])
-  const [codeState, setCodeState] = useState<Record<string, CodeState>>({})
+  const initialCode = useMemo(() => saved?.code ?? {}, [threadId, saved])
+  const [codeState, setCodeState] = useState<Record<string, CodeState>>(initialCode)
   const mathOn = useMathEnabled()
   const eventDensity = useEventDensity()
   const activeIdRef = useRef<string | null>(null)
@@ -294,7 +310,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   // composer included; at either end the key passes through. The jump itself is the rail's.
   const turnJumpRef = useRef<(id: string) => void>(() => {})
   const railIdsRef = useRef<string[]>([])
-  railIdsRef.current = railItems.map(item => item.id)
+  railIdsRef.current = useMemo(() => navigationItems.map(item => item.id), [navigationItems])
   useEffect(() => addWindowKeyHandler((event) => {
     if (pane.frozen || getFocusedPaneId() !== pane.id) return false
     for (const [id, direction] of [['previous-turn', -1], ['next-turn', 1]] as const) {
@@ -325,10 +341,10 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   }, [pane, sideFork])
 
   useEffect(() => {
-    setCodeState(threadId ? scrollAnchors.get(`${pane.id}:${threadId}`)?.code ?? {} : {})
-    setAtTail(threadId ? scrollAnchors.get(`${pane.id}:${threadId}`)?.tail ?? true : true)
+    setCodeState(initialCode)
+    setAtTail(saved?.tail ?? true)
     nearTop.current = false
-  }, [threadId])
+  }, [initialCode, saved])
   // Scrolling up while already at the top reports no new visible range, so after a chain of pages ends with the reader
   // still there, that wheel is the intent for the next page.
   const wheelAtTop = useCallback((event: { deltaY?: number }) => {
@@ -342,7 +358,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   // Every answer block/chunk is a direct virtual-list item. Expanding a 5k
   // line fence never mounts 5k native rows, nor adds a nested scroller.
   /** `event`: a wavy event line, for the density setting and the thread menu's jump list (`transcript/eventLines.ts`). */
-  type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode | LazyRowNode; estimate?: number; event?: { label: string; importance: EventImportance; at?: string }}
+  type RenderRow = FindRowInfo & {deferred?: number; key: string; turn: TurnGroup; node: React.ReactNode | LazyRowNode; estimate?: number; event?: { label: string; importance: EventImportance; at?: string }}
   type CodeSlice = [string, CodeState | undefined][]
   const EMPTY_CODE_SLICE: CodeSlice = []
   const sameCodeSlice = (slice: CodeSlice, next: Record<string, CodeState>) => {
@@ -353,11 +369,28 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const membersKey = threadMembers ? threadMembers.map((m) => `${m.path}:${m.included}:${m.missing ?? false}`).join('|') : ''
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const dates = useMemo(createRowDates, [threadId, zone])
+  if (dateCache?.zone !== zone) dateCache = { zone, dates: createRowDates() }
+  const dates = dateCache.dates
+  const findSeq = useFind(session => session?.threadId === threadId ? session.target?.seq : undefined, pane.id)
+  const pinJump = usePinJump(pane.id)
+  const pinId = pinJump?.threadId === threadId ? pinJump.pin.message_id : undefined
+  const [batch, setBatch] = useState<number | null>(null)
+  // Jumps measure backwards from the destination. Prepare its neighbours
+  // before that measurement so expanding a preceding slot cannot move it.
+  const targets = useMemo(() => {
+    const indices: number[] = []
+    if (findSeq !== undefined) indices.push(turns.findIndex(turn => turnHolds(turn, findSeq)))
+    if (pinId) indices.push(turns.findIndex(turn => turnHoldsPin(turn, pinId)))
+    if (saved && !saved.tail) indices.push(turns.findIndex((turn, i) => {
+      const key = turnKey(turn, i)
+      return saved.key === key || saved.key.startsWith(key + ':')
+    }))
+    return indices.filter(index => index >= 0)
+  }, [turns, saved, findSeq, pinId])
   const rows = useMemo(() => {
     const keep = new Set<string>()
     let previousDayKey = ''
-    const next = turns.flatMap((turn, i) => {
+    const next = turns.flatMap<RenderRow>((turn, i) => {
       const key = keyOf(turn, i)
       const at = turnTimestamp(turn)
       const dayKey = dates.timestamp(turn, at).day
@@ -366,6 +399,15 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       const date = startsDay ? at : null, isLast = i === turns.length - 1, lastOfTurn = turns[i + 1]?.turnId !== turn.turnId
       // A resumed segment can lack an end marker after a newer turn takes over.
       const running = isLast && (turn.running || (threadRunning && !turn.end))
+      // A distant turn occupies one keyed slot until overdraw reaches it.
+      // Keep event lines and explicit jump/restore destinations addressable
+      // even when the reader has never scrolled through the intervening turns.
+      if (sparse && i < turns.length - TURN_BATCH && !running && !rowCache.has(key)
+        && (batch === null || Math.abs(i - batch) > TURN_BATCH)
+        && !targets.some(target => Math.abs(i - target) <= TURN_BATCH)
+        && !turn.markers?.length && !turn.work.some(b => b.kind === 'idle_compaction' || b.kind === 'rotation' || isEventNotice(b))) {
+        return { key, turn, main: true, deferred: i, estimate: 160, node: null }
+      }
       const diff = !running && lastOfTurn && turn.end ? loadedTurnDiff(threadId, turn.turnId) : undefined
       const expanded = diff && diff.files.length > 0
         ? readRowState(pane.id, rowStateScope, turn.discarded ? `files-discarded:${turn.turnId}` : `files:${turn.turnId}`, !turn.discarded)
@@ -642,7 +684,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       if (at >= 0) withSpans.splice(at + 1, 0, { key: `left-off:${leftOffTurnId}`, turn: withSpans[at]!.turn, estimate: WAVE_ROW_ESTIMATE, event: { label: 'Where you left off', importance: 'important' }, node: <Row><LeftOffRow at={leftOffAt} /></Row> })
     }
     return eventDensity === 'all' ? withSpans : withSpans.filter(row => !row.event || eventShown(eventDensity, row.event.importance))
-  }, [dates, turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
+  }, [batch, targets, dates, turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier, diffVersion, filesStateRev, membersKey, pane.id, rowStateScope, leftOffTurnId, leftOffAt, navigationItems, eventDensity])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
@@ -652,7 +694,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const rowKeys = useMemo(() => rows.map(row => row.key), [rows])
   const estimates = useMemo(() => rows.map(row => row.estimate ?? 160), [rows])
   const readIndex = useRef(0)
-  const mountWindow = useTranscriptWindow(rowKeys, list, paneHeight, threadId, paneWidth, estimates, index => { readIndex.current = index; setActiveId(rows[index]?.turn.user?.id ?? null) })
+  const initialKey = saved && !saved.tail ? saved.key : rowKeys.at(-1)
+  const mountWindow = useTranscriptWindow(rowKeys, list, paneHeight, threadId, paneWidth, estimates, index => { readIndex.current = index; setActiveId(rows[index]?.turn.user?.id ?? null) }, sparse ? initialKey : undefined)
   currentAnchorRef.current = mountWindow.currentAnchor
   // Find in thread (#297): the first jump goes forward from the row the reader is on.
   const readRows = useRef(rows)
@@ -673,7 +716,6 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     const valid = new Set(rowKeys)
     for(const key of slotCache.keys()) if(!valid.has(key)) slotCache.delete(key)
   }, [rowKeys, slotCache])
-  const sparse = process.env.KOKO_SPARSE_LIST !== '0' && process.env.KOKO_GPUIX_NATIVE !== 'npm' && process.env.KOKO_TRANSCRIPT_WINDOW !== '0'
   const logicalKeys = useMemo(() => ['__top', ...rowKeys, '__bottom'], [rowKeys])
   // The mounted footer measures panel-height changes directly; keep that motion
   // from resending every historical estimate through the native bridge.
@@ -687,6 +729,17 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const pinnedRows = pinnedCandidates.filter(pin => pin.live || pin.until > now).map(pin => pin.index)
   const windowIndices = sparse ? sparseIndices(mountWindow.range.start + 1, mountWindow.range.end + 1, count,
     [0, count - 1, ...pinnedRows, ...[...nativeWindow.retained, ...mountWindow.pinned].flatMap(key => { const index = nativeWindow.indices.get(key); return index === undefined ? [] : [index] })]) : undefined
+  // Expand a neighbourhood at a time. A rail jump can put two disjoint
+  // ranges in the window, so never expand the gap between them.
+  useLayoutEffect(() => {
+    if (!windowIndices) return
+    for (const item of windowIndices) {
+      const index = rows[item - lead]?.deferred
+      if (index === undefined) continue
+      setBatch(index)
+      break
+    }
+  }, [rows, windowIndices])
   const cacheSlots = process.env.KOKO_TRANSCRIPT_SLOT_CACHE !== '0'
   const windowed = process.env.KOKO_TRANSCRIPT_WINDOW !== '0'
   useEffect(() => {
@@ -728,9 +781,11 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   }, [aligning, threadId])
   useLayoutEffect(() => {
     if (!threadId || !loaded || !list.current || restored.current === threadId) return
-    const saved = scrollAnchors.get(`${pane.id}:${threadId}`)
     if (saved && !saved.tail) {
-      if (codeState !== saved.code) return
+      // followTail owns the first paint of a newly created native list.
+      // Restore only once that list has a viewport, or it can overwrite
+      // the saved position with the tail during its initial layout.
+      if (!paneHeight || codeState !== saved.code) return
       const index = rowKeys.indexOf(saved.key)
       if (!pane.frozen && index < 0 && hasEarlier && !loadingEarlier && !earlierError) { void loadEarlier(pane.id); return }
       restored.current = threadId
@@ -790,10 +845,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true, collapsed: false } })),
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
-  usePinJumpLanding({
-    pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight,
-    rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
-  })
+  usePinJumpLanding({ jump: pinJump, pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight })
   // The event lines this pane shows, for the thread menu's jump list; a jump from it lands the row a third down.
   useEffect(() => {
     if (pane.frozen) return
@@ -806,6 +858,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     if (!rowJump || rowJump.threadId !== threadId || pane.frozen || rowJumped.current === rowJump.generation || !list.current) return
     const index = rows.findIndex(row => row.key === rowJump.key)
     if (index < 0) return
+    const nearby = rows.slice(Math.max(0, index - TURN_BATCH), index + TURN_BATCH).find(row => row.deferred !== undefined)
+    if (nearby?.deferred !== undefined) { setBatch(nearby.deferred); return }
     rowJumped.current = rowJump.generation
     setAtTail(false)
     mountWindow.reveal(index)
@@ -862,7 +916,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   // commit, by instance id (split/frozen panes may repeat message test ids).
   useEffect(() => {
     if(!jump || !list.current) return
-    const {id,index} = jump, nodes = turnNodes.current.get(id)
+    const { id } = jump, nodes = turnNodes.current.get(id)
     if(!nodes?.row || !nodes.user) return
     const target = list.current.id
     const rects: Record<string, LayoutRect | null> = {}
@@ -884,7 +938,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         if (offset === placed) return
         placed = offset
         attempts++
-        renderer.scrollToItem?.(target, index + lead, offset)
+        const index = readRows.current.findIndex(row => row.turn.user?.id === id)
+        if (index >= 0) renderer.scrollToItem?.(target, index + lead, offset)
       }, 0)
     }
     const stops = (['row', 'user'] as const).map(key => observeElementBounds(renderer, nodes[key]!.id, event => { rects[key] = event.rect; place() }))
@@ -904,9 +959,16 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     setAtTail(true)
     setActiveId(turns.at(-1)?.user?.id ?? null)
   }, [mountWindow, renderer, setActiveId, showScrollbar, turns])
+  const pendingRail = useRef<string | null>(null)
   const onJumpRail = useCallback((id: string) => {
     const index = readRows.current.findIndex(row => row.turn.user?.id === id)
     if (index < 0 || !list.current) return
+    const deferred = readRows.current[index]!.deferred
+    if (deferred !== undefined) {
+      pendingRail.current = id
+      setBatch(deferred)
+      return
+    }
     setAtTail(false)
     setActiveId(id)
     // The desktop brings the prompt to the middle of the viewport (`navigationModel.scrollToItem`).
@@ -916,9 +978,15 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     mountWindow.reveal(index)
     showScrollbar()
     renderer.scrollToItem?.(target, index + lead, 0)
-    setJump(old => ({ id, index, generation: (old?.generation ?? 0) + 1 }))
+    setJump({ id })
   }, [mountWindow, renderer, setActiveId, showScrollbar])
   turnJumpRef.current = onJumpRail
+  useLayoutEffect(() => {
+    const id = pendingRail.current
+    if (!id) return
+    pendingRail.current = null
+    turnJumpRef.current(id)
+  }, [rows])
 
   if (!loaded || syncing)
     return (
@@ -952,8 +1020,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         }
         wheelAtTop(event)
       }}
-      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', opacity: aligning ? 0 : 1, ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
-      <div edgeFade={hasComposer ? composerFade : undefined} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+      <div edgeFade={hasComposer ? composerFade : undefined} style={{ opacity: aligning ? 0 : 1, display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
       <virtual-list
         {...TRANSCRIPT_SCROLL_LAYOUT}
         {...(sparse ? { estimatedItemHeight: 160, itemCount: count, windowStart: windowIndices?.[0] ?? 0, windowIndices, ...nativeWindow.props } : { estimatedItemHeight: 160 })}
@@ -974,7 +1042,9 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           mountWindow.onRange(Math.max(0, start - lead), Math.min(rows.length, end - lead))
           // The reader's place: the first or last prompt at either end, else the row mid-screen (`MessageScroller.activeId`).
           const tail = end >= count
-          if (tail !== atTail) setAtTail(tail)
+          // Native can deliver the initial tail and the restored range in
+          // one batch. Comparing with the render's old state loses the latter.
+          setAtTail(tail)
           // Prefetch while the first turns are on screen (`useEarlierHistory`).
           const top = start <= lead + 1
           if (!pane.frozen && top && !nearTop.current && !earlierError && pane.get().open.nextBeforeSeq != null && !pane.get().open.loadingEarlier) loadFromTop()
@@ -1022,7 +1092,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
-            const mounted = sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || (row.turn === turns.at(-1) && (row.turn.running || threadRunning)) || (index >= mountWindow.range.start && index < mountWindow.range.end)
+            const mounted = row.deferred === undefined && (sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || (row.turn === turns.at(-1) && (row.turn.running || threadRunning)) || (index >= mountWindow.range.start && index < mountWindow.range.end))
             const node = materializeRowNode(row.node)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
             // Only an unmounted placeholder uses the measured height.
@@ -1035,7 +1105,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
         ]}
       </virtual-list>
       </div>
-      {overflow && railFits && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
+      {overflow && railFits && <OverlayRail items={navigationItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       <LeftOffPill visible={showLeftOffPill} newer={leftOffNewer} onClick={() => { if (threadId && leftOffKey) { setLeftOffSeen(leftOffKey); requestRowJump(pane.id, threadId, leftOffKey) } }} />
       {find.open && !pane.frozen && <FindBar />}
