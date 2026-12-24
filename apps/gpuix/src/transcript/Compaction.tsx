@@ -12,28 +12,18 @@ import { memo, type ReactNode } from 'react'
 import { compactionSaving, compactionSizes, HARNESS_COMPACTION_COPY, harnessCompaction, harnessCompactionDetail, tokenSize, type HarnessCompaction } from '../../../../packages/koko-client/src/compaction.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { JsonValue } from '../../../../packages/koko-client/src/types.ts'
-import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { PixelMark } from '../kit/PixelMark.tsx'
 import { Tip } from '../nav/overlay.tsx'
-import type { Theme } from '../theme.ts'
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { clockTime } from './clock.ts'
 import { eventHint } from './eventLines.ts'
 import { T } from './glyphs.ts'
-import { alpha, fg, muted, RowIcon, ROW_LINE } from './kit.tsx'
+import { brandAccent, fg, muted, RowIcon, ROW_LINE } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { WavyRow } from './WavyLine.tsx'
 
 type NoticeBlock = Extract<Block, { kind: 'notice' }>
-
-/** Light mode's brand accent (`brand-accent`, DESIGN.md): olive, since lime vanishes on bone. */
-const OLIVE = '#526d28'
-
-/** The brand accent (lime in dark, olive in light) at an opacity. */
-export function brandAccent(t: Theme, a = 1): string {
-  return alpha(t.variant === 'dark' ? KOKO_COLORS.lime : OLIVE, a)
-}
 
 /** The harness compaction a notice stands for, or `null`. */
 export function noticeCompaction(block: { text: string; data?: JsonValue | null }): HarnessCompaction | null {

@@ -344,7 +344,9 @@ The two accent roles share Koko lime in dark mode and differ in light mode.
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
-  fill on mobile (`prominent`). It is Koko's identity colour.
+  fill on mobile (`prominent`). It is Koko's identity colour. With any
+  other desktop color theme, transcript waves and compaction marks use
+  that theme's accent instead.
 - **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
   mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
   and mobile blue `#0969DA`. Use these for primary tints, selection,
