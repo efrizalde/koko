@@ -127,6 +127,9 @@ const ALLOWED: Record<string, string[]> = {
   'bubble-chat': ['panelSideChat'],
   // Same action, label in one surface and motion name in another.
   'cancel-01': ['closeFind', 'Close find', 'Close', 'Stays open until you stop it'],
+  // Reset zoom is one action: Actual size in the View menu, zoomReset in
+  // the preview and diagram toolbars. Same search-focus shape everywhere.
+  'search-focus': ['actualSize', 'zoomReset'],
   'link-square-02': ['openBrowser', 'Open in browser'],
   'git-branch-plus': ['forkThread', 'Fork thread…'],
   'arrow-data-transfer-horizontal': ['handoff', 'Continue on another machine…'],
