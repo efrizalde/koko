@@ -22,7 +22,7 @@ import { isWindowFocused } from '../shell/window.ts'
 import { focusPull } from './actions/store.ts'
 import { prCall } from './client.ts'
 import { getState, machineOfProjectId } from '../state.ts'
-import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, quietEndsAt, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, followKey, githubRateLimitPauseMs, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowEventKind, type FollowEventPrefs, type FollowRecord, type FollowTarget, type QuietHours } from './followModel.ts'
 import { load, save } from './persist.ts'
 
 const KEY = 'pulls.following'
@@ -37,6 +37,8 @@ const listeners = new Set<() => void>()
 const failures = new Map<string, number>()
 const dueAt = new Map<string, number>()
 const unreachable = new Set<string>()
+/** Head last given a short mergeability recheck, so an unknown state rechecks once, not every few seconds. */
+const unknownRechecked = new Map<string, string>()
 const targets = new Map<string, FollowTarget>()
 let timer: ReturnType<typeof setTimeout> | null = null
 /** Background reads pause until this time while a GitHub rate limit holds. */
@@ -148,6 +150,7 @@ export function autoFollowPull(projectId: string, pull: { number: number; title:
 export function unfollowPull(target: FollowTarget) {
   failures.delete(followKey(target))
   unreachable.delete(followKey(target))
+  unknownRechecked.delete(followKey(target))
   dueAt.delete(followKey(target))
   write(read().filter(record => followKey(record) !== followKey(target)))
   schedule()
@@ -231,10 +234,19 @@ async function check(record: FollowRecord) {
   }
   failures.delete(key)
   unreachable.delete(key)
-  dueAt.set(key, Date.now() + followDelayMs(0))
   // Unfollowed while the read was in flight: the answer is no longer wanted.
   if (!isFollowing(record)) return
-  const signature = signatureOf(detail)
+  const raw = signatureOf(detail)
+  const signature = withKnownMergeState(record.signature, raw)
+  // Mergeability still calculating: recheck once shortly for this head,
+  // then back to the normal minute so a stuck unknown cannot spend quota.
+  if (mergeUnknown(raw) && unknownRechecked.get(key) !== raw.head) {
+    unknownRechecked.set(key, raw.head)
+    dueAt.set(key, Date.now() + 15_000)
+  } else {
+    if (!mergeUnknown(raw)) unknownRechecked.delete(key)
+    dueAt.set(key, Date.now() + followDelayMs(0))
+  }
   const events = filterFollowEvents(followEvents(record.signature, signature), readEventPrefs())
   const next = { ...record, title: detail.pull_request.title, url: detail.pull_request.url, signature }
   write(followEnded(signature)

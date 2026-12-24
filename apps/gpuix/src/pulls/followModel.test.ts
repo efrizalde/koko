@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { PrDetailResult } from '../../../../packages/koko-client/src/types.ts'
-import { filterFollowEvents, followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, inQuietHours, quietEndsAt, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
+import { filterFollowEvents, followDelayMs, followEnded, followEvents, githubRateLimitPauseMs, inQuietHours, mergeUnknown, quietEndsAt, withKnownMergeState, readAutoFollow, readFollowEventPrefs, readFollows, readQuietHours, signatureOf, withAutoFollow, type FollowRecord, type FollowSignature } from './followModel.ts'
 
 const sig = (partial: Partial<FollowSignature> = {}): FollowSignature => ({
   state: 'OPEN', draft: false, head: 'abc', failing: [], review: '', comments: 2, conflict: false, mergeState: 'BLOCKED', ...partial,
@@ -121,4 +121,23 @@ test('a rate limit pauses polling until its reset, other failures do not', () =>
   expect(githubRateLimitPauseMs(new Error('gh pr list: API rate limit exceeded. Rate limit will reset at 2026-12-20T23:00:00Z.'), now)).toBe(Date.parse('2026-12-20T23:00:00Z') - now)
   expect(githubRateLimitPauseMs(new Error('gh pr list: HTTP 403: Resource not accessible'), now)).toBeNull()
   expect(githubRateLimitPauseMs(new Error('gh pr list: please run: gh auth login'), now)).toBeNull()
+})
+
+test('unknown mergeability keeps the last known conflict and announces nothing twice', () => {
+  const unknown = signatureOf(detail({ mergeable: 'UNKNOWN' }))
+  expect(mergeUnknown(unknown)).toBe(true)
+  expect(mergeUnknown(signatureOf(detail({ mergeable: 'MERGEABLE', merge_state_status: 'CLEAN' })))).toBe(false)
+  const conflicting = sig({ conflict: true, mergeState: 'DIRTY' })
+  const carried = withKnownMergeState(conflicting, { ...unknown, mergeState: 'UNKNOWN' })
+  expect(carried).toMatchObject({ conflict: true, mergeState: 'DIRTY', mergeUnknown: true })
+  expect(followEvents(conflicting, carried)).toEqual([])
+  // The next known read still conflicting is the same conflict, not a new one.
+  expect(followEvents(carried, conflicting)).toEqual([])
+  // Unknown alone never announces a conflict or readiness.
+  expect(followEvents(sig(), sig({ conflict: true, mergeState: 'UNKNOWN' }))).toEqual([])
+  expect(followEvents(sig({ mergeState: 'CLEAN' }), sig({ mergeState: 'UNKNOWN' }))).toEqual([])
+  // A conflict first seen after an unknown baseline announces once.
+  expect(followEvents(carried, sig({ conflict: true, mergeState: 'DIRTY', head: 'def' }))).toEqual([])
+  expect(followEvents(withKnownMergeState(null, unknown), conflicting))
+    .toEqual([{ kind: 'conflict', text: 'Now has conflicts' }])
 })
