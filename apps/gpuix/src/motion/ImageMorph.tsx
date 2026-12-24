@@ -329,11 +329,14 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
         </>}
         <ZoomHud controller={zoom} compact={bar.width < 520} testId={`${testId}-zoom`} />
         <ImageActions source={src} label={label} marked={size && history.marks.length ? () => burnedImage(src, size, history.marks) : undefined} />
-        {size && <Tip label={marking ? 'Stop marking' : 'Mark up'} side="bottom" size={28}>
+        {/* The Tip root carries the placement: an absolute child would anchor
+            to the Tip wrapper in the bar flow, not to the bar itself. */}
+        {size && <Tip label={marking ? 'Stop marking' : 'Mark up'} side="bottom" size={28}
+          rootStyle={{ position: 'absolute', top: 10, right: onOpenInTab ? 140 : 108 }}>
           <div testId={`${testId}-mark-up`} role="button" aria-label={marking ? 'Stop marking' : 'Mark up'} aria-pressed={marking || undefined} tabIndex={0}
             onClick={() => setMarking(m => !m)}
             onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setMarking(m => !m) }}
-            style={{ position: 'absolute', top: 10, right: onOpenInTab ? 140 : 108, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 8, cursor: 'pointer', backgroundColor: marking ? t.buttonTertiaryHover : undefined, hover: { backgroundColor: t.buttonTertiaryHover } }}>
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 8, cursor: 'pointer', backgroundColor: marking ? t.buttonTertiaryHover : undefined, hover: { backgroundColor: t.buttonTertiaryHover } }}>
             <Icon source={MARK_UP} size={14} color={marking ? t.text : t.iconSecondary} />
           </div>
         </Tip>}
