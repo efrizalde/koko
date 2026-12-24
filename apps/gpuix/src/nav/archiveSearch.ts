@@ -1,5 +1,6 @@
 // The archive search's pure logic (`Archived.tsx` draws it): the filters a
 // reader composes, the `threads.search` call they make, and why a hit matched.
+import { searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import type { ThreadSearchHit, ThreadsSearchParams } from '../../../../packages/koko-client/src/types.ts'
 
 export type ArchiveDateRange = 'any' | 'week' | 'month' | 'quarter'
@@ -45,9 +46,9 @@ export function archiveSearchParams(filters: ArchiveFilters, projectId: string, 
 
 /** Why a hit is in the results: its title matched, or a message did (the snippet says which). */
 export function matchReason(hit: ThreadSearchHit, query: string): 'title' | 'message' | null {
-  const q = query.trim().toLowerCase()
-  if (!q) return null
-  if (hit.thread.title.toLowerCase().includes(q)) return 'title'
+  if (!query.trim()) return null
+  // Same matching as retrieval: the phrase, or every word, in the title.
+  if (searchTextMatch(hit.thread.title, query)) return 'title'
   return hit.snippet ? 'message' : null
 }
 

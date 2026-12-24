@@ -33,6 +33,9 @@ test('a hit says whether its title or a message matched', () => {
   expect(matchReason(hit('Something else', '…a needle in the log…'), 'needle')).toBe('message')
   expect(matchReason(hit('Something else'), 'needle')).toBeNull()
   expect(matchReason(hit('Needle'), '')).toBeNull()
+  expect(matchReason(hit('beta notes on alpha', 'alpha in a message'), 'alpha beta')).toBe('title')
+  expect(matchReason(hit('beta only', 'alpha in a message'), 'alpha beta')).toBe('message')
+  expect(matchReason(hit('Café notes', 'x'), 'cafe')).toBe('title')
 })
 
 test('the empty state knows whether filters narrowed anything', () => {
