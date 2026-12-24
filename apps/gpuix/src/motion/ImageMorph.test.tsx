@@ -142,6 +142,28 @@ test('marking up: tools open, a drag marks, copy carries the mark, Escape exits 
   h.root.unmount()
 })
 
+// #1662 third slice: the crop frame auto frames the marks, then its corners
+// drag by hand and the frame the region copies follows.
+test('marking up: crop frame corners drag to adjust the region', () => {
+  const h = harness()
+  h.render(<ImageViewer testId="viewer" src={image} label="icon.png" from={null} source={() => null} onClose={() => {}} />)
+  h.fire('viewer-mark-up', { eventType: 'click' })
+  h.fire('image-markup-rect', { eventType: 'click' })
+  h.fire('image-markup-overlay', { eventType: 'mouseDown', button: 0, x: 500, y: 350 })
+  h.fire('image-markup-overlay', { eventType: 'mouseMove', pressedButton: 0, x: 650, y: 500 })
+  h.fire('image-markup-overlay', { eventType: 'mouseUp' })
+  h.fire('image-markup-crop', { eventType: 'click' })
+  const before = h.props('image-markup-crop-frame')['aria-label'] as string
+  expect(before).toContain('Crop frame at x ')
+  // Drag from inside the frame: the whole frame moves with the pointer.
+  h.fire('image-markup-overlay', { eventType: 'mouseDown', button: 0, x: 575, y: 425 })
+  h.fire('image-markup-overlay', { eventType: 'mouseMove', pressedButton: 0, x: 625, y: 475 })
+  h.fire('image-markup-overlay', { eventType: 'mouseUp' })
+  expect(h.props('image-markup-crop-frame')['aria-label']).not.toBe(before)
+  expect(h.id('image-markup-copy-region')).toBeGreaterThan(0)
+  h.root.unmount()
+})
+
 // #1662 second slice: numbered markers and text labels place on a click, and
 // the select tool moves and deletes one mark at a time.
 test('marking up: number and text place on click, select deletes one mark', () => {
