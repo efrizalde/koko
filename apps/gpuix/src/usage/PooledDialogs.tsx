@@ -96,6 +96,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
   const [output, setOutput] = useState('')
   const [cacheRead, setCacheRead] = useState('')
   const [cacheWrite, setCacheWrite] = useState('')
+  const [cacheWrite1h, setCacheWrite1h] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -119,8 +120,10 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     const price: ModelPrice = { model: model.trim(), input_per_million: inputPrice, output_per_million: outputPrice }
     const read = parsePrice(cacheRead)
     const write = parsePrice(cacheWrite)
+    const write1h = parsePrice(cacheWrite1h)
     if (read !== null) price.cache_read_per_million = read
     if (write !== null) price.cache_write_per_million = write
+    if (write1h !== null) price.cache_write_1h_per_million = write1h
     setPrices((current) => [...current.filter((entry) => entry.model !== price.model), price])
     setError(null)
   }
@@ -154,7 +157,7 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
       {prices.length > 0 && <div style={{ ...column, gap: 8 }}>
         {prices.map((price) => <div key={price.model} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
           <Label color={t.text} size={13} truncate>{price.model}</Label>
-          <Label color={t.textSecondary} size={12}>{`$${price.input_per_million} in · $${price.output_per_million} out${price.cache_read_per_million !== undefined ? ` · $${price.cache_read_per_million} cache read` : ''}${price.cache_write_per_million !== undefined ? ` · $${price.cache_write_per_million} cache write` : ''}`}</Label>
+          <Label color={t.textSecondary} size={12}>{`$${price.input_per_million} in · $${price.output_per_million} out${price.cache_read_per_million !== undefined ? ` · $${price.cache_read_per_million} cache read` : ''}${price.cache_write_per_million !== undefined ? ` · $${price.cache_write_per_million} cache write` : ''}${price.cache_write_1h_per_million !== undefined ? ` · $${price.cache_write_1h_per_million} cache write 1h` : ''}`}</Label>
           <Button testId={`usage-price-remove-${price.model}`} variant="ghost" onClick={() => setPrices((current) => current.filter((entry) => entry.model !== price.model))}>Remove</Button>
         </div>)}
       </div>}
@@ -165,8 +168,11 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
         <div style={{ ...row, gap: 8 }}>
           <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Input / 1M</Label><TextField label="Input / 1M" testId="usage-price-input" value={input} onChange={(value) => setInput(numeric(value))} placeholder="0.00" width={120} /></div>
           <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Output / 1M</Label><TextField label="Output / 1M" testId="usage-price-output" value={output} onChange={(value) => setOutput(numeric(value))} placeholder="0.00" width={120} /></div>
+        </div>
+        <div style={{ ...row, gap: 8 }}>
           <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache read / 1M</Label><TextField label="Cache read / 1M" testId="usage-price-cache-read" value={cacheRead} onChange={(value) => setCacheRead(numeric(value))} placeholder="Input price" width={140} /></div>
           <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write / 1M</Label><TextField label="Cache write / 1M" testId="usage-price-cache-write" value={cacheWrite} onChange={(value) => setCacheWrite(numeric(value))} placeholder="Input price" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache write 1h / 1M</Label><TextField label="Cache write 1h / 1M" testId="usage-price-cache-write-1h" value={cacheWrite1h} onChange={(value) => setCacheWrite1h(numeric(value))} placeholder="Cache write" width={140} /></div>
         </div>
         <div style={row}><Button testId="usage-price-add" onClick={addPrice}>Add price</Button></div>
       </div>
