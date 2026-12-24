@@ -3802,8 +3802,9 @@ method!(TerminalsActivitySet, "terminals.activity.set", Some(Scope::TerminalOper
 
 /// One command recorded from a terminal on this machine (#113). History never
 /// leaves the machine that recorded it. `display_command` is the masked form
-/// lists show when `secret_like` is set; `command` is the text as typed, for
-/// the local insert/run actions.
+/// lists show when `secret_like` is set, and `command` then holds that same
+/// masked form: secret-looking text is never stored or sent. Otherwise
+/// `command` is the text as typed, for the local insert/run actions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandHistoryEntry {
     pub id: i64,
