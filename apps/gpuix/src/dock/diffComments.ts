@@ -90,10 +90,31 @@ export function parseStoredDiffComments(value: unknown): Record<string, DiffComm
 
 const lineNo = (line: DiffLine, side: DiffCommentSide) => (side === 'new' ? line.newNo : line.oldNo)
 
-/** Every line of one file in a patch, in patch order. */
+/**
+ * Every line of one file in a patch, in patch order. A per-file patch is
+ * the fallback when its header path differs from the comment path (a group
+ * thread prefixes the repository, the patch does not). A multi-file patch
+ * with no matching file quotes nothing: borrowing another file's lines
+ * would re-point a comment at code the user never saw.
+ */
 export function patchLines(patch: string, path: string): DiffLine[] {
-  const file = parseUnifiedDiff(patch).find((f) => f.path === path) ?? parseUnifiedDiff(patch)[0]
+  const files = parseUnifiedDiff(patch)
+  const file = files.find((f) => f.path === path) ?? (files.length === 1 ? files[0] : undefined)
   return file ? file.hunks.flatMap((hunk) => hunk.lines) : []
+}
+
+/**
+ * Where a comment path lands when a patch renames its file, else null. A
+ * group thread prefixes the repository on the comment path while the patch
+ * header does not, so the prefix carries over to the new path.
+ */
+export function renamedCommentPath(commentPath: string, patch: string): string | null {
+  const file = parseUnifiedDiff(patch).find(
+    (f) => f.oldPath && (commentPath === f.oldPath || commentPath.endsWith(`/${f.oldPath}`)),
+  )
+  if (!file?.oldPath) return null
+  const next = commentPath.slice(0, commentPath.length - file.oldPath.length) + file.path
+  return next !== commentPath ? next : null
 }
 
 /**
@@ -143,25 +164,30 @@ const sameQuote = (a: readonly QuotedLine[], b: readonly QuotedLine[]) =>
  * re-pointing it at code the user never saw.
  */
 export function reanchorComment(comment: DiffComment, patch: string): DiffComment {
-  if (!comment.quoted.length) return { ...comment, stale: true }
-  const atRange = quoteRange(patch, comment.path, comment.side, comment.startLine, comment.endLine)
-  if (sameQuote(atRange, comment.quoted)) return comment.stale ? { ...comment, stale: false } : comment
-  const lines = patchLines(patch, comment.path).filter((line) => lineNo(line, comment.side) != null)
+  // A rename keeps the file, so the comment follows it to the new path and
+  // revalidates there. Without this the comment stays anchored to a path
+  // no file has, never revalidates, and never shows under its file again.
+  const renamedPath = renamedCommentPath(comment.path, patch)
+  const base = renamedPath ? { ...comment, path: renamedPath } : comment
+  if (!base.quoted.length) return { ...base, stale: true }
+  const atRange = quoteRange(patch, base.path, base.side, base.startLine, base.endLine)
+  if (sameQuote(atRange, base.quoted)) return base.stale ? { ...base, stale: false } : base
+  const lines = patchLines(patch, base.path).filter((line) => lineNo(line, base.side) != null)
   const matches: number[] = []
-  for (let i = 0; i + comment.quoted.length <= lines.length; i++) {
-    const window = lines.slice(i, i + comment.quoted.length)
+  for (let i = 0; i + base.quoted.length <= lines.length; i++) {
+    const window = lines.slice(i, i + base.quoted.length)
     // The block must be contiguous in the side's numbering, not stitched
     // across hunks that happen to hold the same text.
-    const contiguous = window.every((line, j) => j === 0 || lineNo(line, comment.side) === lineNo(window[j - 1]!, comment.side)! + 1)
-    if (contiguous && sameQuote(window, comment.quoted)) matches.push(lineNo(window[0]!, comment.side)!)
+    const contiguous = window.every((line, j) => j === 0 || lineNo(line, base.side) === lineNo(window[j - 1]!, base.side)! + 1)
+    if (contiguous && sameQuote(window, base.quoted)) matches.push(lineNo(window[0]!, base.side)!)
   }
   if (matches.length === 1) {
     const startLine = matches[0]!
     // Keep the range width: a truncated quote holds fewer lines than the
     // range spans, and shrinking the range would hide the truncation.
-    return { ...comment, startLine, endLine: startLine + (comment.endLine - comment.startLine), stale: false }
+    return { ...base, startLine, endLine: startLine + (base.endLine - base.startLine), stale: false }
   }
-  return comment.stale ? comment : { ...comment, stale: true }
+  return base.stale && base === comment ? base : { ...base, stale: true }
 }
 
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
