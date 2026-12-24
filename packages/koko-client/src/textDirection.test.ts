@@ -22,6 +22,19 @@ test("code and URLs do not count toward the decision", () => {
   expect(majorityDirection("[הקישור](https://example.com/english) כאן")).toBe("rtl");
 });
 
+test("fenced code and display math do not count toward the decision", () => {
+  const code = "const message = buildTheWholeEnglishSentence();\nreturn message;";
+  expect(majorityDirection(`مرحبا بالعالم\n\n\`\`\`ts\n${code}\n\`\`\``)).toBe("rtl");
+  // A tilde fence with words after the marker is still a fence.
+  expect(majorityDirection(`שלום עולם\n\n~~~text some english words here\n${code}\n~~~`)).toBe("rtl");
+  // An unclosed fence runs to the end while a draft is being typed.
+  expect(majorityDirection(`مرحبا بالعالم\n\n\`\`\`\n${code}`)).toBe("rtl");
+  expect(majorityDirection("مرحبا بالعالم $$\\frac{english}{words}$$ الآن")).toBe("rtl");
+  // The rule is symmetric: Arabic inside a fence does not flip English prose.
+  expect(majorityDirection("Ship it on Friday\n\n```\nمرحبا بالعالم مرحبا بالعالم\n```")).toBe("ltr");
+  expect(majorityDirection(`\`\`\`\n${code}\n\`\`\``)).toBeNull();
+});
+
 test("no letters, or an even split, decides nothing", () => {
   expect(majorityDirection("")).toBeNull();
   expect(majorityDirection("123 · 2026-12-21")).toBeNull();
