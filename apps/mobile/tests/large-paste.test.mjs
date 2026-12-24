@@ -149,5 +149,5 @@ test("a seeded text at the threshold folds, a small seed stays inline", () => {
   assert.equal(foldableSeed("quote this"), null);
   // The threshold counts UTF-8 bytes for seeds too.
   assert.equal(foldableSeed("é".repeat(LARGE_PASTE_BYTES / 2)).bytes, LARGE_PASTE_BYTES);
-  assert.equal(foldableSeed("line\n".repeat(LARGE_PASTE_BYTES / 5)).lines, LARGE_PASTE_BYTES / 5 + 1);
+  assert.equal(foldableSeed("line\n".repeat(820)).lines, 821);
 });
