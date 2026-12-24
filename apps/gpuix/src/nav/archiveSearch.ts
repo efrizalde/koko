@@ -1,6 +1,6 @@
 // The archive search's pure logic (`Archived.tsx` draws it): the filters a
 // reader composes, the `threads.search` call they make, and why a hit matched.
-import { searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
+import { foldSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import type { ThreadSearchHit, ThreadsSearchParams } from '../../../../packages/koko-client/src/types.ts'
 
 export type ArchiveDateRange = 'any' | 'week' | 'month' | 'quarter'
@@ -49,7 +49,19 @@ export function matchReason(hit: ThreadSearchHit, query: string): 'title' | 'mes
   if (!query.trim()) return null
   // Same matching as retrieval: the phrase, or every word, in the title.
   if (searchTextMatch(hit.thread.title, query)) return 'title'
-  return hit.snippet ? 'message' : null
+  // Widest tier: some words matched somewhere. The snippet is only the
+  // reason when it holds a query term (or identifier part); a fallback
+  // latest-message snippet must not pose as the match. Punctuation-only
+  // queries have no terms, so the phrase itself is the needle.
+  const prepared = prepareSearchQuery(query)
+  const needles = [...new Set([...prepared.terms, ...prepared.parts])]
+  if (!needles.length && prepared.folded) needles.push(prepared.folded)
+  const holds = (text: string) => {
+    const folded = foldSearchText(text)
+    return needles.some((needle) => folded.includes(needle))
+  }
+  if (hit.snippet && holds(hit.snippet)) return 'message'
+  return holds(hit.thread.title) ? 'title' : null
 }
 
 /** Whether any filter narrows the plain archive list (the empty state says which kind of empty it is). */

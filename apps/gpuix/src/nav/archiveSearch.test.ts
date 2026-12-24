@@ -36,6 +36,10 @@ test('a hit says whether its title or a message matched', () => {
   expect(matchReason(hit('beta notes on alpha', 'alpha in a message'), 'alpha beta')).toBe('title')
   expect(matchReason(hit('beta only', 'alpha in a message'), 'alpha beta')).toBe('message')
   expect(matchReason(hit('Café notes', 'x'), 'cafe')).toBe('title')
+  // Widest tier: one title word matched, the snippet is an unrelated
+  // latest message. The row reads as a title match, not a message one.
+  expect(matchReason(hit('Installer size audit', 'latest message about lunch'), 'installer windows')).toBe('title')
+  expect(matchReason(hit('Something else', 'latest message about lunch'), 'installer windows')).toBeNull()
 })
 
 test('the empty state knows whether filters narrowed anything', () => {
