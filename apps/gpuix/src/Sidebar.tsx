@@ -25,7 +25,7 @@ import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { arrivingRows, markDisclosure, rowHeight } from './sidebar/motion.tsx'
 import { useIconMotion, type IconMotion } from './motion/iconMotion.ts'
-import { Rise } from './motion/kit.tsx'
+import { enterTransform, Rise } from './motion/kit.tsx'
 import { ARRIVAL_LEAD, TreeMotion, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
@@ -89,7 +89,7 @@ function childLayoutSelector() {
 const LAUNCH_MS = 3000
 const surfaceEnters = () => performance.now() > LAUNCH_MS && !getNav().keyboardNav && !getNav().panelInstant
 
-export function Sidebar() {
+export function Sidebar({ returning = false }: { returning?: boolean }) {
   const allProjects = useApp((s) => s.projects)
   const allThreads = useApp((s) => s.threads)
   const chosen = useNav((s) => s.machineFilter)
@@ -466,7 +466,9 @@ export function Sidebar() {
   const keyboardNav = useNav((s) => s.keyboardNav)
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
-  const [enter] = useState(surfaceEnters)
+  // After Settings the panel is already at full width. Include the header and
+  // footer in one entrance instead of snapping them in around the rising rows.
+  const [enter] = useState(() => returning ? 'panel' : surfaceEnters() ? 'rows' : null)
   // The below-the-fold pill (#50): waiting threads below the viewport take
   // precedence over unread ones; it tracks rows entering and leaving both
   // sets live and disappears when none remain below.
@@ -483,7 +485,8 @@ export function Sidebar() {
   }, [entries, rows, visibleKeys, unread, manualRecord, attentionDismissals, pending, attentionNow])
 
   return (
-    <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+    <div paintTransform={enter === 'panel' ? enterTransform('surface') : undefined}
+      onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <div style={{ display: 'flex', alignItems: 'center', paddingTop: 8, paddingBottom: 4, paddingLeft: 6, paddingRight: 8 }}>
         <MachineFilter />
         {currentPlan && (
@@ -512,7 +515,7 @@ export function Sidebar() {
         />
         <NotificationBell />
       </div>
-      <Rise kind="surface" play={enter} style={{ flexGrow: 1, minHeight: 0 }}>
+      <Rise kind="surface" play={enter === 'rows'} style={{ flexGrow: 1, minHeight: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 6 }}>
         <PrimaryAction
           icon={N.newThread}
@@ -529,7 +532,7 @@ export function Sidebar() {
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
         <SidebarMachines.Provider value={machineNames}>
-          <StickyViewport key={sidebarView} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
+          <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
         </SidebarMachines.Provider>
         {belowFold && (
           <div
@@ -565,6 +568,7 @@ export function Sidebar() {
 
 /** Clips the sticky header's footprint out of the list without resizing the virtual list. */
 function StickyViewport({
+  returning,
   entries,
   list,
   box,
@@ -573,6 +577,7 @@ function StickyViewport({
   rowForKey,
   onReturn,
 }: {
+  returning: boolean
   entries: SidebarWindowEntry[]
   list: PublicInstance | null
   box: PublicInstance | null
@@ -589,7 +594,7 @@ function StickyViewport({
     <>
       <div style={{ position: 'absolute', left: 0, right: 0, top: clip, bottom: 0, overflow: 'hidden' }}>
         <div style={{ position: 'absolute', left: 0, right: 0, top: -clip, bottom: 0, display: 'flex', flexDirection: 'column' }}>
-          <SidebarWindow list={list} box={box} setList={setList} onVisible={onVisible} onSticky={setSticky} entries={entries} />
+          <SidebarWindow returning={returning} list={list} box={box} setList={setList} onVisible={onVisible} onSticky={setSticky} entries={entries} />
         </div>
       </div>
       {active && clip > 0 && (

@@ -2,6 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { observeElementBounds } from '../native/layout.ts'
 import { listScrollTop, OBSERVED_SCROLL } from '../native/listScroll.ts'
+import { enterTransform } from '../motion/kit.tsx'
 import { startupMark } from '../perf/startup.ts'
 import { SparseRetention, sparseIndices, useSparseList } from '../kit/sparseList.tsx'
 import { pixelWindowRange } from './windowRange.ts'
@@ -54,8 +55,9 @@ export function stickyHeaderAt(entries: readonly SidebarWindowEntry[], top: read
 
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
-export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
+export const SidebarWindow = memo(function SidebarWindow({ entries, returning, list, box, setList, onVisible, onSticky }: {
   entries: SidebarWindowEntry[]
+  returning?: boolean
   list: PublicInstance | null
   box: PublicInstance | null
   setList: (node: PublicInstance | null) => void
@@ -64,6 +66,9 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
   onSticky?: (sticky: StickyHeaderState) => void
 }) {
   const renderer = useGpuixRequired()
+  // Only the initial screen participates. Sparse remounts while scrolling
+  // and rows inserted after the return must appear at rest.
+  const [entrances] = useState(() => returning ? new Map(entries.slice(0, 20).map((entry, index) => [entry.key, index])) : null)
   const live = useRef({ entries, list, viewport: 820 })
   live.current.entries = entries; live.current.list = list
   const [viewport, setViewport] = useState(820)
@@ -152,14 +157,14 @@ export const SidebarWindow = memo(function SidebarWindow({ entries, list, box, s
     ref={setList} testId="thread-list" overdraw={Number(process.env.KOKO_OVERDRAW ?? 128)}
     onVisibleRange={() => sync()}
     style={{ flexGrow: 1, minHeight: 0 }}>
-    {indices.map(index => { const entry = entries[index]!; return <SidebarSlot key={entry.key} rowKey={entry.key} height={entry.height}
+    {indices.map(index => { const entry = entries[index]!; return <SidebarSlot key={entry.key} entrance={entrances?.get(entry.key)} rowKey={entry.key} height={entry.height}
       mounted={sparse || process.env.KOKO_SIDEBAR_WINDOW === '0' || !!entry.pinned || entry.height === null || (index >= window.start && index < window.end)}
       sync={sync} observe={observeRows} render={entry.render} /> })}
   </virtual-list></SparseRetention.Provider>
 })
 
-const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, observe, render }: {
-  rowKey: string; height: number | null; mounted: boolean
+const SidebarSlot = memo(function SidebarSlot({ rowKey, entrance, height, mounted, sync, observe, render }: {
+  rowKey: string; entrance?: number; height: number | null; mounted: boolean
   sync: (frame?: number) => void; observe: boolean; render: (firstMount: boolean) => ReactNode
 }) {
   const renderer = useGpuixRequired()
@@ -174,6 +179,7 @@ const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, o
   }, [])
   const keep = mounted || held || leases > 0
   useLayoutEffect(() => { retention?.retain(rowKey, held || leases > 0); return () => retention?.retain(rowKey, false) }, [retention, rowKey, held, leases])
+  const [paint] = useState(() => entrance !== undefined && !retention?.visited.has(rowKey) ? enterTransform('sidebarRow', entrance) : undefined)
   const lifetime = useRef({ mounted: false, count: retention?.visited.has(rowKey) ? 1 : 0 })
   if (keep && !lifetime.current.mounted) { lifetime.current.count++; retention?.visited.add(rowKey) }
   lifetime.current.mounted = keep
@@ -183,7 +189,7 @@ const SidebarSlot = memo(function SidebarSlot({ rowKey, height, mounted, sync, o
     // bounds still advance; every observer shares this one logical-anchor read.
     return observeElementBounds(renderer, node.current.id, ({ frame }) => sync(frame))
   }, [renderer, keep, sync, observe])
-  return <div ref={node} testId={`sidebar-slot:${rowKey}`} style={{ width: '100%', flexShrink: 0, ...(!keep && height !== null ? { height } : {}) }}>
+  return <div ref={node} paintTransform={paint} testId={`sidebar-slot:${rowKey}`} style={{ width: '100%', flexShrink: 0, ...(!keep && height !== null ? { height } : {}) }}>
     {keep ? <RowLease.Provider value={acquire}>{render(lifetime.current.count === 1)}</RowLease.Provider> : null}
   </div>
 })

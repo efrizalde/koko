@@ -46,7 +46,7 @@ import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } 
 import { IconButton } from '../kit/IconButton.tsx'
 import type { IconMotion } from '../motion/iconMotion.ts'
 import { callThread, getState, set, threadClientOrNull, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
-import { ink, Label, LOGO_SVG, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { ink, Label, LOGO_SVG, ProviderMark, useTheme } from '../ui.tsx'
 import { archiveThread, togglePin, updateThread } from './actions.ts'
 import { SnoozeMenuItems } from '../sidebar/snoozeMenu.tsx'
 import { N } from './glyphs.ts'
@@ -58,7 +58,6 @@ import { parentMachineOf } from './remoteChildren.ts'
 import { providerLabel } from '../sidebar/model.ts'
 import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
 import { drawerSlide, fadeTo } from '../shell/motion.ts'
-import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
@@ -124,13 +123,11 @@ function ChromeIcon({
   )
 }
 
-export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; panelSlideOpen: boolean }) {
+export function TitleBar({ panelOpen, panelSlideOpen, instant }: { panelOpen: boolean; panelSlideOpen: boolean; instant: boolean }) {
   const splitRoot = useSplitRoot()
   const t = useTheme()
   const page = useNav((s) => s.page)
   const settingsOpen = useNav((s) => s.settingsOpen)
-  const instant = useNav((s) => s.panelInstant)
-  const panelMs = usePanelDurationMs()
   const { canBack, canForward } = useNavigationAvailability()
   const sidebarWidth = useSidebarWidth()
   const resizing = useSidebarDragging()
@@ -159,7 +156,7 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
           <div style={{ width: 1, height: 16, marginLeft: DIVIDER_GAP, marginRight: DIVIDER_GAP, backgroundColor: ink(t, 0.18) }} />
         )}
         {showNavigation && (
-          <NavSwap panelOpen={panelOpen} instant={REDUCED_MOTION || instant}>
+          <NavSwap panelOpen={panelOpen} instant={instant}>
             {panelOpen ? (
               <>
                 <ChromeIcon icon={N.arrowLeft} motion="back" label="Back" tooltip={`Back (${SHORTCUT.back})`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
@@ -190,7 +187,7 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
           windowDrag
           initial={false}
           animate={{ left: titleStart }}
-          transition={REDUCED_MOTION || instant || resizing || panelMs === 0 ? { duration: 0 } : drawerSlide(panelSlideOpen)}
+          transition={instant || resizing ? { duration: 0 } : drawerSlide(panelSlideOpen)}
           style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: page === 'notes' ? 0 : 20, paddingRight: 12 }}
         >
           {!settingsOpen && page === 'home' && <ThreadHeader />}
