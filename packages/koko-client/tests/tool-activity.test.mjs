@@ -545,6 +545,7 @@ test("tool targets name the files, command or query a chip shows", () => {
 
 test("line counts of an edit skip the lines both sides share", () => {
   assert.deepEqual(toolLineCounts(call("Edit", { file_path: "a", old_string: "a\nb\nc", new_string: "a\nB\nc\nd" })), { additions: 2, deletions: 1 })
+  assert.deepEqual(toolLineCounts(call("Edit", { input: { arguments: { file_path: "a", old_string: "old", new_string: "new\nline" } } })), { additions: 2, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("MultiEdit", { file_path: "a", edits: [{ old_string: "x", new_string: "y" }, { old_string: "", new_string: "z\nw" }] })), { additions: 3, deletions: 1 })
   assert.deepEqual(toolLineCounts(call("Write", { file_path: "a", content: "one\ntwo\n" })), { additions: 2, deletions: 0 })
   assert.deepEqual(toolLineCounts(call("apply_patch", { changes: [{ path: "a", diff: "--- a\n+++ a\n@@\n-old\n+new\n+more\n ctx" }] })), { additions: 2, deletions: 1 })

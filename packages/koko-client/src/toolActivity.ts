@@ -2130,25 +2130,25 @@ export function toolLineCounts(call: ToolCall): { additions: number; deletions: 
     }
     found = true
   }
-  const record = inputRecords(call.input)[0]
-  if (!record) return null
   const text = (value: unknown) => (typeof value === "string" ? value : undefined)
-  const edits = Array.isArray(record.edits) ? record.edits.map((edit) => asRecord(edit)).filter((edit): edit is JsonRecord => !!edit) : [record]
-  for (const edit of edits) {
-    const before = text(edit.old_string) ?? text(edit.oldString)
-    const after = text(edit.new_string) ?? text(edit.newString)
-    if (before !== undefined || after !== undefined) pair(before ?? "", after ?? "")
-  }
-  if (!found && text(record.content) !== undefined && toolLine(call).kind === "write") pair("", text(record.content)!.replace(/\n$/, ""))
-  if (!found && Array.isArray(record.changes))
-    for (const change of record.changes) {
-      const entry = asRecord(change)
-      const diff = entry && (text(entry.diff) ?? text(entry.unified_diff) ?? text(entry.patch))
-      if (diff) patch(diff)
-      else if (entry && text(entry.content) !== undefined) pair("", text(entry.content)!.replace(/\n$/, ""))
+  for (const record of inputRecords(call.input)) {
+    const edits = Array.isArray(record.edits) ? record.edits.map((edit) => asRecord(edit)).filter((edit): edit is JsonRecord => !!edit) : [record]
+    for (const edit of edits) {
+      const before = text(edit.old_string) ?? text(edit.oldString)
+      const after = text(edit.new_string) ?? text(edit.newString)
+      if (before !== undefined || after !== undefined) pair(before ?? "", after ?? "")
     }
-  if (!found && typeof record.patch === "string") patch(record.patch)
-  if (!found && typeof record.input === "string" && /^\*\*\* Begin Patch/m.test(record.input)) patch(record.input)
+    if (!found && text(record.content) !== undefined && toolLine(call).kind === "write") pair("", text(record.content)!.replace(/\n$/, ""))
+    if (!found && Array.isArray(record.changes))
+      for (const change of record.changes) {
+        const entry = asRecord(change)
+        const diff = entry && (text(entry.diff) ?? text(entry.unified_diff) ?? text(entry.patch))
+        if (diff) patch(diff)
+        else if (entry && text(entry.content) !== undefined) pair("", text(entry.content)!.replace(/\n$/, ""))
+      }
+    if (!found && typeof record.patch === "string") patch(record.patch)
+    if (!found && typeof record.input === "string" && /^\*\*\* Begin Patch/m.test(record.input)) patch(record.input)
+  }
   return found ? { additions, deletions } : null
 }
 
