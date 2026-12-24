@@ -35,6 +35,10 @@ import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { useWebOcclusion } from '../native/web-occlusion.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { useZoomController, useZoomSnapshot, ZoomHud, ZoomSurface } from './ZoomSurface.tsx'
+import { burnedImage, MarkupOverlay, MarkupToolbar } from './ImageMarkup.tsx'
+import { addMark, EMPTY_MARKS, MARK_COLORS, MARK_WIDTHS, redoMark, undoMark, type MarkHistory, type MarkKind } from './imageMarkup.ts'
+import { isPrimary } from '../platform/keys.ts'
+import { Tip } from '../nav/overlay.tsx'
 import type { ZoomController } from './zoomController.ts'
 
 export type Rect = { x: number; y: number; width: number; height: number }
@@ -177,6 +181,7 @@ export interface ImageViewerProps {
 
 /** The open preview: scrim, toolbar and the morphing image, on its own top layer. */
 const OPEN_TAB = glyph('square-arrow-expand-01')
+const MARK_UP = glyph('pen-01')
 
 export function ImageViewer({ src, label, gallery, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
   useEffect(() => {
@@ -200,10 +205,20 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
   // Gallery navigation swaps the picture under the same preview: the new one opens fitted, never at the old zoom.
   const galleryIndex = gallery?.index
   const shownGalleryIndex = useRef(galleryIndex)
+  // Marks (#1662): local to this preview, gone when it closes or the gallery moves.
+  const [marking, setMarking] = useState(false)
+  const [tool, setTool] = useState<MarkKind>('pen')
+  const [ink, setInk] = useState<string>(MARK_COLORS[0])
+  const [inkWidth, setInkWidth] = useState<number>(MARK_WIDTHS[1])
+  const [history, setHistory] = useState<MarkHistory>(EMPTY_MARKS)
+  const [marksHidden, setMarksHidden] = useState(false)
   useEffect(() => {
     if (galleryIndex === undefined || shownGalleryIndex.current === galleryIndex) return
     shownGalleryIndex.current = galleryIndex
     zoom.reset()
+    setMarking(false)
+    setHistory(EMPTY_MARKS)
+    setMarksHidden(false)
   }, [galleryIndex, zoom])
   const clip = canClip(renderer)
   // Every picture opens whole, so the thumbnail always matches it: a pointer open morphs (Reduce Motion fades).
@@ -272,7 +287,10 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           // Escape closes the preview, zoomed or not (Quick Look's rule; ⌘0 fits). The keys it takes stop here: the window's
           // handlers and the cards around the thumbnail must not see them (an empty composer's Escape cancels the agent's turn
           // while a request is pending, and the preview hands focus back to that composer as it closes).
-          if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close(true) }
+          if (e.key === 'escape' && marking && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); setMarking(false) }
+          else if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close(true) }
+          // Undo and redo marks while marking; elsewhere the keys stay the window's.
+          else if (marking && e.key === 'z' && isPrimary(e.modifiers)) { e.preventDefault(); e.stopPropagation?.(); setHistory(h => e.modifiers?.shift ? redoMark(h) : undoMark(h)) }
           // Gallery navigation (#173): ←/→ move between the group's images and stop here, like the zoom keys.
           else if (gallery && (e.key === 'left' || e.key === 'right')) { e.preventDefault(); e.stopPropagation?.(); if (e.key === 'left') gallery.onPrevious(); else gallery.onNext() }
           // ⌘+ ⌘− ⌘0 zoom the picture (`ZoomController.key`).
@@ -297,9 +315,12 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           <ZoomSurface controller={zoom} src={src} label={label} radius={PREVIEW_RADIUS} outline={outline} onBackdrop={() => close(false)} testId={`${testId}-zoom-surface`} />
         </div>
       </div>
+      {size && !closing && <MarkupOverlay controller={zoom} area={area} size={size} marks={history.marks}
+        marking={marking} hidden={marksHidden} tool={tool} color={ink} width={inkWidth}
+        onAdd={mark => setHistory(h => addMark(h, mark))} />}
       {/* After the image: the zoom room spans the whole area under the toolbar's top, so a toolbar drawn before it sat under
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
-      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: onOpenInTab ? 148 : 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: size ? (onOpenInTab ? 180 : 148) : (onOpenInTab ? 148 : 116), borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
         {gallery && gallery.count > 1 && <>
           <GalleryStep testId={`${testId}-previous`} label="Previous image" icon={N.arrowLeft} disabled={gallery.index <= 0} onStep={gallery.onPrevious} />
@@ -307,7 +328,15 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           <GalleryStep testId={`${testId}-next`} label="Next image" icon={N.arrowRight} disabled={gallery.index >= gallery.count - 1} onStep={gallery.onNext} />
         </>}
         <ZoomHud controller={zoom} compact={bar.width < 520} testId={`${testId}-zoom`} />
-        <ImageActions source={src} label={label} />
+        <ImageActions source={src} label={label} marked={size && history.marks.length ? () => burnedImage(src, size, history.marks) : undefined} />
+        {size && <Tip label={marking ? 'Stop marking' : 'Mark up'} side="bottom" size={28}>
+          <div testId={`${testId}-mark-up`} role="button" aria-label={marking ? 'Stop marking' : 'Mark up'} aria-pressed={marking || undefined} tabIndex={0}
+            onClick={() => setMarking(m => !m)}
+            onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setMarking(m => !m) }}
+            style={{ position: 'absolute', top: 10, right: onOpenInTab ? 140 : 108, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 8, cursor: 'pointer', backgroundColor: marking ? t.buttonTertiaryHover : undefined, hover: { backgroundColor: t.buttonTertiaryHover } }}>
+            <Icon source={MARK_UP} size={14} color={marking ? t.text : t.iconSecondary} />
+          </div>
+        </Tip>}
         {onOpenInTab && <div testId={`${testId}-open-tab`} role="button" aria-label="Open in tab" tabIndex={0} onClick={() => { onOpenInTab(); close(true) }}
           onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') { onOpenInTab(); close(true) } }}
           style={{ position: 'absolute', top: 10, right: 108, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover } }}>
@@ -319,6 +348,13 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
           <Icon source={N.x} size={14} color={t.iconSecondary} />
         </div>
       </div>
+      {marking && size && !closing && <div paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y + BAR + GAP, width: bar.width, display: 'flex', justifyContent: 'center' }}>
+        <MarkupToolbar src={src} size={size} marks={history.marks} tool={tool} color={ink} width={inkWidth} hidden={marksHidden}
+          canUndo={history.marks.length > 0} canRedo={history.undone.length > 0}
+          onTool={setTool} onColor={setInk} onWidth={setInkWidth}
+          onUndo={() => setHistory(undoMark)} onRedo={() => setHistory(redoMark)}
+          onHidden={setMarksHidden} onDone={() => setMarking(false)} />
+      </div>}
       </div>
       </div>
     </anchored>
