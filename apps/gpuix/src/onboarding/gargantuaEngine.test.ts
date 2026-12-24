@@ -5,6 +5,7 @@ import {
   buildGargantuaLut,
   renderGargantuaCameraFrame,
   renderGargantuaFrame,
+  sampleBannerCamera,
   sampleBrollCamera,
   sampleMorphCamera,
   tetherGlyphs,
@@ -141,5 +142,47 @@ describe('gargantuaEngine', () => {
     for (let i = 0; i < 20; i++) renderGargantuaCameraFrame(grid, coreCam, i * 0.24, false)
     const coreMeanMs = (performance.now() - t1) / 20
     expect(coreMeanMs).toBeLessThan(4)
+  })
+
+  test('sampleBannerCamera stays centered, bounded, and calm across time', () => {
+    for (const compact of [false, true]) {
+      const seenZooms = new Set<number>()
+      for (let s = 0; s <= 24; s += 2) {
+        const cam = sampleBannerCamera(s, compact)
+        expect(Number.isFinite(cam.centerX)).toBe(true)
+        expect(Number.isFinite(cam.centerY)).toBe(true)
+        expect(Math.abs(cam.centerX)).toBeLessThanOrEqual(0.04)
+        expect(cam.centerY).toBeGreaterThanOrEqual(0.009)
+        expect(cam.centerY).toBeLessThanOrEqual(0.051)
+        expect(cam.swirlMorph).toBe(0)
+        seenZooms.add(Number(cam.zoom.toFixed(4)))
+      }
+      expect(seenZooms.size).toBeGreaterThan(3)
+    }
+
+    const dialog0 = sampleBannerCamera(0, false)
+    const compact0 = sampleBannerCamera(0, true)
+    expect(dialog0.zoom).toBeGreaterThan(compact0.zoom)
+    expect(dialog0.diskSpan).toBeGreaterThan(compact0.diskSpan)
+  })
+
+  test('renderGargantuaCameraFrame meets dialog and compact banner perf budgets', () => {
+    const dialogGrid = buildGargantuaGrid({ cols: 116, rows: 20, gridAspect: (116 * 8 * 0.602) / (20 * 9.2), stars: true })
+    const compactGrid = buildGargantuaGrid({ cols: 74, rows: 17, gridAspect: (74 * 7.5 * 0.602) / (17 * 8.6), stars: true })
+    const dialogCam = sampleBannerCamera(0, false)
+    const compactCam = sampleBannerCamera(0, true)
+
+    renderGargantuaCameraFrame(dialogGrid, dialogCam, 0.2, true)
+    renderGargantuaCameraFrame(compactGrid, compactCam, 0.2, true)
+
+    const t0 = performance.now()
+    for (let i = 0; i < 40; i++) renderGargantuaCameraFrame(dialogGrid, dialogCam, i * 0.24, true)
+    const dialogMeanMs = (performance.now() - t0) / 40
+    expect(dialogMeanMs).toBeLessThan(3)
+
+    const t1 = performance.now()
+    for (let i = 0; i < 40; i++) renderGargantuaCameraFrame(compactGrid, compactCam, i * 0.24, true)
+    const compactMeanMs = (performance.now() - t1) / 40
+    expect(compactMeanMs).toBeLessThan(2)
   })
 })

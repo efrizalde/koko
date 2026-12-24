@@ -239,6 +239,24 @@ export function sampleBrollCamera(elapsedSec: number): GargantuaCamera {
   return lerpCamera(shot.end, next.start, sweepT)
 }
 
+/** Sample the calm ~18 s breathing camera for compact and dialog banners. */
+export function sampleBannerCamera(elapsedSec: number, compact = false): GargantuaCamera {
+  const safe = Number.isFinite(elapsedSec) ? elapsedSec : 0
+  const w1 = Math.sin(safe * 0.34)
+  const w2 = Math.cos(safe * 0.22)
+  return {
+    centerX: w1 * 0.035,
+    centerY: 0.03 + w2 * 0.02,
+    zoom: (compact ? 1.24 : 1.38) + w1 * 0.035,
+    tiltRad: (7 + w2 * 2.2) * DEG,
+    inclination: 0.08 + w1 * 0.04,
+    diskSpan: compact ? 1.75 : 2.05,
+    diskThick: 1.12,
+    exposure: 1.02,
+    swirlMorph: 0,
+  }
+}
+
 /**
  * Sample the high-velocity two-beat gravitational whip-collapse between `from` and `to`:
  * - Beat 1 (0 -> 0.46): snaps center rapidly onto `to`, accelerates swirl to 1.0, contracts to tight singularity knot with exposure flash.

@@ -20,6 +20,7 @@ import {
   GARGANTUA_TICK_MS,
   renderGargantuaCameraFrame,
   renderGargantuaFrame,
+  sampleBannerCamera,
   sampleBrollCamera,
   sampleMorphCamera,
   type GargantuaCamera,
@@ -399,6 +400,145 @@ export const GargantuaBackdrop = memo(function GargantuaBackdrop({ mode }: { mod
           </text>
         </div>
       ))}
+    </div>
+  )
+})
+
+export function gargantuaVoidBg(variant: 'dark' | 'light'): string {
+  return variant === 'dark' ? '#0B0B0C' : '#EFEAD8'
+}
+
+export function gargantuaRimColor(variant: 'dark' | 'light'): string {
+  return variant === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(20, 20, 20, 0.08)'
+}
+
+export interface GargantuaBannerProps {
+  width: number
+  height: number
+  compact?: boolean
+  active?: boolean
+  testId?: string
+}
+
+export const GargantuaBanner = memo(function GargantuaBanner({
+  width,
+  height,
+  compact = false,
+  active = true,
+  testId = 'gargantua-banner',
+}: GargantuaBannerProps) {
+  const t = useTheme()
+  const fontSize = compact ? 7.5 : 8
+  const lineHeight = compact ? 8.6 : 9.2
+  const cellW = fontSize * MONO_ADVANCE_RATIO
+  const cols = Math.max(24, Math.min(140, Math.ceil(width / cellW) + 2))
+  const rows = Math.max(8, Math.min(32, Math.ceil(height / lineHeight) + 1))
+  const gridW = cols * cellW
+  const gridH = rows * lineHeight
+  const gridAspect = gridW / gridH
+
+  const grid = useMemo(
+    () => buildGargantuaGrid({ cols, rows, gridAspect, stars: true }),
+    [cols, rows, gridAspect],
+  )
+
+  const [awake, setAwake] = useState(() => isWindowVisible())
+  useEffect(() => {
+    setAwake(isWindowVisible())
+    return onWindowVisibility(setAwake)
+  }, [])
+
+  const animRef = useRef({
+    elapsedSec: 0,
+    phase: 0,
+    lastTickMs: performance.now(),
+  })
+
+  const [layers, setLayers] = useState<GargantuaLayers>(() =>
+    renderGargantuaCameraFrame(grid, sampleBannerCamera(0, compact), 0, true),
+  )
+
+  useEffect(() => {
+    const anim = animRef.current
+    setLayers(renderGargantuaCameraFrame(grid, sampleBannerCamera(anim.elapsedSec, compact), anim.phase, true))
+  }, [grid, compact])
+
+  const running = active && awake && !REDUCED_MOTION
+  useEffect(() => {
+    if (!running) return
+    animRef.current.lastTickMs = performance.now()
+    const id = setInterval(() => {
+      const anim = animRef.current
+      const now = performance.now()
+      const dt = Math.min(0.2, Math.max(0, (now - anim.lastTickMs) / 1000))
+      anim.lastTickMs = now
+      anim.elapsedSec += dt
+      anim.phase += GARGANTUA_PHASE_STEP * (dt / (GARGANTUA_TICK_MS / 1000))
+      setLayers(renderGargantuaCameraFrame(grid, sampleBannerCamera(anim.elapsedSec, compact), anim.phase, true))
+    }, GARGANTUA_TICK_MS)
+    return () => clearInterval(id)
+  }, [running, grid, compact])
+
+  const palette = GARGANTUA_PALETTE[t.variant]
+  const offsetLeft = Math.round((width - gridW) / 2)
+  const offsetTop = Math.round((height - gridH) / 2)
+  const layerW = Math.ceil(gridW) + 4
+  const layerH = Math.ceil(gridH) + 2
+
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width,
+        height,
+        backgroundColor: gargantuaVoidBg(t.variant),
+        overflow: 'hidden',
+        pointerEvents: 'none',
+      }}
+    >
+      <div
+        {...ISLAND}
+        testId={testId}
+        style={{
+          position: 'relative',
+          width,
+          height,
+          overflow: 'hidden',
+          pointerEvents: 'none',
+        }}
+      >
+        {layers.map((content, tier) => (
+          <div
+            key={tier}
+            style={{
+              position: 'absolute',
+              left: offsetLeft,
+              top: offsetTop,
+              width: layerW,
+              height: layerH,
+              display: 'flex',
+              pointerEvents: 'none',
+            }}
+          >
+            <text
+              style={{
+                fontFamily: FONT_MONO,
+                fontSize,
+                lineHeight,
+                fontWeight: 400,
+                color: palette[tier]!,
+                whiteSpace: 'pre',
+                pointerEvents: 'none',
+              } as never}
+            >
+              {content}
+            </text>
+          </div>
+        ))}
+      </div>
     </div>
   )
 })

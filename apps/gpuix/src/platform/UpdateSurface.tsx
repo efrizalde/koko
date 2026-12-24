@@ -3,9 +3,6 @@
 // announcement in the bottom-right corner, and the release details dialog.
 // State and actions are `platform/update.ts`; copy and order match the desktop.
 import { FencedMarkdown } from '../transcript/markdown.tsx'
-import { existsSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -32,23 +29,10 @@ import { Presence } from '../motion/Presence.tsx'
 import { frostBackdrop, frostFill, useGlass } from './glass.ts'
 import { writeClipboardText } from './os.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { GargantuaBanner, gargantuaRimColor, gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
 import { NOTIFICATION_INSET } from '../shell/toastPlacement.ts'
 
 const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: identityGlyph('cancel-01') }
-
-/**
- * `release-background.png` (AGENTS.md: the branded artwork), from the desktop's public folder or the app's Resources.
- * Off macOS copies pre-filtered near their drawn size (`sips -Z`): 420 px for the compact card (`release-artwork-card.jpg`),
- * 768 px for the dialog (`release-artwork.jpg`). The art is a fine dot grid and the renderer samples images bilinearly
- * without mipmaps, so the 2560 px original drawn into the 326 px card at 1x (8x smaller) showed heavy moire on Windows.
- * macOS draws at 2x from the original as before.
- */
-const OFF_MAC_ARTWORK = { card: 'release-artwork-card.jpg', dialog: 'release-artwork.jpg' } as const
-const artwork = (compact: boolean) => process.platform !== 'darwin' ? fileURLToPath(new URL(`../assets/${OFF_MAC_ARTWORK[compact ? 'card' : 'dialog']}`, import.meta.url)) : ARTWORK
-const ARTWORK = (() => {
-  const packaged = process.env.KOKO_GPUIX_RESOURCES && path.join(process.env.KOKO_GPUIX_RESOURCES, 'release-background.png')
-  return packaged && existsSync(packaged) ? packaged : fileURLToPath(new URL('../../../../assets/release-background.png', import.meta.url))
-})()
 
 /** `--toast-open` 350 ms / `--toast-close` 250 ms, `--toast-ease`, 16px rise, scale `--scale-medium` and a 2px blur (motion.css:68-96). */
 const TOAST_HIDDEN = { opacity: 0, translateY: 16, scale: SCALE.medium, blur: BLUR.small } as const
@@ -79,19 +63,30 @@ function useUpdateLabel() {
   return { busy, waiting, label, errorKind, manual, downloading, downloaded }
 }
 
-export function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
+export function ReleaseArtwork({ compact = false, active = true }: { compact?: boolean; active?: boolean }) {
+  const t = useTheme()
   const size = useWindowSize({ intervalMs: 250 })
   // `h-36` compact, `h-[clamp(5rem,20vh,11rem)]` in the dialog.
-  const height = compact ? 144 : Math.min(176, Math.max(80, size.height * 0.2))
-  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height, flexShrink: 0, borderRadius: 16, overflow: 'hidden', pointerEvents: 'none' }}>
-    <img src={artwork(compact)} objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-    <svg source={LOGO_SVG} style={{ width: compact ? 76 : 96, height: compact ? 76 : 96, color: '#ffffff', pointerEvents: 'none' }} />
+  const maxWidth = compact ? 352 : 576
+  const width = Math.max(120, Math.min(maxWidth, size.width - 32) - 24)
+  const height = compact ? 144 : Math.round(Math.min(176, Math.max(80, size.height * 0.2)))
+  const voidBg = gargantuaVoidBg(t.variant)
+  const logoColor = t.variant === 'dark' ? '#FFFFFF' : '#141414'
+  const logoSize = compact ? 56 : Math.round(Math.min(68, height * 0.42))
+  const scrimSize = Math.round(logoSize * 2.1)
+  const scrimSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${scrimSize} ${scrimSize}"><defs><radialGradient id="g" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#000" stop-opacity="0.86"/><stop offset="48%" stop-color="#000" stop-opacity="0.55"/><stop offset="100%" stop-color="#000" stop-opacity="0"/></radialGradient></defs><rect width="${scrimSize}" height="${scrimSize}" fill="url(#g)"/></svg>`
+  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height, flexShrink: 0, borderRadius: 16, borderWidth: 1, borderColor: gargantuaRimColor(t.variant), backgroundColor: voidBg, overflow: 'hidden', pointerEvents: 'none' }}>
+    <GargantuaBanner width={width} height={height} compact={compact} active={active} testId={compact ? 'release-artwork-compact' : 'release-artwork'} />
+    <svg source={scrimSvg} style={{ position: 'absolute', width: scrimSize, height: scrimSize, color: voidBg, pointerEvents: 'none' }} />
+    <svg source={LOGO_SVG} style={{ position: 'relative', width: logoSize, height: logoSize, color: logoColor, pointerEvents: 'none' }} />
   </div>
 }
 
-/** The round dark button over the artwork (`!size-8 !rounded-full !bg-black/35`). */
+/** The round close button over the artwork, tuned for both dark and light Gargantua voids. */
 export function ArtworkClose({ label, onClick, testId }: { label: string; onClick: () => void; testId: string }) {
-  return <IconButton testId={testId} label={label} icon={ICON.x} size="lg" color="#ffffff" onClick={onClick} style={{ position: 'absolute', right: 20, top: 20, borderRadius: 16, backgroundColor: 'rgba(0, 0, 0, 0.35)', hover: { backgroundColor: 'rgba(0, 0, 0, 0.55)' }, active: { backgroundColor: 'rgba(0, 0, 0, 0.65)' } }} />
+  const t = useTheme()
+  const dark = t.variant === 'dark'
+  return <IconButton testId={testId} label={label} icon={ICON.x} size="lg" color={dark ? '#ffffff' : '#141414'} onClick={onClick} style={{ position: 'absolute', right: 20, top: 20, borderRadius: 16, backgroundColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(20, 20, 20, 0.08)', hover: { backgroundColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(20, 20, 20, 0.15)' }, active: { backgroundColor: dark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(20, 20, 20, 0.22)' } }} />
 }
 
 /** The card's depth without a border: a hairline ring of shadow, a close contact shadow and a soft ambient one. */
@@ -204,7 +199,7 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
   return <anchored position={{ x: size.width - NOTIFICATION_INSET, y: size.height - NOTIFICATION_INSET }} anchor="bottomRight" fit="snap" snapMargin={NOTIFICATION_INSET} deferred priority={5} occlude style={{ borderRadius: 24 }}>
     <Presence show={!leaving} enter={TOAST_ENTER()} exit={TOAST_EXIT} onGone={onGone} style={{ borderRadius: 24 }}>
     <div testId="update-announcement" aria-label="Koko update available" backdrop={frostBackdrop(g, 'menus', 24)} style={{ display: 'flex', flexDirection: 'column', position: 'relative', width: Math.min(352, size.width - 32), borderRadius: 24, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), boxShadow: surfaceShadow(t), overflow: 'hidden' }}>
-      <ReleaseArtwork compact />
+      <ReleaseArtwork compact active={!leaving} />
       <ArtworkClose testId="update-announcement-dismiss" label="Dismiss update announcement" onClick={dismissUpdateAnnouncement} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 20 }}>
         <Label color={muted(t, 1)} size={12} weight={500}>{`New · v${version.replace(/^v/, '')}`}</Label>
