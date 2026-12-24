@@ -193,6 +193,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   const active = !!task && isTaskActive(task)
   const view = useMemo(() => toolView(block, active), [block, active])
   const target = useMemo(() => (view.surface || view.item ? null : toolTarget(block.call, view.activity)), [block.call, view])
+  const resultImage = view.activity.kind === 'read' && !block.isError && view.screenshots.length === 1 ? view.screenshots[0] : undefined
   const counts = useMemo(() => !block.isError && (view.activity.kind === 'edit' || view.activity.kind === 'write') ? toolLineCounts(block.call, block.output) : null, [block.call, block.output, block.isError, view.activity.kind])
   const children = ctx.childrenByParent.get(block.call.id) ?? []
   const canExpand = children.length > 0 || view.hasOutput
@@ -228,7 +229,7 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
         >
           {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError && !block.resultUnknown ? tone : t.text } }}>{verb}</Label>}
         </div>
-        {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
+        {target?.kind === 'files' && <FileChips paths={target.paths} resultImage={resultImage} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
         {skill && <SkillChip name={skill} threadId={ctx.threadId} failed={block.isError && !block.resultUnknown} />}
         {target?.kind === 'command' && <Chip text={`$ ${target.command}`} mono failed={block.isError && !block.resultUnknown} onClick={toggle} testId={`command-chip-${block.call.id}`} />}
         {target?.kind === 'query' && (
@@ -256,12 +257,12 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
 })
 
 /** Up to two file chips, then "+N". */
-function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: ThreadId; failed: boolean }) {
+function FileChips({ paths, resultImage, threadId, failed }: { paths: string[]; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const shown = paths.slice(0, 2)
   return (
     <>
-      {shown.map((path) => <FileChip key={path} path={path} threadId={threadId} failed={failed} />)}
+      {shown.map((path) => <FileChip key={path} path={path} resultImage={paths.length === 1 ? resultImage : undefined} threadId={threadId} failed={failed} />)}
       {paths.length > shown.length && <Label color={muted(t, 0.75)} size={12} lineHeight={MEMBER_LINE} style={{ flexShrink: 0 }}>{`+${paths.length - shown.length}`}</Label>}
     </>
   )
@@ -269,7 +270,7 @@ function FileChips({ paths, threadId, failed }: { paths: string[]; threadId: Thr
 
 /** zeron's file badge: a 22 px ink well holding a 20 px icon well (14 px file-type icon) and the file's name. Opens the
  *  file as a tab beside the chat (`openTabFromPane`, like a chat file link), relative to the thread's workspace. */
-function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId; failed: boolean }) {
+function FileChip({ path, resultImage, threadId, failed }: { path: string; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
   const g = useGlass()
   const pane = usePaneAccess()
@@ -319,7 +320,7 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
       </div>
       <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
     </div>
-    {image && <ThreadImagePreview threadId={threadId} source={path} onClose={() => setImage(false)} />}
+    {image && <ThreadImagePreview threadId={threadId} source={path} resultImage={resultImage} onClose={() => setImage(false)} />}
     </>
   )
 }
