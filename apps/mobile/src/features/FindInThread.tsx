@@ -62,11 +62,13 @@ export function FindInThread({
   onJump,
   onClose,
   sent,
+  pending,
   topRowIndex,
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
   onJumpSent,
+  onJumpPending,
 }: {
   threadId: string;
   /** The thread's newest event; advancing history refreshes open results. */
@@ -79,12 +81,16 @@ export function FindInThread({
   onClose: () => void;
   /** Sent messages already loaded, oldest first, for the empty-query list. */
   sent: SentEntry[];
+  /** Queued and held sends, shown after the loaded list. */
+  pending: SentEntry[];
   /** Transcript row at the top of the reading place when the panel opened. */
   topRowIndex: number;
   hasEarlier: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
   onJumpSent: (entry: SentEntry) => void;
+  /** A queued or held row: the thread screen opens its home surface. */
+  onJumpPending: (entry: SentEntry) => void;
 }) {
   const { colors } = useTheme();
   const [query, setQuery] = useState("");
@@ -284,6 +290,8 @@ export function FindInThread({
   };
 
   const shownSent = sentFilter === "mine" ? sent.filter((entry) => entry.mine) : sent;
+  const shownPending = sentFilter === "mine" ? pending.filter((entry) => entry.mine) : pending;
+  const shownEntries = [...shownSent, ...shownPending];
 
   const loadEarlier = () => {
     const first = shownSent[0];
@@ -393,7 +401,7 @@ export function FindInThread({
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs }}>
             <T variant="footnote" tone="secondary" style={{ flex: 1, fontVariant: ["tabular-nums"] }}>
-              {shownSent.length} sent{hasEarlier ? " · earlier not loaded" : ""}
+              {shownSent.length} sent{shownPending.length ? ` · ${shownPending.length} waiting` : ""}{hasEarlier ? " · earlier not loaded" : ""}
             </T>
             <Segmented
               compact
@@ -427,12 +435,12 @@ export function FindInThread({
                 )}
               </Tap>
             )}
-            {shownSent.length === 0 && (
+            {shownEntries.length === 0 && (
               <T variant="subhead" tone="secondary" style={{ padding: space.sm }}>
                 {sentEmptyLabel(sentFilter)}
               </T>
             )}
-            {shownSent.map((entry) => {
+            {shownEntries.map((entry) => {
               const nearest = entry.id === nearestId;
               const when = findDateLabel(entry.at);
               return (
@@ -456,7 +464,7 @@ export function FindInThread({
                   label={`${entry.preview ? `${entry.source}: ${entry.preview}` : entry.source}${nearest ? ". Reading here" : ""}`}
                   selected={nearest}
                   feedback="highlight"
-                  onPress={() => onJumpSent(entry)}
+                  onPress={() => entry.pending ? onJumpPending(entry) : onJumpSent(entry)}
                   style={{
                     gap: 2,
                     minHeight: 44,

@@ -4,7 +4,7 @@
 // which visible row holds a hit or which fold must open first. Kept free of
 // runtime imports so it is unit-testable, like `pinsModel`.
 import type { ContentPart } from "../../../../packages/koko-client/src/types.ts";
-import type { ThreadFindHit } from "./protocol";
+import type { QueuedMessage, ThreadFindHit, ThreadMessageRecord } from "./protocol";
 import type { TurnRow } from "./turnRows";
 
 /** Hits per daemon page; more load by offset while the total says they exist. */
@@ -133,6 +133,8 @@ export interface SentEntry {
   source: string;
   /** The person's own message, as opposed to one sent into the thread. */
   mine: boolean;
+  /** Not in the transcript yet: queued behind a turn, or held for review. */
+  pending?: "queued" | "held";
 }
 
 const previewOf = (parts: readonly ContentPart[]): string => {
@@ -158,27 +160,60 @@ export function sentEntries(rows: readonly TurnRow[]): SentEntry[] {
   rows.forEach((row, rowIndex) => {
     if (row.kind !== "block" || row.block.kind !== "user") return;
     const block = row.block;
-    const parts = block.message.parts;
-    const schedule = parts.find((p) => p.type === "system_row" && p.kind === "schedule");
-    const fromThread = parts.find((p) => p.type === "thread_message");
-    const systemRow = parts.find((p) => p.type === "system_row");
-    const agentResults = parts.some((p) => p.type === "agent_results");
-    let source = block.steered ? "You · steered" : "You";
-    let mine = true;
-    if (schedule?.type === "system_row") { source = schedule.text; mine = false; }
-    else if (fromThread?.type === "thread_message") {
-      source = fromThread.from_title ? `From ${fromThread.from_title}` : "From another thread";
-      mine = false;
-    } else if (agentResults) { source = "Agent results"; mine = false; }
-    else if (systemRow?.type === "system_row" && !parts.some((p) => p.type === "text")) {
-      source = systemRow.text; mine = false;
-    }
-    // No previewable parts means no preview line. Falling back to the
-    // source would repeat the meta row word for word under it.
-    const rawPreview = previewOf(parts);
-    const preview = rawPreview === source ? "" : rawPreview;
+    const { source, mine, preview } = describeSent(block.message.parts, block.steered);
     entries.push({ id: block.id, rowIndex, at: block.at, preview, source, mine });
   });
+  return entries;
+}
+
+/** Source, ownership, and preview for one sent message's stored parts. */
+function describeSent(parts: readonly ContentPart[], steered = false) {
+  const schedule = parts.find((p) => p.type === "system_row" && p.kind === "schedule");
+  const fromThread = parts.find((p) => p.type === "thread_message");
+  const systemRow = parts.find((p) => p.type === "system_row");
+  const agentResults = parts.some((p) => p.type === "agent_results");
+  let source = steered ? "You · steered" : "You";
+  let mine = true;
+  if (schedule?.type === "system_row") { source = schedule.text; mine = false; }
+  else if (fromThread?.type === "thread_message") {
+    source = fromThread.from_title ? `From ${fromThread.from_title}` : "From another thread";
+    mine = false;
+  } else if (agentResults) { source = "Agent results"; mine = false; }
+  else if (systemRow?.type === "system_row" && !parts.some((p) => p.type === "text")) {
+    source = systemRow.text; mine = false;
+  }
+  // No previewable parts means no preview line. Falling back to the
+  // source would repeat the meta row word for word under it.
+  const rawPreview = previewOf(parts);
+  return { source, mine, preview: rawPreview === source ? "" : rawPreview };
+}
+
+/**
+ * Sends that have not landed in the transcript yet, after the loaded list:
+ * follow-ups queued behind a turn, then messages held for review. They have
+ * no transcript row to jump to, so the panel routes their tap to the queue
+ * sheet or the held bubbles at the transcript end instead.
+ */
+export function pendingSentEntries(
+  queued: readonly QueuedMessage[],
+  held: readonly ThreadMessageRecord[],
+  senderName: (message: ThreadMessageRecord) => string,
+): SentEntry[] {
+  const entries: SentEntry[] = queued.map((item) => {
+    const { source, mine, preview } = describeSent(item.message.parts);
+    const state = item.paused ? "queued · paused" : "queued";
+    return {
+      id: `queued:${item.id}`, rowIndex: -1, at: "", preview, mine,
+      source: `${source} · ${state}`, pending: "queued" as const,
+    };
+  });
+  for (const message of held) {
+    const preview = message.body.replace(/\s+/g, " ").trim().slice(0, 160);
+    entries.push({
+      id: `held:${message.id}`, rowIndex: -1, at: message.created_at, preview,
+      source: `${senderName(message)} · waiting for you`, mine: false, pending: "held",
+    });
+  }
   return entries;
 }
 
