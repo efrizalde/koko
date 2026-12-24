@@ -1216,7 +1216,7 @@ impl Orchestrator {
         let repo = Repo::new(source_cwd);
         let _ = repo.worktree_remove(Path::new(&info.path), true).await;
         let _ = std::fs::remove_dir_all(&info.path);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(Path::new(&info.path)).await;
         if let Some(base) = thread.delegation.as_ref().and_then(|delegation| delegation.base_commit.as_deref()) {
             repo.delete_created_branch(&info.branch, base, Some(Path::new(&info.path))).await;
         }
@@ -2320,8 +2320,8 @@ impl Orchestrator {
         if missing {
             // Drop the stale registration so git neither lists the dead worktree nor
             // refuses to touch the branch because it looks checked out there.
-            if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            if let Err(error) = source.worktree_forget_missing(Path::new(&dir)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
         }
         let branch_exists = source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
@@ -2373,8 +2373,8 @@ impl Orchestrator {
             let tree = &member.worktree.as_ref().unwrap().path;
             if Path::new(tree).exists() {
                 clean &= super::group_git::member_status(&member, child, &copied).await?.is_empty();
-            } else if let Err(error) = source.worktree_prune().await {
-                tracing::debug!(%error, "git worktree prune failed");
+            } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                tracing::debug!(%error, "forgetting the missing worktree failed");
             }
             if source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
                 branch_exists = true;
@@ -2430,8 +2430,8 @@ impl Orchestrator {
                         super::group_git::drop_copies(Path::new(tree), &copied).await;
                     }
                     source.worktree_remove(Path::new(tree), force).await?;
-                } else if let Err(error) = source.worktree_prune().await {
-                    tracing::debug!(%error, "git worktree prune failed");
+                } else if let Err(error) = source.worktree_forget_missing(Path::new(tree)).await {
+                    tracing::debug!(%error, "forgetting the missing worktree failed");
                 }
                 if let Some(branch) = info.branch.as_deref().filter(|_| state.merged || state.no_work) {
                     // A merged member re-proves its landing per repository; a
@@ -2460,9 +2460,9 @@ impl Orchestrator {
             source.worktree_remove(Path::new(&state.dir), force).await?;
         }
         if state.missing
-            && let Err(error) = source.worktree_prune().await
+            && let Err(error) = source.worktree_forget_missing(Path::new(&state.dir)).await
         {
-            tracing::debug!(%error, "git worktree prune failed");
+            tracing::debug!(%error, "forgetting the missing worktree failed");
         }
         if let Some(branch) = info.branch.as_deref().filter(|_| state.branch_exists) {
             if state.merged {

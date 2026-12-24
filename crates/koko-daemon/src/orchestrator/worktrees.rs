@@ -253,7 +253,7 @@ impl Orchestrator {
         let commit = source.rev_parse(&format!("{}/source", recovery_ref(thread.id))).await?;
         let head = source.rev_parse(&format!("{}/head", recovery_ref(thread.id))).await?;
         ensure!(commit == receipt, "The worktree recovery ref changed. Inspect it before continuing.");
-        source.worktree_prune().await?;
+        source.worktree_forget_missing(&expected).await?;
         std::fs::create_dir_all(expected.parent().unwrap())?;
         if source.rev_parse(&wt.branch).await.is_ok() {
             source.worktree_add_existing(&expected, &wt.branch).await?;

@@ -521,6 +521,40 @@ pub fn simplify_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Spellings of `path` that name the same folder: as written, and with
+/// its parent resolved, since git records a worktree under the resolved
+/// parent while a caller may hold a symlinked spelling of it. The folder
+/// itself may be gone, so only the parent can be resolved.
+fn path_spellings(path: &Path) -> Vec<String> {
+    fn normalized(path: &Path) -> String {
+        let text = simplify_path(path).to_string_lossy().replace('\\', "/");
+        let mut parts: Vec<&str> = Vec::new();
+        for part in text.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if parts.last().is_some_and(|last| *last != ".." && !last.ends_with(':')) => {
+                    parts.pop();
+                }
+                part => parts.push(part),
+            }
+        }
+        let joined = parts.join("/");
+        let joined = if text.starts_with('/') { format!("/{joined}") } else { joined };
+        #[cfg(windows)]
+        let joined = joined.to_lowercase();
+        joined
+    }
+    let mut spellings = vec![normalized(path)];
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = parent.canonicalize()
+    {
+        spellings.push(normalized(&parent.join(name)));
+    }
+    spellings.sort();
+    spellings.dedup();
+    spellings
+}
+
 /// An untracked path too large to snapshot.
 #[derive(Debug, Clone)]
 struct SkippedPath {
@@ -2480,10 +2514,52 @@ impl Repo {
         self.checkout_stall_retry(&["worktree", "add", &path.to_string_lossy(), branch], CHECKOUT_TIMEOUT, None, Some(progress)).await
     }
 
-    /// Forget worktrees whose directory no longer exists (`git worktree prune`).
+    /// Forget the registration of the one worktree at `path` when its
+    /// folder is gone, so its branch can be reused or judged. Other
+    /// missing registrations stay: a worktree on an unplugged drive
+    /// looks deleted, and clearing an unrelated one must not forget it,
+    /// which is why this is not `git worktree prune`. The folder itself
+    /// is never deleted, not even an empty one, and a folder whose
+    /// `.git` is still there keeps its registration, as does a locked
+    /// one. No registration for `path` is already the wanted state.
     /// Bounded: it runs in checkout cleanup (see [`Repo::delete_branch`]).
-    pub async fn worktree_prune(&self) -> Result<()> {
-        self.git_checked(&["worktree", "prune"], PLUMBING_TIMEOUT).await.map(|_| ())
+    pub async fn worktree_forget_missing(&self, path: &Path) -> Result<()> {
+        let target = if path.is_absolute() { path.to_path_buf() } else { self.workdir.join(path) };
+        if target.join(".git").exists() {
+            return Ok(());
+        }
+        let common = self.git_checked(&["rev-parse", "--git-common-dir"], PLUMBING_TIMEOUT).await?.stdout;
+        let common = PathBuf::from(common.trim());
+        let common = if common.is_absolute() { common } else { self.workdir.join(common) };
+        let mut entries = match tokio::fs::read_dir(common.join("worktrees")).await {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error).context("read worktree registrations"),
+        };
+        let wanted = path_spellings(&target);
+        while let Some(entry) = entries.next_entry().await.context("read worktree registrations")? {
+            let registration = entry.path();
+            if registration.join("locked").exists() {
+                continue;
+            }
+            let Ok(gitdir) = tokio::fs::read_to_string(registration.join("gitdir")).await else { continue };
+            let gitdir = gitdir.trim();
+            let Some(owner) = gitdir.strip_suffix("/.git").or_else(|| gitdir.strip_suffix("\\.git")) else { continue };
+            if !path_spellings(Path::new(owner)).iter().any(|spelling| wanted.contains(spelling)) {
+                continue;
+            }
+            // The folder may have come back while we looked. Its files
+            // are never deleted here, and an intact checkout keeps its
+            // registration.
+            if target.join(".git").exists() {
+                return Ok(());
+            }
+            tokio::fs::remove_dir_all(&registration)
+                .await
+                .with_context(|| format!("forget the missing worktree at {}", target.display()))?;
+            return Ok(());
+        }
+        Ok(())
     }
 
     /// Remove a worktree. Bounded by [`CHECKOUT_TIMEOUT`]: deleting a very
@@ -3506,7 +3582,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worktree_prune_forgets_a_deleted_worktree_so_its_branch_can_be_judged() {
+    async fn forgetting_a_deleted_worktree_lets_its_branch_be_judged() {
         let (dir, repo) = init_repo().await;
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         repo.git(&["add", "."]).await.unwrap();
@@ -3516,11 +3592,53 @@ mod tests {
         repo.worktree_add(&path, "koko/x", None).await.unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
-        repo.worktree_prune().await.unwrap();
+        repo.worktree_forget_missing(&path).await.unwrap();
         assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/x"));
         // The branch survives and, with no commits of its own, is an ancestor of HEAD.
         assert!(repo.is_ancestor("koko/x", "HEAD").await.unwrap());
         repo.delete_branch("koko/x", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_missing_worktree_leaves_the_other_registered() {
+        let (_dir, repo) = committed_repo().await;
+        let parent = tempfile::tempdir().unwrap();
+        let one = parent.path().join("one");
+        let two = parent.path().join("two");
+        repo.worktree_add(&one, "koko/one", None).await.unwrap();
+        repo.worktree_add(&two, "koko/two", None).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        std::fs::remove_dir_all(&two).unwrap();
+
+        repo.worktree_forget_missing(&one).await.unwrap();
+        let list = repo.git(&["worktree", "list", "--porcelain"]).await.unwrap();
+        assert!(!list.contains("koko/one"), "{list}");
+        // The other missing registration stays, so its branch stays held.
+        assert!(list.contains("koko/two"), "{list}");
+        assert!(repo.delete_branch("koko/two", true).await.is_err());
+        // Restoring the cleared one reuses its branch.
+        repo.worktree_add_existing(&one, "koko/one").await.unwrap();
+        assert_eq!(std::fs::read_to_string(one.join("a.txt")).unwrap(), "one\n");
+
+        // An empty folder where the other worktree was is not deleted,
+        // but its stale registration is forgotten, so restore can reuse
+        // the folder and the branch.
+        std::fs::create_dir(&two).unwrap();
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(two.is_dir());
+        assert!(!repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        repo.worktree_add_existing(&two, "koko/two").await.unwrap();
+
+        // A folder that still exists intact is never cleared.
+        repo.worktree_forget_missing(&two).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/two"));
+        assert_eq!(std::fs::read_to_string(two.join("a.txt")).unwrap(), "one\n");
+
+        // A locked missing worktree stays registered, as with prune.
+        repo.git(&["worktree", "lock", &one.to_string_lossy()]).await.unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        repo.worktree_forget_missing(&one).await.unwrap();
+        assert!(repo.git(&["worktree", "list", "--porcelain"]).await.unwrap().contains("koko/one"));
     }
 
     async fn committed_repo() -> (tempfile::TempDir, Repo) {
@@ -3956,7 +4074,7 @@ mod group_tests {
         // made: the same branch and folder now check out normally.
         let _ = repo.worktree_remove(&wt, true).await;
         let _ = std::fs::remove_dir_all(&wt);
-        let _ = repo.worktree_prune().await;
+        let _ = repo.worktree_forget_missing(&wt).await;
         let _ = repo.delete_branch("koko/hung", true).await;
         repo.worktree_add(&wt, "koko/hung", None).await.unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
