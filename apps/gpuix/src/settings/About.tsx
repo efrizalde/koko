@@ -18,6 +18,8 @@ import { Button } from '../kit/Button.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { useResource } from './resource.ts'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
+import { setNav } from '../nav/store.ts'
+import { restartOnboarding } from '../onboarding/lifecycle.ts'
 
 type Line = { text: string; tone?: 'muted' | 'warning' | 'error' }
 
@@ -93,6 +95,9 @@ export function About() {
         <Row title="Host" description={info.data ? `${info.data.hostname} · ${info.data.os} ${info.data.arch}` : '…'} />
         <Row title="Data" description={info.data?.data_dir ?? '…'} />
       </>}
+      <Row searchId="setup-again" title="Setup Again" description="Run Koko’s setup flow again. Your projects, chats, and settings stay intact.">
+        <Button testId="about-setup-again" onClick={() => { setNav({ settingsOpen: false }); restartOnboarding() }}>Setup Again</Button>
+      </Row>
     </Section>
     <Section id="command-line" title="Command line"><CommandLineRow /></Section>
     <ReleaseHistorySection />

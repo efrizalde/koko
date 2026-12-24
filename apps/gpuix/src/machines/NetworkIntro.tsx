@@ -2,9 +2,6 @@
 // corners): what the network is with the four things it unlocks, each drawn with the app's own pieces (machine badges, the
 // composer's machine chip), the one requirement and Turn on / Not now; then, once it is on, what happens next and the machines
 // as they join. Mounted once in `App.tsx`, beside the update surface.
-import { existsSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { MachineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
@@ -20,6 +17,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { riseTransform } from '../onboarding/motion.tsx'
+import { GargantuaBanner, gargantuaRimColor, gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
 import { useFlow } from '../onboarding/flow.ts'
 import { useApp, getClient } from '../state.ts'
 import { configDir } from '../environments/registry.ts'
@@ -30,13 +28,6 @@ import { setNetworkEnabled, useNetwork, useTailscaleSetup } from './network.ts'
 
 const ICON = { arrowUp: glyph('arrow-up-01'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), terminal: glyph('computer-terminal-01'), fork: glyph('git-fork') }
 export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
-
-/** The branded artwork the update details use (`platform/UpdateSurface.tsx`). */
-const ARTWORK = (() => {
-  if (process.platform !== 'darwin') return fileURLToPath(new URL('../assets/release-artwork.jpg', import.meta.url))
-  const packaged = process.env.KOKO_GPUIX_RESOURCES && path.join(process.env.KOKO_GPUIX_RESOURCES, 'release-background.png')
-  return packaged && existsSync(packaged) ? packaged : fileURLToPath(new URL('../../../../assets/release-background.png', import.meta.url))
-})()
 
 /** Example machines for the pictures: glyphs as the app tints them, names that say what each is. */
 const EXAMPLE = {
@@ -85,9 +76,10 @@ function NetworkIntro() {
   const size = useWindowSize({ intervalMs: 250 })
   // Escape, a press outside and the X are "Not now" when it opened by itself.
   const dismiss = () => { if (!fromSettings && step === 'intro') recordIntroChoice(configDir(), 'later'); closeIntro() }
-  return <Dialog onClose={dismiss} width={Math.min(560, size.width - 32)} radius={24} testId="network-intro">
+  const dialogWidth = Math.min(560, size.width - 32)
+  return <Dialog onClose={dismiss} width={dialogWidth} radius={24} testId="network-intro">
     <div style={{ display: 'flex', flexDirection: 'column', position: 'relative', maxHeight: size.height - 32, minHeight: 0 }}>
-      <Hero step={step} />
+      <Hero step={step} width={Math.max(120, dialogWidth - 24)} />
       <div key={step} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flexShrink: 1 }}>
         {step === 'intro' ? <IntroStepView onDismiss={dismiss} /> : <OnStepView />}
       </div>
@@ -95,8 +87,8 @@ function NetworkIntro() {
   </Dialog>
 }
 
-/** The artwork with a machine list over it, drawn like the composer's machine picker. */
-function Hero({ step }: { step: IntroStep }) {
+/** The Gargantua artwork with a machine list over it, drawn like the composer's machine picker. */
+function Hero({ step, width }: { step: IntroStep; width: number }) {
   const t = useTheme()
   const net = useNetwork()
   useTailscaleSetup(net)
@@ -115,9 +107,9 @@ function Hero({ step }: { step: IntroStep }) {
       <Label color={muted(t, 1)} size={13} lineHeight={18}>Looking for your other machines</Label>
     </div>)
   }
-  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height: 176, flexShrink: 0, borderRadius: 16, overflow: 'hidden' }}>
-    <img src={ARTWORK} objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-    <div key={step} paintTransform={riseTransform({ y: 10, scale: 0.98, duration: 0.45 })} style={{ display: 'flex', flexDirection: 'column', width: 264, padding: 4, borderRadius: 14, backgroundColor: t.popover, borderWidth: 1, borderColor: t.border, boxShadow: surfaceShadow(t) }}>
+  return <div style={{ display: 'flex', position: 'relative', alignItems: 'center', justifyContent: 'center', marginLeft: 12, marginRight: 12, marginTop: 12, height: 176, flexShrink: 0, borderRadius: 16, borderWidth: 1, borderColor: gargantuaRimColor(t.variant), backgroundColor: gargantuaVoidBg(t.variant), overflow: 'hidden' }}>
+    <GargantuaBanner width={width} height={176} testId="network-intro-artwork" />
+    <div key={step} paintTransform={riseTransform({ y: 10, scale: 0.98, duration: 0.45 })} style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: 264, padding: 4, borderRadius: 14, backgroundColor: t.popover, borderWidth: 1, borderColor: t.border, boxShadow: surfaceShadow(t) }}>
       {rows}
     </div>
   </div>
