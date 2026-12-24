@@ -155,10 +155,12 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
     <Body>
       {error && <Label color={t.red} size={12} lineHeight={18}>{error}</Label>}
       {prices.length > 0 && <div style={{ ...column, gap: 8 }}>
-        {prices.map((price) => <div key={price.model} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
-          <Label color={t.text} size={13} truncate>{price.model}</Label>
+        {prices.map((price) => <div key={price.model} style={{ ...column, gap: 2 }}>
+          <div style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
+            <Label color={t.text} size={13} truncate>{price.model}</Label>
+            <Button testId={`usage-price-remove-${price.model}`} variant="ghost" onClick={() => setPrices((current) => current.filter((entry) => entry.model !== price.model))}>Remove</Button>
+          </div>
           <Label color={t.textSecondary} size={12}>{`$${price.input_per_million} in · $${price.output_per_million} out${price.cache_read_per_million !== undefined ? ` · $${price.cache_read_per_million} cache read` : ''}${price.cache_write_per_million !== undefined ? ` · $${price.cache_write_per_million} cache write` : ''}${price.cache_write_1h_per_million !== undefined ? ` · $${price.cache_write_1h_per_million} cache write 1h` : ''}`}</Label>
-          <Button testId={`usage-price-remove-${price.model}`} variant="ghost" onClick={() => setPrices((current) => current.filter((entry) => entry.model !== price.model))}>Remove</Button>
         </div>)}
       </div>}
       <div style={{ ...column, gap: 8 }}>
@@ -166,8 +168,8 @@ export function PricingDialog({ focusModel, models, onSaved, onClose }: { focusM
         {unpriced.length > 0 && <div style={{ ...row, flexWrap: 'wrap', gap: 6 }}>{unpriced.slice(0, 6).map((candidate) => <Button key={candidate} variant={model === candidate ? 'primary' : 'secondary'} onClick={() => setModel(candidate)}>{candidate}</Button>)}</div>}
         <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Model</Label><TextField label="Model" testId="usage-price-model" value={model} onChange={setModel} placeholder="model-id" /></div>
         <div style={{ ...row, gap: 8 }}>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Input / 1M</Label><TextField label="Input / 1M" testId="usage-price-input" value={input} onChange={(value) => setInput(numeric(value))} placeholder="0.00" width={120} /></div>
-          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Output / 1M</Label><TextField label="Output / 1M" testId="usage-price-output" value={output} onChange={(value) => setOutput(numeric(value))} placeholder="0.00" width={120} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Input / 1M</Label><TextField label="Input / 1M" testId="usage-price-input" value={input} onChange={(value) => setInput(numeric(value))} placeholder="0.00" width={140} /></div>
+          <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Output / 1M</Label><TextField label="Output / 1M" testId="usage-price-output" value={output} onChange={(value) => setOutput(numeric(value))} placeholder="0.00" width={140} /></div>
         </div>
         <div style={{ ...row, gap: 8 }}>
           <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={11}>Cache read / 1M</Label><TextField label="Cache read / 1M" testId="usage-price-cache-read" value={cacheRead} onChange={(value) => setCacheRead(numeric(value))} placeholder="Input price" width={140} /></div>
