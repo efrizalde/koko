@@ -342,7 +342,7 @@ export function AgentsScene() {
             <IconButton
               testId="onboarding-auto-update-harnesses"
               size="sm"
-              icon={N.download}
+              icon={N.autoUpdateClis}
               label="Auto-update agent CLIs"
               active={autoUpdate}
               onClick={() => void updateSettings({ auto_update_harnesses: !autoUpdate })}
@@ -353,7 +353,7 @@ export function AgentsScene() {
             <IconButton
               testId="onboarding-tell-agents"
               size="sm"
-              icon={N.agentSettings}
+              icon={N.tellAgents}
               label="Tell agents about Koko"
               active={tellKoko}
               onClick={() => void updateSettings({ tell_agents_about_koko: !tellKoko })}
@@ -743,7 +743,7 @@ function AgentCard({
                 <IconButton
                   testId={state === 'ready' ? undefined : 'agent-signin-terminal'}
                   size="sm"
-                  icon={N.command}
+                  icon={N.terminalLogin}
                   label="Terminal login"
                   onClick={() => void openSheet(kind, 'login')}
                 />
