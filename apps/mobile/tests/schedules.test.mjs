@@ -219,7 +219,9 @@ test("#732: validation, approval hash, past runs and the always-on move offer", 
   const waiting = schedule({ proposal: { thread_id: "t", proposed_at: "x", revision: 2, content_hash: "new", approved_hash: null } });
   assert.equal(editor.proposalChangedSinceReview("new", waiting), false);
   assert.equal(editor.proposalChangedSinceReview("old", waiting), true);
-  assert.equal(editor.proposalChangedSinceReview("", waiting), false, "nothing reviewed yet is not a change");
+  assert.equal(editor.proposalChangedSinceReview("", waiting), true, "nothing reviewed yet is unreviewed, never approvable unseen");
+  assert.equal(editor.proposalChangedSinceReview("", schedule({ proposal: { ...waiting.proposal, content_hash: "" } })), false, "a hashless proposal has nothing to approve yet");
+  assert.equal(editor.proposalChangedSinceReview("", schedule({ proposal: { ...waiting.proposal, approved_hash: "new" } })), false, "approved content needs no review");
   assert.equal(editor.proposalChangedSinceReview("old", schedule()), false);
   assert.equal(editor.runOutcomeLabel({ outcome: "failed", thread_id: null }), "Didn’t start");
   assert.equal(editor.runOutcomeLabel({ outcome: "succeeded", thread_id: "t1" }), "Ran");
