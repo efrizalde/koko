@@ -176,6 +176,7 @@ fn main() {
     method::<ProjectsMembersStatus>(&mut methods);
     method::<ProjectsMembersRetry>(&mut methods);
     method::<ProjectsMembersCancel>(&mut methods);
+    method::<ProjectsMembersDismiss>(&mut methods);
     method::<ProjectsMap>(&mut methods);
     method::<ProjectsInstructionsCreate>(&mut methods);
     method::<ProjectsRootsPreview>(&mut methods);

@@ -2538,6 +2538,8 @@ export interface PendingMember {
   problem?: Problem | null;
   /** Live clone progress while it is being added, as git last reported it. */
   progress?: CloneProgress | null;
+  /** The person dismissed its clone failure: no problem shows, and it is not tried again until they ask. */
+  dismissed?: boolean;
 }
 
 /** One git progress report from a background clone. */
@@ -7642,6 +7644,7 @@ export interface Methods {
   "projects.members.status": [{ project_id: ProjectId }, ProjectsMembersStatusResult];
   "projects.members.retry": [{ project_id: ProjectId; copy_large?: boolean; shallow?: boolean }, Empty];
   "projects.members.cancel": [{ project_id: ProjectId; path: string }, Empty];
+  "projects.members.dismiss": [{ project_id: ProjectId; path: string }, Empty];
   "projects.map": [{ project_id: ProjectId }, ProjectsMapResult];
   "projects.instructions.create": [{ project_id: ProjectId }, ProjectsInstructionsCreateResult];
   "projects.roots.preview": [ProjectsRootsPreviewParams, ProjectsRootsPreviewResult];

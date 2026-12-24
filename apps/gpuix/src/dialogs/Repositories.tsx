@@ -83,7 +83,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
   useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current) }, [])
   // Repositories another machine added: cloning ones show until they land, failed ones offer Try again.
   const pending = status?.pending ?? []
-  const adding = pending.some((m) => !m.problem)
+  const adding = pending.some((m) => !m.problem && !m.dismissed)
   useEffect(() => {
     if (!adding) return
     const timer = setInterval(() => void loadMemberStatus(project.id, true), 1000)
@@ -107,6 +107,16 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
       await requireProjectClient(project.id).call('projects.members.cancel', { project_id: project.id, path })
       await loadMemberStatus(project.id, true)
     } catch (e) { setError(problemLine(e, { action: 'cancel the clone' })) } finally { setCancelling('') }
+  }
+
+  const [dismissing, setDismissing] = useState('')
+  const dismissPending = async (path: string) => {
+    if (dismissing) return
+    setDismissing(path); setError('')
+    try {
+      await requireProjectClient(project.id).call('projects.members.dismiss', { project_id: project.id, path })
+      await loadMemberStatus(project.id, true)
+    } catch (e) { setError(problemLine(e, { action: 'dismiss the failure' })) } finally { setDismissing('') }
   }
 
   const members = project.members ?? []
@@ -180,7 +190,7 @@ function MemberList({ project, close, onAdd }: { project: Project; close: () => 
               onOwnProject={() => void addProjectToCurrentSpace(absolute(member.path)).catch((e) => setError(problemLine(e, { action: 'add this project' })))}
             />
           ))}
-          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} />)}
+          {pending.map((member) => <PendingRow key={`pending-${member.path}`} member={member} compact={window.width < 520} cancelling={cancelling === member.path} onCancel={() => void cancelPending(member.path)} dismissing={dismissing === member.path} onDismiss={() => void dismissPending(member.path)} retrying={retrying} onRetry={() => void retryPending(false)} />)}
         </div>
         {pending.filter((m) => m.problem).map((member) => {
           const view = describe({ data: { problem: member.problem } }, { action: `add ${member.name}` })
@@ -263,16 +273,24 @@ function Section({ title, detail, children }: { title: string; detail?: string; 
 }
 
 /** A repository another machine added to this group: cloning here, or waiting for Try again. Never first in the list. */
-function PendingRow({ member, compact, cancelling, onCancel }: { member: PendingMember; compact: boolean; cancelling: boolean; onCancel: () => void }) {
+function PendingRow({ member, compact, cancelling, onCancel, dismissing, onDismiss, retrying, onRetry }: { member: PendingMember; compact: boolean; cancelling: boolean; onCancel: () => void; dismissing: boolean; onDismiss: () => void; retrying: boolean; onRetry: () => void }) {
   const t = useTheme()
   return (
     <div testId={`repositories-pending-${member.path}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 50, paddingLeft: 12, paddingRight: 12, paddingTop: 7, paddingBottom: 7, borderTopWidth: 1, borderColor: t.borderLight }}>
       <Icon source={member.problem ? N.alert : N.repo} size={16} color={member.problem ? t.warning : t.textTertiary} />
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
         <Label color={t.textSecondary} size={13} lineHeight={18} weight={500} truncate>{member.name}</Label>
-        <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{remoteSlug(member.remote_url) ?? member.path}</Label>
+        {member.dismissed
+          ? <Label color={t.textTertiary} size={12} lineHeight={16}>{GROUP_COPY.notAddedHere}</Label>
+          : <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{remoteSlug(member.remote_url) ?? member.path}</Label>}
       </div>
-      {!member.problem && (
+      {member.problem && (
+        <Button testId={`repositories-pending-dismiss-${member.path}`} variant="ghost" size="sm" busy={dismissing} onClick={onDismiss}>{GROUP_COPY.dismissClone}</Button>
+      )}
+      {member.dismissed && (
+        <Button testId={`repositories-pending-try-again-${member.path}`} variant="ghost" size="sm" busy={retrying} onClick={onRetry}>{GROUP_COPY.tryAgain}</Button>
+      )}
+      {!member.problem && !member.dismissed && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Spinner size={12} />
           <Label color={t.textTertiary} size={12} lineHeight={16}>{cloneProgressLabel(member.progress, compact)}</Label>

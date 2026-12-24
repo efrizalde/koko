@@ -136,6 +136,8 @@ expression: scopes
   - "orchestration:operate"
 - - projects.members.cancel
   - "orchestration:operate"
+- - projects.members.dismiss
+  - "orchestration:operate"
 - - projects.remove
   - "orchestration:operate"
 - - projects.scan_repos

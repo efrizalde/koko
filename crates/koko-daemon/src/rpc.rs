@@ -568,6 +568,12 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             crate::network::group_sync::cancel(state, p.project_id, &p.path);
             ok(Empty {})
         }
+        ProjectsMembersDismiss::NAME => {
+            let p: ProjectsMembersDismissParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            crate::network::group_sync::dismiss(state, p.project_id, &p.path).await?;
+            ok(Empty {})
+        }
         ProjectsMap::NAME => {
             let p: ProjectsMapParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;

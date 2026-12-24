@@ -1603,6 +1603,15 @@ pub struct ProjectsMembersCancelParams {
     pub path: String,
 }
 method!(ProjectsMembersCancel, "projects.members.cancel", Some(Scope::OrchestrationOperate), ProjectsMembersCancelParams, Empty);
+/// Dismiss one pending repository's clone failure on this machine: the failure stops showing and is not
+/// tried again by itself. The repository stays listed as pending, and `projects.members.retry` brings it back.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsMembersDismissParams {
+    pub project_id: ProjectId,
+    /// The pending member's path inside the group folder.
+    pub path: String,
+}
+method!(ProjectsMembersDismiss, "projects.members.dismiss", Some(Scope::OrchestrationOperate), ProjectsMembersDismissParams, Empty);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsRemoveParams {
@@ -1880,6 +1889,9 @@ pub struct PendingMember {
     /// Live clone progress while it is being added, as git last reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<CloneProgress>,
+    /// The person dismissed its clone failure: no problem shows, and it is not tried again until they ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 /// One git progress report from a background clone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -9085,6 +9097,7 @@ registry!(
     ProjectsUpdate,
     ProjectsMembersRetry,
     ProjectsMembersCancel,
+    ProjectsMembersDismiss,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,
