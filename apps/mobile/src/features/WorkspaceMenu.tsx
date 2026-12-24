@@ -27,6 +27,7 @@ import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
 import { prPlan, repoPullRows } from "../state/groups";
 import { useLists } from "../state/useLists";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { pinThread, useThreadMachineItems } from "./threadActions";
 import { openSideChat } from "./sideChatActions";
 
@@ -270,7 +271,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
             ),
         },
         ...machineMoves,
-        ...(thread && !thread.subagent
+        ...(thread && sideChatRefusal(thread) === null
           ? [{
               title: "Side chat",
               subtitle: "Ask beside this thread",

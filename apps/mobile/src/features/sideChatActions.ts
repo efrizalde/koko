@@ -14,6 +14,7 @@ import {
   parsePendingSideChat,
   pendingOperationId,
   sideChatRefusal,
+  singleFlight,
   type PendingSideChat,
 } from "../state/sideChatModel";
 
@@ -30,15 +31,29 @@ async function clearPending(operationId: string): Promise<void> {
     await SecureStore.deleteItemAsync(PENDING_KEY).catch(() => {});
 }
 
-export function openThread(threadId: string) {
-  router.push({ pathname: "/thread/[id]", params: { id: threadId } });
+export function openThread(threadId: string, replace = false) {
+  const route = { pathname: "/thread/[id]", params: { id: threadId } } as const;
+  // Switching between side chats replaces the current one, so back returns
+  // to the main thread instead of walking every side chat visited.
+  if (replace) router.replace(route);
+  else router.push(route);
 }
+
+// In-flight opens and starts, keyed by parent thread. A double tap on the
+// menu, the composer entry, or New joins the first call instead of pushing
+// the thread twice or starting a second side chat.
+const opening = new Map<string, Promise<void>>();
+const starting = new Map<string, Promise<void>>();
 
 /**
  * Create a side chat beside `parent` and enter it. Throws with the refusal
  * or the daemon error; the saved start stays for the retry either way.
  */
-export async function createSideChat(parent: Thread): Promise<void> {
+export function createSideChat(parent: Thread): Promise<void> {
+  return singleFlight(starting, parent.id, () => startSideChat(parent));
+}
+
+async function startSideChat(parent: Thread): Promise<void> {
   const refusal = sideChatRefusal(parent);
   if (refusal) throw new Error(refusal);
   const operationId = pendingOperationId(await readPending(), parent.id, randomUUID());
@@ -63,7 +78,11 @@ export async function createSideChat(parent: Thread): Promise<void> {
 }
 
 /** The side-question entry: most recent side chat, or a new one. */
-export async function openSideChat(parent: Thread, threads: readonly Thread[]): Promise<void> {
+export function openSideChat(parent: Thread, threads: readonly Thread[]): Promise<void> {
+  return singleFlight(opening, parent.id, () => openSideChatOnce(parent, threads));
+}
+
+async function openSideChatOnce(parent: Thread, threads: readonly Thread[]): Promise<void> {
   const refusal = sideChatRefusal(parent);
   if (refusal) throw new Error(refusal);
   const recent = mostRecentSideChat(threads, parent.id);

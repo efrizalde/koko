@@ -60,6 +60,7 @@ import { threadLinksInText } from "../../../../packages/koko-client/src/threadRe
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { openSideChat } from "./sideChatActions";
+import { sideChatRefusal } from "../state/sideChatModel";
 import { Alert } from "../ui/Alert";
 import { forkDraftRefusal, lastReplyFork } from "../../../../packages/koko-client/src/forkCommand";
 import { canCompactThread } from "../../../../packages/koko-client/src/compaction";
@@ -1891,7 +1892,9 @@ export const Composer = memo(function Composer({
       ? [
           { name: "new", description: "Start a new thread in this project" },
           { name: "fork", description: "Fork from the last reply" },
-          { name: "side", description: "Ask a side question beside this thread" },
+          ...(sideChatRefusal(thread) === null
+            ? [{ name: "side", description: "Ask a side question beside this thread" }]
+            : []),
           { name: "activity", description: "Show agents and background tasks" },
           { name: "files", description: "Browse project files" },
           { name: "terminal", description: "Open this thread’s terminal" },

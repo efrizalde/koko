@@ -45,6 +45,25 @@ export function sideChatRefusal(thread: Thread): string | null {
   return null;
 }
 
+/**
+ * Run `run` once per key while it is in flight: repeat calls for the same
+ * key join the first promise, other keys run beside it, and the key frees
+ * when the work settles, failed or not, so a retry can start fresh.
+ */
+export function singleFlight<K>(
+  flights: Map<K, Promise<void>>,
+  key: K,
+  run: () => Promise<void>,
+): Promise<void> {
+  const held = flights.get(key);
+  if (held) return held;
+  const flight = run().finally(() => {
+    if (flights.get(key) === flight) flights.delete(key);
+  });
+  flights.set(key, flight);
+  return flight;
+}
+
 /** The restart record: one unconfirmed start, keyed so a retry reuses it. */
 export type PendingSideChat = { parentId: string; operationId: string };
 
