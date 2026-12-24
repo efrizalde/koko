@@ -77,6 +77,7 @@ expression: names
 - projects.instructions.create
 - projects.roots.preview
 - projects.roots.apply
+- projects.locate_main
 - spaces.list
 - spaces.create
 - spaces.update

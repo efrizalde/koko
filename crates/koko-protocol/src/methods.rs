@@ -1713,6 +1713,10 @@ pub struct ProjectsRootsPreviewResult {
     pub candidates: Vec<RootCandidate>,
     /// The project's current `roots_revision`, to send back with `projects.roots.apply`.
     pub revision: u64,
+    /// The main folder is gone from this machine, so the editor offers Locate for it
+    /// (`projects.locate_main`). Absent from an older daemon means unknown, not present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_missing: bool,
 }
 method!(
     ProjectsRootsPreview,
@@ -1753,6 +1757,26 @@ pub struct ProjectsRootsApplyParams {
     pub roots: Vec<RootDraft>,
 }
 method!(ProjectsRootsApply, "projects.roots.apply", Some(Scope::OrchestrationOperate), ProjectsRootsApplyParams, Project);
+
+/// Point a project whose main folder is gone at that folder's new home, keeping the project id,
+/// name, icon, chats, settings and additional folders. Only a missing main folder can move this
+/// way: a main folder that is still there is the project's identity and never rebinds. The new
+/// home passes the same checks as an additional folder, against the saved folders and the
+/// editor's unsaved `draft`, and must not already be another project's main folder. Needs
+/// [`crate::network::features::PROJECT_ROOTS_LOCATE_MAIN_V1`]; an older daemon answers method not
+/// found before anything is written. Chats that already started keep the old path; new chats get
+/// the new home.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsLocateMainParams {
+    pub project_id: ProjectId,
+    /// Absolute folder on the daemon host: the main folder's new home.
+    pub path: String,
+    /// The additional folders already in the editor's draft, so a new main that would overlap
+    /// an unsaved folder is refused now instead of at Save. Absent means the saved folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Vec<String>>,
+}
+method!(ProjectsLocateMain, "projects.locate_main", Some(Scope::OrchestrationOperate), ProjectsLocateMainParams, Project);
 
 /// One entry of a rejected `projects.roots.apply`'s `data.problems`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -9109,6 +9133,7 @@ registry!(
     ProjectsInstructionsCreate,
     ProjectsRootsPreview,
     ProjectsRootsApply,
+    ProjectsLocateMain,
     SpacesList,
     SpacesCreate,
     SpacesUpdate,

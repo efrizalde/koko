@@ -4625,6 +4625,97 @@ async fn a_project_gains_and_loses_folders_anywhere_without_changing_identity() 
     assert!(api.is_dir() && specs.is_dir());
 }
 
+/// #997: a main folder that moved is located, not recreated. The project keeps its id, name
+/// and additional folders; a main folder that is still there, another project's main folder
+/// and an additional folder are all refused as the new home.
+#[tokio::test]
+async fn a_missing_main_folder_is_located_without_changing_the_project() {
+    let host = Host::start().await;
+    let client = host.client().await;
+    let info = client.call::<DaemonInfoMethod>(Empty {}).await.unwrap();
+    assert!(info.features.iter().any(|f| f == features::PROJECT_ROOTS_LOCATE_MAIN_V1));
+
+    let web = host.root.join("dev/web");
+    let moved = host.root.join("work/web");
+    let api = host.root.join("services/api");
+    let other = host.root.join("other/app");
+    for dir in [&web, &moved, &api, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    let add = |path: &std::path::Path, name: &str| {
+        let (path, name) = (text(path), name.to_string());
+        let client = &client;
+        async move {
+            client
+                .call::<ProjectsAdd>(ProjectsAddParams { path, name: Some(name), space_id: None, kind: None, members: None })
+                .await
+                .unwrap()
+        }
+    };
+    let project = add(&web, "Checkout").await;
+    let neighbour = add(&other, "Neighbour").await;
+    let saved = client
+        .call::<ProjectsRootsApply>(ProjectsRootsApplyParams {
+            project_id: project.id,
+            expected_revision: 0,
+            roots: vec![RootDraft { id: None, path: text(&api), alias: None, access: RootAccess::ReadWrite }],
+        })
+        .await
+        .unwrap();
+
+    let locate = |path: &std::path::Path| {
+        let path = text(path);
+        let client = &client;
+        async move {
+            client
+                .call_raw(
+                    ProjectsLocateMain::NAME,
+                    serde_json::to_value(ProjectsLocateMainParams { project_id: project.id, path, draft: None }).unwrap(),
+                )
+                .await
+        }
+    };
+    // Still there: the main folder is the project's identity and never rebinds.
+    let present = locate(&moved).await.unwrap_err().to_string();
+    assert!(present.contains("still on this computer"), "{present}");
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id: project.id, paths: vec![], draft: None })
+        .await
+        .unwrap();
+    assert!(!preview.main_missing);
+
+    std::fs::remove_dir_all(&web).unwrap();
+    let preview = client
+        .call::<ProjectsRootsPreview>(ProjectsRootsPreviewParams { project_id: project.id, paths: vec![], draft: None })
+        .await
+        .unwrap();
+    assert!(preview.main_missing, "the editor can offer Locate for the main folder");
+    // Neither an additional folder nor another project's main folder can become the main folder.
+    for refused in [&api, &other, &host.root.join("nowhere")] {
+        assert!(locate(refused).await.is_err(), "{}", refused.display());
+    }
+
+    let located = client
+        .call::<ProjectsLocateMain>(ProjectsLocateMainParams { project_id: project.id, path: text(&moved), draft: None })
+        .await
+        .unwrap();
+    assert_eq!((located.id, located.name.as_str()), (project.id, "Checkout"));
+    assert_eq!(located.path, text(&moved));
+    assert_eq!(located.roots.len(), 1, "additional folders stay");
+    assert_eq!(located.roots[0].id, saved.roots[0].id);
+    assert_eq!(located.roots_revision, saved.roots_revision);
+    let neighbour_after = client
+        .call::<ProjectsList>(ProjectsListParams { refresh_git: Some(false) })
+        .await
+        .unwrap()
+        .projects
+        .into_iter()
+        .find(|p| p.id == neighbour.id)
+        .unwrap();
+    assert_eq!(neighbour_after.path, neighbour.path);
+}
+
 #[tokio::test]
 async fn files_and_search_reach_a_projects_folders_and_read_only_ones_refuse_writes() {
     let host = Host::start().await;

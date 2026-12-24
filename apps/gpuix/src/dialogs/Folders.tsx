@@ -23,6 +23,7 @@ import {
   saveBlocker,
   setRootAccess,
   setRootAlias,
+  supportsLocateMain,
   supportsProjectRoots,
   supportsProjectRootsLocate,
   withIssues,
@@ -83,6 +84,8 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
   const [client] = useState(() => { try { return projectClient(project.id) } catch { return null } })
   const supported = supportsProjectRoots(client?.info?.features)
   const canLocate = supportsProjectRootsLocate(client?.info?.features)
+  const canLocateMain = supportsLocateMain(client?.info?.features)
+  const [mainMissing, setMainMissing] = useState(false)
   const [draft, setDraft] = useState<RootsDraft>(() => draftFromProject(project, hostId))
   const [mode, setMode] = useState<'list' | 'browse'>('list')
   const [locateKey, setLocateKey] = useState<string | null>(null)
@@ -139,6 +142,41 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
     } catch { setLocateKey(row.key); setMode('browse') }
   }
 
+  // Ask the daemon whether the main folder is still there; only it can see the host's disk.
+  useEffect(() => {
+    if (!client || !supported) return
+    const ticket = ++generation.current
+    client.call('projects.roots.preview', { project_id: project.id, paths: [], draft: draftPaths(draft) }).then(
+      (result) => { if (ticket === generation.current) setMainMissing(!!result.main_missing) },
+      () => {},
+    )
+    // Once, when the dialog opens; later previews carry their own answers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const locateMainPath = async (path: string) => {
+    if (!client) return
+    const ticket = ++generation.current
+    setBusy('adding'); setError('')
+    try {
+      await client.call('projects.locate_main', { project_id: project.id, path, draft: draftPaths(draft) })
+      if (ticket === generation.current) setMainMissing(false)
+    } catch (e) {
+      if (ticket === generation.current) setError(problemLine(e, { action: 'locate the main folder' }))
+    } finally {
+      if (ticket === generation.current) setBusy(null)
+    }
+  }
+
+  const locateMain = async () => {
+    if (busy) return
+    if (!local) { setLocateKey('main'); return setMode('browse') }
+    try {
+      const path = await pickFolderDialog()
+      if (path) await locateMainPath(path)
+    } catch { setLocateKey('main'); setMode('browse') }
+  }
+
   const addFolders = async () => {
     if (busy) return
     // Another computer's folders are only reachable through its own browser.
@@ -185,11 +223,12 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
         project={project}
         already={draft.rows.map((row) => row.path)}
         client={client}
-        locateAlias={locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
+        locateAlias={locateKey === 'main' ? project.name : locateKey ? draft.rows.find((row) => row.key === locateKey)?.alias : undefined}
         onCancel={() => { setLocateKey(null); setMode('list') }}
         onAdd={(paths) => {
           setMode('list')
-          if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
+          if (locateKey === 'main' && paths[0]) { setLocateKey(null); void locateMainPath(paths[0]) }
+          else if (locateKey && paths[0]) { const key = locateKey; setLocateKey(null); void previewLocate(key, paths[0]) }
           else void preview(paths)
         }}
       />
@@ -206,7 +245,7 @@ function FoldersBody({ project, close }: { project: Project; close: () => void }
           </Label>
         )}
         <div testId="folders-list" role="list" aria-label="Project folders" style={{ display: 'flex', flexDirection: 'column', borderRadius: RADIUS.lg, borderWidth: 1, borderColor: t.borderLight, overflowY: 'scroll', maxHeight: Math.max(180, Math.min(460, window.height - 300)) }}>
-          <MainRow name={project.name} path={main} isGit={project.is_git} />
+          <MainRow name={project.name} path={main} isGit={project.is_git} missing={mainMissing} onLocate={canLocateMain && mainMissing ? () => void locateMain() : undefined} />
           {draft.rows.length === 0 && (
             <div testId="folders-empty" style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 38, paddingRight: 16, paddingTop: 10, paddingBottom: 12, borderTopWidth: 1, borderColor: t.borderLight }}>
               <Label color={t.textSecondary} size={12.5} lineHeight={18}>Add Git checkouts or plain folders from anywhere on this computer.</Label>
@@ -271,19 +310,24 @@ const rowStyle = (t: ReturnType<typeof useTheme>, topBorder: boolean) => ({
 }) as const
 
 /** Main: pinned, not removable, always read and write. Its icon and name are the project's everywhere. */
-function MainRow({ name, path, isGit }: { name: string; path: string; isGit: boolean }) {
+function MainRow({ name, path, isGit, missing, onLocate }: { name: string; path: string; isGit: boolean; missing: boolean; onLocate?: () => void }) {
   const t = useTheme()
   return (
-    <div testId="folders-main" role="listitem" aria-label={`${name}, main folder, ${path}`} style={rowStyle(t, false)}>
-      <Icon source={isGit ? N.repo : N.folder} size={16} color={t.textSecondary} />
+    <div testId="folders-main" role="listitem" aria-label={`${name}, main folder, ${path}${missing ? ', missing on this computer' : ''}`} style={rowStyle(t, false)}>
+      <Icon source={missing ? N.alert : isGit ? N.repo : N.folder} size={16} color={missing ? t.warning : t.textSecondary} />
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{name}</Label>
           <Badge variant="info" size="sm">Main</Badge>
         </div>
         <Label color={t.textTertiary} size={11.5} lineHeight={16} font={FONT_MONO} truncate>{path}</Label>
+        {missing && <Label color={t.warning} size={12} lineHeight={16}>{onLocate ? 'Missing on this computer. Locate its new home.' : 'Missing on this computer. Restore the folder and reopen.'}</Label>}
       </div>
-      <Label color={t.textTertiary} size={12} lineHeight={16}>{accessLabel('read_write')}</Label>
+      {onLocate ? (
+        <Button testId="folders-locate-main" variant="ghost" size="sm" onClick={onLocate}>Locate…</Button>
+      ) : (
+        <Label color={t.textTertiary} size={12} lineHeight={16}>{accessLabel('read_write')}</Label>
+      )}
     </div>
   )
 }

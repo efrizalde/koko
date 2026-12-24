@@ -20,7 +20,7 @@ import type {
   RootIssue,
   RootProblem,
 } from "./types.ts";
-import { PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
+import { PROJECT_ROOTS_FEATURE, PROJECT_ROOTS_LOCATE_FEATURE, PROJECT_ROOTS_LOCATE_MAIN_FEATURE, PROJECT_ROOTS_MAX } from "./types.ts";
 
 /** A project's saved additional folders, in display order. */
 export const projectRoots = (project: Pick<Project, "roots"> | null | undefined): ProjectRoot[] => project?.roots ?? [];
@@ -32,6 +32,10 @@ export const supportsProjectRoots = (features: readonly string[] | null | undefi
 /** The daemon honors Locate (a kept folder at a new path). Without it, hide Locate: an older daemon would keep the missing path. */
 export const supportsProjectRootsLocate = (features: readonly string[] | null | undefined): boolean =>
   (features ?? []).includes(PROJECT_ROOTS_LOCATE_FEATURE);
+
+/** The daemon can point a missing main folder at its new home. Without it, hide that Locate. */
+export const supportsLocateMain = (features: readonly string[] | null | undefined): boolean =>
+  (features ?? []).includes(PROJECT_ROOTS_LOCATE_MAIN_FEATURE);
 
 /** One row of the editor: a saved folder or one picked in this session. */
 export interface DraftRoot {

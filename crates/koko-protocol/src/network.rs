@@ -166,6 +166,9 @@ pub mod features {
     /// those actions for a folder without it, because an older daemon ignores `root_id` there and
     /// would act on the main checkout instead.
     pub const PROJECT_ROOTS_GIT_ACTIONS_V1: &str = "projects.roots.git_actions.v1";
+    /// `projects.locate_main`: a missing main folder can be pointed at its new home, keeping the
+    /// project. Clients hide that Locate without it, because an older daemon has no such method.
+    pub const PROJECT_ROOTS_LOCATE_MAIN_V1: &str = "projects.roots.locate_main.v1";
     /// `terminals.activity.set`: a connection may turn `terminal.activity`
     /// reports off for itself (#655, Light background sync). A daemon feature
     /// in `daemon.info`, not a network one, so it is not part of [`ALL`].
