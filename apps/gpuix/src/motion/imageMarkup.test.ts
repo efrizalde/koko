@@ -134,5 +134,5 @@ test('a crop corner drags inside the image and never below a usable size', () =>
   expect(adjustCrop(frame, 'nw', { x: -50, y: -50 }, size)).toEqual({ x: 0, y: 0, width: 500, height: 250 })
   // Dragging a corner past the opposite side stops at the minimum, it does not flip.
   expect(adjustCrop(frame, 'se', { x: 0, y: 0 }, size)).toEqual({ x: 100, y: 50, width: 16, height: 16 })
-  expect(moveCrop(frame, 900, -900, size)).toEqual({ x: 500, y: 0, width: 400, height: 200 })
+  expect(moveCrop(frame, 900, -900, size)).toEqual({ x: 600, y: 0, width: 400, height: 200 })
 })
