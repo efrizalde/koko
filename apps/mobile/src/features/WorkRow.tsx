@@ -34,7 +34,7 @@ import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread }
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
 import { Code, CodeBody } from "../ui/Markdown";
-import { toolDiff } from "./toolDiff";
+import { toolDiff, toolLineCounts } from "./toolDiff";
 import { Button, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
 import { StatusGlyph } from "../ui/TaskGlyphs";
