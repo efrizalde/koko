@@ -4969,6 +4969,8 @@ export const PROJECT_ROOTS_FILES_FEATURE = "projects.roots.files.v1";
 export const PROJECT_ROOTS_GIT_FEATURE = "projects.roots.git.v1";
 /** A kept folder id with a new path in `projects.roots.apply` is Locate. Hide Locate without it. */
 export const PROJECT_ROOTS_LOCATE_FEATURE = "projects.roots.locate.v1";
+/** `github.pr.create` takes `root_id`. Hide folder pull requests without it: an older daemon would open one from the main checkout. */
+export const PROJECT_ROOTS_PULL_REQUEST_FEATURE = "projects.roots.pull_request.v1";
 /** `git.branches`, `git.switch_branch` and `git.stash_*` take `root_id`. Hide folder branch and stash actions without it: an older daemon would act on the main checkout. */
 export const PROJECT_ROOTS_GIT_ACTIONS_FEATURE = "projects.roots.git_actions.v1";
 
@@ -5433,6 +5435,8 @@ export interface PrCreateGroupResult {
 
 export interface PrCreateParams {
   thread_id: ThreadId;
+  /** One of the thread's additional folders (#997), a Git checkout, instead of its main checkout. Needs `PROJECT_ROOTS_PULL_REQUEST_FEATURE`. */
+  root_id?: ProjectRootId;
   title?: string;
   body?: string;
   base?: string;
