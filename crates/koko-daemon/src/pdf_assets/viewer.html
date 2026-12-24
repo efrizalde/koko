@@ -14,7 +14,8 @@
     --line: rgba(21, 21, 21, 0.12);
     --hover: rgba(21, 21, 21, 0.06);
     --accent: #0169cc;
-    --page-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    --page-edge: rgba(21, 21, 21, 0.22);
+    --page-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 10px 28px rgba(0, 0, 0, 0.10);
     color-scheme: light;
   }
   :root[data-theme="dark"] {
@@ -26,7 +27,8 @@
     --line: rgba(241, 240, 234, 0.12);
     --hover: rgba(241, 240, 234, 0.08);
     --accent: #d8f795;
-    --page-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    --page-edge: rgba(241, 240, 234, 0.28);
+    --page-shadow: 0 2px 8px rgba(0, 0, 0, 0.5), 0 12px 32px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
@@ -51,9 +53,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    height: 40px;
-    padding: 0 10px;
+    gap: 8px;
+    height: 44px;
+    padding: 0 12px;
     flex-shrink: 0;
     background: var(--bar);
     border-bottom: 1px solid var(--line);
@@ -75,10 +77,11 @@
     border: 0;
     background: transparent;
     color: var(--ink);
-    height: 28px;
-    min-width: 28px;
-    padding: 0 8px;
-    border-radius: 7px;
+    height: 32px;
+    min-width: 32px;
+    padding: 0 6px;
+    border-radius: 8px;
+    gap: 6px;
     font: inherit;
     font-variant-numeric: tabular-nums;
     display: inline-flex;
@@ -88,13 +91,33 @@
     transition: background-color 90ms ease;
   }
   button:hover:not(:disabled) { background: var(--hover); }
+  button:active:not(:disabled) { background: var(--line); }
+  button svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .zoom-reset {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    min-width: 88px;
+    padding: 0 10px;
+    font-weight: 600;
+  }
+  .zoom-reset svg { width: 15px; height: 15px; }
+  .zoom-reset[aria-pressed="true"] { border-color: var(--accent); }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   button:disabled { opacity: 0.35; cursor: default; }
   .page-input {
-    width: 44px;
-    height: 26px;
+    width: 48px;
+    height: 32px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 8px;
     background: var(--surface);
     color: var(--ink);
     font: inherit;
@@ -114,7 +137,8 @@
     overflow: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
-    padding: 16px 16px 28px;
+    padding: 20px 24px 32px;
+    scrollbar-gutter: stable;
     will-change: scroll-position;
   }
   .viewport:focus {
@@ -131,6 +155,7 @@
   .page {
     position: relative;
     background: #ffffff;
+    border: 1px solid var(--page-edge);
     box-shadow: var(--page-shadow);
     border-radius: 3px;
     overflow: hidden;
@@ -182,16 +207,16 @@
 <div class="shell">
   <div class="toolbar" id="toolbar">
     <div class="group">
-      <button id="prev" title="Previous page" aria-label="Previous page">&#x2039;</button>
+      <button id="prev" title="Previous page" aria-label="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg></button>
       <input id="pageInput" class="page-input" type="text" inputmode="numeric" value="1" aria-label="Current page">
       <span class="muted" id="pageCount">/ -</span>
-      <button id="next" title="Next page" aria-label="Next page">&#x203a;</button>
+      <button id="next" title="Next page" aria-label="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></svg></button>
     </div>
     <div class="sep"></div>
     <div class="group">
-      <button id="zoomOut" title="Zoom out" aria-label="Zoom out">&#x2212;</button>
-      <button id="zoomReset" title="Fit width" aria-label="Reset zoom to fit width">100%</button>
-      <button id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="zoomOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <button id="zoomReset" class="zoom-reset" title="Fit width (0)" aria-label="Fit width" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></svg><span id="zoomLabel">100%</span></button>
+      <button id="zoomIn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
   </div>
   <div class="viewport" id="viewport" tabindex="0">
@@ -223,6 +248,7 @@ const pageCountEl = document.getElementById("pageCount");
 const zoomOutBtn = document.getElementById("zoomOut");
 const zoomInBtn = document.getElementById("zoomIn");
 const zoomResetBtn = document.getElementById("zoomReset");
+const zoomLabelEl = document.getElementById("zoomLabel");
 
 function applyTheme(appearance) {
   if (appearance === "dark" || appearance === "light") {
@@ -283,7 +309,10 @@ function effectiveScale() {
 function computeFitScale() {
   if (!baseSizes.length) return 1;
   const maxWidth = Math.max(...baseSizes.map((s) => s.width));
-  const avail = Math.max(200, viewportEl.clientWidth - 36);
+  // Keep a 24px gutter on each side at fit width, plus the classic
+  // scrollbar width, so the widest page never sits flush under it.
+  const scrollbar = Math.max(0, viewportEl.offsetWidth - viewportEl.clientWidth);
+  const avail = Math.max(200, viewportEl.clientWidth - 48 - scrollbar);
   return avail / maxWidth;
 }
 
@@ -292,7 +321,8 @@ function updateControls() {
   pageCountEl.textContent = pageCount ? "/ " + pageCount : "/ -";
   prevBtn.disabled = currentPage <= 1;
   nextBtn.disabled = !pageCount || currentPage >= pageCount;
-  zoomResetBtn.textContent = Math.round(zoomFactor * 100) + "%";
+  zoomLabelEl.textContent = Math.round(zoomFactor * 100) + "%";
+  zoomResetBtn.setAttribute("aria-pressed", String(Math.abs(zoomFactor - 1) < 0.001));
   zoomOutBtn.disabled = zoomFactor <= MIN_ZOOM + 0.001;
   zoomInBtn.disabled = zoomFactor >= MAX_ZOOM - 0.001;
 }
@@ -545,7 +575,7 @@ function scrollToPage(number) {
   const entry = pageNodes[clamped - 1];
   if (!entry) return;
   currentPage = clamped;
-  viewportEl.scrollTop = Math.max(0, entry.el.offsetTop - 16);
+  viewportEl.scrollTop = Math.max(0, entry.el.offsetTop - 20);
   updateControls();
   scheduleRender(clamped - 1);
   scheduleTextLayers();

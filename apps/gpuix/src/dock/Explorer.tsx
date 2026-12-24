@@ -594,7 +594,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [keys, save, openIn, editable])
   return <>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
+      {/* A PDF tab already shows the file name, so its header keeps only the folder. */}
+      <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{isPdf ? path.split('/').slice(0, -1).join(' › ') : path.replaceAll('/', ' › ')}</Label>
       {file?.encoding && <div testId="file-encoding" style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{file.encoding}</Label></div>}
       {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : buffer.restored ? 'Restored draft' : 'Unsaved'}</Label></div>}
       {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}

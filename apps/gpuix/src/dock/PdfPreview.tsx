@@ -66,8 +66,9 @@ export function PdfAttachmentTab({ threadId, assetId, name }: { threadId: string
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+      {/* The tab already names the file; this row only carries its actions. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 6, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-        <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{name}</Label>
+        <div style={{ flexGrow: 1 }} />
         <IconButton icon={N.refresh} label="Reload PDF" testId="pdf-tab-reload" onClick={() => setReloadKey((n) => n + 1)} />
         <Button size="sm" variant="ghost" testId="pdf-tab-save" busy={saving} onClick={save}>Save</Button>
       </div>
