@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { HTML_BLOCK_CAP, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
+import { binaryFileNote, HTML_BLOCK_CAP, opensOutsideOnOpen, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
 
 const table = (source: string, path = 'data.csv') => {
   const result = parseTable(source, path)
@@ -17,6 +17,25 @@ test('preview kinds cover Markdown, tables, SVG, HTML and RTF only', () => {
   expect(previewKind('notes.RTF')).toBe('rtf')
   expect(previewKind('report.pdf')).toBeNull()
   expect(previewKind('data.csv.bak')).toBeNull()
+})
+
+test('archives and office documents never open outside Koko on their own', () => {
+  for (const path of ['bundle.zip', 'src.tar.gz', 'notes.DOCX', 'book.xlsm', 'deck.pptx', 'sheet.ods']) {
+    expect(opensOutsideOnOpen(path)).toBe(false)
+  }
+  for (const path of ['report.pdf', 'clip.mp4', 'photo.png', 'data.csv']) {
+    expect(opensOutsideOnOpen(path)).toBe(true)
+  }
+})
+
+test('a binary file names its kind and size instead of a bare placeholder', () => {
+  expect(binaryFileNote('bundle.zip', 1536)).toEqual({
+    title: 'Archive file',
+    body: '1.5 KB. Koko does not preview archives yet, and nothing in this file has been unpacked.',
+  })
+  expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).title).toBe('Office document')
+  expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).body).toContain('2 MB')
+  expect(binaryFileNote('blob.bin', 42)).toEqual({ title: 'Binary file', body: '42 B. Koko cannot preview this file.' })
 })
 
 test('CSV parsing keeps quoted delimiters, quotes and newlines', () => {
