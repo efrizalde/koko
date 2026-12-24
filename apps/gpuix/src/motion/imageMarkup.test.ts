@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
-  addMark, burnScale, compositeSvg, EMPTY_MARKS, extendStroke, markAt, markedRegion,
-  marksSvg, moveMark, nextNumber, pointInImage, redoMark, regionNote, replaceMarks, undoMark, type Mark,
+  addMark, adjustCrop, burnScale, compositeSvg, EMPTY_MARKS, extendStroke, markAt, markedRegion,
+  marksSvg, moveCrop, moveMark, nextNumber, pointInImage, redoMark, regionNote, replaceMarks, undoMark, type Mark,
 } from './imageMarkup.ts'
 
 const rect: Mark = { kind: 'rect', points: [{ x: 0.25, y: 0.5 }, { x: 0.75, y: 0.25 }], color: '#e5484d', width: 0.005 }
@@ -126,4 +126,13 @@ test('moving a mark keeps it inside the image, and move and delete undo', () => 
   expect(h.marks).toEqual([rect])
   expect(undoMark(h).marks).toHaveLength(2)
   expect(redoMark(undoMark(h)).marks).toEqual([rect])
+})
+
+test('a crop corner drags inside the image and never below a usable size', () => {
+  const frame = { x: 100, y: 50, width: 400, height: 200 }
+  expect(adjustCrop(frame, 'se', { x: 700, y: 400 }, size)).toEqual({ x: 100, y: 50, width: 600, height: 350 })
+  expect(adjustCrop(frame, 'nw', { x: -50, y: -50 }, size)).toEqual({ x: 0, y: 0, width: 500, height: 250 })
+  // Dragging a corner past the opposite side stops at the minimum, it does not flip.
+  expect(adjustCrop(frame, 'se', { x: 0, y: 0 }, size)).toEqual({ x: 100, y: 50, width: 16, height: 16 })
+  expect(moveCrop(frame, 900, -900, size)).toEqual({ x: 500, y: 0, width: 400, height: 200 })
 })
