@@ -61,6 +61,17 @@ test("switching cycles through siblings and wraps", () => {
   assert.equal(nextSideChat(chats.slice(0, 1), "main", "a"), null);
 });
 
+test("an archived side chat can switch to its most recent live sibling", () => {
+  const chats = [
+    side("older", "main", "2026-12-25T01:00:00Z"),
+    side("newer", "main", "2026-12-25T02:00:00Z"),
+    side("gone", "main", "2026-12-25T03:00:00Z", { status: "archived" }),
+  ];
+  assert.equal(nextSideChat(chats, "main", "gone").id, "newer");
+  assert.equal(nextSideChat(chats.slice(1), "main", "gone").id, "newer");
+  assert.equal(nextSideChat([chats[2]], "main", "gone"), null);
+});
+
 test("a side chat cannot start from a helper, archived, or side thread", () => {
   assert.equal(sideChatRefusal(thread("main")), null);
   assert.match(sideChatRefusal(thread("h", { subagent: {} })), /active conversation/);

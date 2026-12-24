@@ -32,8 +32,9 @@ export function mostRecentSideChat(threads: readonly Thread[], parentId: string)
 /** The next side chat to switch to, wrapping; null when there is no other. */
 export function nextSideChat(threads: readonly Thread[], parentId: string, currentId: string): Thread | null {
   const chats = sideChatsOf(threads, parentId);
-  if (chats.length < 2) return null;
   const index = chats.findIndex((t) => t.id === currentId);
+  if (index === -1) return chats[0] ?? null;
+  if (chats.length < 2) return null;
   return chats[(index + 1) % chats.length] ?? null;
 }
 
