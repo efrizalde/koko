@@ -582,7 +582,11 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. One quiet header control, Show
+28px with radius 8; menu rows 26px. A thread row's status glyph is never
+icon-only: the same status words show in its tooltip on hover or keyboard
+focus and ride the row as its accessible description, while the row's
+accessible name stays the thread title; a collapsed project's summary glyph
+carries the same words. One quiet header control, Show
 current thread, opens only the group holding the open thread, scrolls
 only the sidebar to its row, and outlines it briefly; it is absent with
 no current thread, while searching, or when the thread is outside the
