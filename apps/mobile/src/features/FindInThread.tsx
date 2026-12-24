@@ -16,12 +16,15 @@ import {
   findHitKey,
   findRoleLabel,
   findStepIndex,
+  nearestSentId,
   type FindStatus,
+  type SentEntry,
 } from "../state/findModel";
 import type { ThreadFindHit } from "../state/protocol";
 import { problemFor, rpc } from "../state/runtime";
 import { IconButton, T, Tap } from "../ui/primitives";
 import { SearchField } from "../ui/Search";
+import { Segmented } from "../ui/Segmented";
 import { FindHighlightProvider, FindText } from "../ui/FindHighlight";
 import { radius, space, useTheme } from "../ui/theme";
 
@@ -53,6 +56,12 @@ export function FindInThread({
   machineOpen,
   onJump,
   onClose,
+  sent,
+  topRowIndex,
+  hasEarlier,
+  loadingEarlier,
+  onLoadEarlier,
+  onJumpSent,
 }: {
   threadId: string;
   /** The machine the thread lives on, for the offline line. */
@@ -61,6 +70,14 @@ export function FindInThread({
   /** Picking or stepping to a result: the thread screen pages it in and scrolls to it. */
   onJump: (hit: ThreadFindHit, query: string) => void;
   onClose: () => void;
+  /** Sent messages already loaded, oldest first, for the empty-query list. */
+  sent: SentEntry[];
+  /** Transcript row at the top of the reading place when the panel opened. */
+  topRowIndex: number;
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  onLoadEarlier: () => void;
+  onJumpSent: (entry: SentEntry) => void;
 }) {
   const { colors } = useTheme();
   const [query, setQuery] = useState("");
@@ -73,6 +90,9 @@ export function FindInThread({
   const [index, setIndex] = useState(-1);
   const [renderCap, setRenderCap] = useState(FIND_RENDER_PAGE);
   const [paging, setPaging] = useState(false);
+  const [sentFilter, setSentFilter] = useState<"all" | "mine">("all");
+  const sentScroll = useRef<ScrollView>(null);
+  const sentScrolled = useRef(false);
   /** The request whose answer may still land; typing supersedes the last. */
   const request = useRef(0);
 
@@ -173,6 +193,8 @@ export function FindInThread({
     pick(findStepIndex(index, hits.length, backwards));
   };
 
+  const shownSent = sentFilter === "mine" ? sent.filter((entry) => entry.mine) : sent;
+  const nearestId = nearestSentId(shownSent, topRowIndex);
   const shown = hits.slice(0, renderCap);
   const moreShown = shown.length < hits.length;
   const count = findCountLabel({ status, index, loaded: hits.length, total, truncated });
@@ -269,6 +291,90 @@ export function FindInThread({
             </Tap>
           )}
         </ScrollView>
+      )}
+      {!query.trim() && (
+        <>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xs }}>
+            <T variant="footnote" tone="secondary" style={{ flex: 1, fontVariant: ["tabular-nums"] }}>
+              {shownSent.length} sent{hasEarlier ? " · earlier not loaded" : ""}
+            </T>
+            <Segmented
+              compact
+              label="Show sent messages"
+              value={sentFilter}
+              onChange={setSentFilter}
+              options={[{ value: "all", label: "All" }, { value: "mine", label: "Mine" }]}
+            />
+          </View>
+          <ScrollView
+            ref={sentScroll}
+            style={{ maxHeight: 320 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {hasEarlier && (
+              <Tap
+                label="Load earlier messages"
+                feedback="highlight"
+                disabled={loadingEarlier}
+                onPress={onLoadEarlier}
+                style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: space.sm }}
+              >
+                {loadingEarlier ? <Working label="Loading…" /> : (
+                  <T variant="label" tone="accent">Load earlier</T>
+                )}
+              </Tap>
+            )}
+            {shownSent.length === 0 && (
+              <T variant="subhead" tone="secondary" style={{ padding: space.sm }}>
+                No sent messages yet.
+              </T>
+            )}
+            {shownSent.map((entry) => {
+              const nearest = entry.id === nearestId;
+              const when = entry.at ? new Date(entry.at) : null;
+              return (
+                <View
+                  key={entry.id}
+                  onLayout={(event) => {
+                    if (nearest && !sentScrolled.current) {
+                      sentScrolled.current = true;
+                      sentScroll.current?.scrollTo({ y: Math.max(0, event.nativeEvent.layout.y - 80), animated: false });
+                    }
+                  }}
+                >
+                <Tap
+                  label={`${entry.source}: ${entry.preview}${nearest ? ". Nearest your reading place" : ""}`}
+                  selected={nearest}
+                  feedback="highlight"
+                  onPress={() => onJumpSent(entry)}
+                  style={{
+                    gap: 2,
+                    minHeight: 44,
+                    paddingVertical: space.sm,
+                    paddingHorizontal: space.sm,
+                    borderRadius: radius.sm,
+                    backgroundColor: nearest ? colors.accentSoft : "transparent",
+                  }}
+                >
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <T variant="footnote" tone="secondary" numberOfLines={1} style={{ fontWeight: "600", flexShrink: 1 }}>
+                      {entry.source}
+                    </T>
+                    {!!when && !Number.isNaN(when.getTime()) && (
+                      <T variant="footnote" tone="muted">
+                        {when.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                      </T>
+                    )}
+                    {nearest && <T variant="footnote" tone="accent">Reading here</T>}
+                  </View>
+                  <T variant="subhead" numberOfLines={2}>{entry.preview}</T>
+                </Tap>
+                </View>
+              );
+            })}
+          </ScrollView>
+        </>
       )}
     </View>
   );

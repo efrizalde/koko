@@ -74,3 +74,31 @@ test("a hit in the skipped middle of a turn asks for paging", () => {
   assert.equal(findInGap(gapRows, hit({ turn_id: "t9" })), true);
   assert.equal(findInGap(gapRows, hit({ turn_id: "t1" })), false);
 });
+
+test("sent entries label their source and nearest follows the reading place", async () => {
+  const { sentEntries, nearestSentId } = await import("../src/state/findModel.ts");
+  const user = (id, parts, over = {}) => ({
+    kind: "block", key: id, nested: false, thinking: false,
+    block: { kind: "user", id, turnId: id, at: "2026-12-24T00:00:00Z", seq: 1, message: { parts }, ...over },
+  });
+  const entries = sentEntries([
+    user("a", [{ type: "text", text: "  first   ask " }]),
+    { kind: "work", key: "w", turnId: "a", label: "1 step", failed: null, expanded: false },
+    user("b", [
+      { type: "system_row", kind: "schedule", text: "Nightly check" },
+      { type: "text", text: "run it" },
+    ]),
+    user("c", [{ type: "thread_message", message_id: "m", from_title: "Planner", purpose: "note", body: "from elsewhere" }]),
+    user("d", [{ type: "image", media_type: "image/png", data: "" }], { steered: true }),
+  ]);
+  assert.deepEqual(entries.map((e) => [e.id, e.source, e.mine, e.preview]), [
+    ["a", "You", true, "first ask"],
+    ["b", "Nightly check", false, "run it"],
+    ["c", "From Planner", false, "from elsewhere"],
+    ["d", "You · steered", true, "Image"],
+  ]);
+  assert.equal(nearestSentId(entries, 0), "a");
+  assert.equal(nearestSentId(entries, 3), "c");
+  assert.equal(nearestSentId(entries, 99), "d");
+  assert.equal(nearestSentId([], 0), null);
+});

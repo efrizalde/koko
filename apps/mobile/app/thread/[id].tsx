@@ -72,7 +72,7 @@ import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { FindInThread } from "../../src/features/FindInThread";
 import { FindHighlightProvider } from "../../src/ui/FindHighlight";
-import { findExpandTurnIds, findHitKey, findRowIndex } from "../../src/state/findModel";
+import { findExpandTurnIds, findHitKey, findRowIndex, sentEntries, type SentEntry } from "../../src/state/findModel";
 import type { ThreadFindHit } from "../../src/state/protocol";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
@@ -415,10 +415,19 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // or agent group, and highlights its row. Closing returns to the reading
   // place the reader left, unless they scrolled meanwhile. The composer
   // draft is separate state and stays untouched.
+  const [findTopRow, setFindTopRow] = useState(0);
   const openFind = useCallback(() => {
     findSaved.current = { topKey: reading.current.topKey, following, moved: false };
+    const top = readingLive.current.rows.findIndex((row) => row.key === reading.current.topKey);
+    setFindTopRow(top >= 0 ? top : readingLive.current.rows.length - 1);
     setFindOpen(true);
   }, [following]);
+  const jumpToSent = useCallback((entry: SentEntry) => {
+    if (findSaved.current) findSaved.current.moved = true;
+    userScrolled.current = true;
+    setFollowing(false);
+    requestAnimationFrame(() => list.current?.scrollToIndex({ index: entry.rowIndex, animated: false, viewPosition: 0.33 }));
+  }, []);
   const closeFind = useCallback(() => {
     findJumpGeneration.current++;
     setFindOpen(false);
@@ -1307,6 +1316,12 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               machineOpen={connection.open}
               onJump={jumpToFindHit}
               onClose={closeFind}
+              sent={sentEntries(rows)}
+              topRowIndex={findTopRow}
+              hasEarlier={snapshot.nextBeforeSeq !== null}
+              loadingEarlier={snapshot.loadingEarlier}
+              onLoadEarlier={() => void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })))}
+              onJumpSent={jumpToSent}
             />
           </View>
         )}
