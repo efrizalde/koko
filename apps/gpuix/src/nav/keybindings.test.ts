@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -58,18 +58,11 @@ test('the reference names the window chords the recorder used to miss', () => {
   expect(builtinCollision(parseChord('f6')!)).toBe('Next area')
   expect(builtinCollision(parseChord('shift+f6')!)).toBe('Previous area')
   expect(chordOwners(parseChord('f6')!).builtins).toEqual(['Next area'])
-  const restore = setKeyPlatform('darwin')
-  try {
-    expect(builtinCollision(parseChord('ctrl+tab')!)).toBe('Next tab')
-    expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBe('Previous tab')
-    expect(builtinCollision(parseChord('mod+tab')!)).toBeNull()
-  } finally { restore() }
-  const restoreWin = setKeyPlatform('win32')
-  try {
-    // Control is the primary key there, so the recorded spelling matches too.
-    expect(builtinCollision(parseChord('mod+tab')!)).toBe('Next tab')
-    expect(builtinCollision(parseChord('mod+shift+tab')!)).toBe('Previous tab')
-  } finally { restoreWin() }
+  // The tab pair is bindable now, not a fixed built-in, on either spelling.
+  expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
+  expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
+  expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])
+  expect(chordOwners(parseChord('ctrl+shift+tab')!).commands.map((owner) => owner.command.id)).toEqual(['previous-tab'])
 })
 
 test('the side chat chord requires Shift and leaves the dock shortcut alone', () => {
@@ -221,7 +214,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(10)
+  expect(searchCommands('')).toHaveLength(12)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -241,7 +234,7 @@ test('search matches modifiers and keys in any order, names and symbols alike', 
       expect(ids).not.toContain('lower-reasoning-effort')
     }
     // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
-    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['lower-reasoning-effort', 'raise-reasoning-effort'])
+    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['next-tab', 'previous-tab', 'lower-reasoning-effort', 'raise-reasoning-effort'])
     expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
     expect(searchCommands('comma').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
   } finally {
@@ -401,4 +394,19 @@ test('a shipped effort default yields to an explicit binding on the same chord',
     restore()
     resetAllBindings()
   }
+})
+
+test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
+  resetAllBindings()
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab'])
+  expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+  expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
+  expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
+  expect(searchCommands('previous tab').map(command => command.id)).toEqual(['previous-tab'])
+  setCommandBinding('next-tab', 'mod+shift+y')
+  expect(formatChord(commandChord('next-tab')!)).toBe('mod+shift+y')
+  setCommandBinding('next-tab', null)
+  expect(commandChord('next-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
 })
