@@ -326,7 +326,7 @@ export function MarkupOverlay({ controller, area, size, marks, marking, hidden, 
         position: 'absolute', left: box.x + crop.x / size.width * box.width, top: box.y + crop.y / size.height * box.height,
         width: crop.width / size.width * box.width, height: crop.height / size.height * box.height,
         borderWidth: 2, borderColor: '#ffffff', pointerEvents: 'none',
-        boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: '#000000' }],
+        boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: '#000000', inset: true }],
       }}>
       {(['nw', 'ne', 'se', 'sw'] as const).map(corner => <div key={corner} style={{
         position: 'absolute', width: 10, height: 10, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#000000',
