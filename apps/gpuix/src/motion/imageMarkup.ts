@@ -255,6 +255,23 @@ export function moveCrop(frame: CropFrame, dx: number, dy: number, size: { width
 }
 
 /** Where a crop sat in the full image, in plain words for a file name or note. */
+/** The corner within grab distance of a point in image pixels, if any. */
+export function cropCornerAt(frame: CropFrame, at: { x: number; y: number }, grab: number): CropCorner | null {
+  const corners: { corner: CropCorner; x: number; y: number }[] = [
+    { corner: 'nw', x: frame.x, y: frame.y }, { corner: 'ne', x: frame.x + frame.width, y: frame.y },
+    { corner: 'se', x: frame.x + frame.width, y: frame.y + frame.height }, { corner: 'sw', x: frame.x, y: frame.y + frame.height },
+  ]
+  return corners.find(c => Math.hypot(at.x - c.x, at.y - c.y) <= grab)?.corner ?? null
+}
+
+/** Pointer shape over the crop frame: resize at corners, move inside. */
+export function cropCursor(frame: CropFrame, at: { x: number; y: number }, grab: number): 'nwse-resize' | 'nesw-resize' | 'move' | 'default' {
+  const corner = cropCornerAt(frame, at, grab)
+  if (corner) return corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize'
+  const inside = at.x >= frame.x && at.x <= frame.x + frame.width && at.y >= frame.y && at.y <= frame.y + frame.height
+  return inside ? 'move' : 'default'
+}
+
 export const regionNote = (crop: CropFrame, size: { width: number; height: number }) =>
   `x${crop.x}-y${crop.y}-of-${size.width}x${size.height}`
 

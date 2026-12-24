@@ -148,11 +148,17 @@ test('marking up: crop frame corners drag to adjust the region', () => {
   const h = harness()
   h.render(<ImageViewer testId="viewer" src={image} label="icon.png" from={null} source={() => null} onClose={() => {}} />)
   h.fire('viewer-mark-up', { eventType: 'click' })
+  // No mark yet: the crop tool is disabled and its label says why.
+  expect(h.props('image-markup-crop')['aria-label']).toBe('Crop frame, add a mark first')
   h.fire('image-markup-rect', { eventType: 'click' })
   h.fire('image-markup-overlay', { eventType: 'mouseDown', button: 0, x: 500, y: 350 })
   h.fire('image-markup-overlay', { eventType: 'mouseMove', pressedButton: 0, x: 650, y: 500 })
   h.fire('image-markup-overlay', { eventType: 'mouseUp' })
+  expect(h.props('image-markup-crop')['aria-label']).toBe('Crop frame')
   h.fire('image-markup-crop', { eventType: 'click' })
+  // Hovering inside the frame offers the move cursor.
+  h.fire('image-markup-overlay', { eventType: 'mouseMove', x: 575, y: 425 })
+  expect(h.style.get(h.id('image-markup-overlay'))).toMatchObject({ cursor: 'move' })
   const before = h.props('image-markup-crop-frame')['aria-label'] as string
   expect(before).toContain('Crop frame at x ')
   // Drag from inside the frame: the whole frame moves with the pointer.

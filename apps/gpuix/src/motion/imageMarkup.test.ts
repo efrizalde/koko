@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  addMark, adjustCrop, burnScale, compositeSvg, EMPTY_MARKS, extendStroke, markAt, markedRegion,
+  addMark, adjustCrop, burnScale, cropCornerAt, cropCursor, compositeSvg, EMPTY_MARKS, extendStroke, markAt, markedRegion,
   marksSvg, moveCrop, moveMark, nextNumber, pointInImage, redoMark, regionNote, replaceMarks, undoMark, type Mark,
 } from './imageMarkup.ts'
 
@@ -135,4 +135,10 @@ test('a crop corner drags inside the image and never below a usable size', () =>
   // Dragging a corner past the opposite side stops at the minimum, it does not flip.
   expect(adjustCrop(frame, 'se', { x: 0, y: 0 }, size)).toEqual({ x: 100, y: 50, width: 16, height: 16 })
   expect(moveCrop(frame, 900, -900, size)).toEqual({ x: 600, y: 0, width: 400, height: 200 })
+  expect(cropCornerAt(frame, { x: 105, y: 55 }, 14)).toBe('nw')
+  expect(cropCornerAt(frame, { x: 300, y: 150 }, 14)).toBeNull()
+  expect(cropCursor(frame, { x: 100, y: 50 }, 14)).toBe('nwse-resize')
+  expect(cropCursor(frame, { x: 500, y: 50 }, 14)).toBe('nesw-resize')
+  expect(cropCursor(frame, { x: 300, y: 150 }, 14)).toBe('move')
+  expect(cropCursor(frame, { x: 900, y: 450 }, 14)).toBe('default')
 })
