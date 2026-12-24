@@ -2,8 +2,9 @@
 
 ### Stable 0.4.5 · 2026-12-24
 
-Onboarding redesign, edit line counts, saved image opening and dialog fixes on desktop, plus mobile jump list queued sends and faster reconnect probing across 8 updates.
+Color themes, custom themes and window backdrops with reorganized appearance settings, onboarding redesign, edit line counts, saved image opening and dialog fixes on desktop, plus mobile jump list queued sends and faster reconnect probing across 9 updates.
 
+- [[desktop] feat(theme): color themes, custom themes and window backdrops](https://github.com/efrizalde/koko/pull/1715)
 - [Preserve Claude steered turns after tool diagnostics](https://github.com/efrizalde/koko/pull/1719)
 - [Show edit line counts across providers](https://github.com/efrizalde/koko/pull/1720)
 - [Redesign onboarding setup flow](https://github.com/efrizalde/koko/pull/1721)
