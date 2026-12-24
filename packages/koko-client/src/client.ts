@@ -127,6 +127,12 @@ export interface ClientOptions {
   heartbeatMs?: number;
   /** How long a heartbeat probe waits for its reply before frame activity decides (default 10s). */
   probeTimeoutMs?: number;
+  /**
+   * A standard or slow call with no inbound frame at all for this long reads as a link stall
+   * and probes at once instead of waiting for the heartbeat tick (default 10s). Any frame
+   * means the transfer started, and the call keeps its original timeout (#434).
+   */
+  firstResponseMs?: number;
   /** A replay that delivers none of its own frames for this long is stuck (default 30s). */
   replayProgressMs?: number;
   /** A replay still running after this long reconnects and resumes from its advanced cursor (default 5min). */
@@ -177,6 +183,8 @@ type Pending = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** First-response stall watch for standard and slow calls (#434). */
+  stallTimer?: ReturnType<typeof setTimeout>;
 };
 type StatusHandler = (status: ConnectionStatus, detail?: string) => void;
 export type EventHandler = (event: ThreadEvent) => void;
@@ -493,7 +501,7 @@ export class KokoClient {
               shared.sent = true;
               if (this.queuedLists.get(key) === shared) this.queuedLists.delete(key);
             }
-            this.send(method, params, bound() - Date.now(), commandId).then(
+            this.send(method, params, bound() - Date.now(), commandId, lane !== "control").then(
               (value) => {
                 release();
                 resolve(value);
@@ -591,8 +599,20 @@ export class KokoClient {
     });
   }
 
-  /** Writes one request to the socket and waits for its answer, at most `timeoutMs`. */
-  private send(method: string, params: unknown, timeoutMs: number, commandId?: string): Promise<unknown> {
+  /**
+   * Writes one request to the socket and waits for its answer, at most `timeoutMs`. A standard
+   * or slow call whose first response segment never arrives, with no inbound frame at all on
+   * the socket, is a link stall: probe at once to trigger recovery instead of waiting for the
+   * next heartbeat tick or the full request timeout. Once any frame arrives the transfer has
+   * started, so the call keeps its original timeout and no stall is declared (#434).
+   */
+  private send(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+    commandId?: string,
+    watchFirstResponse = false,
+  ): Promise<unknown> {
     if (!this.canSend(method)) return Promise.reject(this.notConnected());
     const socket = this.ws!;
     const id = this.nextId++;
@@ -604,11 +624,26 @@ export class KokoClient {
         },
         Math.max(1, timeoutMs),
       );
-      this.pending.set(id, { resolve, reject, timer });
+      const pending: Pending = { resolve, reject, timer };
+      const firstResponseMs = this.options.firstResponseMs ?? 10_000;
+      if (watchFirstResponse && firstResponseMs < timeoutMs) {
+        const framesAtSend = this.inboundFrames;
+        pending.stallTimer = setTimeout(() => {
+          if (this.ws !== socket || this.stopped || this._status !== "open") return;
+          if (!this.pending.has(id) || this.inboundFrames !== framesAtSend) return;
+          if (this.probe || this.resumeProbe) return;
+          this.log(
+            `koko-client: first response stall bound fired after ${firstResponseMs}ms with 0 frames received since ${method} was sent; probing now`,
+          );
+          void this.checkConnection();
+        }, Math.max(1, firstResponseMs));
+      }
+      this.pending.set(id, pending);
       try {
         socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params, ...(commandId ? { command_id: commandId } : {}) }));
       } catch (e) {
         clearTimeout(timer);
+        clearTimeout(pending.stallTimer);
         this.pending.delete(id);
         reject(e instanceof Error ? e : new Error(String(e)));
       }
@@ -926,6 +961,7 @@ export class KokoClient {
     const sentError = error instanceof OutcomeUnknownError ? error : new OutcomeUnknownError(error.message);
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
+      clearTimeout(pending.stallTimer);
       pending.reject(sentError);
     }
     this.pending.clear();
@@ -1005,6 +1041,7 @@ export class KokoClient {
       if (!pending) return;
       this.pending.delete(frame.id);
       clearTimeout(pending.timer);
+      clearTimeout(pending.stallTimer);
       if (frame.error) pending.reject(new RpcCallError(frame.error));
       else pending.resolve(frame.result);
     } else if ("method" in frame) {

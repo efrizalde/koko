@@ -25,6 +25,7 @@ function fakeDaemon() {
   const daemon = {
     sockets,
     holdProbes: true,
+    hold: new Set(),
     createSocket() {
       const socket = {
         readyState: 1,
@@ -47,7 +48,7 @@ function fakeDaemon() {
           } else if (frame.method === "events.subscribe") {
             subs++;
             reply({ subscription_id: `s${subs}`, head_seq: 1000, replay_ready: true });
-          } else reply({});
+          } else if (!daemon.hold.has(frame.method)) reply({});
         },
         notify(method, params) {
           socket.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", method, params }) });
@@ -386,5 +387,56 @@ test("a resume keeps a socket attempt that only just began and restarts a suspen
   await client.checkConnection("resume");
   await until(() => sockets.length === 2, "the suspended attempt to restart at once");
   assert.equal(sockets[0].closeCalls, 1, "the suspended socket is dropped");
+  client.close();
+});
+
+test("a standard call with no first response probes at once instead of waiting for the heartbeat", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("projects.list");
+  const { client, logs, statuses } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("projects.list", {}, 5_000);
+  const settled = assert.rejects(call);
+  // The heartbeat is a minute away: only the stall watch can send this probe, and the
+  // silent socket then fails the probe and reconnects.
+  await until(() => statuses.includes("reconnecting"), "the stall probe to fail and reconnect");
+  assert.ok(socket.sent.filter((f) => f.method === "daemon.info").length >= 2);
+  assert.match(logs.join("\n"), /first response stall bound fired after 40ms with 0 frames received since projects\.list was sent/);
+  await settled;
+  client.close();
+});
+
+test("a slow call whose transfer started keeps its original timeout and never probes", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("git.status");
+  const { client, logs } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("git.status", {}, 5_000);
+  await until(() => socket.sent.some((f) => f.method === "git.status"), "the slow call to be sent");
+  // Frames arrive while the answer is still coming: the transfer has started.
+  socket.notify("settings.changed", {});
+  await wait(120);
+  assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 1, "no stall probe");
+  assert.equal(client.status, "open");
+  assert.deepEqual(logs, []);
+  const frame = socket.sent.find((f) => f.method === "git.status");
+  socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { clean: true } }) });
+  assert.deepEqual(await call, { clean: true });
+  client.close();
+});
+
+test("a held control call arms no first response watch", async () => {
+  const daemon = fakeDaemon();
+  daemon.hold.add("approvals.list");
+  const { client, logs } = connect(daemon, { firstResponseMs: 40, probeTimeoutMs: 40 });
+  const socket = await opened(client, daemon);
+  const call = client.callRaw("approvals.list", {}, 5_000);
+  await wait(120);
+  assert.equal(socket.sent.filter((f) => f.method === "daemon.info").length, 1, "no stall probe");
+  assert.equal(client.status, "open");
+  assert.deepEqual(logs, []);
+  const frame = socket.sent.find((f) => f.method === "approvals.list");
+  socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: [] }) });
+  assert.deepEqual(await call, []);
   client.close();
 });
