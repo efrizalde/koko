@@ -3,6 +3,7 @@
 // the honest total; these helpers label hits, step through them, and say
 // which visible row holds a hit or which fold must open first. Kept free of
 // runtime imports so it is unit-testable, like `pinsModel`.
+import type { ContentPart } from "../../../../packages/koko-client/src/types.ts";
 import type { ThreadFindHit } from "./protocol";
 import type { TurnRow } from "./turnRows";
 
@@ -116,15 +117,15 @@ export interface SentEntry {
   mine: boolean;
 }
 
-const previewOf = (parts: readonly { type: string; [key: string]: unknown }[]): string => {
+const previewOf = (parts: readonly ContentPart[]): string => {
   const bits: string[] = [];
   for (const part of parts) {
-    if (part.type === "text" && typeof part.text === "string") bits.push(part.text);
-    else if (part.type === "thread_message" && typeof part.body === "string") bits.push(part.body);
-    else if (part.type === "attachment" && typeof part.name === "string") bits.push(part.name);
+    if (part.type === "text") bits.push(part.text);
+    else if (part.type === "thread_message") bits.push(part.body);
+    else if (part.type === "attachment") bits.push(part.name);
     else if (part.type === "image" || part.type === "media") bits.push("Image");
-    else if (part.type === "file_mention" && typeof part.path === "string") bits.push(part.path);
-    else if (part.type === "skill" && typeof part.name === "string") bits.push(`$${part.name}`);
+    else if (part.type === "file_mention") bits.push(part.path);
+    else if (part.type === "skill") bits.push(`$${part.name}`);
   }
   return bits.join(" ").replace(/\s+/g, " ").trim().slice(0, 160);
 };
