@@ -33,15 +33,26 @@ for (const theme of themes) {
     }
     await shot('reply-image')
     // The Read chip opens the image viewer (or its failure card), titled with the file's name.
-    const chip = a.getByTestId(`file-chip-${SHOT}`)
+    const file = a.getByTestId(`file-chip-${SHOT.replace('dark', 'light')}`)
+    const chip = failed ? file : a.getByTestId(`file-chip-${SHOT}`)
     // The Read sits in the turn's collapsed work row.
     if (!await chip.count()) { await a.getByText('Worked for 1m').click(); await Bun.sleep(400) }
-    if (!await chip.count()) { await a.getByText('Read 2 files').click(); await Bun.sleep(400) }
+    if (!await chip.count()) { await a.getByText('Read 2 images').click(); await Bun.sleep(400) }
     await chip.waitFor({ timeoutMs: 10_000 })
     await chip.click()
     if (failed) await Bun.sleep(2500)
     else await a.getByTestId('image-lightbox').waitFor({ timeoutMs: 15_000 })
     await shot('read-viewer')
+    if (!failed) {
+      await a.getByTestId('image-lightbox-close').click()
+      const deadline = Date.now() + 5000
+      while (await a.getByTestId('image-lightbox').count()) {
+        assert.ok(Date.now() < deadline, 'the saved image viewer closed')
+        await Bun.sleep(30)
+      }
+      await file.click()
+      await a.getByTestId('image-lightbox').waitFor({ timeoutMs: 15_000 })
+    }
   } catch (error) {
     await a.screenshot({ path: path.join(out, `failed-${theme}.png`) }).catch(() => {})
     console.error(f.diagnostics())
