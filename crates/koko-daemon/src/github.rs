@@ -1333,18 +1333,51 @@ pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
 }
 
 /// Validate one renderer-built hunk patch for `path` (#109): both file
-/// headers name that same safe relative path (or `/dev/null` on one side for
-/// an added file), exactly one hunk, and the body is bounded by the `@@`
+/// headers name that same safe relative path, read whole so a path with
+/// spaces or non-ASCII bytes matches the form git wrote, or `/dev/null` on
+/// one side for an added file. Exactly one hunk, and the body is bounded by the `@@`
 /// header counts rather than prefix sniffing, so a deleted line whose text
 /// starts with `--` cannot pose as a header. Rename, copy, mode and binary
 /// patches fall back to whole-file staging.
+/// One path as git quotes it in a patch header when it holds non-ASCII or
+/// control bytes: C-style escapes inside double quotes, UTF-8 bytes as octal.
+fn quoted_git_path(path: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in path.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Whether one `---`/`+++` header names `path` on its side. Git writes the
+/// plain path, the plain path with a trailing tab when the path holds a
+/// space, or the quoted path; `/dev/null` is the added or deleted side.
+fn hunk_header_names(header: Option<&str>, prefix: &str, path: &str) -> bool {
+    let Some(header) = header else { return false };
+    if header == "/dev/null" {
+        return true;
+    }
+    let plain = format!("{prefix}{path}");
+    header == plain || header.strip_suffix('\t') == Some(plain.as_str()) || header == quoted_git_path(&plain)
+}
+
 fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
     if patch.len() > 1024 * 1024 {
         bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
     }
     let mut lines = patch.lines();
     let first = lines.next().unwrap_or_default();
-    if first != format!("diff --git a/{path} b/{path}") {
+    let plain_first = format!("diff --git a/{path} b/{path}");
+    let quoted_first = format!("diff --git {} {}", quoted_git_path(&format!("a/{path}")), quoted_git_path(&format!("b/{path}")));
+    if first != plain_first && first != quoted_first {
         bail!("That hunk does not name {path}. Refresh the changes and try again.");
     }
     let mut old_header: Option<&str> = None;
@@ -1352,8 +1385,14 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
     let mut counts: Option<(usize, usize)> = None;
     for line in lines.by_ref() {
         if let Some(rest) = line.strip_prefix("--- ") {
+            if old_header.is_some() || new_header.is_some() {
+                bail!("That hunk carries more than one change. Refresh the changes and try again.");
+            }
             old_header = Some(rest);
         } else if let Some(rest) = line.strip_prefix("+++ ") {
+            if new_header.is_some() || old_header.is_none() {
+                bail!("That hunk carries more than one change. Refresh the changes and try again.");
+            }
             new_header = Some(rest);
         } else if line.starts_with("@@ ") {
             // @@ -oldStart[,oldCount] +newStart[,newCount] @@
@@ -1382,8 +1421,7 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
             bail!("That change cannot be staged by hunk. Stage the whole file instead.");
         }
     }
-    let named = |header: Option<&str>, prefix: &str| header == Some("/dev/null") || header == Some(format!("{prefix}{path}").as_str());
-    if !named(old_header, "a/") || !named(new_header, "b/") || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
+    if !hunk_header_names(old_header, "a/", path) || !hunk_header_names(new_header, "b/", path) || (old_header == Some("/dev/null") && new_header == Some("/dev/null")) {
         bail!("That hunk does not name {path}. Refresh the changes and try again.");
     }
     let Some((mut old_left, mut new_left)) = counts else {
@@ -2458,6 +2496,41 @@ mod commit_push_tests {
         let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
         let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
         assert!(!file.staged && file.unstaged, "{file:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn hunk_staging_names_space_and_quoted_paths_and_refuses_a_second_file() {
+        let dir = repo("hunk-paths");
+        for path in ["my file.txt", "café.txt", "evil.txt"] {
+            std::fs::write(dir.join(path), "one\n").unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "paths"]);
+        // Git ends the file headers of a space path with a tab and quotes a
+        // non-ASCII path. Both real fragments stage their own file only.
+        for path in ["my file.txt", "café.txt"] {
+            std::fs::write(dir.join(path), "two\n").unwrap();
+            let fragment = git(&dir, &["diff", "--", path]);
+            let status = stage_patch(&dir, path, &fragment, false).await.unwrap();
+            assert!(status.files.iter().find(|f| f.path == path).unwrap().staged, "{path}: {status:?}");
+            stage_patch(&dir, path, &fragment, true).await.unwrap();
+            std::fs::write(dir.join(path), "one\n").unwrap();
+        }
+        // A second file section after the hunk is refused whole: nothing is
+        // staged, for the named file or the smuggled one.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("evil.txt"), "two\n").unwrap();
+        let fragment = git(&dir, &["diff", "--", "a.txt"]);
+        let smuggled = format!("{fragment}\n{}", git(&dir, &["diff", "--", "evil.txt"]));
+        let error = stage_patch(&dir, "a.txt", &smuggled, false).await.unwrap_err().to_string();
+        assert!(error.contains("more than one change"), "{error}");
+        assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
+        // A repeated file header is refused the same way.
+        let repeated = fragment.replacen("+++ b/a.txt", "--- a/evil.txt\n+++ b/a.txt", 1);
+        let error = stage_patch(&dir, "a.txt", &repeated, false).await.unwrap_err().to_string();
+        assert!(error.contains("more than one change"), "{error}");
+        assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
