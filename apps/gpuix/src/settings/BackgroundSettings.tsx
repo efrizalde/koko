@@ -5,6 +5,7 @@ import { useGpuix } from '@gpuix/react'
 import { existsSync } from 'node:fs'
 import { useEffect, useState } from 'react'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
+import { problemSentence } from '../problems/sentence.ts'
 import {
   deleteSavedBackgroundImage,
   importBackgroundImage,
@@ -109,7 +110,7 @@ export function BackgroundSettings() {
       })
       setError('')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not import the selected image.')
+      setError(problemSentence(e, { action: 'import the image' }))
     }
   }
 

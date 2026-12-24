@@ -2,7 +2,8 @@
 // WCAG readability indicator, wallpaper palette matching, and multi-format import.
 import { useGpuix } from '@gpuix/react'
 import { readFileSync } from 'node:fs'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { problemSentence } from '../problems/sentence.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -311,15 +312,14 @@ function ImportBody({ onClose }: { onClose: () => void }) {
   const [customName, setCustomName] = useState('')
   const [error, setError] = useState('')
 
-  let parsed: ReturnType<typeof importThemeFromText> | null = null
-  let parseErr = ''
-  if (raw.trim()) {
+  // Parsed once per edit: a failure also logs its detail.
+  const { parsed, parseErr } = useMemo(() => {
     try {
-      parsed = importThemeFromText(raw)
+      return { parsed: raw.trim() ? importThemeFromText(raw) : null, parseErr: '' }
     } catch (e) {
-      parseErr = e instanceof Error ? e.message : 'Could not parse theme.'
+      return { parsed: null, parseErr: problemSentence(e, { action: 'read this theme' }) }
     }
-  }
+  }, [raw])
 
   const pickFile = async () => {
     const paths = await renderer?.promptForPaths?.({ files: true, multiple: false, prompt: 'Choose theme file' })
