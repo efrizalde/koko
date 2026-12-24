@@ -568,7 +568,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
           an update row's detail (agent titles, an inbound body) always gives way. */}
       {preview.detail && (preview.kind === 'prompt' && !item.paused && !item.blocked_reason
         ? <Meta>{preview.detail}</Meta>
-        : <Meta shrink cap={item.paused || item.blocked_reason ? '30%' : '45%'}>{preview.detail}</Meta>)}
+        : <Meta shrink cap={item.paused || item.blocked_reason ? '30%' : undefined}>{preview.detail}</Meta>)}
       {item.paused
         ? <Meta color={t.warning}>Paused</Meta>
         : item.blocked_reason && <Meta color={t.warning}>{item.blocked_reason}</Meta>}
