@@ -222,7 +222,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note', 'previous-turn', 'next-turn', 'toggle-thread-read', 'settle-thread'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(10)
+  expect(searchCommands('')).toHaveLength(13)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -287,9 +287,9 @@ test('press-to-find names the owner, custom or default, built-in, or nobody', ()
 
 test('toggle thread read/unread ships unbound beside the thread commands', () => {
   resetAllBindings()
-  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['toggle-thread-read', 'settle-thread'])
-  expect(THREAD_COMMANDS[0]!.defaultChord).toBeNull()
-  expect(THREAD_COMMANDS[0]!.context).toBe('Thread')
+  expect(THREAD_COMMANDS.map(command => command.id)).toEqual(['rename-thread', 'toggle-thread-read', 'settle-thread'])
+  expect(THREAD_COMMANDS[1]!.defaultChord).toBeNull()
+  expect(THREAD_COMMANDS[1]!.context).toBe('Thread')
   expect(commandChord('toggle-thread-read')).toBeNull()
   expect(searchCommands('toggle unread').map(command => command.id)).toContain('toggle-thread-read')
   setCommandBinding('toggle-thread-read', 'mod+shift+r')
