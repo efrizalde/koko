@@ -4635,7 +4635,7 @@ mod group_tests {
         std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
         assert!(repo.commit("user change", None).await.is_err(), "failing hook stops the user commit");
         let runs = std::fs::read_to_string(&log).unwrap();
-        assert!(runs.contains("prepared"), "user commit ran the hook: {runs:?}");
+        assert!(runs.contains("preparing"), "user commit ran the hook: {runs:?}");
     }
 
     /// The low-speed config is appended after config already in effect,
