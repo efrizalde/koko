@@ -477,6 +477,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
   const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  // Plan or Debug for the new chat (#111). A task run and the Coordinator have no create field
+  // for it, so their composer shows no picker and their thread starts in Default.
+  const interactionMode: InteractionMode = !coordinator && !extras.task && (draft.interactionMode === 'plan' || draft.interactionMode === 'debug') ? draft.interactionMode : 'default'
   // An unedited group spans every target member without needing to translate any source paths, even offline.
   const groupNeedsMapping = machine.groupPathsReady === false && draft.group?.projectId === projectId &&
     (draft.group.members !== null || Object.keys(draft.group.baseBranches).length > 0)
@@ -576,6 +579,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       focusRef={extras.focusRef}
       mode={mode}
       onModeChange={(m) => patchDraft({ mode: m }, pane.id)}
+      interactionMode={coordinator || extras.task ? undefined : interactionMode}
+      onInteractionModeChange={(m) => patchDraft({ interactionMode: m }, pane.id)}
       provider={provider}
       providers={providers}
       accounts={accounts}
@@ -734,7 +739,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           } })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, interactionMode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -832,7 +837,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
                 : mode
             const optimistic = optimisticThread({
               id: runThreadId, provider: run.provider, model: run.model, effort: run.effort,
-              permissionMode: runMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
+              permissionMode: runMode, interactionMode, message, projectId, quotedFrom: draft.quotedFrom ?? undefined,
               comparisonGroupId: groupId,
             })
             const thread: StateThread = target
@@ -842,6 +847,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
               provider: run.provider,
               pin_account: run.pinAccount,
               permission_mode: runMode,
+              interaction_mode: interactionMode,
               model: run.model,
               effort: run.effort,
               ...draftBranchParams(true, baseBranch),
@@ -885,6 +891,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree && !freeChat, baseBranch),
@@ -902,6 +909,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             provider: account,
             pin_account: pinAccount,
             permission_mode: mode,
+            interaction_mode: interactionMode,
             model: choice?.model,
             effort: choice?.effort,
             ...draftBranchParams(useWorktree, baseBranch),
