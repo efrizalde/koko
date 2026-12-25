@@ -5555,8 +5555,8 @@ export interface IssueDetailResult {
   pull_requests?: IssueLinkedPull[]
 }
 
-/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. */
-export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string }
+/** `repo`: the member of a group project (a `PullRequest.repo`); a group project requires it. `background`: a followed pull request being re-read; background reads stay out of the last slice of GitHub API quota. */
+export interface PrDetailParams { project_id: ProjectId; number: number; repo?: string; background?: boolean }
 export interface PrCheck {
   name: string
   /** QUEUED | IN_PROGRESS | COMPLETED (check runs); empty for a commit status. */

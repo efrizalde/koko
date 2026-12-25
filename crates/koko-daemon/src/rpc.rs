@@ -2908,7 +2908,13 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            let mut detail = crate::forge::Forge::detect(&dir).await.map_err(bad)?.detail(&dir, p.number).await.map_err(gh_bad)?;
+            let forge = crate::forge::Forge::detect(&dir).await.map_err(bad)?;
+            // Background reads (followed pull requests) stay out of the last
+            // slice of GitHub API quota; a person asking may use the reserve.
+            if p.background && matches!(forge, crate::forge::Forge::Github) {
+                crate::github::background_quota_guard(&dir).await.map_err(gh_bad)?;
+            }
+            let mut detail = forge.detail(&dir, p.number).await.map_err(gh_bad)?;
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)

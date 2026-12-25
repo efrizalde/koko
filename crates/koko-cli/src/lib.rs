@@ -1363,7 +1363,7 @@ async fn pr_simple_action(
     admin: bool,
 ) -> Result<()> {
     let project_id = resolve_project(client, project, false).await?;
-    let detail = client.call::<PrDetail>(PrDetailParams { project_id, number, repo: repo.clone() }).await?;
+    let detail = client.call::<PrDetail>(PrDetailParams { project_id, number, repo: repo.clone(), background: false }).await?;
     client
         .call::<PrAction>(PrActionParams {
             project_id,
@@ -3493,7 +3493,7 @@ pub async fn run() -> Result<()> {
         Cmd::Pr { cmd } => match cmd {
             PrCmd::View { project, number, repo } => {
                 let project_id = resolve_project(&client, &project, false).await?;
-                let result = client.call::<PrDetail>(PrDetailParams { project_id, number, repo }).await?;
+                let result = client.call::<PrDetail>(PrDetailParams { project_id, number, repo, background: false }).await?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
             PrCmd::Page { project, number, kind, page, repo, cursor } => {

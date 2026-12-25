@@ -6005,6 +6005,12 @@ pub struct PrDetailParams {
     /// request belongs to. Required for a group project; rejected for a single project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// A background lookup (a followed pull request being re-read), not a
+    /// person asking. Background reads stay out of the last slice of the
+    /// GitHub API quota, so a manual read still works when polling has
+    /// spent the rest. Absent means interactive and may use the reserve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrCheck {
