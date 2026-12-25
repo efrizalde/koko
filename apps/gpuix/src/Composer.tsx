@@ -1514,6 +1514,7 @@ export function ComposerView(input: ComposerViewProps) {
       text,
       attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset })),
       references: storeReferences(completion.snapshot()),
+      ...(quotes.length ? { quotes } : {}),
       ...(props.currentThreadId ? { threadId: props.currentThreadId } : {}),
       machine: uploadTo,
     }
@@ -1523,6 +1524,10 @@ export function ComposerView(input: ComposerViewProps) {
     setText('')
     textNow.current = ''
     setAttachments([])
+    // The chips ride the stash entry; leaving them here would strand them
+    // on the next draft and lose them on a restore elsewhere.
+    quotesNow.current = []
+    setQuotes([])
     completion.reset()
     drafts.drop(props.draftKey)
     setFeedback('Prompt stashed')
@@ -1533,10 +1538,18 @@ export function ComposerView(input: ComposerViewProps) {
   /** Restores a stash entry (it leaves the stash). A draft in the way is stashed first, so nothing is lost. */
   const restoreStash = (entry: StashEntry) => {
     if (props.readOnly) return
+    // A quote tied to another conversation stays in the stash with its
+    // prompt; dropping the chip to restore the rest would lose it silently.
+    if (entry.quotes?.some((quote) => !fitsDraft(quote))) {
+      setFeedback('That prompt has a quote for another conversation. Restore it there.')
+      return
+    }
     if (!empty && !stashCurrent()) return
     stashes.remove(entry.id)
     setStashOpen(false)
     setEditingQueued(null)
+    quotesNow.current = entry.quotes ?? []
+    setQuotes(entry.quotes ?? [])
     loadPromptDraft(
       { text: entry.text, references: entry.references, attachments: [], images: [] },
       entry.attachments.map((a) => ({ ...a, machine: a.machine ?? entry.machine })),
