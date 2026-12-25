@@ -161,6 +161,8 @@ test('empty ingest files fail before anything spawns', async () => {
   const base = parseArgs(['--runs', '1', '--agents', '1', '--agent-seconds', '0.1'])
   await assert.rejects(buildReport({ ...base, frameTimesFile: frames }), /no frame samples/)
   await assert.rejects(buildReport({ ...base, historyBenchFile: history }), /no history bench rows/)
+})
+
 test('connect endpoint parses host, bracketed IPv6, and rejects bad ports', () => {
   assert.deepEqual(parseConnectEndpoint('daemon.local:4711'), { host: 'daemon.local', port: 4711 })
   assert.deepEqual(parseConnectEndpoint('[fd7a:115c::1]:4711'), { host: 'fd7a:115c::1', port: 4711 })
