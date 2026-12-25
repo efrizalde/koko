@@ -351,6 +351,7 @@ mod schedule_remote_tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap()
@@ -644,6 +645,7 @@ mod schedule_home_tests {
                 quoted_from: None,
                 comparison_group_id: None,
                 fresh_base: false,
+                interaction_mode: None,
             })
             .await
             .unwrap()

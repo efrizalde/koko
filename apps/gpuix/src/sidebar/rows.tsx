@@ -2,6 +2,7 @@ import { WorkingGlyph } from '../kit/Working.tsx'
 import { useSidebarRowLease } from './Window.tsx'
 import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
+import { chordMatches, commandChord } from '../nav/keybindings.ts'
 import { dismissGroupMentionReminders, jumpToMention } from '../nav/mentions.ts'
 import { markAllReadHere, markAllThreadsRead } from '../nav/manualUnread.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
@@ -31,6 +32,7 @@ import { MachineSetupSheet } from '../provision/MachineSetupSheet.tsx'
 import { goneCopyCopy } from './goneCopy.ts'
 import { dropFilesOnRow } from './fileDrop.ts'
 import { nameIsTruncated } from './projectNameTooltip.ts'
+import { threadStatusLabel } from './statusLabel.ts'
 import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
@@ -172,7 +174,8 @@ const focusRing = highlightRing
 
 /**
  * Roving focus for one row: only the cursor row is tabbable, focus leases the
- * row so the windowed list keeps it mounted, F2 renames and Shift+F10 (or the
+ * row so the windowed list keeps it mounted, the Rename chord (F2 by
+ * default) renames and Shift+F10 (or the
  * context-menu key) opens the row's menu; everything else goes to the list.
  * While the row's rename field is open the field keeps its keys.
  */
@@ -189,7 +192,8 @@ function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { ren
       onBlur: () => setFocused(false),
       onKeyDown: (e: RowKeyEvent) => {
         if (!active || !kb) return
-        if (e.key === 'f2' && actions.rename) { actions.rename(); return }
+        const renameChord = commandChord('rename-thread')
+        if (renameChord && chordMatches(renameChord, e) && actions.rename) { actions.rename(); return }
         if (e.key === 't' && !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && actions.tags) { actions.tags(); return }
         if (((e.key === 'f10' && e.modifiers?.shift) || e.key === 'contextmenu') && actions.menu) { actions.menu(); return }
         kb.onKey(rowKey, e)
@@ -230,7 +234,7 @@ type GlyphState = 'pending' | 'working' | 'failed' | 'monitoring' | 'unread' | '
  * the way `IconSwap` does (the old glyph shrinks and blurs out while the new one grows in, 250 ms), and a failed or unread dot that
  * appears after the row first rendered also pops, like "Pending". The box keeps its size, so the swap never moves the row.
  */
-export function StatusGlyph({ status, activity, unread, pinned = false }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean }) {
+export function StatusGlyph({ status, activity, unread, pinned = false, badge, tipOpen }: { status: Thread['status'] | null; activity?: ThreadActivityState; unread?: boolean; pinned?: boolean; badge?: string | null; tipOpen?: boolean }) {
   const t = useTheme()
   const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
   // Every state owns a silhouette, not a dot told apart by colour alone:
@@ -243,10 +247,21 @@ export function StatusGlyph({ status, activity, unread, pinned = false }: { stat
     : state === 'unread' ? <Icon source={N.statusUnread} size={13} color={t.link} />
     : state === 'pinned' ? <Icon source={N.pinFilled} size={12} color={muted(t, 0.34)} />
     : null
-  return (
+  const label = threadStatusLabel(status, activity, unread, pinned, badge)
+  const box = (
     <SwapOnChange kind="icon" active={state} style={{ width: 15, height: 15 }}>
       {glyph}
     </SwapOnChange>
+  )
+  if (!label || state === 'none') return box
+  // The glyph is never icon-only: its words ride a tooltip on hover (or while
+  // its row holds keyboard focus) and an accessible name of its own.
+  return (
+    <Tip label={label} size={15} open={tipOpen}>
+      <div aria-label={label} style={{ display: 'flex', width: 15, height: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        {box}
+      </div>
+    </Tip>
   )
 }
 
@@ -941,6 +956,7 @@ export const ThreadRow = memo(function ThreadRow({
   // apart from the unread dot; it stays until the mention is seen or dismissed.
   const mentionCount = useNav((s) => s.mentionReminders.reduce((n, r) => n + (r.group_id === thread.id ? 1 : 0), 0))
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
+  const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge)
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const activityView = activityProject !== undefined
   const dim = settle === 'reopen' && !selected && !hover && !rowFocus.focused && !renaming
@@ -972,6 +988,7 @@ export const ThreadRow = memo(function ThreadRow({
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
           aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-description={statusLabel ?? undefined}
           onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -1107,7 +1124,7 @@ export const ThreadRow = memo(function ThreadRow({
         {!reveal && (
           <div style={{ position: 'absolute', top: 0, bottom: activityView ? 18 : 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
             <FadeBack play={wasRevealed} style={{ width: 15 }}>
-              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} />
+              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} tipOpen={rowFocus.focused ? true : undefined} />
             </FadeBack>
           </div>
         )}

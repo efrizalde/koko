@@ -192,7 +192,8 @@ pub trait CommandHistorySink: Send + Sync {
 }
 
 /// The store-backed sink: resolves the project from the thread (or the cwd's
-/// project), masks secret-looking text for display, and persists locally.
+/// project), masks secret-looking text, and persists locally. A secret-like
+/// command persists only in its masked form; the raw text is dropped here.
 pub struct StoreCommandHistory {
     store: Store,
 }
@@ -232,13 +233,14 @@ impl CommandHistorySink for StoreCommandHistory {
     fn started(&self, command: StartedCommand) -> Option<i64> {
         let (project_id, project_name) = self.project_for(&command);
         let (display_command, secret_like) = mask_command(&command.command);
+        let stored_command = if secret_like { display_command.clone() } else { command.command };
         let row = NewCommandHistory {
             terminal_id: command.terminal_id,
             thread_id: command.thread_id,
             project_id,
             project_name,
             cwd: command.cwd,
-            command: command.command,
+            command: stored_command,
             display_command,
             secret_like,
             started_at: Utc::now(),
@@ -590,8 +592,8 @@ const MASK: &str = "••••";
 /// Mask secret-looking parts of a command for display. Returns the masked text
 /// and whether anything was masked. Reuses the log token scrubber, then masks
 /// secret-named assignments, secret flags, URL passwords, and known credential
-/// prefixes. The stored command keeps the original text locally; only the
-/// display form is masked.
+/// prefixes. When anything is masked the caller stores this form only, so
+/// the secret-looking text itself is never persisted or sent to a client.
 pub fn mask_command(command: &str) -> (String, bool) {
     let mut masked = crate::auth::redact_tokens(command);
     masked = mask_assignments(&masked);
@@ -2870,6 +2872,25 @@ mod tests {
         assert!(!secret && masked == "cargo test --release", "{masked}");
         let (masked, secret) = mask_command("PASSWORD=\"two words\" ./run.sh");
         assert!(secret && masked == "PASSWORD=\"••••\" ./run.sh", "{masked}");
+    }
+
+    #[test]
+    fn secret_like_commands_are_stored_masked_only() {
+        let store = Store::open_in_memory().unwrap();
+        let sink = StoreCommandHistory::new(store.clone());
+        let id = sink
+            .started(StartedCommand {
+                terminal_id: Uuid::now_v7(),
+                thread_id: None,
+                cwd: "/work".into(),
+                command: "API_TOKEN=sample-value make".into(),
+            })
+            .unwrap();
+        let row = store.command_history_get(id).unwrap().unwrap();
+        assert!(row.secret_like);
+        assert_eq!(row.command, row.display_command);
+        assert!(!row.command.contains("sample-value"), "{}", row.command);
+        assert!(store.command_history_search("sample-value", None, false, None, 10).unwrap().is_empty());
     }
 
     #[cfg(unix)]

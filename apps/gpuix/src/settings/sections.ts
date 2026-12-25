@@ -49,12 +49,12 @@ export const SETTINGS_SECTIONS = [
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
   section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock share panel width across threads right sidebar resize'),
   // Notifications
-  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader finishes fails input alerts sound'),
+  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count spoken status screen reader window title finishes fails input alerts sound'),
   section('terminal-activity', 'notifications', 'Terminal', 'show terminal notifications command finishes fails program exits output stops alerts'),
   section('pull-requests', 'notifications', 'Pull requests', 'follow new pull requests auto follow checks review conflicts merge updates'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
   // Keyboard
-  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned'),
+  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned rename next area previous area focus'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
@@ -189,6 +189,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('notifications-needs-you', 'notifications', 'agent-activity', 'Only when a thread needs you', 'skip finished turns approvals questions failures quiet done'),
   control('badge-count', 'notifications', 'agent-activity', 'Show badge count', 'dock badge unread count'),
   control('spoken-status', 'notifications', 'agent-activity', 'Spoken status', 'screen reader voiceover talkback accessibility announcements spoken status messages steps'),
+  control('window-title-status', 'notifications', 'agent-activity', 'Status in window title', 'window title taskbar task switcher screen share working needs approval needs your input prefix'),
   control('skipped-shortcuts', 'keyboard', 'keyboard-shortcuts', 'Some saved shortcuts were skipped', 'keyboard shortcuts config file malformed invalid entries open config dismiss warning'),
   control('auto-follow-pulls', 'notifications', 'pull-requests', 'Follow new pull requests', 'auto follow opened thread checks review conflicts merge updates'),
   control('pull-quiet-hours', 'notifications', 'pull-requests', 'Quiet hours', 'quiet hours night pause pull request notices checks reviews comments conflicts ready merged closed'),

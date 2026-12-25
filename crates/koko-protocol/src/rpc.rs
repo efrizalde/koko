@@ -250,6 +250,7 @@ pub const READ_METHODS: &[&str] = &[
     "threads.mcp_apps.read",
     "threads.messages.list",
     "threads.notes.get",
+    "threads.pdfs.get",
     "threads.read",
     "threads.recap.get",
     "threads.search",

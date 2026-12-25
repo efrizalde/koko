@@ -44,6 +44,7 @@ test("koko thread links resolve, with or without the machine", () => {
   assert.deepEqual(chatLink(`koko://thread/${NOTE}`), { kind: "thread", threadId: NOTE });
   assert.deepEqual(chatLink(`koko://thread/satyamas/${NOTE}`), { kind: "thread", threadId: NOTE, machineId: "satyamas" });
   assert.deepEqual(chatLink(`koko://thread/${NOTE}/extra`), { kind: "unsupported" });
+  assert.deepEqual(chatLink(`koko://thread/${NOTE}?seq=7`), { kind: "thread", threadId: NOTE, seq: 7 });
 });
 
 test("bare koko references are found in running text and keep their punctuation outside", () => {

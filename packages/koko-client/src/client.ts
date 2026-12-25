@@ -210,6 +210,8 @@ interface EventSubscription {
   /** An `events.subscribe` call is in flight; a lagged burst reissues once, not per frame. */
   issuing: boolean;
   lagged: boolean;
+  /** Nobody is showing this thread: kept for its cursor, but not subscribed, so a reconnect reads no snapshot for it (#434). */
+  paused: boolean;
 }
 /** One subscription's replay, bounded by its own progress and by an overall cap. */
 interface ReplayPass {
@@ -226,6 +228,12 @@ interface ReplayPass {
 export type SnapshotHandler = (snapshot: ThreadsGetResult, headSeq: number) => void;
 export interface Subscription {
   unsubscribe(): void;
+  /**
+   * Pause a subscription nobody is showing: the remote subscription ends and a reconnect does not
+   * resubscribe it, so an exited thread's snapshot read cannot delay home reconciliation (#434).
+   * The cursor is kept; unpausing resubscribes from it, snapshot included when the gap is large.
+   */
+  setPaused(paused: boolean): void;
   readonly lastSeq: number | undefined;
 }
 
@@ -685,6 +693,7 @@ export class KokoClient {
       replay: undefined,
       issuing: false,
       lagged: false,
+      paused: false,
       lastSeq: params.after_seq,
       remoteId: undefined,
       generation: 0,
@@ -696,6 +705,26 @@ export class KokoClient {
         this.subscriptions.delete(sub);
         this.endReplay(sub);
         sub.generation++;
+        if (sub.remoteId) {
+          this.byRemoteId.delete(sub.remoteId);
+          void this.call("events.unsubscribe", {
+            subscription_id: sub.remoteId,
+          }).catch(() => {});
+          sub.remoteId = undefined;
+        }
+      },
+      setPaused: (paused) => {
+        if (sub.paused === paused || !this.subscriptions.has(sub)) return;
+        sub.paused = paused;
+        if (!paused) {
+          if (this._status === "open") void this.issueSubscribe(sub);
+          return;
+        }
+        // End the remote side now; a subscribe still in flight is invalidated by the generation
+        // bump, and its answer unsubscribes itself instead of reviving a paused thread.
+        sub.generation++;
+        this.endReplay(sub);
+        sub.ready = undefined;
         if (sub.remoteId) {
           this.byRemoteId.delete(sub.remoteId);
           void this.call("events.unsubscribe", {
@@ -742,7 +771,9 @@ export class KokoClient {
       });
       return this.resumeProbe;
     }
-    // One probe at a time: timers bursting after a stall share the probe already running.
+    // One probe at a time: timers bursting after a stall share the probe already running,
+    // and a heartbeat tick never stacks a second probe beside a resume probe.
+    if (this.resumeProbe) return this.resumeProbe;
     this.probe ??= this.runProbe().finally(() => {
       this.probe = undefined;
     });
@@ -792,17 +823,24 @@ export class KokoClient {
     (this.options.log ?? console.warn)(message);
   }
 
-  /** Heartbeat ticks on a timeout chain, so a tick that arrives far late is visible as a stall. */
+  /**
+   * Heartbeat ticks on a timeout chain, so a tick that arrives far late is visible as a stall.
+   * A far-late tick is also how a wake from sleep shows up where no foreground event reaches
+   * the client (desktop): the socket can look open while replies are dead, so it gets the
+   * short resume probe and an immediate retry on silence instead of the heartbeat bound,
+   * while any frame after the probe still proves the old socket healthy (#434).
+   */
   private scheduleHeartbeat(): void {
     const intervalMs = this.options.heartbeatMs ?? 20_000;
     this.heartbeatDueAt = this.now() + intervalMs;
     this.heartbeat = setTimeout(() => {
       const lateMs = this.now() - this.heartbeatDueAt;
-      if (lateMs > intervalMs)
+      const stalled = lateMs > intervalMs;
+      if (stalled)
         this.log(
           `koko-client: heartbeat tick arrived ${lateMs}ms late, treating the gap as a client stall and probing now`,
         );
-      void this.checkConnection();
+      void this.checkConnection(stalled ? "resume" : "heartbeat");
       if (!this.stopped && this._status === "open") this.scheduleHeartbeat();
     }, intervalMs);
   }
@@ -933,7 +971,7 @@ export class KokoClient {
           clearTimeout(this.openTimer);
           this.openedAt = this.now();
           this.setStatus("open");
-          for (const sub of this.subscriptions) void this.issueSubscribe(sub);
+          for (const sub of this.subscriptions) if (!sub.paused) void this.issueSubscribe(sub);
           this.scheduleHeartbeat();
         } catch {
           if (this.ws === socket && !this.stopped)
@@ -1187,6 +1225,7 @@ export class KokoClient {
   }
 
   private async issueSubscribe(sub: EventSubscription) {
+    if (sub.paused) return;
     const generation = ++sub.generation;
     sub.issuing = true;
     sub.lagged = false;

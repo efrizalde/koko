@@ -344,7 +344,9 @@ The two accent roles share Koko lime in dark mode and differ in light mode.
 - **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
   `#526d28` in light. It seeds the desktop chrome theme (links, focus
   ring derivation, status colours) and appears as the dark-mode primary
-  fill on mobile (`prominent`). It is Koko's identity colour.
+  fill on mobile (`prominent`). It is Koko's identity colour. With any
+  other desktop color theme, transcript waves and compaction marks use
+  that theme's accent instead.
 - **Interaction accent** (`accent`) uses Koko lime `#D8F795` in dark
   mode on desktop and mobile. Light mode keeps desktop blue `#0169CC`
   and mobile blue `#0969DA`. Use these for primary tints, selection,
@@ -582,7 +584,11 @@ reason rather than disappearing.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
-28px with radius 8; menu rows 26px. One quiet header control, Show
+28px with radius 8; menu rows 26px. A thread row's status glyph is never
+icon-only: the same status words show in its tooltip on hover or keyboard
+focus and ride the row as its accessible description, while the row's
+accessible name stays the thread title; a collapsed project's summary glyph
+carries the same words. One quiet header control, Show
 current thread, opens only the group holding the open thread, scrolls
 only the sidebar to its row, and outlines it briefly; it is absent with
 no current thread, while searching, or when the thread is outside the
@@ -1060,6 +1066,12 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Window title status.** Off by default, one switch in Settings ›
+  Notifications next to Spoken status. While on, the window title prefixes
+  the open thread's status (Working, Needs approval, Needs your input),
+  then the thread and project, ahead of "<machine> · Koko", and clears when
+  the turn ends. The row's description says the title shows in taskbars and
+  screen shares, because naming a thread there is the user's call.
 - **Generated source-control text.** Commit messages and pull request
   text are generated in the writing style chosen in Settings › General
   › Source control: repository conventions by default (inferred from

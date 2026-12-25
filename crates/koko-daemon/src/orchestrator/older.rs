@@ -5,8 +5,9 @@
 //!
 //! A top-level thread settles when the person settles it, or when it has had no turn for the `older_after`
 //! auto-settle setting's time (`threads.older_at`; `settled_manually` marks the person's own settle, which the
-//! sweep keeps whatever the setting says). It is only a place in the list: nothing is archived, stopped or
-//! removed, and its worktree is left alone. Pinned, busy, waiting and opted-out threads never auto-settle; a
+//! sweep keeps whatever the setting says). It is only a place in the list: nothing is archived or removed,
+//! its worktree is left alone, and stopping what it started stays the project opt-in cleanup choice. Pinned,
+//! busy, waiting and opted-out threads never auto-settle; a
 //! new turn, reopening and unarchive take a thread back out. [`plan`] is the pure rule; the background sweep
 //! applies it at most every [`SWEEP_EVERY`], or at once after the setting changed. Whether a thread is unread
 //! is the client's to know: clients keep an unread thread out of the Settled group until it is read

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
-  addMark, burnScale, compositeSvg, EMPTY_MARKS, extendStroke, markedRegion,
-  marksSvg, pointInImage, redoMark, regionNote, undoMark, type Mark,
+  addMark, burnScale, compositeSvg, EMPTY_MARKS, extendStroke, markAt, markedRegion,
+  marksSvg, moveMark, nextNumber, pointInImage, redoMark, regionNote, replaceMarks, undoMark, type Mark,
 } from './imageMarkup.ts'
 
 const rect: Mark = { kind: 'rect', points: [{ x: 0.25, y: 0.5 }, { x: 0.75, y: 0.25 }], color: '#e5484d', width: 0.005 }
@@ -29,7 +29,7 @@ test('history adds, undoes and redoes, and a new mark clears the redo stack', ()
   h = redoMark(h)
   expect(h.marks).toHaveLength(2)
   h = addMark(undoMark(h), rect)
-  expect(h.undone).toEqual([])
+  expect(h.future).toEqual([])
   // A click with no drag is not a mark.
   expect(addMark(EMPTY_MARKS, { ...rect, points: [{ x: 0.5, y: 0.5 }, { x: 0.501, y: 0.5 }] }).marks).toEqual([])
 })
@@ -75,4 +75,55 @@ test('a burn is full resolution until the pixel cap', () => {
   expect(burnScale(1920, 1080)).toBe(1)
   expect(burnScale(8000, 6000)).toBeLessThan(1)
   expect(8000 * 6000 * burnScale(8000, 6000) ** 2).toBeCloseTo(24_000_000, -3)
+})
+
+const number = (label: string, x = 0.5, y = 0.5): Mark =>
+  ({ kind: 'number', points: [{ x, y }], color: '#e5484d', width: 0.005, label })
+const text = (label: string, x = 0.2, y = 0.2): Mark =>
+  ({ kind: 'text', points: [{ x, y }], color: '#3e63dd', width: 0.005, label })
+
+test('numbered markers count past the highest still on the image', () => {
+  expect(nextNumber([])).toBe('1')
+  expect(nextNumber([number('1'), number('3'), rect])).toBe('4')
+  const svg = marksSvg([number('2')], size)
+  expect(svg).toContain('>2</text>')
+  expect(svg).toContain('fill="#e5484d"')
+  // The white halo circle sits under the ink circle.
+  expect(svg.indexOf('#ffffff')).toBeLessThan(svg.indexOf('#e5484d'))
+})
+
+test('a text label burns as a chip with its words escaped', () => {
+  const svg = marksSvg([text('this <button> & that')], size)
+  expect(svg).toContain('this &lt;button&gt; &amp; that')
+  expect(svg).not.toContain('<button>')
+  // An empty label is not a mark.
+  expect(addMark(EMPTY_MARKS, text('  ')).marks).toEqual([])
+  // The region frames the whole chip, not just its anchor.
+  const crop = markedRegion([text('a long label here', 0.8, 0.8)], size)!
+  expect(crop.x + crop.width).toBeGreaterThan(800)
+  expect(crop.y + crop.height).toBeGreaterThan(400)
+})
+
+test('select finds the topmost mark under the point and misses empty picture', () => {
+  const marks = [rect, number('1', 0.5, 0.375)]
+  expect(markAt(marks, { x: 0.5, y: 0.375 }, size)).toBe(1)
+  expect(markAt(marks, { x: 0.25, y: 0.375 }, size)).toBe(0)
+  expect(markAt(marks, { x: 0.5, y: 0.9 }, size)).toBe(-1)
+  expect(markAt([text('label')], { x: 0.25, y: 0.25 }, size)).toBe(0)
+  expect(markAt([pen], { x: 0.15, y: 0.2 }, size)).toBe(0)
+})
+
+test('moving a mark keeps it inside the image, and move and delete undo', () => {
+  const moved = moveMark(number('1', 0.95, 0.5), 0.5, -0.9, size)
+  expect(moved.points[0]!.x).toBeLessThan(1)
+  expect(moved.points[0]!.y).toBeGreaterThan(0)
+  let h = addMark(addMark(EMPTY_MARKS, rect), number('1'))
+  h = replaceMarks(h, [rect, moved])
+  expect(h.marks[1]).toEqual(moved)
+  h = undoMark(h)
+  expect(h.marks[1]).toEqual(number('1'))
+  h = replaceMarks(h, [rect])
+  expect(h.marks).toEqual([rect])
+  expect(undoMark(h).marks).toHaveLength(2)
+  expect(redoMark(undoMark(h)).marks).toEqual([rect])
 })
