@@ -364,6 +364,7 @@ fn main() {
     method::<ThreadFileWrite>(&mut methods);
     method::<ThreadFilesResolve>(&mut methods);
     method::<ThreadFileOutside>(&mut methods);
+    method::<ThreadPdf>(&mut methods);
     method::<ThreadVideo>(&mut methods);
     method::<SkillsList>(&mut methods);
     method::<IntegrationsList>(&mut methods);

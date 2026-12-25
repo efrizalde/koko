@@ -175,3 +175,12 @@ test('PR tabs distinguish member repositories and preserve legacy single-reposit
   expect(readGroup(JSON.parse(JSON.stringify(group)))).toEqual(group)
   expect(readGroup({tabs:[{kind:'pr',projectId:'bad',repo:3,number:108}]})).toBeNull()
 })
+
+test('pdf tabs key by assetId and deduplicate', () => {
+  const pdf: Tab = { kind: 'pdf', assetId: 'asset-123', name: 'spec.pdf' }
+  let group = openIn(chatGroup(), pdf)
+  group = openIn(group, pdf)
+  expect(group.tabs.map(tabKey)).toEqual([CHAT, 'pdf:asset-123'])
+  expect(group.active).toBe('pdf:asset-123')
+  expect(closeIn(group, 'pdf:asset-123').active).toBe(CHAT)
+})

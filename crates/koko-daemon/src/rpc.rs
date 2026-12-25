@@ -2349,6 +2349,11 @@ async fn dispatch_part_12(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let local = crate::auth::is_bootstrap(state, &ctx.principal);
             ok(crate::files_outside::outside(state, local, &thread, &p).await.map_err(bad)?)
         }
+        ThreadPdf::NAME => {
+            let p: ThreadPdfParams = parse(params)?;
+            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(crate::thread_pdf::get(state, Some(ctx.principal.token_id), &thread, p).await?)
+        }
         ThreadVideo::NAME => {
             let p: ThreadVideoParams = parse(params)?;
             let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;

@@ -53,3 +53,26 @@ test('unbound labels stay literal and repeated tokens inside code stay literal',
   const segments = tokenSegments([{ type: 'text', text: 'see @image1' }, { type: 'image', media_type: 'image/png', data: 'AAAA' }, { type: 'text', text: '\n~~~\n@image1\n~~~\n@image1' }])
   expect(segments?.filter(s => 'token' in s)).toHaveLength(2)
 })
+
+test('pdf attachment and media parts carry pdf preview metadata instead of image previews', () => {
+  const pdfAttachment: ContentPart = { type: 'attachment', asset_id: 'pdf1' as never, name: 'spec.pdf', media_type: 'application/pdf', size: 1200 }
+  const attSegments = tokenSegments([{ type: 'text', text: 'read @file1' }, pdfAttachment])
+  expect(attSegments).toEqual([
+    { text: 'read ' },
+    { token: '@file1', kind: 'attachment', label: 'file1', attachment: { assetId: 'pdf1', name: 'spec.pdf', size: 1200, pdf: true } },
+  ])
+
+  const pdfMedia: ContentPart = { type: 'media', media: { hash: 'hpdf' as never, mime: 'application/pdf; charset=binary', bytes: 2048 } } as unknown as ContentPart
+  const mediaSegments = tokenSegments([{ type: 'text', text: 'see @file1' }, pdfMedia])
+  expect(mediaSegments).toEqual([
+    { text: 'see ' },
+    { token: '@file1', kind: 'attachment', label: 'file1', attachment: { assetId: 'hpdf', name: 'Document.pdf', size: 0, pdf: true } },
+  ])
+
+  const imgMedia: ContentPart = { type: 'media', media: { hash: 'himg' as never, mime: 'image/png', bytes: 2048 } } as unknown as ContentPart
+  const opened: ContentPart[] = []
+  const imgSegments = tokenSegments([{ type: 'text', text: 'look @image1' }, imgMedia], p => opened.push(p))!
+  const imgCard = inlinePreviews(imgSegments).cards[0]
+  expect(imgCard?.imagePart).toBe(imgMedia)
+  expect(imgCard?.attachment).toBeUndefined()
+})

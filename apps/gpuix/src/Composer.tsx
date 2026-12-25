@@ -3,7 +3,8 @@ import { FooterActivity } from './composer/ActivitySlot.tsx'
 import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type ClipboardImage } from './composer/clipboard.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
-import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
+import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
+import { openTab } from './tabs/open.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { ComposerShortcuts } from './composer/Shortcuts.tsx'
 import { ComposerJoint, EditorTop, EditorBottom } from './composer/ComposerJoint.tsx'
@@ -2411,12 +2412,23 @@ export function ComposerView(input: ComposerViewProps) {
     () => ({ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }),
     [t.text, connected],
   )
+  const canPreviewPdf = useCallback((a: Attachment) => (
+    !!props.currentThreadId && !a.stale && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:')))
+  ), [props.currentThreadId])
+  const openPdfAttachment = useCallback((a: Attachment) => {
+    const tid = props.currentThreadId
+    if (!tid || a.stale) return
+    if (a.asset) openTab(tid, { kind: 'pdf', assetId: a.asset, name: a.name })
+    else if (a.path && !a.path.startsWith('data:')) openTab(tid, { kind: 'file', path: a.path, root: 'thread' })
+  }, [props.currentThreadId])
   /** Open the same preview from a draft token or its attachment tile. */
   const openTokenPreview = useCallback((token: string) => {
     const label = token.startsWith('@') ? token.slice(1) : token
     const target = attachments.find((a) => a.label === label)
-    if (target && !target.stale && ((target.path && target.media_type.startsWith('image/')) || isTextAttachment(target.name, target.media_type))) setTextPreviewId(target.id)
-  }, [attachments])
+    if (!target || target.stale) return
+    if (canPreviewPdf(target)) { openPdfAttachment(target); return }
+    if ((target.path && target.media_type.startsWith('image/')) || isTextAttachment(target.name, target.media_type)) setTextPreviewId(target.id)
+  }, [attachments, canPreviewPdf, openPdfAttachment])
   const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
   footerActionsRef.current = {
     addFiles: () => void addFiles(),
@@ -2592,16 +2604,17 @@ export function ComposerView(input: ComposerViewProps) {
       tileNodes={tileNodes.current}
       textPreviewId={textPreviewId}
       onTextPreviewId={setTextPreviewId}
+      onPreviewPdf={props.currentThreadId ? openPdfAttachment : undefined}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment, props.currentThreadId, openPdfAttachment])
 
   // The compact strip in prompt order: ordering scans the draft, so it recomputes only when
   // the text or the attachments move, not on selection, hover or streaming renders.
   const stripItems = useMemo(() => details ? [] : inPromptOrder(text, attachments.filter(a => !noticeIds.has(a.id))).map(a => ({
     remove: () => removeAttachment(a),
     label: a.label, name: a.name, image: a.media_type.startsWith('image/') ? a.path : undefined,
-    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) ? openTokenPreview(a.label) : setShowAttachments(true),
-  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview])
+    open: () => a.media_type.startsWith('image/') || isTextAttachment(a.name, a.media_type) || canPreviewPdf(a) ? openTokenPreview(a.label) : setShowAttachments(true),
+  })), [details, text, attachments, noticeIds, removeAttachment, openTokenPreview, canPreviewPdf])
 
   // Escape in the composer (#735), on the whole composer stack so a press from
   // a footer chip (where focus lands after a picker closes) counts too. Inner
@@ -3339,7 +3352,7 @@ function RoundButton({ children, fill, motion, disabled, onClick, onMouseEnter, 
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void }) {
+export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId, onPreviewPdf }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void; onPreviewPdf?: (a: Attachment) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -3407,12 +3420,12 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
           ) : (
             <div
               testId={`attachment-${a.label}`}
-              {...(isTextAttachment(a.name, a.media_type) && !a.stale ? {
+              {...(!a.stale && (isTextAttachment(a.name, a.media_type) || (!!onPreviewPdf && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:'))))) ? {
                 role: 'button',
                 tabIndex: 0,
                 'aria-label': `Preview ${a.name}`,
-                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setPreviewId(a.id) },
-                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setPreviewId(a.id) },
+                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; if (onPreviewPdf && isPdfAttachment(a.name, a.media_type)) onPreviewPdf(a); else setPreviewId(a.id) },
+                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') { if (onPreviewPdf && isPdfAttachment(a.name, a.media_type)) onPreviewPdf(a); else setPreviewId(a.id) } },
               } : {})}
               style={{
                 position: 'relative',
@@ -3430,7 +3443,7 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
                 borderWidth: 1,
                 borderColor: a.stale ? t.red : t.borderLight,
                 backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : '#ffffff'),
-                cursor: isTextAttachment(a.name, a.media_type) && !a.stale ? 'pointer' : undefined,
+                cursor: !a.stale && (isTextAttachment(a.name, a.media_type) || (!!onPreviewPdf && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:'))))) ? 'pointer' : undefined,
                 // Dimmed while it uploads again to the machine the chat moved to, beside "Uploading…".
                 opacity: moving?.has(a.id) ? 0.5 : 1,
               }}

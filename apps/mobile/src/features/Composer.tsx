@@ -172,7 +172,8 @@ import {
 import { admitFiles, admitSeededParts, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { recordingCap, videoAttachment } from "../state/cameraRecordingModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
-import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { PdfPreviewModal } from "./PdfViewer";
+import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
 import {
   MorphingMenu,
@@ -321,12 +322,18 @@ function UploadChip({
     entry.state === "done" &&
     !!entry.result &&
     isTextAttachment(entry.result.name, entry.result.media_type);
+  const isPdf =
+    entry.state === "done" &&
+    !!entry.result &&
+    !!entry.meta.owner?.threadId &&
+    isPdfAttachment(entry.result.name, entry.result.media_type);
+  const canPreview = isText || isPdf;
   const mention = `@${entry.meta.label}`;
   const label =
     entry.state === "failed"
       ? `${entry.meta.name} (${mention}) couldn't attach. Tap to try again`
       : entry.state === "done"
-        ? isText
+        ? canPreview
           ? `Preview ${entry.meta.name} (${mention})`
           : `Remove ${entry.meta.name} (${mention})`
         : `Attaching ${entry.meta.name} (${mention})`;
@@ -357,7 +364,7 @@ function UploadChip({
           disabled={busy || entry.state === "queued" || entry.state === "uploading"}
           onPress={() => {
             if (entry.state === "failed") onRetry();
-            else if (isText) onPreview();
+            else if (canPreview) onPreview();
             else if (entry.state === "done") onCancel();
           }}
           style={
@@ -2421,7 +2428,7 @@ export const Composer = memo(function Composer({
                       label={
                         stale && part.type === "attachment"
                           ? `Re-attach ${part.name}${mention ? ` (${mention})` : ""}. Its upload has expired`
-                          : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                          : part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))
                             ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
                             : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
@@ -2433,8 +2440,8 @@ export const Composer = memo(function Composer({
                           void reattachStale(index);
                           return;
                         }
-                        // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
-                        if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
+                        // Text and PDF attachments preview; removal lives in the preview. Other chips remove on tap, as before.
+                        if (part.type === "attachment" && (isTextAttachment(part.name, part.media_type) || (!!thread?.id && isPdfAttachment(part.name, part.media_type)))) {
                           setPreviewingAttachment(index);
                           return;
                         }
@@ -2660,6 +2667,18 @@ export const Composer = memo(function Composer({
           (() => {
             const entry = uploads.find((e) => e.id === previewingUpload);
             if (!entry?.result) return null;
+            if (isPdfAttachment(entry.result.name, entry.result.media_type) && entry.meta.owner?.threadId) {
+              return (
+                <PdfPreviewModal
+                  threadId={entry.meta.owner.threadId}
+                  assetId={entry.result.asset_id}
+                  name={entry.result.name}
+                  owner={entry.meta.owner}
+                  onRemove={() => attachmentQueue(queueKey).cancel(entry.id)}
+                  onClose={() => setPreviewingUpload(null)}
+                />
+              );
+            }
             return (
               <AttachmentTextPreview
                 assetId={entry.result.asset_id}
@@ -2674,18 +2693,33 @@ export const Composer = memo(function Composer({
 
         {previewingAttachment !== null &&
           attachments[previewingAttachment]?.part.type === "attachment" && (
-            <AttachmentTextPreview
-              assetId={attachments[previewingAttachment].part.asset_id}
-              name={attachments[previewingAttachment].part.name}
-              size={attachments[previewingAttachment].part.size}
-              owner={{ threadId: thread?.id }}
-              onRemove={() =>
-                setAttachments((previous) =>
-                  previous.filter((_, i) => i !== previewingAttachment),
-                )
-              }
-              onClose={() => setPreviewingAttachment(null)}
-            />
+            isPdfAttachment(attachments[previewingAttachment].part.name, attachments[previewingAttachment].part.media_type) && thread?.id ? (
+              <PdfPreviewModal
+                threadId={thread.id}
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                owner={{ threadId: thread.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            ) : (
+              <AttachmentTextPreview
+                assetId={attachments[previewingAttachment].part.asset_id}
+                name={attachments[previewingAttachment].part.name}
+                size={attachments[previewingAttachment].part.size}
+                owner={{ threadId: thread?.id }}
+                onRemove={() =>
+                  setAttachments((previous) =>
+                    previous.filter((_, i) => i !== previewingAttachment),
+                  )
+                }
+                onClose={() => setPreviewingAttachment(null)}
+              />
+            )
           )}
 
         {!departed && pasteNotice && (

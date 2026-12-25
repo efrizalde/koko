@@ -5997,6 +5997,26 @@ export interface ThreadVideoResult {
   ticket?: string;
 }
 
+/** A PDF from a thread's workspace, an allowed outside path, or a stored asset/media hash. */
+export interface ThreadPdfParams {
+  thread_id: ThreadId;
+  /** File path (relative to the thread's folder, project checkout, absolute, `~/…`, or `file://…`). */
+  path?: string;
+  /** Root for relative `path`: `"thread"` (default) or `"project"`. */
+  root?: "thread" | "project";
+  /** Stored upload UUID or content-addressed media hash. */
+  asset_id?: string;
+  /** Also mint a ticket for `GET /pdf/{ticket}/`. */
+  open?: boolean;
+}
+export interface ThreadPdfResult {
+  name: string;
+  size: number;
+  mime: string;
+  /** With `open`: `/pdf/{ticket}/` is the viewer and `/pdf/{ticket}/media` serves the bytes by range. */
+  ticket?: string;
+}
+
 export interface FilesReadResult {
   content: string;
   /** The legacy encoding `content` was decoded from, when it was not UTF-8. */
@@ -7599,6 +7619,7 @@ export interface Methods {
   "threads.files.write": [ThreadFileWriteParams, FilesWriteResult];
   "threads.files.resolve": [ThreadFilesResolveParams, ThreadFilesResolveResult];
   "threads.files.outside": [ThreadFileOutsideParams, ThreadFileOutsideResult];
+  "threads.pdfs.get": [ThreadPdfParams, ThreadPdfResult];
   "threads.videos.get": [ThreadVideoParams, ThreadVideoResult];
   "skills.list": [SkillsListParams, SkillsListResult];
   "skills.read": [SkillsReadParams, SkillsReadResult];

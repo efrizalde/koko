@@ -35,6 +35,7 @@ import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { AttachmentPreviewPager } from "./AttachmentPreviewPager";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { PdfPreviewModal } from "./PdfViewer";
 import { previewableAttachments } from "../state/attachmentPager";
 import { LongPressArea } from "./LongPressArea";
 import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
@@ -302,6 +303,16 @@ export function UserMessageBubble({
           assetId={part.asset_id}
           name={part.name}
           size={part.size}
+          owner={{ threadId }}
+          onClose={() => setViewing(null)}
+        />
+      );
+    if ((part.type === "attachment" || part.type === "media") && items[0]?.kind === "pdf")
+      return (
+        <PdfPreviewModal
+          threadId={threadId}
+          assetId={part.type === "attachment" ? part.asset_id : part.media.hash}
+          name={part.type === "attachment" ? part.name : "Document.pdf"}
           owner={{ threadId }}
           onClose={() => setViewing(null)}
         />

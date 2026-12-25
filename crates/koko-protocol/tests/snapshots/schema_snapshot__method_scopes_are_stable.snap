@@ -536,6 +536,8 @@ expression: scopes
   - "orchestration:read"
 - - threads.files.outside
   - "orchestration:read"
+- - threads.pdfs.get
+  - "orchestration:read"
 - - threads.videos.get
   - "orchestration:read"
 - - skills.list
